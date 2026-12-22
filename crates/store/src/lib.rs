@@ -23,6 +23,7 @@ mod db;
 mod error;
 mod id;
 mod requests;
+mod results;
 #[cfg(test)]
 mod stop;
 #[cfg(test)]
@@ -38,3 +39,4 @@ pub use db::{Reader, WriteTx, Writer};
 pub use error::StoreError;
 pub use id::{IdError, Source, SystemSource, Ulid};
 pub use requests::{Applied, Item, Operation};
+pub use results::Kept;

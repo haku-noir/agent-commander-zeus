@@ -52,6 +52,11 @@ pub fn open_read_locked(path: &Path) -> std::io::Result<std::fs::File> {
     imp::open_read_locked(path)
 }
 
+/// フォルダの中の、作成と名前の変更を、ディスクまで届ける。電源が落ちても残るようにする。
+pub fn sync_dir(path: &Path) -> std::io::Result<()> {
+    imp::sync_dir(path)
+}
+
 /// 画面を持たない補助のプロセスとして起動するように設定する。
 /// Windows でコンソールの窓が開くのを防ぐ。ほかの OS では何もしない。
 pub fn configure_background(command: &mut std::process::Command) {
@@ -140,6 +145,15 @@ mod tests {
         let _ = child.kill();
         child.wait().unwrap();
         assert!(!is_process_alive(pid));
+    }
+
+    #[test]
+    fn a_folder_can_be_synced_and_a_missing_one_cannot() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "x").unwrap();
+        std::fs::rename(dir.path().join("a"), dir.path().join("b")).unwrap();
+        sync_dir(dir.path()).unwrap();
+        assert!(sync_dir(&dir.path().join("none")).is_err());
     }
 
     #[test]

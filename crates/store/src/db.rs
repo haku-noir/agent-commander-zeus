@@ -8,6 +8,7 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use crate::config::DataRoot;
 use crate::id::{Ids, Source, Ulid};
+use crate::results::Results;
 use crate::{IdError, StoreError};
 
 /// DBの形。並びの番号（1から）が、DBに残す形の版になる。配った形は書き換えず、後ろに足す
@@ -30,20 +31,23 @@ const OLDEST_SQLITE: i32 = 3_051_003;
 /// 書く口。`sky/lock` を持ち、捨てると放す
 pub struct Writer {
     // 並びの順に捨てられる。接続を閉じてから、鍵を放す
-    conn: Connection,
+    pub(crate) conn: Connection,
     ids: Ids,
+    pub(crate) results: Results,
     _lock: FileLock,
 }
 
 /// 読むだけの口。鍵を取らず、書いている間も読める
 pub struct Reader {
-    conn: Connection,
+    pub(crate) conn: Connection,
+    pub(crate) results: Results,
 }
 
 /// 一つのトランザクション。確定しなければ、何も残らない
 pub struct WriteTx<'w> {
     tx: Transaction<'w>,
     ids: &'w mut Ids,
+    pub(crate) results: &'w Results,
 }
 
 impl Writer {
@@ -87,16 +91,37 @@ impl Writer {
         bring_up(&mut conn, FORMS, &mut ids, back_up)?;
         // 外部キーを切った別の道具が開けたままにしていても、ここで閉める
         conn.execute("DELETE FROM erase_gate", [])?;
+        let results = Results::new(root);
+        results.clear_unfinished()?;
         Ok(Self {
             conn,
             ids,
+            results,
             _lock: lock,
         })
     }
 
     /// 書く権利を取ってから、読んで変える。先に読むと、読んだ後に変わったものへ書き得る
     pub(crate) fn begin(&mut self) -> Result<WriteTx<'_>, StoreError> {
-        begin(&mut self.conn, &mut self.ids)
+        Ok(WriteTx {
+            tx: immediate(&mut self.conn)?,
+            ids: &mut self.ids,
+            results: &self.results,
+        })
+    }
+
+    /// 関係する変更を、一度に保存する。`change` が断れば、何も残さない。
+    /// 送り直され得る操作には `apply` を使う
+    pub fn change<T, E: From<StoreError>>(
+        &mut self,
+        change: impl FnOnce(&mut WriteTx<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut tx = self.begin()?;
+        let done = change(&mut tx)?;
+        #[cfg(test)]
+        crate::stop::at("change:done");
+        tx.commit()?;
+        Ok(done)
     }
 
     /// DBの世代
@@ -112,7 +137,8 @@ impl Reader {
             return Err(StoreError::OldForm);
         }
         let conn = connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Ok(Self { conn })
+        let results = Results::new(root);
+        Ok(Self { conn, results })
     }
 
     /// DBの世代
@@ -141,9 +167,8 @@ impl WriteTx<'_> {
     }
 }
 
-fn begin<'w>(conn: &'w mut Connection, ids: &'w mut Ids) -> Result<WriteTx<'w>, StoreError> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    Ok(WriteTx { tx, ids })
+fn immediate(conn: &mut Connection) -> Result<Transaction<'_>, StoreError> {
+    Ok(conn.transaction_with_behavior(TransactionBehavior::Immediate)?)
 }
 
 fn lock(root: &DataRoot) -> Result<FileLock, StoreError> {
@@ -219,19 +244,16 @@ pub(crate) fn bring_up(
     if from > 0 {
         back_up(conn)?;
     }
-    let mut tx = begin(conn, ids)?;
+    let tx = immediate(conn)?;
     for form in &forms[from..] {
-        tx.conn().execute_batch(form)?;
+        tx.execute_batch(form)?;
     }
     if from == 0 {
-        let generation = tx.new_id()?.to_string();
         let insert = "INSERT INTO meta (id, generation) VALUES (1, ?1)";
-        tx.conn().execute(insert, [generation])?;
+        tx.execute(insert, [ids.next()?.to_string()])?;
     }
-    tx.conn()
-        .pragma_update(None, "application_id", APPLICATION)?;
-    tx.conn()
-        .pragma_update(None, "user_version", forms.len() as i64)?;
+    tx.pragma_update(None, "application_id", APPLICATION)?;
+    tx.pragma_update(None, "user_version", forms.len() as i64)?;
     #[cfg(test)]
     crate::stop::at("create:built");
     tx.commit()?;

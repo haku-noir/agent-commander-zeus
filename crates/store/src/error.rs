@@ -21,6 +21,8 @@ pub enum StoreError {
     NoWal,
     #[error("同じ操作IDで、内容が違う")]
     OpMismatch,
+    #[error("ツールの結果の全文を読めない。失われたか、壊れている")]
+    ResultLost,
     #[error("IDを作れない: {0}")]
     Id(#[from] IdError),
     #[error("保存の入出力に失敗した: {0}")]
@@ -40,7 +42,9 @@ impl StoreError {
             Self::AlreadyExists => "blocked",
             Self::NotAcz | Self::TooNew { .. } | Self::OldSqlite(_) | Self::NoWal => "unsupported",
             Self::OpMismatch => "op_mismatch",
-            Self::Id(_) | Self::Io(_) | Self::Sql(_) | Self::Broken(_) => "internal",
+            Self::ResultLost | Self::Id(_) | Self::Io(_) | Self::Sql(_) | Self::Broken(_) => {
+                "internal"
+            }
         }
     }
 }

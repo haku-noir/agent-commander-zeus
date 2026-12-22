@@ -20,6 +20,8 @@ use crate::{
     WriteTx, Writer,
 };
 
+mod results;
+
 const OP: &str = "01JZZZZZZZ0000000000000001";
 const THREAD: &str = "acz:thread/01JZZZZZZZ000000000000000A";
 
@@ -471,6 +473,18 @@ fn child() {
         "send" => {
             let mut writer = Writer::open(&root, SystemSource).unwrap();
             send(&mut writer, &json!({})).unwrap();
+        }
+        "result" => {
+            let mut writer = Writer::open(&root, SystemSource).unwrap();
+            results::save(&mut writer, &results::long()).unwrap();
+        }
+        "results" => {
+            let mut writer = Writer::open(&root, SystemSource).unwrap();
+            let mut ids = Ids::new(SystemSource);
+            loop {
+                let text = format!("{}{}", ids.next().unwrap(), results::long());
+                println!("\n{}", results::save(&mut writer, &text).unwrap());
+            }
         }
         // 開けたら持ち続け、開けなければ、断られた記号を出す
         "hold-new" => hold(Writer::create(&root, SystemSource)),

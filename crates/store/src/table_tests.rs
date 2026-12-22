@@ -182,7 +182,11 @@ fn fill(sql: &str) -> String {
 #[test]
 fn every_table_of_the_design_is_there_and_strict() {
     let db = Db::new();
-    let wanted = "approvals attachments browsers changes clearances delivered erase_gate events feed_positions given_items given_texts lost_turns messages meta notes notifications outbox path_rules profile_versions profiles push_grants repositories requests scan_words sessions settings shared_instructions thread_actors thread_holds thread_pairs threads tool_classes turn_files turn_inputs turns usage_records workspace_projects workspaces";
+    let wanted = "approvals attachments browsers changes clearances delivered erase_gate events
+        feed_positions given_items given_texts lost_turns messages meta notes notifications outbox
+        path_rules profile_versions profiles push_grants repositories requests scan_words sessions
+        settings shared_instructions thread_actors thread_holds thread_pairs threads tool_classes
+        turn_files turn_inputs turns usage_records workspace_projects workspaces";
     let wanted: Vec<&str> = wanted.split_whitespace().collect();
     assert_eq!(db.names("table"), wanted);
     assert_eq!(wanted.len(), 38);

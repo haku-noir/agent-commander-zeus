@@ -64,6 +64,17 @@ pub(crate) fn default_data_dir() -> Option<PathBuf> {
         .map(|base| PathBuf::from(base).join("acz"))
 }
 
+pub(crate) fn sync_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // フォルダを開くには、この指定が要る。届けるには、書く権利も要る
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?
+        .sync_all()
+}
+
 pub(crate) fn open_read_locked(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     // FILE_SHARE_READ だけを許す。書き込みと削除の共有は許さない。

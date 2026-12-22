@@ -76,6 +76,10 @@ impl DataRoot {
         self.sky().join("acz.sqlite3")
     }
 
+    pub(crate) fn results(&self) -> PathBuf {
+        self.sky().join("results")
+    }
+
     pub(crate) fn lock(&self) -> PathBuf {
         self.sky().join("lock")
     }
