@@ -14,7 +14,7 @@ CONSTANTS
   MaxCarry = ${12:-0}
   Bug = "$8"
 INVARIANTS ACZ1 ACZ2 ACZ3 ACZ4 Done
-PROPERTIES ACZ6 ACZ7 ACZ8 Dropped ${10}
+PROPERTIES ACZ6 ACZ7 ACZ8 NoSteerHeld Dropped ${10}
 E
 }
 #   名前              落 停 差 自 再  利用者の入力      誤り 仕様     いつか起きる性質
@@ -39,6 +39,7 @@ cfg b10_drop_keeps_prep 0 0 0 0 0 '{"u1", "u2"}' drop_keeps_prep Spec "" 1
 cfg c1_carry           1 1 1 0 1 '{"u1"}'       none Spec     "" 0 1
 cfg c2_carry_self_drop 1 0 1 1 0 '{"u1"}'       none Spec     "" 1 1
 cfg c3_carry_live      1 0 1 0 0 '{"u1"}'       none SpecUser "ACZ5 ACZ12" 0 1
+cfg b12_steer_when_held 1 0 1 1 0 '{"u1"}'     steer_when_held Spec ""
 cfg b11_carry_requeue  0 0 1 0 0 '{"u1"}'       carry_requeue Spec "" 0 1
 
 #   わざと決まりを外したもの

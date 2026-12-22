@@ -245,6 +245,8 @@ Release(t, why) ==
 \* T13 差し込む。保存してから書く
 SteerSave ==
   /\ up /\ used.steer < MaxSteer /\ steer.st = "none"
+  \* 不明のTurnか、止める理由があるときは、差し込まない
+  /\ Bug = "steer_when_held" \/ (holds["A"] = {} /\ ~Has("A", "unknown"))
   /\ \E n \in Sent("A") : turns["A"][n].ack /\ steer' = [st |-> "saving", at |-> n]
   /\ used' = [used EXCEPT !.steer = @ + 1, !.arrived = @ \cup {"ux"}]
   /\ UNCHANGED <<turns, holds, up, pend, wake, got, again>>
@@ -351,6 +353,9 @@ ACZ8 == [][\A t \in Threads : Has(t, "unknown") =>
 
 \* 取り下げた入力は、その後に送られない
 Dropped == [][\A i \in used.gone : got'[i] <= got[i]]_vars
+
+\* 不明のTurnか、止める理由がある間は、差し込みを始めない
+NoSteerHeld == [][(steer.st = "none" /\ steer'.st = "saving") => holds["A"] = {} /\ ~Has("A", "unknown")]_vars
 
 \* いつか起きる性質
 Fair ==
