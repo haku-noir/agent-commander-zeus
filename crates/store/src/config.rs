@@ -1,0 +1,302 @@
+//! データの根元と、設定ファイル（docs/DETAIL.md 3章「データの場所と設定」）。
+//!
+//! 環境変数、コマンドの値、OSごとの場所は、呼ぶ側が読んで渡す。ここでは読まない。
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Deserializer};
+
+/// 3製品に共通の設定ファイルと、そこに書くデータの根元
+const COSMOS: &str = "cosmos.toml";
+const ACZ: &str = "acz.toml";
+/// 領域の名前。今は一つだけ
+const SPACE: &str = "main";
+
+/// 場所を決めるために、呼ぶ側が集めた値。ないものは `None`
+#[derive(Debug, Clone, Default)]
+pub struct Given {
+    /// `--data`
+    pub data_argument: Option<PathBuf>,
+    /// `ACZ_DATA`
+    pub data_environment: Option<PathBuf>,
+    /// `ACZ_CONFIG`
+    pub config_environment: Option<PathBuf>,
+    pub os: OsPlaces,
+}
+
+/// OSごとの決まった場所。`cosmos` フォルダまでを含む
+#[derive(Debug, Clone, Default)]
+pub struct OsPlaces {
+    pub data: Option<PathBuf>,
+    pub config: Option<PathBuf>,
+}
+
+/// 場所が、どこから決まったか
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Argument,
+    Environment,
+    CosmosFile,
+    Os,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Located<T> {
+    pub at: T,
+    pub origin: Origin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Places {
+    pub data: Located<DataRoot>,
+    pub config: Located<PathBuf>,
+}
+
+/// データの根元。絶対パスであることを確かめたもの
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataRoot(PathBuf);
+
+impl DataRoot {
+    pub fn new(path: PathBuf) -> Result<Self, ConfigError> {
+        absolute(path, "データの根元").map(Self)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// ACZのデータのフォルダ
+    pub fn sky(&self) -> PathBuf {
+        self.0.join(SPACE).join("sky")
+    }
+
+    pub(crate) fn db(&self) -> PathBuf {
+        self.sky().join("acz.sqlite3")
+    }
+
+    pub(crate) fn lock(&self) -> PathBuf {
+        self.sky().join("lock")
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("{0}を決められない。OSの決まった場所が分からないので、指定してください")]
+    NoPlace(&'static str),
+    #[error("{0}は、絶対パスで書く")]
+    NotAbsolute(&'static str),
+    #[error("{0} を読めない: {1}")]
+    Unreadable(&'static str, std::io::Error),
+    #[error("{0} の内容が正しくない: {1}")]
+    Invalid(&'static str, toml::de::Error),
+}
+
+impl ConfigError {
+    /// 製品間の約束の、断る記号
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Unreadable(..) => "unavailable",
+            _ => "invalid_input",
+        }
+    }
+}
+
+/// データの根元と、設定のフォルダを決める
+pub fn locate(given: &Given) -> Result<Places, ConfigError> {
+    use Origin::{Argument, CosmosFile, Environment, Os};
+    let pick = |found: &Option<PathBuf>, origin| found.clone().map(|path| (path, origin));
+
+    let name = "設定のフォルダ";
+    let (path, origin) = pick(&given.config_environment, Environment)
+        .or_else(|| pick(&given.os.config, Os))
+        .ok_or(ConfigError::NoPlace(name))?;
+    let config = Located {
+        at: absolute(path, name)?,
+        origin,
+    };
+
+    let direct =
+        pick(&given.data_argument, Argument).or_else(|| pick(&given.data_environment, Environment));
+    let (path, origin) = match direct {
+        Some(found) => found,
+        None => match cosmos_root(&config.at)? {
+            Some(root) => (root, CosmosFile),
+            None => pick(&given.os.data, Os).ok_or(ConfigError::NoPlace("データの根元"))?,
+        },
+    };
+    let data = Located {
+        at: DataRoot::new(path)?,
+        origin,
+    };
+    Ok(Places { data, config })
+}
+
+fn absolute(path: PathBuf, name: &'static str) -> Result<PathBuf, ConfigError> {
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(ConfigError::NotAbsolute(name))
+    }
+}
+
+/// `cosmos.toml` に書かれた根元。ファイルがなければ `None`。
+///
+/// ほかの製品も使うファイルなので、知らない項目は無視する。ファイルがあるのに `data_root` が
+/// なければ、補わずに断る。補うと、3製品のデータが別の場所に分かれ得るため
+fn cosmos_root(config: &Path) -> Result<Option<PathBuf>, ConfigError> {
+    #[derive(Deserialize)]
+    struct Cosmos {
+        data_root: PathBuf,
+    }
+    let Some(text) = read(config, COSMOS)? else {
+        return Ok(None);
+    };
+    let cosmos: Cosmos =
+        toml::from_str(&text).map_err(|error| ConfigError::Invalid(COSMOS, error))?;
+    Ok(Some(cosmos.data_root))
+}
+
+/// ファイルの中身。なければ `None`。先頭のBOMは除く
+fn read(config: &Path, name: &'static str) -> Result<Option<String>, ConfigError> {
+    match std::fs::read_to_string(config.join(name)) {
+        Ok(text) => Ok(Some(text.trim_start_matches('\u{feff}').to_owned())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(ConfigError::Unreadable(name, error)),
+    }
+}
+
+/// `acz.toml`。知らない項目は断り、書いていない項目は初めの値にする
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// 待ち受けの番号
+    #[serde(deserialize_with = "port")]
+    pub port: u16,
+    pub programs: Programs,
+    pub intervals: Intervals,
+    pub deadlines: Deadlines,
+}
+
+/// 実行ファイル。`None` なら `PATH` から探す
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Programs {
+    #[serde(deserialize_with = "program")]
+    pub wmh: Option<PathBuf>,
+    #[serde(deserialize_with = "program")]
+    pub kbp: Option<PathBuf>,
+    #[serde(deserialize_with = "program")]
+    pub claude: Option<PathBuf>,
+    #[serde(deserialize_with = "program")]
+    pub codex: Option<PathBuf>,
+    #[serde(deserialize_with = "program")]
+    pub agy: Option<PathBuf>,
+}
+
+/// 間隔と、待つ上限。ファイルには秒で書く
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Intervals {
+    /// 画面を表示している間に、WMHとKBPの変化を見る間隔
+    #[serde(rename = "changes_viewing_seconds", deserialize_with = "interval")]
+    pub changes_viewing: Duration,
+    /// 返事を待つThreadがある間に、WMHとKBPの変化を見る間隔
+    #[serde(rename = "changes_waiting_seconds", deserialize_with = "interval")]
+    pub changes_waiting: Duration,
+    /// WMHとKBPの呼び出しを打ち切るまで
+    #[serde(rename = "call_timeout_seconds", deserialize_with = "interval")]
+    pub call_timeout: Duration,
+    /// Turnの準備で、公開範囲と消去の変化を待つ上限
+    #[serde(rename = "prepare_wait_seconds", deserialize_with = "interval")]
+    pub prepare_wait: Duration,
+    /// 実行係が、始めてよいThreadを探し直す間隔
+    #[serde(rename = "rescan_seconds", deserialize_with = "interval")]
+    pub rescan: Duration,
+}
+
+/// 期限。ファイルには秒で書く
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Deadlines {
+    /// pushをまとめて許す時間の、初めの値
+    #[serde(rename = "push_grant_seconds", deserialize_with = "push_grant")]
+    pub push_grant: Duration,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            port: 4420,
+            programs: Programs::default(),
+            intervals: Intervals::default(),
+            deadlines: Deadlines::default(),
+        }
+    }
+}
+
+impl Default for Intervals {
+    fn default() -> Self {
+        Self {
+            changes_viewing: Duration::from_secs(20),
+            changes_waiting: Duration::from_secs(60),
+            call_timeout: Duration::from_secs(10),
+            prepare_wait: Duration::from_secs(2),
+            rescan: Duration::from_secs(5),
+        }
+    }
+}
+
+impl Default for Deadlines {
+    fn default() -> Self {
+        Self {
+            push_grant: Duration::from_secs(4 * 3600),
+        }
+    }
+}
+
+/// `acz.toml` を読む。ファイルがなければ初めの値
+pub fn settings(config: &Path) -> Result<Settings, ConfigError> {
+    let text = read(config, ACZ)?.unwrap_or_default();
+    toml::from_str(&text).map_err(|error| ConfigError::Invalid(ACZ, error))
+}
+
+fn port<'de, D: Deserializer<'de>>(input: D) -> Result<u16, D::Error> {
+    std::num::NonZeroU16::deserialize(input).map(Into::into)
+}
+
+/// 相対パスは、動かす場所によって別のプログラムを指すので断る
+fn program<'de, D: Deserializer<'de>>(input: D) -> Result<Option<PathBuf>, D::Error> {
+    let path = PathBuf::deserialize(input)?;
+    if path.is_absolute() {
+        Ok(Some(path))
+    } else {
+        Err(serde::de::Error::custom("実行ファイルは、絶対パスで書く"))
+    }
+}
+
+/// 0にすると休まずに見続けるので、下限を置く
+fn interval<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
+    seconds(input, 0.05, 3600.0)
+}
+
+/// 画面で選べる長さの、最も長い8時間まで
+fn push_grant<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
+    seconds(input, 1.0, 8.0 * 3600.0)
+}
+
+fn seconds<'de, D: Deserializer<'de>>(
+    input: D,
+    least: f64,
+    most: f64,
+) -> Result<Duration, D::Error> {
+    let value = f64::deserialize(input)?;
+    if (least..=most).contains(&value) {
+        Ok(Duration::from_secs_f64(value))
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "秒数は、{least}から{most}までで書く"
+        )))
+    }
+}

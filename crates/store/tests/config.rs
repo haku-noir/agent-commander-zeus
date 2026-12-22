@@ -1,0 +1,184 @@
+//! 場所と設定。どれも引数だけで決まり、環境やOSの場所には触れない。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use acz_store::{ConfigError, Given, Origin, OsPlaces, Settings, locate, settings};
+use tempfile::TempDir;
+
+struct Scene {
+    dir: TempDir,
+    given: Given,
+}
+
+/// すべての元に、違う場所を渡した状態
+fn scene() -> Scene {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| Some(dir.path().join(name));
+    let given = Given {
+        data_argument: at("argument"),
+        data_environment: at("environment"),
+        config_environment: at("config"),
+        os: OsPlaces {
+            data: at("os-data"),
+            config: at("os-config"),
+        },
+    };
+    fs::create_dir(dir.path().join("config")).unwrap();
+    fs::create_dir(dir.path().join("os-config")).unwrap();
+    Scene { dir, given }
+}
+
+impl Scene {
+    fn at(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.at(name), text).unwrap();
+    }
+
+    fn data(&self) -> (PathBuf, Origin) {
+        let data = locate(&self.given).unwrap().data;
+        (data.at.path().to_owned(), data.origin)
+    }
+
+    fn cosmos(&self, folder: &str, root: &Path) {
+        let root = toml::Value::from(root.to_str().unwrap());
+        self.write(
+            &format!("{folder}/cosmos.toml"),
+            &format!("later = 1\ndata_root = {root}\n"),
+        );
+    }
+
+    fn settings(&self, text: &str) -> Result<Settings, ConfigError> {
+        self.write("config/acz.toml", text);
+        settings(&self.at("config"))
+    }
+}
+
+#[test]
+fn the_data_root_is_looked_for_in_order() {
+    let mut s = scene();
+    s.cosmos("config", &s.at("cosmos"));
+    assert_eq!(s.data(), (s.at("argument"), Origin::Argument));
+    s.given.data_argument = None;
+    assert_eq!(s.data(), (s.at("environment"), Origin::Environment));
+    s.given.data_environment = None;
+    assert_eq!(s.data(), (s.at("cosmos"), Origin::CosmosFile));
+    fs::remove_file(s.at("config/cosmos.toml")).unwrap();
+    assert_eq!(s.data(), (s.at("os-data"), Origin::Os));
+    s.given.os.data = None;
+    let error = locate(&s.given).unwrap_err();
+    assert!(matches!(error, ConfigError::NoPlace(_)));
+    assert_eq!(error.code(), "invalid_input");
+}
+
+#[test]
+fn cosmos_toml_is_read_from_the_chosen_config_folder() {
+    let mut s = scene();
+    (s.given.data_argument, s.given.data_environment) = (None, None);
+    s.cosmos("os-config", &s.at("cosmos"));
+    // ACZ_CONFIG で替えたら、OSの場所の cosmos.toml は使わない
+    assert_eq!(s.data(), (s.at("os-data"), Origin::Os));
+    s.given.config_environment = None;
+    assert_eq!(s.data(), (s.at("cosmos"), Origin::CosmosFile));
+    let config = locate(&s.given).unwrap().config;
+    assert_eq!((config.at, config.origin), (s.at("os-config"), Origin::Os));
+}
+
+#[test]
+fn a_doubtful_place_is_refused_instead_of_falling_through() {
+    for bad in ["", "relative/place"] {
+        let mut s = scene();
+        s.given.data_argument = Some(bad.into());
+        let error = locate(&s.given).unwrap_err();
+        assert!(matches!(error, ConfigError::NotAbsolute(_)), "{bad:?}");
+        let mut s = scene();
+        s.given.config_environment = Some(bad.into());
+        let error = locate(&s.given).unwrap_err();
+        assert!(matches!(error, ConfigError::NotAbsolute(_)), "{bad:?}");
+    }
+    for text in [
+        "",
+        "other = 1",
+        "data_root = 3",
+        "data_root = 'relative'",
+        "data_root =",
+    ] {
+        let mut s = scene();
+        (s.given.data_argument, s.given.data_environment) = (None, None);
+        s.write("config/cosmos.toml", text);
+        assert_eq!(
+            locate(&s.given).unwrap_err().code(),
+            "invalid_input",
+            "{text:?}"
+        );
+    }
+    // ファイルがあるのに読めないときも、OSの場所へ進まない
+    let mut s = scene();
+    (s.given.data_argument, s.given.data_environment) = (None, None);
+    fs::create_dir(s.at("config/cosmos.toml")).unwrap();
+    assert_eq!(locate(&s.given).unwrap_err().code(), "unavailable");
+}
+
+#[test]
+fn settings_start_from_the_first_values() {
+    let s = scene();
+    let first = settings(&s.at("config")).unwrap();
+    assert_eq!(first, Settings::default());
+    assert_eq!(first.port, 4420);
+    assert_eq!(first.programs.wmh, None);
+    assert_eq!(first.intervals.changes_viewing, Duration::from_secs(20));
+    assert_eq!(first.intervals.changes_waiting, Duration::from_secs(60));
+    assert_eq!(first.intervals.call_timeout, Duration::from_secs(10));
+    assert_eq!(first.intervals.prepare_wait, Duration::from_secs(2));
+    assert_eq!(first.intervals.rescan, Duration::from_secs(5));
+    assert_eq!(first.deadlines.push_grant, Duration::from_secs(4 * 3600));
+}
+
+#[test]
+fn written_settings_replace_only_themselves() {
+    let s = scene();
+    let wmh = toml::Value::from(s.at("wmh").to_str().unwrap());
+    let read = s
+        .settings(&format!(
+            "\u{feff}port = 5000\n[programs]\nwmh = {wmh}\n[intervals]\nrescan_seconds = 0.1\n\
+             call_timeout_seconds = 3\n[deadlines]\npush_grant_seconds = 1\n"
+        ))
+        .unwrap();
+    let mut wanted = Settings {
+        port: 5000,
+        ..Settings::default()
+    };
+    wanted.programs.wmh = Some(s.at("wmh"));
+    wanted.intervals.rescan = Duration::from_millis(100);
+    wanted.intervals.call_timeout = Duration::from_secs(3);
+    wanted.deadlines.push_grant = Duration::from_secs(1);
+    assert_eq!(read, wanted);
+}
+
+#[test]
+fn unknown_or_out_of_range_settings_are_refused() {
+    let s = scene();
+    for text in [
+        "data_root = '/somewhere'",
+        "[programs]\ngit = '/bin/git'",
+        "[intervals]\nrescan = 5",
+        "[deadlines]\nsession_key_seconds = 5",
+        "[later]",
+        "port = 0",
+        "port = 65536",
+        "[programs]\nclaude = 'claude'",
+        "[intervals]\nrescan_seconds = 0",
+        "[intervals]\nrescan_seconds = -1",
+        "[intervals]\nrescan_seconds = nan",
+        "[intervals]\nrescan_seconds = 3601",
+        "[deadlines]\npush_grant_seconds = 28801",
+        "port = ",
+    ] {
+        let error = s.settings(text).expect_err(text);
+        assert!(matches!(error, ConfigError::Invalid(..)), "{text}: {error}");
+    }
+}

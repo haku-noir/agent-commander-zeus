@@ -1,0 +1,38 @@
+//! ACZの保存。データの場所と設定、DBを開く口、IDと操作IDを受け持つ（docs/DETAIL.md 3章、11章）。
+//!
+//! DBを変えられるのは、`sky/lock` を取った [`Writer`] だけ。[`Reader`] は鍵を取らず、読むだけ。
+//!
+//! ```no_run
+//! # fn f(root: &acz_store::DataRoot, op: &acz_store::Operation<'_>) -> Result<(), acz_store::StoreError> {
+//! let mut writer = acz_store::Writer::open(root, acz_store::SystemSource)?;
+//! writer.apply(op, |_tx| Ok::<_, acz_store::StoreError>(vec![]))?;
+//! # Ok(()) }
+//! ```
+//!
+//! 読むだけの口には、変える操作がない。
+//!
+//! ```compile_fail,E0599
+//! # fn f(root: &acz_store::DataRoot, op: &acz_store::Operation<'_>) -> Result<(), acz_store::StoreError> {
+//! let mut reader = acz_store::Reader::open(root)?;
+//! reader.apply(op, |_tx| Ok::<_, acz_store::StoreError>(vec![]))?;
+//! # Ok(()) }
+//! ```
+
+mod config;
+mod db;
+mod error;
+mod id;
+mod requests;
+#[cfg(test)]
+mod stop;
+#[cfg(test)]
+mod tests;
+
+pub use config::{
+    ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places,
+    Programs, Settings, locate, settings,
+};
+pub use db::{Reader, WriteTx, Writer};
+pub use error::StoreError;
+pub use id::{IdError, Source, SystemSource, Ulid};
+pub use requests::{Applied, Item, Operation};

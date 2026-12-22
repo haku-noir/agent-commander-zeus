@@ -1,0 +1,57 @@
+use crate::id::IdError;
+
+/// 保存の操作を断った理由
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("ほかの操作がデータを使っている")]
+    Busy,
+    #[error("データがまだない。初めの設定を行うか、データの根元の指定を確かめてください")]
+    Missing,
+    #[error("データが既にある")]
+    AlreadyExists,
+    #[error("ACZのデータではないファイルがある")]
+    NotAcz,
+    #[error("データの形（{found}）が、この版で扱える形（{known}）より新しい")]
+    TooNew { found: u32, known: u32 },
+    #[error("データの形が古い。サーバーを一度起動すると、新しい形になる")]
+    OldForm,
+    #[error("SQLite {0} は使えない。3.51.3以降が要る")]
+    OldSqlite(String),
+    #[error("この場所では、書き込みの記録（WAL）を使えない")]
+    NoWal,
+    #[error("同じ操作IDで、内容が違う")]
+    OpMismatch,
+    #[error("IDを作れない: {0}")]
+    Id(#[from] IdError),
+    #[error("保存の入出力に失敗した: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("DBの操作に失敗した: {0}")]
+    Sql(rusqlite::Error),
+    #[error("保存した内容を読めない: {0}")]
+    Broken(#[from] serde_json::Error),
+}
+
+impl StoreError {
+    /// 製品間の約束の、断る記号
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Busy => "busy",
+            Self::Missing | Self::OldForm => "unavailable",
+            Self::AlreadyExists => "blocked",
+            Self::NotAcz | Self::TooNew { .. } | Self::OldSqlite(_) | Self::NoWal => "unsupported",
+            Self::OpMismatch => "op_mismatch",
+            Self::Id(_) | Self::Io(_) | Self::Sql(_) | Self::Broken(_) => "internal",
+        }
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked, NotADatabase};
+        match error.sqlite_error_code() {
+            Some(DatabaseBusy | DatabaseLocked) => Self::Busy,
+            Some(NotADatabase) => Self::NotAcz,
+            _ => Self::Sql(error),
+        }
+    }
+}

@@ -4,6 +4,7 @@ members = [
     "crates/core-domain",
     "crates/os-platform",
     "crates/storage",
+    "crates/store",
     "crates/provider-traits",
     "crates/provider-acp",
     "crates/provider-claude",
@@ -25,6 +26,7 @@ authors = ["haku-noir"]
 acz-core-domain = { path = "crates/core-domain" }
 acz-os-platform = { path = "crates/os-platform" }
 acz-storage = { path = "crates/storage" }
+acz-store = { path = "crates/store" }
 acz-provider-traits = { path = "crates/provider-traits" }
 acz-provider-acp = { path = "crates/provider-acp" }
 acz-provider-claude = { path = "crates/provider-claude" }
@@ -44,4 +46,6 @@ axum = { version = "0.8", features = ["ws"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }
 ureq = { version = "2", default-features = false, features = ["json"] }
+sha2 = "0.10"
+getrandom = "0.4"
 tempfile = "3"
