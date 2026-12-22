@@ -18,6 +18,7 @@ pub(crate) const FORMS: &[&str] = &[concat!(
     include_str!("form1/4-given.sql"),
     include_str!("form1/5-permits.sql"),
     include_str!("form1/6-outside.sql"),
+    include_str!("form1/7-records.sql"),
 )];
 /// ACZのDBであることを示す印（`ACZ1`）
 const APPLICATION: i64 = 0x4143_5A31;
