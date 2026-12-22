@@ -182,3 +182,48 @@ fn unknown_or_out_of_range_settings_are_refused() {
         assert!(matches!(error, ConfigError::Invalid(..)), "{text}: {error}");
     }
 }
+
+fn remote(port: &str, origin: &str, logins: &str) -> String {
+    format!("[remote]\nport = {port}\norigin = '{origin}'\nallowed_logins = {logins}")
+}
+
+#[test]
+fn the_remote_entrance_opens_only_when_written() {
+    let s = scene();
+    assert_eq!(s.settings("").unwrap().remote, None);
+    let text = remote(
+        "4421",
+        "https://machine.example.test:8443",
+        "['user@example.test']",
+    );
+    let found = s.settings(&text).unwrap().remote.unwrap();
+    assert_eq!(found.port, 4421);
+    assert_eq!(found.origin, "https://machine.example.test:8443");
+    assert_eq!(found.allowed_logins, ["user@example.test"]);
+}
+
+#[test]
+fn doubtful_remote_settings_are_refused() {
+    let s = scene();
+    let (origin, login) = ("https://machine.example.test", "['user@example.test']");
+    s.settings(&remote("4421", origin, login)).unwrap();
+    for text in [
+        // ローカルの口と同じ番号
+        remote("4420", origin, login),
+        remote("4421", "http://machine.example.test", login),
+        remote("4421", "https://", login),
+        remote("4421", "https://machine.example.test/", login),
+        remote("4421", "https://user@machine.example.test", login),
+        remote("4421", "https://Machine.example.test", login),
+        remote("4421", origin, "[]"),
+        remote("4421", origin, "['']"),
+        remote("4421", origin, "[' user@example.test']"),
+        remote("4421", origin, "['user@example.test', 'USER@example.test']"),
+        format!("{}\nlater = 1", remote("4421", origin, login)),
+        "[remote]\nport = 4421".into(),
+        "[remote]".into(),
+    ] {
+        let error = s.settings(&text).expect_err(&text);
+        assert!(matches!(error, ConfigError::Invalid(..)), "{text}: {error}");
+    }
+}

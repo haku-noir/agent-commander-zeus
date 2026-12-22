@@ -1,7 +1,6 @@
 //! DBと操作IDの試験。データはすべて一時フォルダに置く。
 //!
-//! 鍵、操作ID、接続の決まりには、docs/DETAIL.md 14章の番号がない。番号のある決まりのうち、
-//! 土台になるものだけを、それぞれの試験に添える。
+//! `ACZ-` の番号は、docs/DETAIL.md 14章の決まり。
 
 use std::collections::VecDeque;
 use std::fs;
@@ -168,7 +167,7 @@ fn times_are_written_in_utc() {
 
 // ---- 鍵と、開く口 ----
 
-/// ACZ-42の土台：変更と戻す操作が重ならない
+/// ACZ-55
 #[test]
 fn only_one_writer_can_hold_the_data_and_reading_needs_no_lock() {
     let place = made();
@@ -323,6 +322,7 @@ fn a_form_that_fails_leaves_the_former_one() {
 
 // ---- 操作ID ----
 
+/// ACZ-56
 #[test]
 fn the_same_operation_returns_the_first_result_without_a_change() {
     let place = made();
@@ -344,6 +344,7 @@ fn the_same_operation_returns_the_first_result_without_a_change() {
     assert_eq!((place.count("sample"), place.count("requests")), (2, 1));
 }
 
+/// ACZ-56
 #[test]
 fn a_different_content_under_the_same_id_is_refused() {
     let place = made();
@@ -369,6 +370,7 @@ fn a_different_content_under_the_same_id_is_refused() {
     assert_eq!((place.count("sample"), place.count("requests")), (2, 1));
 }
 
+/// ACZ-56
 #[test]
 fn a_refused_operation_leaves_nothing_and_can_be_sent_again() {
     let place = made();
@@ -404,6 +406,7 @@ fn ids_and_times_of_a_change_come_from_the_given_source() {
     assert_eq!(at, rfc3339(1_900_000_000_000));
 }
 
+/// ACZ-56
 #[test]
 fn recorded_operations_cannot_be_changed_by_plain_sql() {
     let place = made();
@@ -536,7 +539,7 @@ fn stopped(place: &Place, act: &str, stop_at: &str) -> Running {
     running
 }
 
-/// ACZ-11の土台：一つの操作の変更は、両方起きるか、どちらも起きない
+/// ACZ-56。ACZ-11の土台でもある
 #[test]
 fn an_operation_cut_off_by_a_kill_is_saved_whole_or_not_at_all() {
     for (point, saved) in [
@@ -587,6 +590,7 @@ fn creation_cut_off_by_a_kill_can_be_started_again() {
     }
 }
 
+/// ACZ-56
 #[test]
 fn every_answered_operation_survives_a_kill_at_any_moment() {
     let place = made();
@@ -613,7 +617,7 @@ fn every_answered_operation_survives_a_kill_at_any_moment() {
     }
 }
 
-/// ACZ-42の土台
+/// ACZ-55
 #[test]
 fn of_processes_opening_together_only_one_gets_the_data() {
     for (place, act) in [(made(), "hold"), (empty(), "hold-new")] {

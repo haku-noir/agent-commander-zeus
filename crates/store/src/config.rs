@@ -177,6 +177,22 @@ pub struct Settings {
     pub programs: Programs,
     pub intervals: Intervals,
     pub deadlines: Deadlines,
+    /// Tailscaleの口。書いていなければ開かない
+    pub remote: Option<Remote>,
+}
+
+/// Tailscale Serve から転送されてくる要求だけを受ける口
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remote {
+    /// 待ち受けの番号。0なら、空いている番号をOSが選ぶ
+    pub port: u16,
+    /// ブラウザから見た起点。例：`https://<ホスト名>:8443`
+    #[serde(deserialize_with = "origin")]
+    pub origin: String,
+    /// 受け入れるTailscaleのログイン名
+    #[serde(deserialize_with = "logins")]
+    pub allowed_logins: Vec<String>,
 }
 
 /// 実行ファイル。`None` なら `PATH` から探す
@@ -232,6 +248,7 @@ impl Default for Settings {
             programs: Programs::default(),
             intervals: Intervals::default(),
             deadlines: Deadlines::default(),
+            remote: None,
         }
     }
 }
@@ -259,7 +276,47 @@ impl Default for Deadlines {
 /// `acz.toml` を読む。ファイルがなければ初めの値
 pub fn settings(config: &Path) -> Result<Settings, ConfigError> {
     let text = read(config, ACZ)?.unwrap_or_default();
-    toml::from_str(&text).map_err(|error| ConfigError::Invalid(ACZ, error))
+    let settings: Settings =
+        toml::from_str(&text).map_err(|error| ConfigError::Invalid(ACZ, error))?;
+    match &settings.remote {
+        Some(remote) if remote.port == settings.port => {
+            let error = serde::de::Error::custom("remote.port は、port と別の番号にする");
+            Err(ConfigError::Invalid(ACZ, error))
+        }
+        _ => Ok(settings),
+    }
+}
+
+/// 呼び出し元の `Origin` と、そのまま比べられる形だけを受け入れる
+fn origin<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let origin = String::deserialize(input)?;
+    let wrong = match origin.strip_prefix("https://") {
+        None => "remote.origin は、https:// で始める",
+        Some(host) if host.is_empty() || host.contains(['/', '?', '#', '@', ' ']) => {
+            "remote.origin は、https://、ホスト名、番号だけにする"
+        }
+        Some(_) if origin != origin.to_ascii_lowercase() => "remote.origin は、小文字で書く",
+        Some(_) => return Ok(origin),
+    };
+    Err(serde::de::Error::custom(wrong))
+}
+
+fn logins<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
+    let logins = Vec::<String>::deserialize(input)?;
+    let repeated = |(at, login): (usize, &String)| {
+        let mut before = logins[..at].iter();
+        before.any(|other| other.eq_ignore_ascii_case(login))
+    };
+    let wrong = if logins.is_empty() {
+        "remote.allowed_logins が空になっている"
+    } else if logins.iter().any(|l| l.is_empty() || l.trim() != l) {
+        "remote.allowed_logins に、空の名前か、前後の空白がある"
+    } else if logins.iter().enumerate().any(repeated) {
+        "remote.allowed_logins に、同じ名前が2回ある"
+    } else {
+        return Ok(logins);
+    };
+    Err(serde::de::Error::custom(wrong))
 }
 
 fn port<'de, D: Deserializer<'de>>(input: D) -> Result<u16, D::Error> {

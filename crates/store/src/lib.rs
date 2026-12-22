@@ -1,6 +1,6 @@
 //! ACZの保存。データの場所と設定、DBを開く口、IDと操作IDを受け持つ（docs/DETAIL.md 3章、11章）。
 //!
-//! DBを変えられるのは、`sky/lock` を取った [`Writer`] だけ。[`Reader`] は鍵を取らず、読むだけ。
+//! DBを変えられるのは、`sky/lock` を取った [`Writer`] だけ（ACZ-55）。[`Reader`] は鍵を取らず、読むだけ。
 //!
 //! ```no_run
 //! # fn f(root: &acz_store::DataRoot, op: &acz_store::Operation<'_>) -> Result<(), acz_store::StoreError> {
@@ -30,7 +30,7 @@ mod tests;
 
 pub use config::{
     ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places,
-    Programs, Settings, locate, settings,
+    Programs, Remote, Settings, locate, settings,
 };
 pub use db::{Reader, WriteTx, Writer};
 pub use error::StoreError;
