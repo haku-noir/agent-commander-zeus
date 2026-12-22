@@ -7,8 +7,9 @@ use rusqlite::Connection;
 use crate::db::FORMS;
 
 mod places;
+mod talk;
 
-/// 作業場所とProfileが入ったDB
+/// 作業場所、Profile、三つのThread（a、b、c）が入ったDB
 struct Db(Connection);
 
 impl Db {
@@ -23,6 +24,12 @@ impl Db {
              INSERT INTO profiles (id, name, created_at) VALUES ('#p', 'リード', '@0');
              INSERT INTO profile_versions VALUES ('#p', 1, '', '{}', '{}', '[]', '{}', '@0');",
         );
+        for id in ["a", "b", "c"] {
+            db.accept(&format!(
+                "INSERT INTO threads (id, title, workspace_id, profile_id, ai, created_at)
+                 VALUES ('#{id}', '題', '#w', '#p', '{{\"all\":\"allow\"}}', '@0')"
+            ));
+        }
         db
     }
 
@@ -82,6 +89,65 @@ impl Db {
         }
         all
     }
+
+    /// 待ちのTurnと、利用者の入力 `i<Thread><番号>`
+    #[track_caller]
+    fn waiting(&self, thread: &str, number: u32) {
+        self.accept(&format!(
+            "INSERT INTO turns (thread_id, number, state, created_at)
+                 VALUES ('#{thread}', {number}, 'waiting', '@1');
+             INSERT INTO turn_inputs (id, thread_id, turn, kind, body, created_at)
+                 VALUES ('#i{thread}{number}', '#{thread}', {number}, 'user', '入力', '@1');"
+        ));
+    }
+
+    /// 送信済みで、受領済みのTurn
+    #[track_caller]
+    fn answering(&self, thread: &str, number: u32) {
+        self.waiting(thread, number);
+        self.accept(&format!(
+            "{SEND} WHERE thread_id = '#{thread}' AND number = {number}"
+        ));
+        self.accept(&format!(
+            "{RECEIVE} WHERE thread_id = '#{thread}' AND number = {number}"
+        ));
+    }
+
+    #[track_caller]
+    fn completed(&self, thread: &str, number: u32) {
+        self.answering(thread, number);
+        self.accept(&format!(
+            "{COMPLETE} WHERE thread_id = '#{thread}' AND number = {number}"
+        ));
+    }
+
+    /// Threadごとに終わったTurnが一つあり、aからbへの依頼 `m` がある
+    fn with_request() -> Self {
+        let db = Self::new();
+        ["a", "b", "c"].iter().for_each(|id| db.completed(id, 1));
+        db.accept(&message("m", "request", "a", "b", "", ""));
+        db
+    }
+}
+
+const SEND: &str =
+    "UPDATE turns SET state = 'sent', sent_at = '@2', tokens = '[\"x\"]', prep_id = NULL";
+const RECEIVE: &str = "UPDATE turns SET received_at = '@3'";
+const COMPLETE: &str = "UPDATE turns SET state = 'completed', ended_at = '@4'";
+
+/// 1番目のTurnで書いたメッセージ。`columns` と `values` で列を足す
+fn message(id: &str, kind: &str, from: &str, to: &str, columns: &str, values: &str) -> String {
+    let (stage, ending, closed) = match kind {
+        "notice" => ("closed", "'notice'", "'@5'"),
+        "reply" => ("closed", "NULL", "'@5'"),
+        _ => ("open", "NULL", "NULL"),
+    };
+    format!(
+        "INSERT INTO messages (id, kind, from_thread, from_turn, to_thread, body, written_reads, stage,
+             ending, closed_at, created_at{columns})
+         VALUES ('#{id}', '{kind}', '#{from}', 1, '#{to}', '本文', 0, '{stage}', {ending}, {closed},
+             '@5'{values})"
+    )
 }
 
 /// `#名前` を26文字のIDに、`@数` を時刻にする
@@ -111,10 +177,10 @@ fn fill(sql: &str) -> String {
 #[test]
 fn every_table_of_the_design_is_there_and_strict() {
     let db = Db::new();
-    let wanted = "meta profile_versions profiles repositories requests shared_instructions workspace_projects workspaces";
+    let wanted = "erase_gate events lost_turns messages meta notes profile_versions profiles repositories requests sessions shared_instructions thread_actors thread_holds thread_pairs threads turn_inputs turns workspace_projects workspaces";
     let wanted: Vec<&str> = wanted.split_whitespace().collect();
     assert_eq!(db.names("table"), wanted);
-    assert_eq!(wanted.len(), 8);
+    assert_eq!(wanted.len(), 20);
     let loose = "SELECT count(*) FROM pragma_table_list
                  WHERE schema = 'main' AND strict = 0 AND name NOT LIKE 'sqlite_%'";
     let loose: i64 = db.0.query_row(loose, [], |row| row.get(0)).unwrap();

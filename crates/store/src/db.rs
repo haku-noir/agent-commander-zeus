@@ -14,6 +14,7 @@ use crate::{IdError, StoreError};
 pub(crate) const FORMS: &[&str] = &[concat!(
     include_str!("form1/1-base.sql"),
     include_str!("form1/2-places.sql"),
+    include_str!("form1/3-talk.sql"),
 )];
 /// ACZのDBであることを示す印（`ACZ1`）
 const APPLICATION: i64 = 0x4143_5A31;
@@ -80,6 +81,8 @@ impl Writer {
         prepare_to_write(&conn)?;
         let mut ids = Ids::new(source);
         bring_up(&mut conn, FORMS, &mut ids, back_up)?;
+        // 外部キーを切った別の道具が開けたままにしていても、ここで閉める
+        conn.execute("DELETE FROM erase_gate", [])?;
         Ok(Self {
             conn,
             ids,

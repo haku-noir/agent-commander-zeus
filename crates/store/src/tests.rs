@@ -271,6 +271,16 @@ fn the_right_to_write_is_taken_before_reading() {
     place.direct().execute_batch("BEGIN IMMEDIATE").unwrap();
 }
 
+/// ACZ-9：外部キーを切った別の道具が、消去の口を開けたままにしても、開くと閉まる
+#[test]
+fn an_erase_gate_left_open_is_closed() {
+    let place = made();
+    place.raw("PRAGMA foreign_keys = OFF; INSERT INTO erase_gate DEFAULT VALUES");
+    assert_eq!(place.count("erase_gate"), 1);
+    place.open().unwrap();
+    assert_eq!(place.count("erase_gate"), 0);
+}
+
 // ---- DBの形を変える ----
 
 const SECOND: &str = "CREATE TABLE added (x INTEGER) STRICT; INSERT INTO added VALUES (1);";

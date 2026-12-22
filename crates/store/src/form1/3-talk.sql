@@ -1,0 +1,512 @@
+-- 会話とやり取り。状態の名前は docs/DETAIL.md 4章と5章。
+
+-- 会話や秘密を消す間だけ、追記だけの決まりを外す口。使い方：
+--   BEGIN IMMEDIATE;
+--   INSERT INTO erase_gate DEFAULT VALUES;   -- 開ける
+--   （記録を「［消去］」に置き換えるか、消す。changes に1行足す）
+--   DELETE FROM erase_gate;                  -- 閉める
+--   COMMIT;
+-- blocker は id が2の行を指すが、id は1しか入らないので、行がある間は外部キーに反したままになる。
+-- 確かめるのは確定のとき（DEFERRED）なので、途中は書けるが、閉め忘れると確定できない。
+-- 外部キーを切った接続では効かないので、Writer は開くときに残りを消す。
+CREATE TABLE erase_gate (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    blocker INTEGER NOT NULL DEFAULT 2 CHECK (blocker = 2)
+            REFERENCES erase_gate (id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+
+-- provider、model、effort は、このThreadだけの一時的な指定。
+-- 消したThreadは、番号と日時を残すために行を残し、題を空ける
+CREATE TABLE threads (
+    id           TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    title        TEXT,
+    workspace_id TEXT NOT NULL REFERENCES workspaces (id),
+    profile_id   TEXT NOT NULL REFERENCES profiles (id),
+    provider     TEXT,
+    model        TEXT,
+    effort       TEXT,
+    started_by   TEXT REFERENCES threads (id),
+    forked_from  TEXT,
+    forked_turn  INTEGER,
+    ai           TEXT NOT NULL CHECK (ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)),
+    rev          INTEGER NOT NULL DEFAULT 1,
+    created_at   TEXT NOT NULL,
+    archived_at  TEXT,
+    deleted_at   TEXT,
+    FOREIGN KEY (forked_from, forked_turn) REFERENCES turns (thread_id, number),
+    CONSTRAINT fork_has_turn CHECK ((forked_from IS NULL) = (forked_turn IS NULL)),
+    CONSTRAINT deleted_has_no_title CHECK (deleted_at IS NULL OR title IS NULL)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER threads_no_replace BEFORE INSERT ON threads
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'threads: 置き換えられない'); END;
+
+CREATE TRIGGER threads_keep_origin BEFORE UPDATE ON threads
+WHEN (NEW.id, NEW.started_by, NEW.forked_from, NEW.forked_turn, NEW.created_at)
+     IS NOT (OLD.id, OLD.started_by, OLD.forked_from, OLD.forked_turn, OLD.created_at)
+BEGIN SELECT RAISE(ABORT, 'ACZ-16: 起動元と分岐元は変えられない'); END;
+
+CREATE TRIGGER threads_no_delete BEFORE DELETE ON threads
+BEGIN SELECT RAISE(ABORT, 'ACZ-6: Threadの行は消せない'); END;
+
+-- 担当との結び付き。保管と削除で外し（detached_at）、空いていれば同じ担当だけを付け直せる
+CREATE TABLE thread_actors (
+    thread_id   TEXT NOT NULL PRIMARY KEY REFERENCES threads (id),
+    actor       TEXT NOT NULL CHECK (actor <> ''),
+    attached_at TEXT NOT NULL,
+    detached_at TEXT
+) STRICT, WITHOUT ROWID;
+
+CREATE UNIQUE INDEX thread_actors_one_thread ON thread_actors (actor) WHERE detached_at IS NULL;
+
+CREATE TRIGGER thread_actors_insert BEFORE INSERT ON thread_actors
+WHEN EXISTS (SELECT 1 FROM thread_actors WHERE thread_id = NEW.thread_id
+             OR (actor = NEW.actor AND detached_at IS NULL AND NEW.detached_at IS NULL))
+BEGIN SELECT RAISE(ABORT, 'ACZ-37: 担当は、一つのThreadに一人、同時に一つのThreadだけ'); END;
+
+CREATE TRIGGER thread_actors_update BEFORE UPDATE ON thread_actors
+WHEN (NEW.thread_id, NEW.actor) IS NOT (OLD.thread_id, OLD.actor)
+     OR (NEW.detached_at IS NULL AND EXISTS (
+            SELECT 1 FROM thread_actors
+            WHERE actor = NEW.actor AND detached_at IS NULL AND thread_id <> OLD.thread_id))
+BEGIN SELECT RAISE(ABORT, 'ACZ-37: 付けた担当は替えられず、使われている担当は付けられない'); END;
+
+CREATE TRIGGER thread_actors_no_delete BEFORE DELETE ON thread_actors
+BEGIN SELECT RAISE(ABORT, 'ACZ-37: 担当の記録は消せない'); END;
+
+-- 1行が、プロバイダ側の会話一本。再開しても同じ行を使い、プロセスだけを書き換える。
+-- *_version は、指示欄に入れた版。pid_started は、OSが返す開始時刻をそのまま持つ
+CREATE TABLE sessions (
+    id                  TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    thread_id           TEXT NOT NULL REFERENCES threads (id),
+    provider            TEXT NOT NULL,
+    provider_session_id TEXT,
+    workspace_id        TEXT NOT NULL REFERENCES workspaces (id),
+    profile_id          TEXT,
+    profile_version     INTEGER,
+    shared_version      INTEGER,
+    workspace_version   INTEGER,
+    pid                 INTEGER,
+    pid_started         INTEGER,
+    needs_context       INTEGER NOT NULL DEFAULT 1 CHECK (needs_context IN (0, 1)),
+    created_at          TEXT NOT NULL,
+    ended_at            TEXT,
+    end_reason          TEXT,
+    UNIQUE (provider, provider_session_id),
+    FOREIGN KEY (profile_id, profile_version) REFERENCES profile_versions (profile_id, version),
+    CONSTRAINT process_is_whole CHECK ((pid IS NULL) = (pid_started IS NULL)),
+    CONSTRAINT end_has_reason CHECK ((ended_at IS NULL) = (end_reason IS NULL)),
+    CONSTRAINT ended_has_no_process CHECK (ended_at IS NULL OR pid IS NULL)
+) STRICT, WITHOUT ROWID;
+
+CREATE UNIQUE INDEX sessions_one_process ON sessions (thread_id) WHERE pid IS NOT NULL;
+
+CREATE TRIGGER sessions_insert BEFORE INSERT ON sessions
+WHEN EXISTS (SELECT 1 FROM sessions WHERE id = NEW.id
+        OR (provider, provider_session_id) = (NEW.provider, NEW.provider_session_id)
+        OR (thread_id = NEW.thread_id AND pid IS NOT NULL AND NEW.pid IS NOT NULL))
+BEGIN SELECT RAISE(ABORT, 'sessions: 同じ会話か、プロセスのあるSessionが、もうある'); END;
+
+CREATE TRIGGER sessions_update BEFORE UPDATE ON sessions
+WHEN (NEW.id, NEW.thread_id, NEW.provider) IS NOT (OLD.id, OLD.thread_id, OLD.provider)
+     OR EXISTS (SELECT 1 FROM sessions WHERE id <> OLD.id
+        AND ((provider, provider_session_id) = (NEW.provider, NEW.provider_session_id)
+             OR (thread_id = NEW.thread_id AND pid IS NOT NULL AND NEW.pid IS NOT NULL)))
+BEGIN SELECT RAISE(ABORT, 'sessions: 同じ会話か、プロセスのあるSessionが、もうある'); END;
+
+-- 終わったSessionへは戻らない。控えから戻した後に、前の会話を続けないため
+CREATE TRIGGER sessions_stay_ended BEFORE UPDATE ON sessions
+WHEN OLD.ended_at IS NOT NULL AND (NEW.ended_at, NEW.pid) IS NOT (OLD.ended_at, OLD.pid)
+BEGIN SELECT RAISE(ABORT, 'ACZ-43: 終わったSessionは続けられない'); END;
+
+CREATE TRIGGER sessions_no_delete BEFORE DELETE ON sessions
+BEGIN SELECT RAISE(ABORT, 'sessions: 記録は消せない'); END;
+
+-- 控えから戻して失われた番号の範囲
+CREATE TABLE lost_turns (
+    thread_id TEXT NOT NULL REFERENCES threads (id),
+    first     INTEGER NOT NULL CHECK (first >= 1),
+    last      INTEGER NOT NULL,
+    at        TEXT NOT NULL,
+    PRIMARY KEY (thread_id, first),
+    CHECK (last >= first)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER lost_turns_insert BEFORE INSERT ON lost_turns
+WHEN EXISTS (SELECT 1 FROM lost_turns WHERE thread_id = NEW.thread_id AND last >= NEW.first)
+     OR EXISTS (SELECT 1 FROM turns WHERE thread_id = NEW.thread_id AND number >= NEW.first)
+BEGIN SELECT RAISE(ABORT, 'ACZ-42: 失われた番号は、使った番号より後にある'); END;
+
+CREATE TRIGGER lost_turns_no_update BEFORE UPDATE ON lost_turns
+BEGIN SELECT RAISE(ABORT, 'ACZ-42: 失われた番号の記録は変えられない'); END;
+
+CREATE TRIGGER lost_turns_no_delete BEFORE DELETE ON lost_turns
+BEGIN SELECT RAISE(ABORT, 'ACZ-42: 失われた番号の記録は消せない'); END;
+
+-- prep_id は準備中の印で、その準備のID。tokens は入力の番号で、読まれなかった差し込みを
+-- まとめたTurn（T6）では二つ以上になる。returned は、何も出さずに終わって戻した回数（T8）。
+-- why の withdrawn は、一度も送らないまま、入力をすべて取り下げたもの（T15）
+CREATE TABLE turns (
+    thread_id       TEXT NOT NULL REFERENCES threads (id),
+    number          INTEGER NOT NULL CHECK (number >= 1),
+    state           TEXT NOT NULL
+                    CHECK (state IN ('waiting', 'sent', 'completed', 'interrupted', 'unknown')),
+    why             TEXT CHECK (why IN ('stopped', 'usage_limit', 'failed', 'process_exit',
+                        'planned_stop', 'silent_twice', 'server_crash', 'decided', 'withdrawn')),
+    stopped_by      TEXT REFERENCES threads (id),
+    prep_id         TEXT CHECK (length(prep_id) = 26),
+    returned        INTEGER NOT NULL DEFAULT 0 CHECK (returned IN (0, 1)),
+    tokens          TEXT CHECK (json_type(tokens) = 'array' AND json_array_length(tokens) >= 1),
+    created_at      TEXT NOT NULL,
+    sent_at         TEXT,
+    received_at     TEXT,
+    ended_at        TEXT,
+    session_id      TEXT REFERENCES sessions (id),
+    model           TEXT,
+    actual_model    TEXT,
+    effort          TEXT,
+    profile_id      TEXT,
+    profile_version INTEGER,
+    undone          INTEGER NOT NULL DEFAULT 0 CHECK (undone IN (0, 1)),
+    ai              TEXT CHECK (ai IS NULL
+                        OR ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)),
+    PRIMARY KEY (thread_id, number),
+    FOREIGN KEY (profile_id, profile_version) REFERENCES profile_versions (profile_id, version),
+    CONSTRAINT only_waiting_prepares CHECK (prep_id IS NULL OR state = 'waiting'),
+    CONSTRAINT state_has_its_times CHECK (CASE state
+        WHEN 'waiting' THEN sent_at IS NULL AND received_at IS NULL AND ended_at IS NULL
+                            AND tokens IS NULL
+        WHEN 'sent' THEN sent_at IS NOT NULL AND ended_at IS NULL AND tokens IS NOT NULL
+        WHEN 'completed' THEN sent_at IS NOT NULL AND received_at IS NOT NULL
+                              AND ended_at IS NOT NULL
+        WHEN 'interrupted' THEN ended_at IS NOT NULL AND (sent_at IS NULL) = (why IS 'withdrawn')
+        WHEN 'unknown' THEN sent_at IS NOT NULL AND received_at IS NULL AND ended_at IS NULL
+        END),
+    CONSTRAINT interrupted_has_why CHECK ((state = 'interrupted') = (why IS NOT NULL)),
+    CONSTRAINT stopper_only_when_stopped CHECK (stopped_by IS NULL OR why IS 'stopped'),
+    CONSTRAINT only_ended_is_undone CHECK (undone = 0 OR state IN ('completed', 'interrupted'))
+) STRICT, WITHOUT ROWID;
+
+-- 送信済みか準備中のTurnは、合わせて一つまで（ACZ-4、T2）
+CREATE UNIQUE INDEX turns_one_active ON turns (thread_id)
+    WHERE state = 'sent' OR prep_id IS NOT NULL;
+
+CREATE TRIGGER turns_new_number BEFORE INSERT ON turns
+WHEN NEW.number <= max(
+        ifnull((SELECT max(number) FROM turns WHERE thread_id = NEW.thread_id), 0),
+        ifnull((SELECT max(last) FROM lost_turns WHERE thread_id = NEW.thread_id), 0))
+BEGIN SELECT RAISE(ABORT, 'ACZ-6: Turnの番号は使い回せない'); END;
+
+CREATE TRIGGER turns_insert_active BEFORE INSERT ON turns
+WHEN (NEW.state = 'sent' OR NEW.prep_id IS NOT NULL) AND EXISTS (
+        SELECT 1 FROM turns WHERE thread_id = NEW.thread_id
+        AND (state = 'sent' OR prep_id IS NOT NULL))
+BEGIN SELECT RAISE(ABORT, 'ACZ-4: 送信済みか準備中のTurnが、もうある'); END;
+
+CREATE TRIGGER turns_update_active BEFORE UPDATE ON turns
+WHEN (NEW.state = 'sent' OR NEW.prep_id IS NOT NULL) AND EXISTS (
+        SELECT 1 FROM turns WHERE thread_id = NEW.thread_id AND number <> OLD.number
+        AND (state = 'sent' OR prep_id IS NOT NULL))
+BEGIN SELECT RAISE(ABORT, 'ACZ-4: 送信済みか準備中のTurnが、もうある'); END;
+
+CREATE TRIGGER turns_keep_number BEFORE UPDATE ON turns
+WHEN (NEW.thread_id, NEW.number, NEW.created_at) IS NOT (OLD.thread_id, OLD.number, OLD.created_at)
+BEGIN SELECT RAISE(ABORT, 'ACZ-6: Turnの番号は変えられない'); END;
+
+-- 受領した後は、待ちに戻せない（T8）。終わったTurnは、取り消しの印と値のほかは変えられない
+CREATE TRIGGER turns_step BEFORE UPDATE ON turns
+WHEN (NEW.state <> OLD.state AND NOT CASE OLD.state
+        WHEN 'waiting' THEN NEW.state IN ('sent', 'interrupted')
+        WHEN 'sent' THEN NEW.state <> 'waiting' OR OLD.received_at IS NULL
+        WHEN 'unknown' THEN NEW.state = 'interrupted'
+        ELSE 0 END)
+     OR (OLD.received_at IS NOT NULL AND NEW.received_at IS NOT OLD.received_at)
+     OR (OLD.state IN ('completed', 'interrupted')
+        AND (NEW.why, NEW.stopped_by, NEW.tokens, NEW.sent_at, NEW.received_at, NEW.ended_at)
+            IS NOT (OLD.why, OLD.stopped_by, OLD.tokens, OLD.sent_at, OLD.received_at, OLD.ended_at))
+BEGIN SELECT RAISE(ABORT, 'ACZ-6: この状態の変え方はない'); END;
+
+CREATE TRIGGER turns_unknown_first BEFORE UPDATE ON turns
+WHEN OLD.state = 'waiting' AND NEW.state = 'sent' AND EXISTS (
+        SELECT 1 FROM turns WHERE thread_id = OLD.thread_id AND state = 'unknown')
+BEGIN SELECT RAISE(ABORT, 'ACZ-8: 不明のTurnを決めるまで、次を送れない'); END;
+
+CREATE TRIGGER turns_send_something BEFORE UPDATE ON turns
+WHEN OLD.state = 'waiting' AND NEW.state = 'sent' AND NOT EXISTS (
+        SELECT 1 FROM turn_inputs WHERE thread_id = OLD.thread_id AND turn = OLD.number
+        AND withdrawn_at IS NULL)
+BEGIN SELECT RAISE(ABORT, 'ACZ-2: 取り下げていない入力がない'); END;
+
+CREATE TRIGGER turns_no_delete BEFORE DELETE ON turns
+BEGIN SELECT RAISE(ABORT, 'ACZ-6: Turnの行は消せない'); END;
+
+-- 止めている理由。「不明の判断待ち」は、不明のTurnがあることから分かるので置かない。
+-- peer は、止めたThread（stopped。利用者ならNULL）か、往復の相手（round_trip）
+CREATE TABLE thread_holds (
+    thread_id TEXT NOT NULL REFERENCES threads (id),
+    reason    TEXT NOT NULL CHECK (reason IN ('stopped', 'recovery', 'usage_limit', 'confirm_send',
+                  'materials', 'too_large', 'cannot_start', 'round_trip', 'frozen')),
+    peer      TEXT REFERENCES threads (id),
+    until     TEXT,
+    tries     INTEGER CHECK (tries >= 1),
+    at        TEXT NOT NULL,
+    CONSTRAINT hold_peer CHECK (CASE reason WHEN 'round_trip' THEN peer IS NOT NULL
+                                WHEN 'stopped' THEN 1 ELSE peer IS NULL END),
+    CONSTRAINT hold_until CHECK (CASE reason WHEN 'materials' THEN until IS NOT NULL
+                                 WHEN 'usage_limit' THEN 1 ELSE until IS NULL END),
+    CONSTRAINT hold_tries CHECK ((reason = 'materials') = (tries IS NOT NULL))
+) STRICT;
+
+CREATE UNIQUE INDEX thread_holds_once ON thread_holds (thread_id, reason, ifnull(peer, ''));
+
+-- 依頼、質問、連絡と、その返信。from_turn は書いたTurn、written_reads はそれまでに読んだものの数。
+-- 約束の状態の accepted は、stage が open で、accepted_at があるもの。
+-- holder は番を持つ側。段階から決まるので、別には持たない
+CREATE TABLE messages (
+    id              TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    kind            TEXT NOT NULL CHECK (kind IN ('request', 'question', 'notice', 'reply')),
+    from_thread     TEXT NOT NULL,
+    from_turn       INTEGER NOT NULL,
+    to_thread       TEXT NOT NULL REFERENCES threads (id),
+    reply_to        TEXT REFERENCES messages (id),
+    reply_as        TEXT CHECK (reply_as IN ('accept', 'question', 'answer', 'decline', 'result')),
+    task_ref        TEXT,
+    task_version    INTEGER,
+    body            TEXT NOT NULL,
+    written_reads   INTEGER NOT NULL CHECK (written_reads >= 0),
+    stage           TEXT NOT NULL CHECK (stage IN ('open', 'asked', 'closed')),
+    holder          TEXT GENERATED ALWAYS AS (
+                        CASE stage WHEN 'open' THEN to_thread WHEN 'asked' THEN from_thread END),
+    ending          TEXT CHECK (ending IN ('notice', 'result', 'answer', 'declined', 'withdrawn',
+                        'user_dropped', 'thread_gone')),
+    confirm         INTEGER NOT NULL DEFAULT 0 CHECK (confirm IN (0, 1)),
+    confirmed_at    TEXT,
+    accepted_at     TEXT,
+    due_at          TEXT,
+    reminded_at     TEXT,
+    silence_told_at TEXT,
+    halted_turn     INTEGER,
+    rev             INTEGER NOT NULL DEFAULT 1,
+    created_at      TEXT NOT NULL,
+    closed_at       TEXT,
+    FOREIGN KEY (from_thread, from_turn) REFERENCES turns (thread_id, number),
+    CONSTRAINT to_another_thread CHECK (from_thread <> to_thread),
+    CONSTRAINT reply_is_whole CHECK ((kind = 'reply') = (reply_to IS NOT NULL)
+                                     AND (kind = 'reply') = (reply_as IS NOT NULL)),
+    CONSTRAINT task_has_version CHECK ((task_ref IS NULL) = (task_version IS NULL)),
+    CONSTRAINT task_note_is_short CHECK (kind <> 'request' OR task_ref IS NULL
+                                         OR octet_length(body) <= 4096),
+    CONSTRAINT closed_is_whole CHECK ((stage = 'closed') = (closed_at IS NOT NULL)
+        AND (stage = 'closed' AND kind <> 'reply') = (ending IS NOT NULL)),
+    CONSTRAINT stage_fits_kind CHECK (CASE kind
+        WHEN 'request' THEN ifnull(ending NOT IN ('notice', 'answer'), 1)
+        WHEN 'question' THEN stage <> 'asked' AND ifnull(ending NOT IN ('notice', 'result'), 1)
+        WHEN 'notice' THEN ending IS 'notice'
+        WHEN 'reply' THEN stage = 'closed' END),
+    CONSTRAINT only_request_is_accepted CHECK (kind = 'request'
+        OR (accepted_at IS NULL AND confirm = 0)),
+    CONSTRAINT confirm_comes_first CHECK (CASE
+        WHEN confirm = 0 THEN confirmed_at IS NULL
+        WHEN confirmed_at IS NULL THEN accepted_at IS NULL AND ending IS NOT 'result'
+        ELSE 1 END),
+    CONSTRAINT remind_before_silence CHECK (silence_told_at IS NULL OR reminded_at IS NOT NULL)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER messages_no_replace BEFORE INSERT ON messages
+WHEN EXISTS (SELECT 1 FROM messages WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'messages: 置き換えられない'); END;
+
+CREATE TRIGGER messages_reply_between_two BEFORE INSERT ON messages
+WHEN NEW.kind = 'reply' AND NOT EXISTS (
+        SELECT 1 FROM messages WHERE id = NEW.reply_to AND kind IN ('request', 'question')
+        AND ((from_thread, to_thread) = (NEW.from_thread, NEW.to_thread)
+             OR (to_thread, from_thread) = (NEW.from_thread, NEW.to_thread)))
+BEGIN SELECT RAISE(ABORT, 'messages: 返信は、依頼か質問の、二つのThreadの間だけ'); END;
+
+CREATE TRIGGER messages_keep_content BEFORE UPDATE ON messages
+WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.from_turn, NEW.to_thread, NEW.reply_to, NEW.reply_as,
+      NEW.task_ref, NEW.task_version, NEW.written_reads, NEW.confirm, NEW.created_at)
+     IS NOT (OLD.id, OLD.kind, OLD.from_thread, OLD.from_turn, OLD.to_thread, OLD.reply_to,
+      OLD.reply_as, OLD.task_ref, OLD.task_version, OLD.written_reads, OLD.confirm, OLD.created_at)
+     OR (NEW.body <> OLD.body AND NOT EXISTS (SELECT 1 FROM erase_gate))
+BEGIN SELECT RAISE(ABORT, 'ACZ-9: 送ったメッセージは変えられない'); END;
+
+CREATE TRIGGER messages_stay_closed BEFORE UPDATE ON messages
+WHEN OLD.stage = 'closed' AND (NEW.stage, NEW.ending, NEW.closed_at, NEW.accepted_at)
+     IS NOT (OLD.stage, OLD.ending, OLD.closed_at, OLD.accepted_at)
+BEGIN SELECT RAISE(ABORT, 'messages: 終わった段階は変えられない'); END;
+
+CREATE TRIGGER messages_no_delete BEFORE DELETE ON messages
+BEGIN SELECT RAISE(ABORT, 'ACZ-9: メッセージの行は消せない'); END;
+
+-- 進みのない往復の数。a と b は小さい順
+CREATE TABLE thread_pairs (
+    a     TEXT NOT NULL REFERENCES threads (id),
+    b     TEXT NOT NULL REFERENCES threads (id),
+    count INTEGER NOT NULL CHECK (count >= 0),
+    PRIMARY KEY (a, b),
+    CONSTRAINT pair_in_order CHECK (a < b)
+) STRICT, WITHOUT ROWID;
+
+-- Turnに入れる入力。ほかのThreadから届いたものと、それについての知らせは message_id で本文を指す。
+-- halted は「止まった」の知らせで、about_turn は止まったTurn。origin_ref はWMHとKBPの参照。
+-- steer は差し込み。結果は、差し込み中（saving）、読まれた（read）、分からない（unknown）。
+-- 送り直し（T11）は、新しい行を作り、resent_from で元を指す
+CREATE TABLE turn_inputs (
+    id            TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    thread_id     TEXT NOT NULL,
+    turn          INTEGER NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('user', 'request', 'question', 'reply', 'notice',
+                      'withdrawn', 'wmh', 'kbp', 'resume', 'reminder', 'silent', 'halted', 'closed')),
+    body          TEXT,
+    attachments   TEXT NOT NULL DEFAULT '[]' CHECK (json_type(attachments) = 'array'),
+    from_thread   TEXT REFERENCES threads (id),
+    message_id    TEXT REFERENCES messages (id),
+    about_turn    INTEGER,
+    origin_ref    TEXT,
+    written_turn  INTEGER,
+    written_reads INTEGER CHECK (written_reads >= 0),
+    delivery      TEXT NOT NULL DEFAULT 'with_turn' CHECK (delivery IN ('with_turn', 'steer')),
+    steer_token   TEXT,
+    steer_state   TEXT CHECK (steer_state IN ('saving', 'read', 'unknown')),
+    resent_from   TEXT UNIQUE REFERENCES turn_inputs (id),
+    created_at    TEXT NOT NULL,
+    withdrawn_at  TEXT,
+    FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number),
+    FOREIGN KEY (from_thread, written_turn) REFERENCES turns (thread_id, number),
+    CONSTRAINT input_sender CHECK ((from_thread IS NOT NULL)
+        = (kind IN ('request', 'question', 'reply', 'notice', 'withdrawn'))),
+    CONSTRAINT input_message CHECK ((message_id IS NOT NULL)
+        = (kind NOT IN ('user', 'wmh', 'kbp', 'resume'))),
+    CONSTRAINT input_about CHECK ((about_turn IS NOT NULL) = (kind = 'halted')),
+    CONSTRAINT input_origin CHECK ((origin_ref IS NOT NULL) = (kind IN ('wmh', 'kbp'))),
+    CONSTRAINT user_input_has_body CHECK (kind <> 'user' OR body IS NOT NULL),
+    CONSTRAINT written_is_whole CHECK ((written_turn IS NULL) = (written_reads IS NULL)
+        AND (written_turn IS NULL OR from_thread IS NOT NULL)),
+    CONSTRAINT steer_is_whole CHECK ((delivery = 'steer') = (steer_state IS NOT NULL)
+        AND (delivery = 'steer') = (steer_token IS NOT NULL)),
+    CONSTRAINT not_steerable CHECK (delivery <> 'steer' OR kind NOT IN ('request', 'reply')),
+    CONSTRAINT steer_is_not_withdrawn CHECK (withdrawn_at IS NULL OR delivery = 'with_turn')
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX turn_inputs_turn ON turn_inputs (thread_id, turn);
+
+-- 依頼は、一つのTurnに一件まで
+CREATE UNIQUE INDEX turn_inputs_one_request ON turn_inputs (thread_id, turn)
+    WHERE kind = 'request' AND withdrawn_at IS NULL;
+
+CREATE TRIGGER turn_inputs_no_replace BEFORE INSERT ON turn_inputs
+WHEN EXISTS (SELECT 1 FROM turn_inputs WHERE id = NEW.id OR resent_from = NEW.resent_from
+        OR (NEW.kind = 'request' AND NEW.withdrawn_at IS NULL AND kind = 'request'
+            AND withdrawn_at IS NULL AND (thread_id, turn) = (NEW.thread_id, NEW.turn)))
+BEGIN SELECT RAISE(ABORT, 'ACZ-3: 同じ入力か、二件目の依頼は入れられない'); END;
+
+CREATE TRIGGER turn_inputs_put BEFORE INSERT ON turn_inputs
+WHEN EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
+        AND (prep_id IS NOT NULL
+             OR (NEW.steer_state = 'saving' AND (state <> 'sent' OR received_at IS NULL))))
+BEGIN SELECT RAISE(ABORT, 'turn_inputs: 準備中のTurnには入れられず、差し込めるのは応答中だけ'); END;
+
+-- 動かせるのは、断られたか、読まれずに終わった差し込みだけ
+CREATE TRIGGER turn_inputs_move BEFORE UPDATE ON turn_inputs
+WHEN NEW.thread_id <> OLD.thread_id OR (NEW.turn <> OLD.turn AND (OLD.delivery <> 'steer'
+        OR OLD.steer_state = 'read'
+        OR EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
+                   AND prep_id IS NOT NULL)))
+BEGIN SELECT RAISE(ABORT, 'ACZ-2: この入力は、別のTurnへ動かせない'); END;
+
+CREATE TRIGGER turn_inputs_withdraw BEFORE UPDATE ON turn_inputs
+WHEN NEW.withdrawn_at IS NOT OLD.withdrawn_at AND (OLD.withdrawn_at IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM turns WHERE (thread_id, number) = (OLD.thread_id, OLD.turn)
+        AND state = 'waiting'))
+BEGIN SELECT RAISE(ABORT, 'ACZ-2: 取り下げは、待ちの間に一度だけ。取り消せない'); END;
+
+CREATE TRIGGER turn_inputs_keep_content BEFORE UPDATE ON turn_inputs
+WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.message_id, NEW.about_turn, NEW.origin_ref,
+      NEW.written_turn, NEW.written_reads, NEW.resent_from, NEW.created_at)
+     IS NOT (OLD.id, OLD.kind, OLD.from_thread, OLD.message_id, OLD.about_turn, OLD.origin_ref,
+      OLD.written_turn, OLD.written_reads, OLD.resent_from, OLD.created_at)
+     OR ((NEW.body, NEW.attachments) IS NOT (OLD.body, OLD.attachments)
+         AND NOT EXISTS (SELECT 1 FROM erase_gate))
+BEGIN SELECT RAISE(ABORT, 'ACZ-9: 受け付けた入力は変えられない'); END;
+
+CREATE TRIGGER turn_inputs_no_delete BEFORE DELETE ON turn_inputs
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, 'ACZ-3: 受け付けた入力は消せない'); END;
+
+-- 会話の記録。追記だけ（ACZ-9）。text は発言かツールの結果の全文、data はツールの名前や引数など。
+-- 16 KBを超えるツールの結果は text を空け、先頭、末尾、大きさ、全文の照合値を持つ。
+-- 全文は results/ にあり、照合値がファイルの名前になる
+CREATE TABLE events (
+    seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+    id            TEXT NOT NULL UNIQUE CHECK (length(id) = 26),
+    thread_id     TEXT NOT NULL,
+    turn          INTEGER NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind <> ''),
+    at            TEXT NOT NULL,
+    text          TEXT,
+    data          TEXT CHECK (json_type(data) = 'object'),
+    result_head   TEXT,
+    result_tail   TEXT,
+    result_size   INTEGER,
+    result_digest BLOB,
+    FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number),
+    CONSTRAINT large_result_is_whole CHECK (CASE WHEN result_digest IS NULL
+        THEN result_head IS NULL AND result_tail IS NULL AND result_size IS NULL
+        ELSE kind = 'tool_result' AND text IS NULL AND length(result_digest) = 32
+             AND ifnull(result_size > 16384, 0) AND ifnull(octet_length(result_head) <= 4096, 0)
+             AND ifnull(octet_length(result_tail) <= 4096, 0) END),
+    CONSTRAINT small_result_fits CHECK (kind <> 'tool_result' OR text IS NULL
+        OR octet_length(text) <= 16384)
+) STRICT;
+
+CREATE INDEX events_turn ON events (thread_id, turn);
+
+CREATE TRIGGER events_no_replace BEFORE INSERT ON events
+WHEN EXISTS (SELECT 1 FROM events WHERE id = NEW.id OR seq = NEW.seq)
+BEGIN SELECT RAISE(ABORT, 'ACZ-9: 会話の記録は追記だけ'); END;
+
+CREATE TRIGGER events_at_the_end AFTER INSERT ON events
+WHEN NEW.seq < (SELECT max(seq) FROM events)
+BEGIN SELECT RAISE(ABORT, 'ACZ-9: 会話の記録は追記だけ'); END;
+
+CREATE TRIGGER events_no_update BEFORE UPDATE ON events
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+     OR (NEW.seq, NEW.id, NEW.thread_id, NEW.turn, NEW.kind, NEW.at)
+        IS NOT (OLD.seq, OLD.id, OLD.thread_id, OLD.turn, OLD.kind, OLD.at)
+BEGIN SELECT RAISE(ABORT, 'ACZ-9: 会話の記録は追記だけ'); END;
+
+CREATE TRIGGER events_no_delete BEFORE DELETE ON events
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, 'ACZ-9: 会話の記録は追記だけ'); END;
+
+-- 現在地の版。reflected は、反映した記録の通し番号
+CREATE TABLE notes (
+    thread_id     TEXT NOT NULL REFERENCES threads (id),
+    version       INTEGER NOT NULL CHECK (version >= 1),
+    content       TEXT NOT NULL CHECK (json_type(content) = 'object'),
+    author        TEXT NOT NULL CHECK (author IN ('user', 'agent')),
+    written_turn  INTEGER,
+    written_reads INTEGER CHECK (written_reads >= 0),
+    reflected     INTEGER NOT NULL CHECK (reflected >= 0),
+    at            TEXT NOT NULL,
+    PRIMARY KEY (thread_id, version),
+    FOREIGN KEY (thread_id, written_turn) REFERENCES turns (thread_id, number),
+    CONSTRAINT note_is_short CHECK (octet_length(content) <= 8192),
+    CONSTRAINT agent_note_has_turn CHECK ((author = 'agent') = (written_turn IS NOT NULL)
+        AND (written_turn IS NULL) = (written_reads IS NULL))
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER notes_grow BEFORE INSERT ON notes
+WHEN NEW.version <= (SELECT max(version) FROM notes WHERE thread_id = NEW.thread_id)
+BEGIN SELECT RAISE(ABORT, 'ACZ-21: 現在地の版は増えるだけ'); END;
+
+CREATE TRIGGER notes_no_update BEFORE UPDATE ON notes
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+     OR (NEW.thread_id, NEW.version) IS NOT (OLD.thread_id, OLD.version)
+BEGIN SELECT RAISE(ABORT, 'ACZ-9: 保存した現在地は変えられない'); END;
+
+CREATE TRIGGER notes_no_delete BEFORE DELETE ON notes
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, 'ACZ-9: 保存した現在地は消せない'); END;
