@@ -1,0 +1,209 @@
+//! OS ごとに違う処理をここに閉じ込める。
+//!
+//! ほかのクレートは `#[cfg(windows)]` や `#[cfg(unix)]` を書かず、このクレートの関数を呼ぶ。
+//! 対象は、ファイルシステムの種類の判定、プロセスツリーの終了、ファイルロック、データの置き場所。
+
+mod agent_path;
+pub use agent_path::agent_search_path;
+mod fs_kind;
+mod lock;
+mod process;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as imp;
+#[cfg(windows)]
+use windows as imp;
+
+use std::path::{Path, PathBuf};
+
+pub use fs_kind::{FsCapabilities, FsKind, fs_name_from_mountinfo};
+pub use lock::FileLock;
+pub use process::kill_process_tree;
+
+#[derive(Debug, thiserror::Error)]
+pub enum PlatformError {
+    #[error("入出力エラー: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("コマンドが失敗しました: {0}")]
+    CommandFailed(String),
+    #[error("ほかのプロセスがロックを持っています")]
+    LockHeld,
+}
+
+/// パスが載っているファイルシステムの種類を調べる。分からなければ `Unknown`。
+pub fn detect_fs_kind(path: &Path) -> FsKind {
+    imp::detect_fs_kind(path)
+}
+
+/// パスが載っているファイルシステムでできること。
+pub fn detect_capabilities(path: &Path) -> FsCapabilities {
+    FsCapabilities::of(detect_fs_kind(path))
+}
+
+/// 読み取り専用でファイルを開き、開いている間はほかからの書き換えと削除を拒む。
+/// 実行ファイルの内容を確かめてから起動するまでの間に、差し替えられるのを防ぐために使う。
+/// 書き換えを拒めるのは Windows だけで、ほかの OS では通常の読み取りになる。
+pub fn open_read_locked(path: &Path) -> std::io::Result<std::fs::File> {
+    imp::open_read_locked(path)
+}
+
+/// 画面を持たない補助のプロセスとして起動するように設定する。
+/// Windows でコンソールの窓が開くのを防ぐ。ほかの OS では何もしない。
+pub fn configure_background(command: &mut std::process::Command) {
+    imp::configure_background(command);
+}
+
+/// エージェントの子プロセスとして起動するように設定する。
+///
+/// 子孫をまとめて止められるよう、Unix では独立したプロセスグループにする。
+/// Windows ではコンソールの窓を開かない。
+pub fn configure_agent_process(command: &mut std::process::Command) {
+    imp::configure_agent_process(command);
+}
+
+/// プロセスがまだ動いているか。
+pub fn is_process_alive(pid: u32) -> bool {
+    imp::is_process_alive(pid)
+}
+
+/// 名前で指定したアプリのパッケージ（Windows の MSIX）の置き場所を探す。
+/// 複数の版があれば、いちばん新しいものを返す。Windows 以外では常に `None`。
+pub fn find_app_package_location(package_name: &str) -> Option<PathBuf> {
+    // パッケージ名として使える文字だけを受け付ける。
+    let valid = !package_name.is_empty()
+        && package_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    if valid {
+        imp::find_app_package_location(package_name)
+    } else {
+        None
+    }
+}
+
+/// アプリのデータを置く既定のディレクトリ。環境変数 `ACZ_DATA_DIR` があればそれを使う。
+pub fn default_data_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("ACZ_DATA_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    imp::default_data_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detecting_a_real_directory_does_not_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let kind = detect_fs_kind(dir.path());
+        let caps = detect_capabilities(dir.path());
+        assert_eq!(caps.kind, kind);
+        // 種類が分からないときは、コピーオンライトを使わない側に倒す。
+        if kind == FsKind::Unknown {
+            assert!(!caps.copy_on_write);
+        }
+    }
+
+    #[test]
+    fn the_current_process_is_alive_and_a_made_up_one_is_not() {
+        assert!(is_process_alive(std::process::id()));
+        assert!(!is_process_alive(u32::MAX - 7));
+        assert!(!is_process_alive(0));
+    }
+
+    #[test]
+    fn a_child_is_alive_until_it_exits() {
+        // 標準入力が閉じるまで待つ子プロセスを起動する。
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "more"]);
+            command
+        } else {
+            std::process::Command::new("cat")
+        };
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(is_process_alive(pid));
+
+        // 終了したあとは、終了を待つ前でも待ったあとでも、動いているとは言わない。
+        drop(child.stdin.take());
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(!is_process_alive(pid));
+    }
+
+    #[test]
+    fn package_names_with_odd_characters_are_not_looked_up() {
+        assert_eq!(find_app_package_location("x'; Remove-Item y"), None);
+        assert_eq!(find_app_package_location(""), None);
+    }
+
+    #[test]
+    fn a_missing_path_is_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no").join("such").join("place");
+        let _ = detect_fs_kind(&missing);
+    }
+}
+
+/// 存在しない作業フォルダにも使える、ファイルシステムに問い合わせない照合キー。
+pub fn workspace_path_key(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        let path = path.replace('\\', "/").to_lowercase();
+        let path = if let Some(share) = path.strip_prefix("//?/unc/") {
+            format!("//{share}")
+        } else {
+            path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+        };
+        let base = path.trim_end_matches('/');
+        if base.len() == 2 && base.ends_with(':') && base != path {
+            return format!("{base}/");
+        }
+        if base.is_empty() && !path.is_empty() {
+            return "/".into();
+        }
+        base.to_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        let base = path.trim_end_matches('/');
+        if base.is_empty() && !path.is_empty() {
+            "/".into()
+        } else {
+            base.into()
+        }
+    }
+}
+
+#[test]
+fn workspace_keys_preserve_roots() {
+    assert_eq!(workspace_path_key("/"), "/");
+    assert_eq!(workspace_path_key("repo///"), "repo");
+    #[cfg(windows)]
+    {
+        assert_eq!(workspace_path_key(r"\\?\UNC\Host\Share\"), "//host/share");
+        assert_eq!(
+            workspace_path_key(r"\\?\Z:\Repo\"),
+            workspace_path_key("z:/repo")
+        );
+        assert_ne!(workspace_path_key("Z:/"), workspace_path_key("Z:"));
+    }
+    #[cfg(unix)]
+    assert_ne!(workspace_path_key("Repo"), workspace_path_key("repo"));
+}
+
+/// 検索範囲の判定に使う利用者のホーム。
+pub fn home_root() -> Option<PathBuf> {
+    std::env::home_dir().filter(|path| path.is_absolute())
+}

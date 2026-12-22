@@ -1,0 +1,93 @@
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::{FsKind, PlatformError};
+
+pub(crate) fn detect_fs_kind(path: &Path) -> FsKind {
+    let existing = path.ancestors().find(|p| p.exists()).unwrap_or(path);
+    let Ok(real) = std::fs::canonicalize(existing) else {
+        return FsKind::Unknown;
+    };
+    detect_real(&real)
+}
+
+#[cfg(target_os = "linux")]
+fn detect_real(real: &Path) -> FsKind {
+    let Ok(mountinfo) = std::fs::read_to_string("/proc/self/mountinfo") else {
+        return FsKind::Unknown;
+    };
+    crate::fs_kind::fs_name_from_mountinfo(&mountinfo, &real.to_string_lossy())
+        .map(|name| FsKind::from_name(&name))
+        .unwrap_or(FsKind::Unknown)
+}
+
+#[cfg(target_os = "macos")]
+fn detect_real(real: &Path) -> FsKind {
+    // `stat -f %T` はファイルシステム名を返す。
+    Command::new("stat")
+        .args(["-f", "%T"])
+        .arg(real)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| FsKind::from_name(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or(FsKind::Unknown)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn detect_real(_: &Path) -> FsKind {
+    FsKind::Unknown
+}
+
+pub(crate) fn kill_process_tree(pid: u32) -> Result<(), PlatformError> {
+    // 負の番号はプロセスグループ全体を指す。
+    let status = Command::new("kill")
+        .args(["-TERM", "--", &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(PlatformError::CommandFailed(format!("kill: {status}")))
+    }
+}
+
+pub(crate) fn default_data_dir() -> Option<PathBuf> {
+    let from = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    from("XDG_DATA_HOME")
+        .or_else(|| from("HOME").map(|home| home.join(".local").join("share")))
+        .map(|base| base.join("acz"))
+}
+
+pub(crate) fn open_read_locked(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+pub(crate) fn configure_background(_: &mut Command) {}
+
+pub(crate) fn configure_agent_process(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+pub(crate) fn is_process_alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+pub(crate) fn find_app_package_location(_: &str) -> Option<PathBuf> {
+    None
+}

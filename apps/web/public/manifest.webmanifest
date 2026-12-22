@@ -1,0 +1,14 @@
+{
+  "name": "Agent Commander Zeus",
+  "short_name": "ACZ",
+  "description": "複数の AI コーディングエージェントを並べて動かすローカルのコントロールプレーン",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#14171c",
+  "theme_color": "#14171c",
+  "lang": "ja",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

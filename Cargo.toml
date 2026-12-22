@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core-domain",
+    "crates/os-platform",
+    "crates/storage",
+    "crates/provider-traits",
+    "crates/provider-acp",
+    "crates/provider-claude",
+    "crates/provider-codex",
+    "crates/workspace-git",
+    "crates/tool-rules",
+    "crates/cli",
+    "crates/server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+authors = ["haku-noir"]
+
+[workspace.dependencies]
+acz-core-domain = { path = "crates/core-domain" }
+acz-os-platform = { path = "crates/os-platform" }
+acz-storage = { path = "crates/storage" }
+acz-provider-traits = { path = "crates/provider-traits" }
+acz-provider-acp = { path = "crates/provider-acp" }
+acz-provider-claude = { path = "crates/provider-claude" }
+acz-provider-codex = { path = "crates/provider-codex" }
+acz-workspace-git = { path = "crates/workspace-git" }
+acz-tool-rules = { path = "crates/tool-rules" }
+acz-cli = { path = "crates/cli" }
+
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+thiserror = "2"
+toml = "0.8"
+uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time"] }
+axum = { version = "0.8", features = ["ws"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs"] }
+ureq = { version = "2", default-features = false, features = ["json"] }
+tempfile = "3"

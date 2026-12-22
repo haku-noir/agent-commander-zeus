@@ -1,0 +1,123 @@
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+
+use crate::{FsKind, PlatformError};
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+pub(crate) fn detect_fs_kind(path: &Path) -> FsKind {
+    // まだ無いパスでも、存在する祖先のボリュームで判定する。
+    let existing = path.ancestors().find(|p| p.exists()).unwrap_or(path);
+    let Ok(absolute) = std::path::absolute(existing) else {
+        return FsKind::Unknown;
+    };
+    let input = wide(&absolute);
+    let mut volume = [0u16; 512];
+    let mut fs_name = [0u16; 64];
+    // SAFETY: 渡すバッファはすべてこの関数の中の配列で、長さも合わせて渡している。
+    // 入力は NUL で終わる UTF-16 文字列。
+    let found = unsafe {
+        GetVolumePathNameW(input.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) != 0
+            && GetVolumeInformationW(
+                volume.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                fs_name.as_mut_ptr(),
+                fs_name.len() as u32,
+            ) != 0
+    };
+    if !found {
+        return FsKind::Unknown;
+    }
+    let len = fs_name
+        .iter()
+        .position(|c| *c == 0)
+        .unwrap_or(fs_name.len());
+    FsKind::from_name(&String::from_utf16_lossy(&fs_name[..len]))
+}
+
+pub(crate) fn kill_process_tree(pid: u32) -> Result<(), PlatformError> {
+    let status = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(PlatformError::CommandFailed(format!("taskkill: {status}")))
+    }
+}
+
+pub(crate) fn default_data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(|base| PathBuf::from(base).join("acz"))
+}
+
+pub(crate) fn open_read_locked(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_SHARE_READ だけを許す。書き込みと削除の共有は許さない。
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+}
+
+pub(crate) fn configure_background(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+pub(crate) fn configure_agent_process(command: &mut Command) {
+    configure_background(command);
+}
+
+pub(crate) fn is_process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: 開いたハンドルは、この関数の中で必ず閉じる。終了コードの書き込み先は、
+    // この関数の中の変数。
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            // 開けないのは、プロセスが無いか、見る権限が無いとき。どちらも「動いている」とは言えない。
+            return false;
+        }
+        let mut exit_code: u32 = 0;
+        let read = GetExitCodeProcess(handle, &mut exit_code) != 0;
+        CloseHandle(handle);
+        read && exit_code == STILL_ACTIVE as u32
+    }
+}
+
+pub(crate) fn find_app_package_location(package_name: &str) -> Option<PathBuf> {
+    // パッケージの置き場所は一覧できないので、OS に問い合わせる。
+    let script = format!(
+        "(Get-AppxPackage -Name '{package_name}' | Sort-Object Version -Descending | \
+         Select-Object -First 1).InstallLocation"
+    );
+    let mut command = Command::new("powershell");
+    command
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    configure_background(&mut command);
+    let output = command.output().ok()?;
+    let location = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !location.is_empty()).then(|| PathBuf::from(location))
+}

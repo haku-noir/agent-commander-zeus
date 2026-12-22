@@ -1,0 +1,67 @@
+# ACZ サーバーの設定例。
+# 写して acz.toml として使う（acz.toml は Git に入れない）。
+# 起動: acz-server <このファイルの場所>
+
+# ローカル口のポート。127.0.0.1 だけで待ち受ける。
+local_port = 4420
+
+# DB などを置くディレクトリ。省略すると OS ごとの既定の場所を使う。
+# data_dir = "<データを置くディレクトリ>"
+
+# ビルド済みの Web UI のディレクトリ（apps/web で npm run build した結果）。
+# web_dist = "<リポジトリの場所>/apps/web/dist"
+
+# 画面を表示している間に、プロバイダの利用枠（5 時間の枠、週間の枠）を読みに行く間隔（秒）。
+# quota_poll_seconds = 300
+
+# 新しいスレッドの作業フォルダを選ぶ画面に、見せてよい場所。書くと、その中だけを見せる。
+# 書かなければ、登録済みのプロジェクトの親、ホームの dev を使う。
+# browse_roots = ["<作業フォルダを置いている場所>"]
+
+# 全体の既定の役割プロファイル（書式は model-profiles.example.toml）。
+# プロジェクトの .acz/profiles.toml が、その上に重なる。
+# profiles_file = "<model-profiles.toml の場所>"
+
+# 有効にするプロバイダ。書いたものだけが使える（claude、codex、agy）。
+# program を省くと、claude と agy は PATH から、codex は PATH、次にアプリのパッケージの中から探す。
+# [providers.claude]
+# program = "claude"
+# model = "<モデル名>"
+# effort = "high"
+# # 画面の切替の欄で選べるモデルと努力度。既定のモデルと、役割の表にあるモデルは、書かなくても選べる。
+# # efforts を書かなければ、low、medium、high、xhigh、max を出す。
+# models = ["<モデル名>", "<別のモデル名>"]
+# efforts = ["low", "medium", "high"]
+#
+# [providers.codex]
+# program = "<codex の実行ファイルの場所>"
+#
+# [providers.agy]
+# program = "agy"
+# args = ["acp", "--stdio"]
+
+# プロバイダを指定していないスレッドが使うプロバイダ。
+# default_provider = "claude"
+
+# 役割の名前から、プロバイダ・モデル・努力度を引く表。
+# 統括が acz spawn --profile <名前> で使う。provider は claude、codex、agy のどれか。
+# [profiles.implementer]
+# provider = "codex"
+# model = "<モデル名>"
+# effort = "high"
+
+# コマンド実行の承認モードの、起動したときの値。画面からも切り替えられる（切り替えた値が優先される）。
+#   request_review: すべての操作を確認する
+#   default:        危険な操作の一覧に当たるものだけを確認する
+#   auto:           この PC の中で完結する操作（作業フォルダの外への書き込みなど）は確認しない。rm -rf、評価できないコマンド、通信は確認する
+#   turbo:          通信も確認しない
+#   full_access:    対象が不明な操作やプロジェクトの規則を読めない場合も、確認せずに通す
+# どのモードでも、規則が拒否と判定した操作はすべて拒否する。git push は、いまはどのモードでも拒否する。
+# approval_mode = "default"
+
+# Tailscale Serve 専用の口。この節を書いたときだけ、2 つ目のポートを開く。
+# Tailscale Serve の転送先を、ここで指定したポートに向ける。
+# [remote]
+# port = 4421
+# origin = "https://<Tailscale で配るホスト名>:8443"
+# allowed_logins = ["<Tailscale のログイン名>"]

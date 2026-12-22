@@ -1,0 +1,269 @@
+//! Tool Rule Engine。
+//!
+//! Tool Rule Engine は、エージェントが出すファイル操作とシェル実行の要求を同期で評価する。
+//! 危険な操作の一覧（ブラックリスト）に当たるものだけを止め、それ以外で対象 worktree の中に
+//! 閉じた操作は自動で通す。評価できないもの、パスを解決できないもの、リンクで worktree の
+//! 外へ出るものは、通さずに確認へ回す。
+
+mod cwd;
+mod cwd_syntax;
+mod file_rules;
+mod guarded;
+mod mode;
+mod overrides;
+mod paths;
+mod sed;
+mod shell;
+mod shell_rules;
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+pub use cwd::{Cwds, ShellTransition, shell_after};
+pub use mode::{AUTO_RULES, ApprovalMode, verdict_under};
+pub use overrides::{OverrideError, PathOverride, RuleOverrides, ShellOverride};
+pub use paths::{FsPathResolver, PathResolver};
+
+/// 評価の結論。下へ行くほど厳しい。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Allow,
+    RequireApproval,
+    Deny,
+}
+
+/// 当たった規則 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleHit {
+    /// 規則の識別子（`rule` モジュールの定数）。
+    pub rule: &'static str,
+    pub verdict: Verdict,
+    pub detail: String,
+    /// プロジェクトの設定で緩められない規則なら `true`。
+    pub hard: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Decision {
+    pub verdict: Verdict,
+    pub hits: Vec<RuleHit>,
+}
+
+impl Decision {
+    pub(crate) fn from_hits(hits: Vec<RuleHit>) -> Self {
+        let verdict = hits
+            .iter()
+            .map(|hit| hit.verdict)
+            .max()
+            .unwrap_or(Verdict::Allow);
+        Self { verdict, hits }
+    }
+
+    pub fn is_allowed(&self) -> bool {
+        self.verdict == Verdict::Allow
+    }
+
+    pub fn has_rule(&self, rule: &str) -> bool {
+        self.hits.iter().any(|hit| hit.rule == rule)
+    }
+}
+
+/// 規則の識別子。
+pub mod rule {
+    pub const PATH_UNRESOLVABLE: &str = "path_unresolvable";
+    pub const BROAD_SEARCH: &str = "broad_search";
+    pub const NO_PUSH_SEARCH: &str = "no_push_search";
+    pub const LINK_ESCAPE: &str = "link_escape";
+    pub const WRITE_OUTSIDE_WORKTREE: &str = "write_outside_worktree";
+    pub const PROTECTED_FILE: &str = "protected_file";
+    pub const DATA_ACCESS: &str = "data_access";
+    pub const EXTERNAL_DB_ACCESS: &str = "external_db_access";
+    pub const GIT_PUSH: &str = "git_push";
+    /// 外へ出してはならないリポジトリからの push。プロジェクトの上書きでは緩められない。
+    pub const GIT_PUSH_FORBIDDEN: &str = "git_push_forbidden";
+    pub const GIT_HISTORY_REWRITE: &str = "git_history_rewrite";
+    pub const GIT_DISCARD_CHANGES: &str = "git_discard_changes";
+    pub const GIT_PROTECTED_BRANCH_DELETE: &str = "git_protected_branch_delete";
+    pub const GIT_OUTSIDE_WORKTREE: &str = "git_outside_worktree";
+    pub const GIT_GLOBAL_CONFIG: &str = "git_global_config";
+    pub const DESTRUCTIVE_DELETE_OUTSIDE_WORKTREE: &str = "destructive_delete_outside_worktree";
+    pub const DESTRUCTIVE_DELETE: &str = "destructive_delete";
+    pub const RECURSIVE_PERMISSION_CHANGE: &str = "recursive_permission_change";
+    pub const CD_OUTSIDE_WORKTREE: &str = "cd_outside_worktree";
+    pub const NETWORK_SEND: &str = "network_send";
+    pub const REMOTE_ACCESS: &str = "remote_access";
+    pub const CLOUD_CLI: &str = "cloud_cli";
+    pub const PACKAGE_PUBLISH: &str = "package_publish";
+    pub const AUTH_CHANGE: &str = "auth_change";
+    pub const OS_CHANGE: &str = "os_change";
+    pub const UNEVALUABLE: &str = "unevaluable";
+    pub const PROJECT_OVERRIDE: &str = "project_override";
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileOp {
+    Read,
+    Search,
+    Write,
+    Delete,
+}
+
+/// エージェントが出す要求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToolRequest {
+    File {
+        op: FileOp,
+        path: String,
+    },
+    Shell {
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<Cwds>,
+    },
+}
+
+/// スレッドの一時ファイルの置き場所を、エージェントに伝える環境変数の名前。
+/// コマンドの中にこの変数で書かれたパスは、置き場所に読み替えて判定する。
+pub const SCRATCH_ENV: &str = "ACZ_SCRATCH_DIR";
+
+/// push を禁じるリポジトリの一覧。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum NoPushList {
+    /// 一覧を読めない。どのリポジトリを禁じているか分からないので、push はすべて拒否する。
+    #[default]
+    Unreadable,
+    /// 一覧を読めた。この場所の中のリポジトリからの push を、確認に回さず拒否する。
+    Listed(Vec<PathBuf>),
+}
+
+/// 評価の前提。スレッドの `cwd`（対象 worktree）と、保護する対象。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalContext {
+    pub worktree_root: PathBuf,
+    pub home_root: Option<PathBuf>,
+    /// 強制削除を確認に回すブランチ。
+    pub protected_branches: Vec<String>,
+    /// 守るデータ領域。この中を直接読むことも書くことも、拒否する。
+    /// スレッド自身の一時ファイルと添付の置き場所は、この中にあっても除く。
+    pub data_roots: Vec<PathBuf>,
+    /// 外へ出してはならないリポジトリ。どの承認モードでも、プロジェクトの上書きでも緩められない。
+    pub no_push: NoPushList,
+    /// スレッドの一時ファイルの置き場所。この中は、worktree の中と同じに扱う。
+    pub scratch_root: Option<PathBuf>,
+    /// スレッドの添付の置き場所。
+    pub attachments_root: Option<PathBuf>,
+}
+
+impl EvalContext {
+    pub fn new(worktree_root: impl Into<PathBuf>) -> Self {
+        Self {
+            worktree_root: worktree_root.into(),
+            home_root: None,
+            protected_branches: vec!["main".into(), "master".into()],
+            data_roots: Vec::new(),
+            no_push: NoPushList::default(),
+            scratch_root: None,
+            attachments_root: None,
+        }
+    }
+
+    pub fn with_scratch_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.scratch_root = Some(root.into());
+        self
+    }
+
+    /// 読めた一覧に、禁じるリポジトリの場所を足す。
+    pub fn with_no_push_root(mut self, root: impl Into<PathBuf>) -> Self {
+        let mut roots = match self.no_push {
+            NoPushList::Unreadable => Vec::new(),
+            NoPushList::Listed(roots) => roots,
+        };
+        roots.push(root.into());
+        self.no_push = NoPushList::Listed(roots);
+        self
+    }
+
+    pub fn with_data_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.data_roots.push(root.into());
+        self
+    }
+}
+
+/// 既定の安全境界と、プロジェクトごとの上書きを持つ評価器。
+pub struct ToolRuleEngine<R: PathResolver = FsPathResolver> {
+    resolver: R,
+    overrides: RuleOverrides,
+}
+
+impl Default for ToolRuleEngine<FsPathResolver> {
+    fn default() -> Self {
+        Self::new(FsPathResolver)
+    }
+}
+
+impl<R: PathResolver> ToolRuleEngine<R> {
+    pub fn new(resolver: R) -> Self {
+        Self {
+            resolver,
+            overrides: RuleOverrides::default(),
+        }
+    }
+
+    /// プロジェクトの上書き（`.acz/rules.toml`）を適用する。
+    pub fn with_overrides(mut self, overrides: RuleOverrides) -> Self {
+        self.overrides = overrides;
+        self
+    }
+
+    pub fn evaluate(&self, ctx: &EvalContext, request: &ToolRequest) -> Decision {
+        let ctx = self.overrides.apply_to_context(ctx);
+        let locator = paths::Locator::new(&ctx, &self.resolver);
+        match request {
+            ToolRequest::File { op, path } => {
+                file_rules::evaluate(&locator, &self.overrides, *op, path)
+            }
+            ToolRequest::Shell { command, cwd } => {
+                shell_rules::evaluate(&ctx, &locator, &self.overrides, command, cwd.as_ref())
+            }
+        }
+    }
+
+    /// 形の分からない要求の文字列に、守るデータ領域の場所が現れれば、拒否の結論を返す。
+    pub fn evaluate_text(&self, ctx: &EvalContext, text: &str) -> Option<Decision> {
+        let ctx = self.overrides.apply_to_context(ctx);
+        paths::Locator::new(&ctx, &self.resolver)
+            .data_in_text(text)
+            .map(|found| Decision::from_hits(vec![data_denied(&found)]))
+    }
+}
+
+pub(crate) fn hit(rule: &'static str, verdict: Verdict, detail: impl Into<String>) -> RuleHit {
+    RuleHit {
+        rule,
+        verdict,
+        detail: detail.into(),
+        hard: false,
+    }
+}
+
+/// どの承認モードでも、プロジェクトの上書きでも緩められない、データ領域への直接の操作の拒否。
+pub(crate) fn data_denied(what: &str) -> RuleHit {
+    RuleHit {
+        hard: true,
+        ..hit(
+            rule::DATA_ACCESS,
+            Verdict::Deny,
+            format!(
+                "守っているデータ領域には直接触れられない（自分の一時フォルダと添付は除く）: {what}"
+            ),
+        )
+    }
+}
+
+pub(crate) fn ask(rule: &'static str, detail: impl Into<String>) -> RuleHit {
+    hit(rule, Verdict::RequireApproval, detail)
+}

@@ -1,0 +1,30 @@
+{
+  "name": "acz-web",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "author": "haku-noir",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "preview": "node scripts/preview-thread.mjs",
+    "preview:thread": "node scripts/preview-thread.mjs --check-thread",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build && node scripts/check-no-external.mjs",
+    "check:external": "node scripts/check-no-external.mjs",
+    "verify": "node scripts/verify.mjs",
+    "test": "node --test scripts/preview-options.test.mjs scripts/verify.test.mjs \"src/**/*.test.ts\""
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "playwright-core": "1.56.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  }
+}

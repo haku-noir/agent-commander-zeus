@@ -1,0 +1,371 @@
+------------------------------ MODULE AczTurn ------------------------------
+(***************************************************************************)
+(* ACZ の Turn と配送のモデル。docs/DETAIL.md の 4 章（T1〜T15）と、         *)
+(* 5 章のうち依頼と返信（M1、M2）を写す。                                   *)
+(* スレッド A が依頼する側、B が受ける側。A は u1 の応答中に依頼 req を送り、*)
+(* B は req の応答中に返信 rep を返す。                                     *)
+(***************************************************************************)
+EXTENDS Naturals, Sequences, FiniteSets, TLC
+
+CONSTANTS
+  Users,       \* 利用者が A に送る入力。"u1" を含む
+  MaxCrash,    \* サーバーが落ちる回数の上限
+  MaxStop,     \* 利用者が止める回数の上限
+  MaxSteer,    \* 応答中に差し込む回数の上限（0 か 1）
+  MaxSelf,     \* プロバイダが自分から応答を始める回数の上限
+  MaxResend,   \* 利用者が「もう一度送る」を選ぶ回数の上限
+  MaxDrop,     \* 利用者が待ちの入力を取り下げる回数の上限
+  MaxCarry,    \* 差し込みが読まれずに応答が終わることがあるか（0 か 1）
+  Bug          \* わざと誤らせる箇所。"none" なら設計のとおり
+
+VARIABLES
+  turns,       \* スレッドごとの Turn の列。番号は並びの位置
+  holds,       \* スレッドごとの、止めている理由
+  up,          \* サーバーが動いているか
+  steer,       \* 差し込む入力 "ux" の様子
+  used,        \* 回数の記録
+  pend,        \* 保存したが、まだ相手の待ちに入れていないメッセージ（誤らせた版だけで使う）
+  wake,        \* 実行係を起こす合図（誤らせた版だけで使う）
+  got, again   \* 確かめるための値。プロバイダに届いた回数と、利用者が送り直した回数
+
+vars == <<turns, holds, up, steer, used, pend, wake, got, again>>
+
+Threads == {"A", "B"}
+Inputs  == Users \cup {"req", "rep", "ux"}
+First   == Inputs \ {"req"}      \* 次に送る Turn に入れるもの。依頼は後ろ
+
+\* prep は、組み立てた文章に入っている入力。空なら準備していない
+New(ins)  == [st |-> "waiting", ins |-> ins, prep |-> {}, ack |-> FALSE,
+              wrote |-> FALSE, retried |-> FALSE]
+Ended     == {"completed", "interrupted"}
+Has(t, s) == \E n \in DOMAIN turns[t] : turns[t][n].st = s
+Sent(t)   == {n \in DOMAIN turns[t] : turns[t][n].st = "sent"}
+Min(S)    == CHOOSE x \in S : \A y \in S : x <= y
+Max(S)    == CHOOSE x \in S : \A y \in S : x >= y
+AllIns(t) == UNION {turns[t][n].ins : n \in DOMAIN turns[t]}
+
+\* 入れる先を決めて、入力を待ちの Turn に入れる（T1）。
+Place(ts, i) ==
+  LET open == {n \in DOMAIN ts : /\ ts[n].st = "waiting" /\ ts[n].prep = {}
+                                 /\ (i = "req" => "req" \notin ts[n].ins)}
+  IN IF open = {} THEN Append(ts, New({i}))
+     ELSE LET n == IF i \in First THEN Min(open) ELSE Max(open)
+          IN [ts EXCEPT ![n].ins = @ \cup {i}]
+
+Init ==
+  /\ turns = [t \in Threads |-> <<>>]
+  /\ holds = [t \in Threads |-> {}]
+  /\ up = TRUE
+  /\ steer = [st |-> "none", at |-> 0]
+  /\ used = [crash |-> 0, stop |-> 0, steer |-> 0, self |-> 0, resend |-> 0, drop |-> 0,
+              arrived |-> {}, gone |-> {}]
+  /\ pend = {}
+  /\ wake = [t \in Threads |-> FALSE]
+  /\ got = [i \in Inputs |-> 0]
+  /\ again = [i \in Inputs |-> 0]
+
+Signal(t) == wake' = [wake EXCEPT ![t] = TRUE]
+
+--------------------------------------------------------------------------
+\* T1 利用者の入力が届く。「停止した」は、利用者の次の入力で外れる
+Arrive(i) ==
+  /\ up /\ i \in Users \ used.arrived
+  /\ turns' = [turns EXCEPT !["A"] = Place(@, i)]
+  /\ holds' = [holds EXCEPT !["A"] = @ \ {"stopped"}]
+  /\ used' = [used EXCEPT !.arrived = @ \cup {i}]
+  /\ Signal("A")
+  /\ UNCHANGED <<up, steer, pend, got, again>>
+
+Startable(t) ==
+  /\ up
+  /\ Sent(t) = {}
+  /\ IF Bug = "ignore_unknown" THEN holds[t] \subseteq {"undecided"} ELSE holds[t] = {}
+
+\* T2 準備する
+Prepare(t) ==
+  LET w == {n \in DOMAIN turns[t] : turns[t][n].st = "waiting"} IN
+  /\ Startable(t) /\ w # {} /\ turns[t][Min(w)].prep = {}
+  /\ Bug = "signal_only" => wake[t]
+  /\ turns' = [turns EXCEPT ![t][Min(w)].prep = turns[t][Min(w)].ins]
+  /\ UNCHANGED <<holds, up, steer, used, pend, wake, got, again>>
+
+\* 誤らせた版：合図を受けて見に行ったが、始められなかったので合図を捨てる
+LoseSignal(t) ==
+  /\ Bug = "signal_only" /\ wake[t] /\ up /\ ~Startable(t)
+  /\ wake' = [wake EXCEPT ![t] = FALSE]
+  /\ UNCHANGED <<turns, holds, up, steer, used, pend, got, again>>
+
+Prepared(t) == {n \in DOMAIN turns[t] : turns[t][n].st = "waiting" /\ turns[t][n].prep # {}}
+Deliver(ins, d) == got' = [i \in Inputs |-> IF i \in ins THEN got[i] + d ELSE got[i]]
+
+\* T3 送ると決めて保存する
+Commit(t) ==
+  /\ Startable(t)
+  /\ \E n \in Prepared(t) :
+       /\ Bug = "write_first" => turns[t][n].wrote
+       /\ turns' = [turns EXCEPT ![t][n].st = "sent", ![t][n].ack = FALSE]
+  /\ UNCHANGED <<holds, up, steer, used, pend, wake, got, again>>
+
+\* T4 書き込む。DB は変わらない（wrote は確かめるための値）
+Write(t) ==
+  /\ up
+  /\ \E n \in (IF Bug = "write_first" THEN Prepared(t) ELSE Sent(t)) :
+       /\ ~turns[t][n].wrote
+       /\ turns' = [turns EXCEPT ![t][n].wrote = TRUE]
+       /\ Deliver(turns[t][n].prep, 1)
+  /\ UNCHANGED <<holds, up, steer, used, pend, wake, again>>
+
+\* T5 受領
+Ack(t) ==
+  /\ up
+  /\ \E n \in Sent(t) : /\ turns[t][n].wrote /\ ~turns[t][n].ack
+                        /\ turns' = [turns EXCEPT ![t][n].ack = TRUE]
+  /\ UNCHANGED <<holds, up, steer, used, pend, wake, got, again>>
+
+Busy(t, n) == t = "A" /\ steer.at = n /\ steer.st \in {"saving", "written"}
+
+\* T6 完了。差し込んだ入力の結果が分かるまでは、完了にしない
+Complete(t) ==
+  /\ up
+  /\ \E n \in Sent(t) :
+       /\ turns[t][n].ack /\ ~Busy(t, n)
+       /\ turns' = [turns EXCEPT ![t][n].st = "completed"]
+  /\ IF Bug = "signal_only" THEN UNCHANGED wake ELSE Signal(t)
+  /\ UNCHANGED <<holds, up, steer, used, pend, got, again>>
+
+\* T6 差し込んだ入力がまだ読まれないまま、応答が終わった。プロバイダが、その入力で続けて応答を始めるので、
+\* 待ちに移さず、同じ保存の中で、送信済みの新しい Turn にする
+CompleteCarry(t) ==
+  /\ up /\ t = "A" /\ steer.st = "written" /\ MaxCarry > 0
+  /\ \E n \in Sent(t) :
+       /\ turns[t][n].ack /\ steer.at = n
+       /\ LET done == [turns[t] EXCEPT ![n].st = "completed"] IN
+          IF Bug = "carry_requeue"
+          THEN \* 誤らせた版：待ちに移す。プロバイダは自分でも応答するので、二度届く
+               turns' = [turns EXCEPT ![t] = Place(done, "ux")]
+          ELSE turns' = [turns EXCEPT ![t] = Append(done, [New({"ux"}) EXCEPT !.st = "sent", !.wrote = TRUE, !.prep = {"ux"}])]
+  /\ steer' = [st |-> "moved", at |-> 0]
+  /\ Signal(t)
+  /\ UNCHANGED <<holds, up, used, pend, got, again>>
+
+\* 番号の違う完了の知らせ。設計では状態を変えない
+ForeignDone(t) ==
+  /\ Bug = "any_completion" /\ up
+  /\ \E n \in Sent(t) : /\ turns[t][n].wrote /\ ~turns[t][n].ack
+                        /\ turns' = [turns EXCEPT ![t][n].st = "completed"]
+  /\ UNCHANGED <<holds, up, steer, used, pend, wake, got, again>>
+
+\* 差し込みの途中で Turn が終わったときの、差し込みの始末
+SettleSteer(t, n) ==
+  steer' = IF t = "A" /\ steer.at = n /\ steer.st \in {"saving", "written"}
+           THEN [steer EXCEPT !.st = "unknown"] ELSE steer
+
+\* T7 中断（失敗、上限、プロセスの終了）
+Interrupt(t) ==
+  /\ up
+  /\ \E n \in Sent(t) : /\ turns[t][n].ack
+                        /\ turns' = [turns EXCEPT ![t][n].st = "interrupted"]
+                        /\ SettleSteer(t, n)
+  /\ Signal(t)
+  /\ UNCHANGED <<holds, up, used, pend, got, again>>
+
+\* T7・T8・T12 利用者が止める。書く前なら待ちに戻し、書いた後なら中断にする
+Stop(t) ==
+  /\ up /\ used.stop < MaxStop
+  /\ used' = [used EXCEPT !.stop = @ + 1]
+  /\ holds' = [holds EXCEPT ![t] = @ \cup {"stopped"}]
+  /\ IF Sent(t) = {} THEN UNCHANGED <<turns, steer>>
+     ELSE LET n == Min(Sent(t)) IN
+          /\ turns' = [turns EXCEPT ![t][n].st = IF turns[t][n].wrote THEN "interrupted" ELSE "waiting",
+                                    ![t][n].prep = IF turns[t][n].wrote THEN @ ELSE {}]
+          /\ SettleSteer(t, n)
+  /\ UNCHANGED <<up, pend, wake, got, again>>
+
+\* T8 プロセスが何も出さずに終わったと確かめた。一度だけ待ちに戻す（前提 P1）
+SilentEnd(t) ==
+  /\ up
+  /\ \E n \in Sent(t) :
+       /\ turns[t][n].wrote /\ ~turns[t][n].ack
+       /\ IF turns[t][n].retried
+          THEN /\ turns' = [turns EXCEPT ![t][n].st = "interrupted"] /\ UNCHANGED got
+          ELSE /\ turns' = [turns EXCEPT ![t][n].st = "waiting", ![t][n].wrote = FALSE, ![t][n].prep = {},
+                                         ![t][n].retried = TRUE]
+               /\ Deliver(turns[t][n].prep, 0 - 1)
+  /\ UNCHANGED <<holds, up, steer, used, pend, wake, again>>
+
+\* T9 落ちる
+Crash ==
+  /\ up /\ used.crash < MaxCrash
+  /\ up' = FALSE
+  /\ used' = [used EXCEPT !.crash = @ + 1]
+  /\ wake' = [t \in Threads |-> FALSE]
+  /\ UNCHANGED <<turns, holds, steer, pend, got, again>>
+
+\* T10 起動し直す。続けて 2 回落ちたら、利用者が確かめるまで全部を止める
+Restarted(r) ==
+  IF r.st = "sent"
+  THEN CASE Bug = "requeue_on_restart" /\ ~r.ack -> [r EXCEPT !.st = "waiting", !.prep = {}]
+         [] Bug = "forget_sent" -> r
+         [] OTHER -> [r EXCEPT !.st = IF r.ack THEN "interrupted" ELSE "unknown"]
+  ELSE IF r.st = "waiting" THEN [r EXCEPT !.prep = {}] ELSE r
+Restart ==
+  LET ts == [t \in Threads |-> [n \in DOMAIN turns[t] |-> Restarted(turns[t][n])]] IN
+  /\ ~up /\ up' = TRUE
+  /\ turns' = ts
+  /\ holds' = [t \in Threads |->
+        holds[t] \cup (IF \E n \in DOMAIN ts[t] : ts[t][n].st = "unknown" THEN {"undecided"} ELSE {})
+                 \cup (IF used.crash >= 2 THEN {"recovery"} ELSE {})]
+  /\ steer' = IF steer.st \in {"saving", "written"} THEN [steer EXCEPT !.st = "unknown"] ELSE steer
+  /\ wake' = [t \in Threads |-> TRUE]
+  /\ UNCHANGED <<used, pend, got, again>>
+
+\* T11 不明を利用者が決める
+Decide(t, n, resend) ==
+  /\ up /\ turns[t][n].st = "unknown"
+  /\ resend => used.resend < MaxResend
+  /\ LET one == [turns[t] EXCEPT ![n].st = "interrupted"]
+         ts  == IF resend THEN Append(one, New(turns[t][n].ins)) ELSE one
+     IN /\ turns' = [turns EXCEPT ![t] = ts]
+        /\ holds' = [holds EXCEPT ![t] =
+             IF \E k \in DOMAIN ts : ts[k].st = "unknown" THEN @ ELSE @ \ {"undecided"}]
+  /\ used' = IF resend THEN [used EXCEPT !.resend = @ + 1] ELSE used
+  /\ again' = [i \in Inputs |-> IF resend /\ i \in turns[t][n].ins THEN again[i] + 1 ELSE again[i]]
+  /\ Signal(t)
+  /\ UNCHANGED <<up, steer, pend, got>>
+
+\* T12 利用者が再開する、確かめる
+Release(t, why) ==
+  /\ up /\ why \in holds[t]
+  /\ holds' = [holds EXCEPT ![t] = @ \ {why}]
+  /\ Signal(t)
+  /\ UNCHANGED <<turns, up, steer, used, pend, got, again>>
+
+\* T13 差し込む。保存してから書く
+SteerSave ==
+  /\ up /\ used.steer < MaxSteer /\ steer.st = "none"
+  /\ \E n \in Sent("A") : turns["A"][n].ack /\ steer' = [st |-> "saving", at |-> n]
+  /\ used' = [used EXCEPT !.steer = @ + 1, !.arrived = @ \cup {"ux"}]
+  /\ UNCHANGED <<turns, holds, up, pend, wake, got, again>>
+SteerWrite ==
+  /\ up /\ steer.st = "saving"
+  /\ steer' = [steer EXCEPT !.st = "written"]
+  /\ Deliver({"ux"}, 1)
+  /\ UNCHANGED <<turns, holds, up, used, pend, wake, again>>
+SteerAccepted ==
+  /\ up /\ steer.st = "written" /\ steer' = [steer EXCEPT !.st = "accepted"]
+  /\ UNCHANGED <<turns, holds, up, used, pend, wake, got, again>>
+SteerRejected ==      \* 断られた。待ちの Turn に移す
+  /\ up /\ steer.st = "written"
+  /\ steer' = [st |-> "moved", at |-> 0]
+  /\ turns' = [turns EXCEPT !["A"] = Place(@, "ux")]
+  /\ Deliver({"ux"}, 0 - 1)
+  /\ Signal("A")
+  /\ UNCHANGED <<holds, up, used, pend, again>>
+SteerLost ==          \* 返事がない
+  /\ up /\ steer.st = "written" /\ steer' = [steer EXCEPT !.st = "unknown"]
+  /\ UNCHANGED <<turns, holds, up, used, pend, wake, got, again>>
+SteerDecide(resend) ==
+  /\ up /\ steer.st = "unknown"
+  /\ resend => used.resend < MaxResend
+  /\ steer' = [st |-> IF resend THEN "moved" ELSE "accepted", at |-> steer.at]
+  /\ turns' = IF resend THEN [turns EXCEPT !["A"] = Place(@, "ux")] ELSE turns
+  /\ used' = IF resend THEN [used EXCEPT !.resend = @ + 1] ELSE used
+  /\ again' = IF resend THEN [again EXCEPT !["ux"] = @ + 1] ELSE again
+  /\ Signal("A")
+  /\ UNCHANGED <<holds, up, pend, got>>
+
+\* T14 プロバイダが自分から応答を始める
+SelfStart(t) ==
+  /\ up /\ used.self < MaxSelf /\ turns[t] # <<>>
+  /\ Bug = "self_ignores_sent" \/ Sent(t) = {}
+  /\ turns' = [turns EXCEPT ![t] = Append(@, [New({}) EXCEPT !.st = "sent", !.ack = TRUE, !.wrote = TRUE])]
+  /\ used' = [used EXCEPT !.self = @ + 1]
+  /\ UNCHANGED <<holds, up, steer, pend, wake, got, again>>
+
+\* T15 利用者が、待ちの入力を取り下げる。準備中なら、準備もやり直す。送ると決めた後はできない
+Drop(t, n, i) ==
+  /\ up /\ used.drop < MaxDrop
+  /\ turns[t][n].st = "waiting" /\ i \in turns[t][n].ins
+  /\ turns' = [turns EXCEPT ![t][n].ins = @ \ {i},
+                            ![t][n].prep = IF Bug = "drop_keeps_prep" THEN @ ELSE {},
+                            ![t][n].st = IF turns[t][n].ins = {i} THEN "interrupted" ELSE @]
+  /\ used' = [used EXCEPT !.drop = @ + 1, !.gone = @ \cup {i}]
+  /\ Signal(t)
+  /\ UNCHANGED <<holds, up, steer, pend, got, again>>
+
+--------------------------------------------------------------------------
+Working(t, i) == \E n \in Sent(t) : turns[t][n].ack /\ i \in turns[t][n].ins
+
+\* M1・M2 メッセージの保存と、相手の待ちに入ることを、一度に行う
+Send(from, i, cause, to) ==
+  /\ up /\ Working(from, cause) /\ i \notin used.arrived
+  /\ used' = [used EXCEPT !.arrived = @ \cup {i}]
+  /\ CASE Bug = "split_delivery" -> pend' = pend \cup {[i |-> i, to |-> to]} /\ UNCHANGED <<turns, wake>>
+       [] Bug = "drop_when_busy" /\ Sent(to) # {} -> UNCHANGED <<turns, wake, pend>>
+       [] OTHER -> turns' = [turns EXCEPT ![to] = Place(@, i)] /\ Signal(to) /\ UNCHANGED pend
+  /\ UNCHANGED <<holds, up, steer, got, again>>
+\* 誤らせた版：保存と配送を分ける。間で落ちると配送を忘れる
+LateDeliver ==
+  /\ Bug = "split_delivery" /\ up /\ pend # {}
+  /\ \E m \in pend : turns' = [turns EXCEPT ![m.to] = Place(@, m.i)] /\ pend' = pend \ {m} /\ Signal(m.to)
+  /\ UNCHANGED <<holds, up, steer, used, got, again>>
+ForgetPending ==
+  /\ Bug = "split_delivery" /\ ~up /\ pend # {} /\ pend' = {}
+  /\ UNCHANGED <<turns, holds, up, steer, used, wake, got, again>>
+
+SendRequest == Send("A", "req", "u1", "B")
+SendReply   == Send("B", "rep", "req", "A")
+
+Next ==
+  \/ \E i \in Users : Arrive(i)
+  \/ \E t \in Threads : \/ Prepare(t) \/ LoseSignal(t) \/ Commit(t) \/ Write(t) \/ Ack(t)
+                        \/ Complete(t) \/ CompleteCarry(t) \/ ForeignDone(t) \/ Interrupt(t) \/ Stop(t)
+                        \/ SilentEnd(t) \/ SelfStart(t)
+                        \/ \E why \in {"stopped", "recovery"} : Release(t, why)
+                        \/ \E n \in DOMAIN turns[t] : \E r \in BOOLEAN : Decide(t, n, r)
+                        \/ \E n \in DOMAIN turns[t] : \E i \in turns[t][n].ins : Drop(t, n, i)
+  \/ Crash \/ Restart
+  \/ SteerSave \/ SteerWrite \/ SteerAccepted \/ SteerRejected \/ SteerLost
+  \/ \E r \in BOOLEAN : SteerDecide(r)
+  \/ SendRequest \/ SendReply \/ LateDeliver \/ ForgetPending
+
+--------------------------------------------------------------------------
+\* 安全の性質
+Places(i) == {<<t, n>> \in Threads \X (1..12) : n \in DOMAIN turns[t] /\ i \in turns[t][n].ins}
+Aside(i)  == IF i = "ux" /\ steer.st \in {"saving", "written", "accepted", "unknown"} THEN 1 ELSE 0
+
+ACZ1 == \A t \in Threads : \A n \in DOMAIN turns[t] : turns[t][n].wrote => turns[t][n].st # "waiting"
+ACZ2 == \A i \in Inputs : got[i] <= 1 + again[i]
+ACZ3 == \A i \in used.arrived \ used.gone : Cardinality(Places(i)) + Aside(i) >= 1
+ACZ4 == \A t \in Threads : Cardinality(Sent(t)) <= 1
+Done == \A t \in Threads : \A n \in DOMAIN turns[t] : turns[t][n].st = "completed" => turns[t][n].ack
+
+\* 前後の状態で確かめる性質
+ACZ6 == [][\A t \in Threads : /\ Len(turns'[t]) >= Len(turns[t])
+             /\ \A n \in DOMAIN turns[t] : turns[t][n].st \in Ended => turns'[t][n].st = turns[t][n].st]_vars
+ACZ7 == [][(~up /\ up') => \A t \in Threads : \A n \in DOMAIN turns'[t] : turns'[t][n].st # "sent"]_vars
+ACZ8 == [][\A t \in Threads : Has(t, "unknown") =>
+             \A n \in DOMAIN turns[t] : turns[t][n].st = "waiting" => turns'[t][n].st # "sent"]_vars
+
+\* 取り下げた入力は、その後に送られない
+Dropped == [][\A i \in used.gone : got'[i] <= got[i]]_vars
+
+\* いつか起きる性質
+Fair ==
+  /\ \A t \in Threads : /\ WF_vars(Prepare(t)) /\ WF_vars(Commit(t)) /\ WF_vars(Write(t))
+                        /\ WF_vars(Ack(t) \/ SilentEnd(t)) /\ WF_vars(Complete(t) \/ CompleteCarry(t) \/ Interrupt(t))
+                        /\ WF_vars(LoseSignal(t))
+  /\ WF_vars(Restart) /\ WF_vars(SteerWrite) /\ WF_vars(SteerAccepted \/ SteerRejected \/ SteerLost)
+  /\ WF_vars(LateDeliver)
+People ==    \* 利用者も、いつかは決める
+  \A t \in Threads : /\ \A why \in {"stopped", "recovery"} : WF_vars(Release(t, why))
+                     /\ WF_vars(\E n \in DOMAIN turns[t] : Decide(t, n, FALSE))
+
+Spec     == Init /\ [][Next]_vars /\ Fair
+SpecUser == Spec /\ People
+
+NoWait(t) == \A n \in DOMAIN turns[t] : turns[t][n].st # "waiting"
+ACZ5  == \A t \in Threads : <>[](up /\ holds[t] = {}) => <>[]NoWait(t)
+Over(i) == \A p \in Places(i) : turns[p[1]][p[2]].st \in Ended
+ACZ12 == ("rep" \in used.arrived) ~> ((Places("rep") # {} /\ Over("rep")) \/ "rep" \in used.gone)
+=============================================================================

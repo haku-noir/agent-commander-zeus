@@ -1,0 +1,24 @@
+[package]
+name = "acz-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "acz"
+path = "src/bin/acz.rs"
+
+[dependencies]
+acz-core-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+acz-server = { path = "../server" }
+acz-storage.workspace = true
+tokio.workspace = true
+tempfile.workspace = true

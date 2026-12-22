@@ -1,0 +1,52 @@
+[package]
+name = "acz-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "acz-server"
+path = "src/main.rs"
+
+# 試験用の偽のプロバイダ CLI。配布物には含めない。
+[[bin]]
+name = "fake-claude"
+path = "fakes/claude.rs"
+
+[[bin]]
+name = "fake-codex"
+path = "fakes/codex.rs"
+
+[[bin]]
+name = "fake-acp"
+path = "fakes/acp.rs"
+
+[dependencies]
+acz-core-domain.workspace = true
+acz-storage.workspace = true
+acz-cli.workspace = true
+acz-os-platform.workspace = true
+acz-tool-rules.workspace = true
+acz-workspace-git.workspace = true
+acz-provider-traits.workspace = true
+acz-provider-acp.workspace = true
+acz-provider-claude.workspace = true
+acz-provider-codex.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+tower.workspace = true
+tempfile.workspace = true
+http-body-util = "0.1"
+tokio-tungstenite = "0.26"
+futures-util = "0.3"
