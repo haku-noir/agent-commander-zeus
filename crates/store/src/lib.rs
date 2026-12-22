@@ -26,6 +26,8 @@ mod requests;
 #[cfg(test)]
 mod stop;
 #[cfg(test)]
+mod table_tests;
+#[cfg(test)]
 mod tests;
 
 pub use config::{

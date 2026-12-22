@@ -12,7 +12,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::db::{bring_up, check_sqlite};
+use crate::db::{FORMS, bring_up, check_sqlite};
 use crate::id::{Ids, rfc3339};
 use crate::stop::{REACHED, STOP_AT};
 use crate::{
@@ -273,7 +273,6 @@ fn the_right_to_write_is_taken_before_reading() {
 
 // ---- DBの形を変える ----
 
-const FIRST: &str = include_str!("form1.sql");
 const SECOND: &str = "CREATE TABLE added (x INTEGER) STRICT; INSERT INTO added VALUES (1);";
 
 fn version(conn: &Connection) -> i64 {
@@ -285,7 +284,7 @@ fn version(conn: &Connection) -> i64 {
 fn a_backup_is_made_before_the_form_changes() {
     let place = made();
     let (mut conn, mut ids) = (place.direct(), Ids::new(fixed()));
-    let forms = [FIRST, SECOND];
+    let forms = [FORMS[0], SECOND];
 
     // 控えを作れなければ、形を変えない
     let refused = bring_up(&mut conn, &forms, &mut ids, |_| Err(StoreError::Busy));
@@ -311,7 +310,7 @@ fn a_backup_is_made_before_the_form_changes() {
 fn a_form_that_fails_leaves_the_former_one() {
     let place = made();
     let mut conn = place.direct();
-    let forms = [FIRST, SECOND, "CREATE TABLE meta (x INTEGER)"];
+    let forms = [FORMS[0], SECOND, "CREATE TABLE meta (x INTEGER)"];
     let failed = bring_up(&mut conn, &forms, &mut Ids::new(fixed()), |_| Ok(()));
     assert_eq!(code(failed), "internal");
     assert_eq!(version(&conn), 1);

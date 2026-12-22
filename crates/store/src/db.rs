@@ -11,7 +11,10 @@ use crate::id::{Ids, Source, Ulid};
 use crate::{IdError, StoreError};
 
 /// DBの形。並びの番号（1から）が、DBに残す形の版になる。配った形は書き換えず、後ろに足す
-const FORMS: &[&str] = &[include_str!("form1.sql")];
+pub(crate) const FORMS: &[&str] = &[concat!(
+    include_str!("form1/1-base.sql"),
+    include_str!("form1/2-places.sql"),
+)];
 /// ACZのDBであることを示す印（`ACZ1`）
 const APPLICATION: i64 = 0x4143_5A31;
 /// SQLiteの鍵を待つ上限。書き手は一つなので、待つのは控えや後始末と重なったときだけ
