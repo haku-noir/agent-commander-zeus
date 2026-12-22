@@ -13,12 +13,12 @@ fn give(position: u32, how: &str, columns: &str, values: &str) -> String {
 #[test]
 fn what_was_given_stays_on_the_list() {
     let db = Db::with_request();
-    let value = ", ref, ai, checked_at";
+    let value = ", ref, source_ai, source_checked_at, enforced_ai";
     db.accept(&give(
         1,
         "given",
         value,
-        ", 'wmh:task/1', '{\"all\":\"deny\"}', '@5'",
+        ", 'wmh:task/1', '{\"all\":\"deny\"}', '@5', '{\"all\":\"deny\"}'",
     ));
     db.accept(&give(2, "opened", ", ref", ", 'kbp:knowledge/1'"));
     db.accept(&give(3, "omitted", ", reason, count", ", '上限', 7"));
@@ -33,24 +33,52 @@ fn what_was_given_stays_on_the_list() {
             "ACZ-24",
             "UPDATE given_items SET how = 'omitted', reason = 'x' WHERE position = 1",
         ),
-        (
-            "ACZ-24",
-            "UPDATE given_items SET ai = NULL, checked_at = NULL WHERE position = 1",
-        ),
-        (
-            "value_has_time",
-            "UPDATE given_items SET ai = '{\"all\":\"allow\"}' WHERE position = 2",
-        ),
-        (
-            "CHECK",
-            "UPDATE given_items SET ai = '{}' WHERE position = 1",
-        ),
     ]);
-    // 確かめ直した値は入れられる
-    db.accept(
-        "UPDATE given_items SET ai = '{\"all\":\"allow\"}', checked_at = '@6', title = '題'
-         WHERE position < 3",
+}
+
+/// ACZ-23、ACZ-24の土台：相手から読んだ値と、使う値は、別々に持つ
+#[test]
+fn a_value_read_again_does_not_replace_the_enforced_one() {
+    let db = Db::with_request();
+    let (allow, deny) = ("'{\"all\":\"allow\"}'", "'{\"all\":\"deny\"}'");
+    let columns = ", ref, source_ai, source_checked_at, enforced_ai";
+    let values = format!(", 'wmh:task/1', {deny}, '@5', {deny}");
+    db.accept(&give(1, "given", columns, &values));
+    let set = |set: &str| format!("UPDATE given_items SET {set}");
+
+    // 相手が控えから戻って緩んだ値を読んでも、使う値は残る
+    db.accept(&set(&format!(
+        "source_ai = {allow}, source_checked_at = '@6'"
+    )));
+    let kept: (String, String) =
+        db.0.query_row(
+            "SELECT source_ai, enforced_ai FROM given_items",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(kept.0, "{\"all\":\"allow\"}");
+    assert_eq!(kept.1, "{\"all\":\"deny\"}");
+
+    // どちらも、確かめたことがない形には戻せない
+    db.refuse("ACZ-24", &set("source_ai = NULL, source_checked_at = NULL"));
+    db.refuse("ACZ-24", &set("enforced_ai = NULL"));
+    db.refuse("source_value_has_time", &set("source_checked_at = NULL"));
+    db.refuse("CHECK", &set("source_ai = '{}'"));
+    db.refuse("CHECK", &set("enforced_ai = '{}'"));
+
+    // 読んだ値があるのに、使う値を決めないままにはできない。使う値だけを厳しくすることはできる
+    let read = format!(", 'x', {allow}, '@5'");
+    db.refuse(
+        "read_value_is_enforced",
+        &give(2, "opened", ", ref, source_ai, source_checked_at", &read),
     );
+    db.accept(&give(
+        2,
+        "opened",
+        ", ref, enforced_ai",
+        &format!(", 'x', {deny}"),
+    ));
 }
 
 /// ACZ-18の土台：省いたものにも、理由と件数が残る

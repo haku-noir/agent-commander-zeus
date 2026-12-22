@@ -21,30 +21,43 @@ WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 渡した文章は消せない'); END;
 
 -- how は、渡した（given）、省いた（omitted）、エージェントが開いた（opened）。position はTurnの中の順番。
--- count は、まとめて省いた件数。ai がNULLなら、値を確かめたことがない。
--- title と checked_at は、最後に確かめたときのもの
+-- count は、まとめて省いた件数。title は、相手から最後に読んだ題。
+--
+-- 送ってよいかの値は、二つに分けて持つ。
+--   source_ai    相手（WMHかKBP）から最後に読んだ値。読み直すたびに、そのまま置き換える。
+--                source_checked_at は、それを確かめた時刻。
+--   enforced_ai  ACZが使う値。送ってよいかは、必ずこちらで決める。
+-- 【注意】source_ai を enforced_ai へ丸ごと写さない。相手が控えから戻ると、読んだ値は緩んでいる
+-- ことがあり、写すと、守っていた「送れない」が消える。enforced_ai に反映するのは、前の source_ai と
+-- 比べて、相手の側で変わったプロバイダだけ。どう反映するかは acz-rules が決める。
+-- enforced_ai がNULLなら、値を確かめたことがなく、どのプロバイダにも送れない（ACZ-23）。
+-- 会話の値のファイルを読めないときのように、source_ai がないまま enforced_ai だけを厳しくすることはある
 CREATE TABLE given_items (
-    thread_id  TEXT NOT NULL,
-    turn       INTEGER NOT NULL,
-    position   INTEGER NOT NULL CHECK (position >= 1),
-    how        TEXT NOT NULL CHECK (how IN ('given', 'omitted', 'opened')),
-    section    TEXT,
-    ref        TEXT,
-    text_id    TEXT REFERENCES given_texts (id),
-    range      TEXT,
-    bytes      INTEGER CHECK (bytes >= 0),
-    count      INTEGER NOT NULL DEFAULT 1 CHECK (count >= 1),
-    reason     TEXT,
-    title      TEXT,
-    ai         TEXT CHECK (ai IS NULL OR ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)),
-    checked_at TEXT,
+    thread_id         TEXT NOT NULL,
+    turn              INTEGER NOT NULL,
+    position          INTEGER NOT NULL CHECK (position >= 1),
+    how               TEXT NOT NULL CHECK (how IN ('given', 'omitted', 'opened')),
+    section           TEXT,
+    ref               TEXT,
+    text_id           TEXT REFERENCES given_texts (id),
+    range             TEXT,
+    bytes             INTEGER CHECK (bytes >= 0),
+    count             INTEGER NOT NULL DEFAULT 1 CHECK (count >= 1),
+    reason            TEXT,
+    title             TEXT,
+    source_ai         TEXT CHECK (source_ai IS NULL
+                          OR ifnull(json_extract(source_ai, '$.all') IN ('allow', 'deny'), 0)),
+    source_checked_at TEXT,
+    enforced_ai       TEXT CHECK (enforced_ai IS NULL
+                          OR ifnull(json_extract(enforced_ai, '$.all') IN ('allow', 'deny'), 0)),
     PRIMARY KEY (thread_id, turn, position),
     FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number),
     CONSTRAINT given_points_somewhere CHECK (how = 'omitted' OR ref IS NOT NULL
         OR text_id IS NOT NULL),
     CONSTRAINT omitted_has_reason CHECK (how <> 'omitted' OR reason IS NOT NULL),
     CONSTRAINT only_omitted_is_counted CHECK (how = 'omitted' OR count = 1),
-    CONSTRAINT value_has_time CHECK ((ai IS NULL) = (checked_at IS NULL))
+    CONSTRAINT source_value_has_time CHECK ((source_ai IS NULL) = (source_checked_at IS NULL)),
+    CONSTRAINT read_value_is_enforced CHECK (source_ai IS NULL OR enforced_ai IS NOT NULL)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TRIGGER given_items_no_replace BEFORE INSERT ON given_items
@@ -56,7 +69,8 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-24: 渡したものの一覧は置き換えられ
 CREATE TRIGGER given_items_keep BEFORE UPDATE ON given_items
 WHEN (NEW.thread_id, NEW.turn, NEW.position, NEW.how, NEW.ref, NEW.text_id, NEW.count)
      IS NOT (OLD.thread_id, OLD.turn, OLD.position, OLD.how, OLD.ref, OLD.text_id, OLD.count)
-     OR (OLD.ai IS NOT NULL AND NEW.ai IS NULL)
+     OR (OLD.source_ai IS NOT NULL AND NEW.source_ai IS NULL)
+     OR (OLD.enforced_ai IS NOT NULL AND NEW.enforced_ai IS NULL)
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 何を渡したかと、確かめた値は消せない'); END;
 
 CREATE TRIGGER given_items_no_delete BEFORE DELETE ON given_items
