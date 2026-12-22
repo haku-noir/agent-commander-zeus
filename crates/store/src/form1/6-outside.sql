@@ -1,0 +1,94 @@
+-- WMHとKBPとのやり取りと、ほかの製品に知らせる変化（docs/DETAIL.md 11章）。
+
+-- 画面での操作。送る前に保存し、結果が分かるまで同じ操作IDで送り直す（ACZ-29）。
+-- missing は、相手を控えから戻して、履歴から無くなったもの
+CREATE TABLE outbox (
+    op_id       TEXT NOT NULL PRIMARY KEY CHECK (length(op_id) = 26),
+    product     TEXT NOT NULL CHECK (product IN ('wmh', 'kbp')),
+    command     TEXT NOT NULL CHECK (command <> ''),
+    input       TEXT NOT NULL CHECK (json_type(input) = 'object'),
+    actor       TEXT NOT NULL,
+    thread_id   TEXT REFERENCES threads (id),
+    state       TEXT NOT NULL CHECK (state IN ('pending', 'done', 'conflict', 'refused', 'missing')),
+    result      TEXT CHECK (json_valid(result)),
+    created_at  TEXT NOT NULL,
+    finished_at TEXT,
+    CONSTRAINT pending_is_unfinished CHECK (state <> 'pending' OR finished_at IS NULL),
+    CONSTRAINT finished_has_result CHECK (state = 'pending'
+        OR (finished_at IS NOT NULL AND result IS NOT NULL))
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER outbox_no_replace BEFORE INSERT ON outbox
+WHEN EXISTS (SELECT 1 FROM outbox WHERE op_id = NEW.op_id)
+BEGIN SELECT RAISE(ABORT, 'ACZ-29: 送る操作は置き換えられない'); END;
+
+CREATE TRIGGER outbox_keep BEFORE UPDATE ON outbox
+WHEN (NEW.op_id, NEW.product, NEW.command, NEW.actor, NEW.thread_id, NEW.created_at)
+     IS NOT (OLD.op_id, OLD.product, OLD.command, OLD.actor, OLD.thread_id, OLD.created_at)
+     OR (NEW.input <> OLD.input AND NOT EXISTS (SELECT 1 FROM erase_gate))
+BEGIN SELECT RAISE(ABORT, 'ACZ-29: 同じ操作IDの内容は変えられない'); END;
+
+CREATE TRIGGER outbox_no_delete BEFORE DELETE ON outbox
+BEGIN SELECT RAISE(ABORT, 'ACZ-29: 送る操作は消せない'); END;
+
+-- changes の、どこまで読んだか。入力にする読み方（inputs）と、Turnの準備で公開範囲と消去だけを
+-- 読む読み方（visibility）で、位置を別に持つ
+CREATE TABLE feed_positions (
+    product    TEXT NOT NULL CHECK (product IN ('wmh', 'kbp')),
+    purpose    TEXT NOT NULL CHECK (purpose IN ('inputs', 'visibility')),
+    position   TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (product, purpose)
+) STRICT, WITHOUT ROWID;
+
+-- 届けた知らせの鍵
+CREATE TABLE delivered (
+    op_id      TEXT NOT NULL,
+    target_ref TEXT NOT NULL,
+    thread_id  TEXT NOT NULL REFERENCES threads (id),
+    at         TEXT NOT NULL,
+    PRIMARY KEY (op_id, target_ref, thread_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER delivered_once BEFORE INSERT ON delivered
+WHEN EXISTS (SELECT 1 FROM delivered WHERE (op_id, target_ref, thread_id)
+             = (NEW.op_id, NEW.target_ref, NEW.thread_id))
+BEGIN SELECT RAISE(ABORT, 'ACZ-30: もう届けてある'); END;
+
+CREATE TRIGGER delivered_no_update BEFORE UPDATE ON delivered
+BEGIN SELECT RAISE(ABORT, 'ACZ-30: 届けた記録は変えられない'); END;
+
+CREATE TRIGGER delivered_no_delete BEFORE DELETE ON delivered
+BEGIN SELECT RAISE(ABORT, 'ACZ-30: 届けた記録は消せない'); END;
+
+-- acz changes が返す変化。seq と meta の世代が、位置になる。places は消した場所の一覧で、
+-- 消した文字列は入れない。first_turn は、変わったか、消した、最初のTurn
+CREATE TABLE changes (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    type       TEXT NOT NULL CHECK (type IN ('visibility', 'redacted', 'lost')),
+    thread_id  TEXT NOT NULL REFERENCES threads (id),
+    first_turn INTEGER,
+    source     TEXT,
+    actor      TEXT,
+    op_id      TEXT NOT NULL,
+    reason     TEXT,
+    places     TEXT CHECK (json_type(places) = 'array'),
+    at         TEXT NOT NULL,
+    FOREIGN KEY (thread_id, first_turn) REFERENCES turns (thread_id, number),
+    CONSTRAINT change_has_turn CHECK ((type = 'lost') = (first_turn IS NULL)),
+    CONSTRAINT redacted_has_places CHECK ((type = 'redacted') = (places IS NOT NULL))
+) STRICT;
+
+CREATE TRIGGER changes_no_replace BEFORE INSERT ON changes
+WHEN EXISTS (SELECT 1 FROM changes WHERE seq = NEW.seq)
+BEGIN SELECT RAISE(ABORT, 'changes: 知らせる変化は追記だけ'); END;
+
+CREATE TRIGGER changes_at_the_end AFTER INSERT ON changes
+WHEN NEW.seq < (SELECT max(seq) FROM changes)
+BEGIN SELECT RAISE(ABORT, 'changes: 知らせる変化は追記だけ'); END;
+
+CREATE TRIGGER changes_no_update BEFORE UPDATE ON changes
+BEGIN SELECT RAISE(ABORT, 'changes: 知らせる変化は追記だけ'); END;
+
+CREATE TRIGGER changes_no_delete BEFORE DELETE ON changes
+BEGIN SELECT RAISE(ABORT, 'changes: 知らせる変化は追記だけ'); END;
