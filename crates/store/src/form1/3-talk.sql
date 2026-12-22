@@ -352,6 +352,8 @@ CREATE TABLE thread_pairs (
 -- Turnに入れる入力。ほかのThreadから届いたものと、それについての知らせは message_id で本文を指す。
 -- halted は「止まった」の知らせで、about_turn は止まったTurn。origin_ref はWMHとKBPの参照。
 -- steer は差し込み。結果は、差し込み中（saving）、読まれた（read）、分からない（unknown）。
+-- 読まれずに終わって新しいTurnに移したもの（T6）も、番号を残すために steer のままにする。
+-- まとめたTurnが一部だけ読まれて終わったら、残りをもう一度移す。不明にしても、番号は残す。
 -- 送り直し（T11）は、新しい行を作り、resent_from で元を指す
 CREATE TABLE turn_inputs (
     id            TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),

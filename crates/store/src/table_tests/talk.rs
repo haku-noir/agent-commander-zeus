@@ -543,15 +543,37 @@ fn a_steered_input_moves_only_when_it_was_not_read() {
     ]);
     db.accept("UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#s1'");
 
-    // 完了と、読まれなかった差し込みの送信済みのTurnを、一度に保存する
-    let moved = "UPDATE turn_inputs SET turn = 3, delivery = 'with_turn', steer_token = NULL,
-                 steer_state = NULL";
-    let carried = turn(3, "sent", ", sent_at, tokens", ", '@4', '[\"t\", \"u\"]'");
-    db.accept(&format!(
-        "BEGIN; {}; {carried}; {moved} WHERE id = '#s2'; COMMIT",
-        at(COMPLETE, 2)
-    ));
-    db.refuse("ACZ-2", &format!("{moved} WHERE id = '#s1'"));
+    // 完了と、読まれなかった差し込みをまとめた送信済みのTurnを、一度に保存する。番号は入力に残る
+    db.accept(&steer("s3", 2, "user"));
+    let carry = |number: u32, unread: &str| {
+        let opened = turn(number, "sent", ", sent_at, tokens", ", '@4', '[\"t\"]'");
+        format!(
+            "BEGIN; {}; {opened}; UPDATE turn_inputs SET turn = {number} WHERE id IN ({unread}); COMMIT",
+            at(
+                &COMPLETE.replace("SET", "SET received_at = '@3',"),
+                number - 1
+            )
+        )
+    };
+    db.accept(&carry(3, "'#s2', '#s3'"));
+    // まとめたTurnの完了の知らせに一部の番号しかなければ、残りをもう一度移す
+    db.accept("UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#s2'");
+    db.accept(&carry(4, "'#s3'"));
+    for read in ["#s1", "#s2"] {
+        db.refuse(
+            "ACZ-2",
+            &format!("UPDATE turn_inputs SET turn = 4 WHERE id = '{read}'"),
+        );
+    }
+
+    // 不明にしても番号は残り、後から番号が来れば、読まれたとする
+    db.accept("UPDATE turn_inputs SET steer_state = 'unknown' WHERE id = '#s3'");
+    db.refuse(
+        "steer_is_whole",
+        "UPDATE turn_inputs SET steer_token = NULL WHERE id = '#s3'",
+    );
+    db.accept(&at(INTERRUPT, 4));
+    db.accept("UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#s3'");
 }
 
 // ---- 止めている理由 ----
