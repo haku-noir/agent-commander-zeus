@@ -1,0 +1,121 @@
+-- 許可と確認（docs/DETAIL.md 10章）。
+
+-- pushをまとめて許した範囲。thread_id がNULLなら、どの会話からのpushにも効く
+CREATE TABLE push_grants (
+    id            TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    repository_id TEXT NOT NULL REFERENCES repositories (id),
+    remote        TEXT NOT NULL CHECK (remote <> ''),
+    branch        TEXT NOT NULL CHECK (branch <> ''),
+    thread_id     TEXT REFERENCES threads (id),
+    granted_at    TEXT NOT NULL,
+    expires_at    TEXT NOT NULL,
+    revoked_at    TEXT,
+    CONSTRAINT grant_is_short CHECK (
+        ifnull(unixepoch(expires_at) - unixepoch(granted_at) BETWEEN 1 AND 28800, 0))
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER push_grants_only_private BEFORE INSERT ON push_grants
+WHEN (SELECT audience FROM repositories WHERE id = NEW.repository_id) IS NOT 'private'
+BEGIN SELECT RAISE(ABORT, 'ACZ-41: まとめて許せるのは、非公開のリポジトリだけ'); END;
+
+CREATE TRIGGER push_grants_no_replace BEFORE INSERT ON push_grants
+WHEN EXISTS (SELECT 1 FROM push_grants WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'push_grants: 置き換えられない'); END;
+
+-- 延ばすときと、範囲を変えるときは、選び直して新しい行にする
+CREATE TRIGGER push_grants_only_revoke BEFORE UPDATE ON push_grants
+WHEN (NEW.id, NEW.repository_id, NEW.remote, NEW.branch, NEW.thread_id, NEW.granted_at, NEW.expires_at)
+     IS NOT (OLD.id, OLD.repository_id, OLD.remote, OLD.branch, OLD.thread_id, OLD.granted_at,
+             OLD.expires_at)
+     OR (OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS NOT OLD.revoked_at)
+BEGIN SELECT RAISE(ABORT, 'ACZ-41: 許した範囲と時間は変えられず、取り消しは戻せない'); END;
+
+-- run は実行の許可、tool は道具の分類、external は公開と課金、ask は会話の中だけの確認（acz ask）。
+-- subject は尋ねた内容。まとめての許しで送ったpushも、grant_id を付けて残す。
+-- findings は、見つけたものの種類（kind）、場所（place）、確かめた印（seen）だけ。値は入れない
+CREATE TABLE approvals (
+    id            TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    thread_id     TEXT NOT NULL,
+    turn          INTEGER NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('run', 'tool', 'external', 'push', 'ask')),
+    subject       TEXT NOT NULL CHECK (json_type(subject) = 'object'),
+    state         TEXT NOT NULL CHECK (state IN ('waiting', 'allowed', 'denied', 'withdrawn')),
+    answer        TEXT,
+    repository_id TEXT REFERENCES repositories (id),
+    remote        TEXT,
+    commits       TEXT CHECK (json_type(commits) = 'array' AND json_array_length(commits) >= 1),
+    findings      TEXT CHECK (json_type(findings) = 'array'),
+    grant_id      TEXT REFERENCES push_grants (id),
+    send_state    TEXT CHECK (send_state IN ('sending', 'sent', 'failed', 'unknown')),
+    created_at    TEXT NOT NULL,
+    decided_at    TEXT,
+    FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number),
+    CONSTRAINT decided_has_time CHECK ((state = 'waiting') = (decided_at IS NULL)),
+    CONSTRAINT push_is_whole CHECK (CASE kind
+        WHEN 'push' THEN repository_id IS NOT NULL AND remote IS NOT NULL AND commits IS NOT NULL
+                         AND findings IS NOT NULL
+        ELSE repository_id IS NULL AND remote IS NULL AND commits IS NULL AND findings IS NULL
+             AND grant_id IS NULL END),
+    CONSTRAINT only_allowed_push_is_sent CHECK (send_state IS NULL
+        OR (kind = 'push' AND state = 'allowed'))
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER approvals_no_replace BEFORE INSERT ON approvals
+WHEN EXISTS (SELECT 1 FROM approvals WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'approvals: 置き換えられない'); END;
+
+CREATE TRIGGER approvals_findings_insert BEFORE INSERT ON approvals
+WHEN EXISTS (SELECT 1 FROM json_each(NEW.findings) AS found, json_each(found.value) AS field
+             WHERE found.type <> 'object' OR field.key NOT IN ('kind', 'place', 'seen'))
+BEGIN SELECT RAISE(ABORT, 'ACZ-33: 見つけた値は残せない'); END;
+
+CREATE TRIGGER approvals_findings_update BEFORE UPDATE ON approvals
+WHEN EXISTS (SELECT 1 FROM json_each(NEW.findings) AS found, json_each(found.value) AS field
+             WHERE found.type <> 'object' OR field.key NOT IN ('kind', 'place', 'seen'))
+BEGIN SELECT RAISE(ABORT, 'ACZ-33: 見つけた値は残せない'); END;
+
+CREATE TRIGGER approvals_keep BEFORE UPDATE ON approvals
+WHEN (NEW.id, NEW.thread_id, NEW.turn, NEW.kind, NEW.repository_id, NEW.commits, NEW.grant_id,
+      NEW.created_at)
+     IS NOT (OLD.id, OLD.thread_id, OLD.turn, OLD.kind, OLD.repository_id, OLD.commits, OLD.grant_id,
+      OLD.created_at)
+     OR ((NEW.subject, NEW.remote) IS NOT (OLD.subject, OLD.remote)
+         AND NOT EXISTS (SELECT 1 FROM erase_gate))
+BEGIN SELECT RAISE(ABORT, 'ACZ-31: 尋ねた内容と、送るコミットは変えられない'); END;
+
+-- 決めるのも、送り始めるのも一度だけ。送れたか分からなければ、送り先を見て決める
+CREATE TRIGGER approvals_once BEFORE UPDATE ON approvals
+WHEN (OLD.state <> 'waiting' AND (NEW.state, NEW.decided_at) IS NOT (OLD.state, OLD.decided_at))
+     OR (NEW.send_state IS NOT OLD.send_state AND NOT CASE
+            WHEN OLD.send_state IS NULL THEN NEW.send_state = 'sending'
+            WHEN OLD.send_state = 'sending' THEN ifnull(NEW.send_state IN ('sent', 'failed', 'unknown'), 0)
+            WHEN OLD.send_state = 'unknown' THEN ifnull(NEW.send_state IN ('sent', 'failed'), 0)
+            ELSE 0 END)
+BEGIN SELECT RAISE(ABORT, 'ACZ-31: 決めたことは変えられず、送るのは一度だけ'); END;
+
+CREATE TRIGGER approvals_no_delete BEFORE DELETE ON approvals
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, 'ACZ-31: 許可の記録は消せない'); END;
+
+-- 検査で探す語。personal は利用者の名前など、video はほかの人の動画に由来するもの
+CREATE TABLE scan_words (
+    id       TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    kind     TEXT NOT NULL CHECK (kind IN ('personal', 'video')),
+    word     TEXT NOT NULL UNIQUE CHECK (trim(word) <> ''),
+    added_at TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- MCPの道具の分類。external は「外へ書く・課金がある」で、毎回確認する
+CREATE TABLE tool_classes (
+    tool       TEXT NOT NULL PRIMARY KEY CHECK (tool <> ''),
+    class      TEXT NOT NULL CHECK (class IN ('read', 'external')),
+    decided_at TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- エージェントに読ませない場所と、送ってよいかの値
+CREATE TABLE path_rules (
+    path_key TEXT NOT NULL PRIMARY KEY,
+    path     TEXT NOT NULL CHECK (path <> ''),
+    ai       TEXT NOT NULL CHECK (ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)),
+    added_at TEXT NOT NULL
+) STRICT, WITHOUT ROWID;

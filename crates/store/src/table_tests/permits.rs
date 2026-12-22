@@ -1,0 +1,166 @@
+//! 許可と確認。
+
+use super::Db;
+
+fn db() -> Db {
+    let db = Db::with_request();
+    db.accept(
+        "INSERT INTO repositories VALUES ('r1', NULL, 'private', 'confirm', NULL, NULL);
+         INSERT INTO repositories VALUES ('r2', NULL, 'public', 'confirm', NULL, NULL);
+         INSERT INTO repositories VALUES ('r3', NULL, NULL, NULL, NULL, NULL)",
+    );
+    db
+}
+
+fn grant(id: &str, repository: &str, until: &str) -> String {
+    format!(
+        "INSERT OR REPLACE INTO push_grants
+         VALUES ('#{id}', '{repository}', 'origin', 'main', '#a', '2030-01-01T00:00:00.000Z', '{until}', NULL)"
+    )
+}
+
+/// ACZ-41。ACZ-26の例外は、非公開のリポジトリだけ
+#[test]
+fn pushes_are_permitted_together_only_for_a_while_and_in_private() {
+    let db = db();
+    let eight = "2030-01-01T08:00:00.000Z";
+    db.accept(&grant("g", "r1", eight));
+    db.refuse("ACZ-41", &grant("g2", "r2", eight));
+    db.refuse("ACZ-41", &grant("g2", "r3", eight));
+    db.refuse(
+        "grant_is_short",
+        &grant("g2", "r1", "2030-01-01T08:00:01.000Z"),
+    );
+    db.refuse(
+        "grant_is_short",
+        &grant("g2", "r1", "2030-01-01T00:00:00.000Z"),
+    );
+    db.refuse("grant_is_short", &grant("g2", "r1", "ずっと"));
+    db.refuse("置き換えられない", &grant("g", "r1", eight));
+    db.refuse_all(&[
+        (
+            "ACZ-41",
+            "UPDATE push_grants SET expires_at = '2030-01-01T07:00:00.000Z'",
+        ),
+        ("ACZ-41", "UPDATE push_grants SET thread_id = NULL"),
+        ("ACZ-41", "UPDATE push_grants SET branch = 'other'"),
+        ("ACZ-41", "UPDATE push_grants SET repository_id = 'r2'"),
+    ]);
+    db.accept("UPDATE push_grants SET revoked_at = '@9'");
+    db.refuse("ACZ-41", "UPDATE push_grants SET revoked_at = NULL");
+}
+
+fn ask(id: &str, kind: &str, columns: &str, values: &str) -> String {
+    format!(
+        "INSERT OR REPLACE INTO approvals (id, thread_id, turn, kind, subject, state, created_at{columns})
+         VALUES ('#{id}', '#a', 1, '{kind}', '{{}}', 'waiting', '@5'{values})"
+    )
+}
+
+fn push(id: &str, findings: &str) -> String {
+    let columns = ", repository_id, remote, commits, findings";
+    ask(
+        id,
+        "push",
+        columns,
+        &format!(", 'r1', 'origin', '[\"c1\"]', '{findings}'"),
+    )
+}
+
+/// ACZ-31
+#[test]
+fn a_push_sends_the_shown_commits_once() {
+    let db = db();
+    db.accept(&push("k", "[]"));
+    db.refuse("置き換えられない", &push("k", "[]"));
+    let allow = "UPDATE approvals SET state = 'allowed', decided_at = '@6'";
+    let send = |state: &str| format!("UPDATE approvals SET send_state = '{state}'");
+    db.refuse("only_allowed_push_is_sent", &send("sending"));
+    db.accept(allow);
+    db.refuse_all(&[
+        ("ACZ-31", "UPDATE approvals SET commits = '[\"c2\"]'"),
+        ("ACZ-31", "UPDATE approvals SET remote = 'other'"),
+        ("ACZ-31", "UPDATE approvals SET subject = '{\"x\":1}'"),
+        ("ACZ-31", "UPDATE approvals SET repository_id = 'r2'"),
+        ("ACZ-31", "UPDATE approvals SET state = 'denied'"),
+        (
+            "ACZ-31",
+            "UPDATE approvals SET state = 'waiting', decided_at = NULL",
+        ),
+        ("ACZ-31", "DELETE FROM approvals"),
+    ]);
+    db.refuse("ACZ-31", &send("sent"));
+    db.accept(&send("sending"));
+    db.accept(&send("unknown"));
+    db.refuse("ACZ-31", &send("sending"));
+    db.refuse("ACZ-31", "UPDATE approvals SET send_state = NULL");
+    db.accept(&send("sent"));
+    for state in ["sending", "failed", "unknown"] {
+        db.refuse("ACZ-31", &send(state));
+    }
+}
+
+/// ACZ-33
+#[test]
+fn findings_hold_no_found_value() {
+    let db = db();
+    let place = "{\"kind\":\"key\",\"place\":\"a.txt:3\",\"seen\":true}";
+    db.accept(&push("k", &format!("[{place}]")));
+    db.refuse(
+        "ACZ-33",
+        &push("k2", "[{\"kind\":\"key\",\"value\":\"x\"}]"),
+    );
+    db.refuse(
+        "ACZ-33",
+        &push("k2", &format!("[{place}, {{\"text\":\"x\"}}]")),
+    );
+    db.refuse("ACZ-33", &push("k2", "[12]"));
+    db.refuse("malformed", &push("k2", "[\"x\"]"));
+    db.refuse(
+        "ACZ-33",
+        "UPDATE approvals SET findings = '[{\"value\":\"x\"}]'",
+    );
+}
+
+#[test]
+fn an_approval_has_the_columns_its_kind_needs() {
+    let db = db();
+    for kind in ["run", "tool", "external", "ask"] {
+        db.accept(&ask(kind, kind, "", ""));
+    }
+    db.refuse("push_is_whole", &ask("k", "push", "", ""));
+    db.refuse("push_is_whole", &ask("k", "run", ", remote", ", 'origin'"));
+    db.refuse("CHECK", &ask("k", "deploy", "", ""));
+    db.refuse("decided_has_time", "UPDATE approvals SET state = 'denied'");
+}
+
+#[test]
+fn words_tools_and_paths_are_listed_once() {
+    let db = db();
+    db.accept(
+        "INSERT INTO scan_words VALUES ('#s', 'personal', '架空の名前', '@1');
+         INSERT INTO tool_classes VALUES ('mail.send', 'external', '@1');
+         INSERT INTO path_rules VALUES ('k', '<場所>', '{\"all\":\"deny\"}', '@1')",
+    );
+    db.refuse_all(&[
+        (
+            "UNIQUE",
+            "INSERT INTO scan_words VALUES ('#s2', 'video', '架空の名前', '@1')",
+        ),
+        // 空の語は、すべてに当たる
+        (
+            "CHECK",
+            "INSERT INTO scan_words VALUES ('#s2', 'video', ' ', '@1')",
+        ),
+        (
+            "UNIQUE",
+            "INSERT INTO tool_classes VALUES ('mail.send', 'read', '@1')",
+        ),
+        ("CHECK", "UPDATE tool_classes SET class = 'maybe'"),
+        (
+            "UNIQUE",
+            "INSERT INTO path_rules VALUES ('k', 'x', '{\"all\":\"deny\"}', '@1')",
+        ),
+        ("CHECK", "UPDATE path_rules SET ai = '{}'"),
+    ]);
+}

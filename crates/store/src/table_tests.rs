@@ -7,6 +7,7 @@ use rusqlite::Connection;
 use crate::db::FORMS;
 
 mod given;
+mod permits;
 mod places;
 mod talk;
 
@@ -178,10 +179,10 @@ fn fill(sql: &str) -> String {
 #[test]
 fn every_table_of_the_design_is_there_and_strict() {
     let db = Db::new();
-    let wanted = "clearances erase_gate events given_items given_texts lost_turns messages meta notes profile_versions profiles repositories requests sessions shared_instructions thread_actors thread_holds thread_pairs threads turn_files turn_inputs turns workspace_projects workspaces";
+    let wanted = "approvals clearances erase_gate events given_items given_texts lost_turns messages meta notes path_rules profile_versions profiles push_grants repositories requests scan_words sessions shared_instructions thread_actors thread_holds thread_pairs threads tool_classes turn_files turn_inputs turns workspace_projects workspaces";
     let wanted: Vec<&str> = wanted.split_whitespace().collect();
     assert_eq!(db.names("table"), wanted);
-    assert_eq!(wanted.len(), 24);
+    assert_eq!(wanted.len(), 29);
     let loose = "SELECT count(*) FROM pragma_table_list
                  WHERE schema = 'main' AND strict = 0 AND name NOT LIKE 'sqlite_%'";
     let loose: i64 = db.0.query_row(loose, [], |row| row.get(0)).unwrap();
