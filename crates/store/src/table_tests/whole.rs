@@ -114,7 +114,7 @@ fn a_steered_input_takes_every_path_of_the_design() {
     let carried = |number: u32, tokens: &str| {
         format!(
             "INSERT INTO turns (thread_id, number, state, created_at, sent_at, tokens, answer_order, included)
-             VALUES ('#a', {number}, 'sent', '@6', '@6', '{tokens}', {number}, '[1]')"
+             VALUES ('#a', {number}, 'sent', '@6', '@6', '{tokens}', {number}, '[[1,1]]')"
         )
     };
     let into = |number: u32| format!("turn = {number}, delivery = 'with_turn', steer_state = NULL");
@@ -161,6 +161,67 @@ fn a_steered_input_takes_every_path_of_the_design() {
     ]));
 }
 
+/// T5、T6。まとめたTurnの一部が、受領の知らせのないまま、または受領した後に終わる。
+/// 規則の `MarkReceived` の `rest` は、残りの入力を変えてから、Turnを受領する順で保存する
+#[test]
+fn a_part_of_a_carried_turn_is_received() {
+    let set = |id: &str, set: &str| format!("UPDATE turn_inputs SET {set} WHERE id = '#{id}'");
+    let rest = "delivery = 'steer', steer_state = 'saving'";
+    let read = "steer_state = 'read'";
+    let into = |number: u32| format!("turn = {number}, delivery = 'with_turn', steer_state = NULL");
+    let carried = |number: u32, tokens: &str| {
+        format!(
+            "INSERT INTO turns (thread_id, number, state, created_at, sent_at, tokens, answer_order, included)
+             VALUES ('#a', {number}, 'sent', '@6', '@6', '{tokens}', {number}, '[[1,{}]]')",
+            number - 1
+        )
+    };
+    let three = || {
+        let db = Db::new();
+        db.answering("a", 1);
+        for id in ["s1", "s2", "s3"] {
+            let columns = ", body, delivery, token, steer_state";
+            let values = format!(", 'x', 'steer', '{id}', 'saving'");
+            db.accept(&input(id, "a", 1, "user", columns, &values));
+        }
+        db.accept(&once(&[
+            &of(COMPLETE, "a", 1),
+            &carried(2, "[\"s1\", \"s2\", \"s3\"]"),
+            &set("s1", &into(2)),
+            &set("s2", &into(2)),
+            &set("s3", &into(2)),
+        ]));
+        db
+    };
+    let receive = |token: &str| of(&format!("{RECEIVE}, tokens = '[\"{token}\"]'"), "a", 2);
+
+    // 知らせのないまま、二つ分の番号だけで完了した。残りの一つは、次のTurnへ移る
+    let db = three();
+    db.accept(&once(&[
+        &set("s2", rest),
+        &set("s3", rest),
+        &receive("s1"),
+        &set("s2", read),
+        &of(COMPLETE, "a", 2),
+        &carried(3, "[\"s3\"]"),
+        &set("s3", &into(3)),
+    ]));
+
+    // 先頭でない番号が先に受領され、残りは分からないまま中断した
+    let db = three();
+    db.accept(&once(&[&set("s1", rest), &set("s3", rest), &receive("s2")]));
+    db.accept(&set("s3", read));
+    db.accept(&once(&[
+        &set("s1", "steer_state = 'unknown'"),
+        &of(&stopped("failed"), "a", 2),
+    ]));
+
+    // どれも受領されないまま落ちた
+    let db = three();
+    db.accept(&of(UNKNOWN, "a", 2));
+    db.accept(&of(&stopped("decided"), "a", 2));
+}
+
 /// T7、T10、T12、T14、T15と、計画した停止の「再開」
 #[test]
 fn a_thread_stops_starts_and_drops_its_inputs() {
@@ -181,7 +242,7 @@ fn a_thread_stops_starts_and_drops_its_inputs() {
     let own =
         "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, tokens,
                    answer_order, included)
-               VALUES ('#a', 3, 'sent', '@6', '@6', '@6', '[\"own\"]', 2, '[1]')";
+               VALUES ('#a', 3, 'sent', '@6', '@6', '@6', '[\"own\"]', 2, '[[1,1]]')";
     db.accept(&once(&[&of(CLEAR, "a", 2), own]));
     db.accept(&of(COMPLETE, "a", 3));
     db.accept(&of(PREPARE, "a", 2));
@@ -296,13 +357,14 @@ fn an_actor_goes_on_in_a_new_thread() {
     let moved = |id: &str, from: &str| {
         format!(
             "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, from_thread, message_id, origin_ref,
-                 written_turn, written_reads, resent_from, created_at)
+                 written_turn, written_reads, resent_from, moved_from, created_at)
              SELECT '#{id}', '#c', 1, kind, body, from_thread, message_id, origin_ref, written_turn,
-                 written_reads, id, created_at FROM turn_inputs WHERE id = '#{from}'"
+                 written_reads, resent_from, id, created_at FROM turn_inputs WHERE id = '#{from}'"
         )
     };
     db.accept(&once(&[
         "UPDATE thread_actors SET detached_at = '@6' WHERE thread_id = '#b'",
+        "UPDATE threads SET continued_by = '#c' WHERE id = '#b'",
         "INSERT INTO thread_actors VALUES ('#c', 'wmh:actor/1', '@6', NULL)",
         "UPDATE messages SET to_thread = '#c', reminded_at = NULL WHERE id = '#m'",
         "UPDATE turn_inputs SET withdrawn_at = '@6' WHERE turn = 2",
@@ -394,10 +456,10 @@ fn a_fork_copies_ended_turns_with_their_numbers_and_order() {
     let own =
         "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, tokens,
                    answer_order, included)
-               VALUES ('#a', 3, 'sent', '@6', '@6', '@6', '[\"own\"]', 2, '[1]')";
+               VALUES ('#a', 3, 'sent', '@6', '@6', '@6', '[\"own\"]', 2, '[[1,1]]')";
     db.accept(own);
     db.accept(&of(COMPLETE, "a", 3));
-    db.accept(&of(&format!("{SEND}, included = '[1, 3]'"), "a", 2));
+    db.accept(&of(&format!("{SEND}, included = '[[1,1],[3,3]]'"), "a", 2));
     db.accept(&of(RECEIVE, "a", 2));
     let columns = ", body, delivery, token, steer_state";
     let steer = |id: &str, thread: &str| {
@@ -434,7 +496,7 @@ fn a_fork_copies_ended_turns_with_their_numbers_and_order() {
         &of(COMPLETE, "f", 1),
         &own.replace("'#a'", "'#f'"),
         &of(COMPLETE, "f", 3),
-        &of(&send(3, "[1, 3]"), "f", 2),
+        &of(&send(3, "[[1,1],[3,3]]"), "f", 2),
         &of(RECEIVE, "f", 2),
         &steer("fs", "f"),
         "UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#fs'",

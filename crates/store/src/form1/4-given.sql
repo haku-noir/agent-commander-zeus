@@ -91,8 +91,8 @@ CREATE TABLE turn_files (
     FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number)
 ) STRICT, WITHOUT ROWID;
 
--- 送れないものを含むTurnのうち、利用者が見て、このプロバイダに渡してよいとしたもの。turns は番号の
--- 集まりで持つ。応答した順は番号の順と違うことがあり、始めと終わりでは、見ていないTurnが入り得るため。
+-- 送れないものを含むTurnのうち、利用者が見て、このプロバイダに渡してよいとしたもの。turns は、
+-- turns.included と同じ書き方の、番号の範囲の列。見ていないTurnが間にあれば、範囲を分ける。
 -- 許した後に新しく送れなくなったら、行は残し、ended_at と理由を付けて外す
 CREATE TABLE clearances (
     id         TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
@@ -111,10 +111,21 @@ CREATE TRIGGER clearances_no_replace BEFORE INSERT ON clearances
 WHEN EXISTS (SELECT 1 FROM clearances WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 許した範囲は置き換えられない'); END;
 
-CREATE TRIGGER clearances_real_turns BEFORE INSERT ON clearances
-WHEN EXISTS (SELECT 1 FROM json_each(NEW.turns) AS one WHERE one.type <> 'integer' OR NOT EXISTS (
-        SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, one.value)))
-BEGIN SELECT RAISE(ABORT, 'clearances: turns は、このThreadのTurnの番号だけ'); END;
+CREATE TRIGGER clearances_answered_turns BEFORE INSERT ON clearances
+WHEN EXISTS (
+        SELECT 1 FROM json_each(NEW.turns) AS one WHERE NOT CASE
+            WHEN one.type <> 'array' OR json_array_length(one.value) <> 2 THEN 0
+            WHEN json_type(one.value, '$[0]') <> 'integer'
+                 OR json_type(one.value, '$[1]') <> 'integer' THEN 0
+            ELSE one.value ->> 0 <= one.value ->> 1
+                -- 次の範囲は、間を空けて始まる
+                AND ifnull(json_extract(NEW.turns, '$[' || (one.key + 1) || '][0]') > (one.value ->> 1) + 1, 1)
+                -- 範囲の番号が、すべて条件に合う
+                AND (one.value ->> 1) - (one.value ->> 0) + 1 = (
+                    SELECT count(*) FROM turns WHERE thread_id = NEW.thread_id
+                    AND number BETWEEN one.value ->> 0 AND one.value ->> 1 AND answer_order IS NOT NULL)
+            END)
+BEGIN SELECT RAISE(ABORT, 'clearances: turns は、送ったことのあるTurnの番号の範囲だけ'); END;
 
 CREATE TRIGGER clearances_only_end BEFORE UPDATE ON clearances
 WHEN OLD.ended_at IS NOT NULL

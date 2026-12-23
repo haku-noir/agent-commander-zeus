@@ -178,8 +178,12 @@ fn only_an_unreceived_part_of_a_carried_turn_becomes_a_steer() {
     db.refuse("ACZ-2", &change("s2", &back.replace("saving", "unknown")));
     db.refuse("ACZ-2", &change("s2", &format!("{back}, token = 's1'")));
     db.refuse("ACZ-2", &change("s2", &format!("{back}, turn = 1")));
+    // 残りを変えないまま受領すると、読まれていない入力が、読まれたように見える（ACZ-3）
+    let received = on(&format!("{RECEIVE}, tokens = '[\"s1\"]'"), 2);
+    db.refuse("received_one_token", &on(RECEIVE, 2));
+    db.refuse("ACZ-3", &received);
     db.accept(&change("s2", back));
-    db.accept(&on(&format!("{RECEIVE}, tokens = '[\"s1\"]'"), 2));
+    db.accept(&received);
     // 受領した入力は、受領していない形に戻らない
     db.refuse("ACZ-2", &change("s1", back));
 
@@ -200,7 +204,9 @@ fn a_carried_input_does_not_go_back_after_the_turn_moved_on() {
     let db = Db::new();
     let into = |number: u32| format!("turn = {number}, delivery = 'with_turn', steer_state = NULL");
     let back = "delivery = 'steer', steer_state = 'saving'";
-    for (number, next) in [(1, RECEIVE), (3, "UPDATE turns SET state = 'unknown'")] {
+    let received = format!("{RECEIVE}, tokens = '[\"t\"]'");
+    let unknown = "UPDATE turns SET state = 'unknown'";
+    for (number, next) in [(1, received.as_str()), (3, unknown)] {
         db.answering("a", number);
         let id = format!("s{number}");
         db.accept(&steer(&id, number, "saving"));
@@ -233,6 +239,8 @@ fn a_carried_turn_can_return_to_waiting() {
     );
     db.refuse("ACZ-2", &change("s", "token = NULL"));
     db.accept(&on(RETURN, 2));
+    // 前の番号を残したまま送り直すと、前に送ったプロセスの知らせと取り違える
+    db.refuse("ACZ-2", &on(SEND, 2));
     db.refuse(
         "ACZ-2",
         &change("s", "delivery = 'steer', steer_state = 'saving'"),
@@ -317,8 +325,8 @@ fn an_ended_session_is_never_used_again() {
             "ACZ-43",
             &format!(
                 "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, tokens,
-                     answer_order, session_id)
-                 VALUES ('#a', 2, 'sent', '@1', '@1', '@1', '[1]', 1, '{other}')"
+                     answer_order, included, session_id)
+                 VALUES ('#a', 2, 'sent', '@1', '@1', '@1', '[1]', 1, '[]', '{other}')"
             ),
         );
     }
@@ -420,53 +428,87 @@ fn a_decided_turn_value_is_not_cleared() {
     db.refuse("ACZ-24", &on("UPDATE turns SET ai = NULL", 2));
 }
 
+/// 番号の範囲の列として、形が正しくないもの。1と2だけが先に応答しているときに使う
+const BAD_RANGES: [&str; 16] = [
+    "[1]",
+    "[[1]]",
+    "[[1,2,3]]",
+    "[[2,1]]",
+    "[[\"1\",2]]",
+    "[[1.0,2]]",
+    "[[1,\"2\"]]",
+    "[[1,2.0]]",
+    "[null]",
+    "[\"1\"]",
+    // 重なる、順番が違う、続いているのに分かれている
+    "[[1,2],[2,2]]",
+    "[[2,2],[1,1]]",
+    "[[1,1],[2,2]]",
+    // ない番号、0、先に応答していない番号が、間に入る
+    "[[9,9]]",
+    "[[0,1]]",
+    "[[1,3]]",
+];
+
 /// ACZ-24：会話に入っていたTurnと、応答した順は、送ると決めるときに決まる。後から変えると、
 /// 「送れない」の引き継ぎが漏れる
 #[test]
 fn what_a_talk_included_is_fixed_when_sent() {
     let db = Db::new();
     db.completed("a", 1);
-    db.waiting("a", 2);
-    db.waiting("a", 3);
-    // 番号3が先に応答する。2は、番号は前でも、まだ会話に入っていない
+    db.completed("a", 2);
+    ["3", "4", "5"]
+        .iter()
+        .for_each(|n| db.waiting("a", n.parse().unwrap()));
+    // 番号4が先に応答する。3は、番号は前でも、まだ会話に入っていない
     let send = |included: &str| format!("{SEND}, included = '{included}'");
-    for bad in ["[2]", "[3]", "[9]", "[\"1\"]", "[1.5]", "[null]"] {
-        db.refuse("included", &on(&send(bad), 3));
+    for bad in BAD_RANGES {
+        db.refuse("included", &on(&send(bad), 4));
     }
-    for bad in ["{}", "[1,]", "1"] {
-        db.refuse("CHECK", &on(&send(bad), 3));
+    for bad in ["{}", "[[1,2],]", "1"] {
+        assert!(db.run(&on(&send(bad), 4)).is_err(), "{bad}");
     }
-    db.accept(&on(&send("[1]"), 3));
-    db.refuse("ACZ-24", &on("UPDATE turns SET included = '[]'", 3));
-    db.refuse("ACZ-24", &on("UPDATE turns SET included = NULL", 3));
-    db.refuse("ACZ-24", &on("UPDATE turns SET answer_order = 9", 3));
+    db.refuse("included", &on(&send("[[4,4]]"), 4));
+    db.accept(&on(&send("[[1,2]]"), 4));
+    for set in ["included = '[]'", "included = NULL", "answer_order = 9"] {
+        db.refuse("ACZ-24", &on(&format!("UPDATE turns SET {set}"), 4));
+    }
+    db.accept(&on(RECEIVE, 4));
+    db.accept(&on(COMPLETE, 4));
+    db.refuse("included", &on(&send("[[1,4]]"), 3));
+    db.accept(&on(&send("[[1,2],[4,4]]"), 3));
     db.accept(&on(RECEIVE, 3));
     db.accept(&on(COMPLETE, 3));
-    db.accept(&on(&send("[1, 3]"), 2));
-    db.accept(&on(RECEIVE, 2));
-    db.accept(&on(COMPLETE, 2));
-    db.refuse("ACZ-24", &on("UPDATE turns SET included = '[1]'", 2));
-    db.refuse("ACZ-24", &on("UPDATE turns SET answer_order = 9", 2));
+    for set in ["included = '[[1,2]]'", "answer_order = 9"] {
+        db.refuse("ACZ-24", &on(&format!("UPDATE turns SET {set}"), 3));
+    }
     // 記録がないのは「すべて入っていた」の意味なので、後から足すと緩む
     db.refuse("ACZ-24", &on("UPDATE turns SET included = '[]'", 1));
+    db.accept(&on(&send("[[1,4]]"), 5));
+}
 
-    // 自分から始まる応答（T14）も同じ
+/// ACZ-24：自分から始まる応答（T14）も、会話に入っていたTurnを必ず書く
+#[test]
+fn a_self_started_answer_records_its_talk() {
+    let db = Db::new();
+    db.completed("a", 1);
+    db.completed("a", 2);
+    db.waiting("a", 3);
     let own = |included: &str, order: &str| {
         format!(
             "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, tokens,
                  answer_order, included)
-             VALUES ('#a', 4, 'sent', '@6', '@6', '@6', '[1]', {order}, '{included}')"
+             VALUES ('#a', 4, 'sent', '@6', '@6', '@6', '[1]', {order}, {included})"
         )
     };
-    db.refuse("included", &own("[4]", "4"));
-    // まだ応答していないTurnは、会話に入っていない
-    db.waiting("b", 1);
-    let other = own("[1]", "4").replace("'#a', 4", "'#b', 4");
-    db.refuse("included", &other);
-    db.refuse("included", &own("[\"1\"]", "4"));
-    db.refuse("ACZ-24", &own("[1]", "3"));
-    db.refuse("state_has_its_times", &own("[]", "NULL"));
-    db.accept(&own("[1, 2, 3]", "4"));
+    for bad in BAD_RANGES {
+        db.refuse("included", &own(&format!("'{bad}'"), "3"));
+    }
+    db.refuse("included", &own("'[[1,4]]'", "3"));
+    db.refuse("ACZ-24", &own("NULL", "3"));
+    db.refuse("ACZ-24", &own("'[]'", "2"));
+    db.refuse("state_has_its_times", &own("'[]'", "NULL"));
+    db.accept(&own("'[[1,2]]'", "3"));
 }
 
 /// 応答した順は、Threadごとに増える。待ちに戻して送り直すと、新しい順になる
@@ -627,17 +669,20 @@ fn a_clearance_ends_but_stays() {
              VALUES ('#k', '#a', 'codex', '{turns}', 'user', '@6')"
         )
     };
-    for bad in ["[1, 4]", "[\"1\"]", "[1.5]", "[null]"] {
+    db.waiting("a", 4);
+    for bad in BAD_RANGES.iter().filter(|bad| **bad != "[[1,3]]") {
         db.refuse("clearances: turns", &add(bad));
     }
-    for bad in ["[]", "{}", "1", "[1,]"] {
-        db.refuse("CHECK", &add(bad));
+    // まだ送っていないTurnは、見て許すことができない
+    db.refuse("clearances: turns", &add("[[1,4]]"));
+    for bad in ["[]", "{}", "1", "[[1,1],]"] {
+        assert!(db.run(&add(bad)).is_err(), "{bad}");
     }
     // 番号の続きでなくてよい
-    db.accept(&add("[1, 3]"));
-    db.refuse("ACZ-24", &add("[1]"));
+    db.accept(&add("[[1,1],[3,3]]"));
+    db.refuse("ACZ-24", &add("[[1,1]]"));
     db.refuse("ACZ-24", "UPDATE clearances SET provider = 'agy'");
-    db.refuse("ACZ-24", "UPDATE clearances SET turns = '[1, 2, 3]'");
+    db.refuse("ACZ-24", "UPDATE clearances SET turns = '[[1,3]]'");
     db.refuse(
         "clearance_end_has_reason",
         "UPDATE clearances SET ended_at = '@7'",
@@ -665,4 +710,97 @@ fn a_ruling_and_its_loss_are_told_once_each() {
         db.refuse("ACZ-30", &add(about));
     }
     db.refuse("CHECK", &add("other"));
+}
+
+/// ACZ-30：届ける相手のThreadがなく、利用者にだけ示した知らせも、一度だけ
+#[test]
+fn a_ruling_shown_only_to_the_user_is_shown_once() {
+    let db = Db::new();
+    let add = |to: &str, about: &str| {
+        format!(
+            "INSERT OR REPLACE INTO delivered (op_id, target_ref, thread_id, about, at)
+             VALUES ('op', 'wmh:question/1', {to}, '{about}', '@1')"
+        )
+    };
+    db.accept(&add("NULL", "ruling"));
+    db.refuse("ACZ-30", &add("NULL", "ruling"));
+    // 担当が戻ってThreadに届けるのは、別の知らせ
+    db.accept(&add("'#a'", "ruling"));
+    db.accept(&add("NULL", "vanished"));
+    db.refuse("ACZ-30", "UPDATE delivered SET thread_id = '#b'");
+
+    // トリガーがなくても、一意の索引が守る
+    db.accept("DROP TRIGGER delivered_once");
+    let plain = add("NULL", "ruling").replace("OR REPLACE", "");
+    db.refuse("UNIQUE", &plain);
+}
+
+/// 続きをする新しいThreadは、一度だけ決まり、輪にも、合流にもならない。
+/// 間違うと、届いていない判断が、届けたものとして数えられる（ACZ-48の土台）
+#[test]
+fn a_thread_is_continued_once_and_never_in_a_ring() {
+    let db = Db::new();
+    db.accept(
+        "INSERT INTO threads (id, workspace_id, profile_id, ai, created_at)
+         VALUES ('#d', '#w', '#p', '{\"all\":\"allow\"}', '@1')",
+    );
+    let go = |from: &str, to: &str| {
+        format!("UPDATE OR REPLACE threads SET continued_by = {to} WHERE id = '#{from}'")
+    };
+    db.refuse("続き", &go("a", "'#a'"));
+    db.accept(&go("a", "'#b'"));
+    db.refuse("続き", &go("a", "'#c'"));
+    db.refuse("続き", &go("a", "NULL"));
+    db.refuse("続き", &go("b", "'#a'"));
+    // 二つのThreadの続きを、一つのThreadがすることはない
+    db.refuse("続き", &go("c", "'#b'"));
+    db.accept(&go("b", "'#c'"));
+    db.refuse("続き", &go("c", "'#a'"));
+    db.refuse("続き", &go("c", "'#b'"));
+    db.refuse("FOREIGN KEY", &go("c", "'#none'"));
+    db.accept(&go("c", "'#d'"));
+    // 作るときに付けることもできない。先に続く相手が決まっていることはない
+    db.refuse(
+        "続き",
+        "INSERT INTO threads (id, workspace_id, profile_id, ai, created_at, continued_by)
+         VALUES ('#e', '#w', '#p', '{\"all\":\"allow\"}', '@1', '#d')",
+    );
+}
+
+/// ACZ-2、ACZ-3：別のThreadへ移した入力は、送り直しとは分ける。移せるのは、取り下げたものだけで、一度だけ
+#[test]
+fn an_input_is_moved_to_another_thread_once() {
+    let db = Db::new();
+    db.waiting("a", 1);
+    db.waiting("b", 1);
+    let moved = |id: &str, thread: &str, resent: &str| {
+        format!(
+            "INSERT OR REPLACE INTO turn_inputs
+                 (id, thread_id, turn, kind, body, moved_from, resent_from, created_at)
+             VALUES ('#{id}', '#{thread}', 1, 'user', '入力', '#ia1', {resent}, '@5')"
+        )
+    };
+    db.refuse("ACZ-2", &moved("m1", "b", "NULL"));
+    db.accept("UPDATE turn_inputs SET withdrawn_at = '@6' WHERE id = '#ia1'");
+    db.refuse("ACZ-2", &moved("m1", "b", "'#ib1'"));
+    db.accept(&moved("m1", "b", "NULL"));
+    db.refuse("ACZ-3", &moved("m2", "b", "NULL"));
+    db.refuse("ACZ-9", &change("m1", "moved_from = NULL"));
+
+    // 送り直しだった入力を移しても、元が読まれたかもしれないことは残る
+    db.accept(
+        "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, resent_from, created_at)
+         VALUES ('#r', '#b', 1, 'user', '入力', '#ib1', '@5')",
+    );
+    db.accept(&change("r", "withdrawn_at = '@6'"));
+    db.waiting("c", 1);
+    let again = moved("m3", "c", "NULL").replace("'#ia1'", "'#r'");
+    db.refuse("ACZ-2", &again);
+    db.accept(&again.replace("NULL", "'#ib1'"));
+    // 送り直しそのものは、やはり一度だけ
+    db.refuse(
+        "ACZ-3",
+        "INSERT OR REPLACE INTO turn_inputs (id, thread_id, turn, kind, body, resent_from, created_at)
+         VALUES ('#r2', '#b', 1, 'user', '入力', '#ib1', '@5')",
+    );
 }

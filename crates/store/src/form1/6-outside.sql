@@ -48,19 +48,21 @@ CREATE TABLE feed_positions (
     PRIMARY KEY (product, purpose)
 ) STRICT, WITHOUT ROWID;
 
--- 届けた知らせの鍵。about は、決まったこと（ruling）か、それが履歴から消えたこと（vanished）か
+-- 届けた知らせの鍵。about は、決まったこと（ruling）か、それが履歴から消えたこと（vanished）か。
+-- thread_id がNULLなら、届ける相手のThreadがなく、利用者にだけ示した
 CREATE TABLE delivered (
     op_id      TEXT NOT NULL,
     target_ref TEXT NOT NULL,
-    thread_id  TEXT NOT NULL REFERENCES threads (id),
+    thread_id  TEXT REFERENCES threads (id),
     about      TEXT NOT NULL CHECK (about IN ('ruling', 'vanished')),
-    at         TEXT NOT NULL,
-    PRIMARY KEY (op_id, target_ref, thread_id, about)
-) STRICT, WITHOUT ROWID;
+    at         TEXT NOT NULL
+) STRICT;
+
+CREATE UNIQUE INDEX delivered_key ON delivered (op_id, target_ref, about, ifnull(thread_id, ''));
 
 CREATE TRIGGER delivered_once BEFORE INSERT ON delivered
-WHEN EXISTS (SELECT 1 FROM delivered WHERE (op_id, target_ref, thread_id, about)
-             = (NEW.op_id, NEW.target_ref, NEW.thread_id, NEW.about))
+WHEN EXISTS (SELECT 1 FROM delivered WHERE (op_id, target_ref, about, thread_id)
+             IS (NEW.op_id, NEW.target_ref, NEW.about, NEW.thread_id))
 BEGIN SELECT RAISE(ABORT, 'ACZ-30: もう届けてある'); END;
 
 CREATE TRIGGER delivered_no_update BEFORE UPDATE ON delivered

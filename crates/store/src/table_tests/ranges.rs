@@ -166,6 +166,14 @@ fn a_steer_is_whole_without_triggers() {
 fn unique_things_stay_unique_without_triggers() {
     let db = bare();
     db.accept("UPDATE sessions SET pid = 1, pid_started = 1");
+    let resent = |id: &str| {
+        format!(
+            "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, resent_from, created_at)
+             VALUES ('#{id}', '#b', 2, 'user', '', '#t', '@5')"
+        )
+    };
+    db.accept(&resent("r1"));
+    db.refuse("UNIQUE", &resent("r2"));
     db.refuse_all(&[
         (
             "UNIQUE",

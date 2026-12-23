@@ -26,8 +26,8 @@ fn sent(number: u32) -> String {
     turn(
         number,
         "sent",
-        ", sent_at, received_at, tokens, answer_order",
-        ", '@2', '@2', '[\"y\"]', 99",
+        ", sent_at, received_at, tokens, answer_order, included",
+        ", '@2', '@2', '[\"y\"]', 99, '[]'",
     )
 }
 
