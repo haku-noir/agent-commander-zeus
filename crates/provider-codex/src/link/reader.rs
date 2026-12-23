@@ -93,12 +93,18 @@ struct Turn {
     token: Token,
 }
 
-/// 終わったと言われたが、差し込みへの返事を待っている応答。
+/// 返事を待つ間、届いた行を読まずに取っておく。
 struct Hold {
-    end: Value,
+    what: Held,
     until: Instant,
-    /// その間に届いた行。
     lines: Vec<Value>,
+}
+
+enum Held {
+    /// `turn/start` の返事より先に、この番号の応答が進んだ。どの入力のものかを確かめている。
+    Start(String),
+    /// 終わったと言われた応答。差し込みへの返事を待っている。
+    End(Value),
 }
 
 /// 問い合わせへの答え方。
@@ -135,8 +141,10 @@ pub(super) struct CodexReader {
     model: Option<String>,
     /// 再開か分岐で始めた。使用量の累計に、前の分が入っている。
     resumed: bool,
-    /// 必ず問い合わせると確かめた MCP。
-    covered: HashSet<String>,
+    /// 必ず問い合わせると確かめた MCP。確かめるまでは `None`。
+    covered: Option<HashSet<String>>,
+    /// 確かめる前に動き出した MCP。
+    met: Vec<String>,
 
     inputs: Vec<Input>,
     /// 終わりに読まれなかった差し込み。後から読まれれば伝える。
@@ -176,6 +184,10 @@ fn door_reply(rpc: &Rpc<Call>, door: Door, allow: bool) -> String {
             },
         ),
     }
+}
+
+fn unchecked(name: &str) -> String {
+    format!("MCP {name} が問い合わせるかを確かめられないので、使えません")
 }
 
 /// 誤りの種類から、応答が途中で終わったわけを決める。
@@ -230,7 +242,8 @@ impl CodexReader {
             from: 0,
             model: None,
             resumed: false,
-            covered: HashSet::new(),
+            covered: None,
+            met: Vec::new(),
             inputs: Vec::new(),
             left: VecDeque::new(),
             starting: None,
@@ -254,7 +267,6 @@ impl CodexReader {
     /// 会話が開いた。`started` は、設定を確かめ終えた返事。
     pub(super) fn opened(&mut self, started: &Value, resumed: bool) -> Signal {
         let thread = &started["thread"];
-        self.thread = text_of(thread, "id").unwrap_or_default();
         self.rollout = text_of(thread, "path").map(PathBuf::from);
         self.model = text_of(started, "model");
         self.resumed = resumed;
@@ -265,9 +277,14 @@ impl CodexReader {
         }
     }
 
-    /// 必ず問い合わせると確かめた MCP。会話を開く前に渡す。
-    pub(super) fn cover(&mut self, covered: HashSet<String>) {
-        self.covered = covered;
+    /// 必ず問い合わせると確かめた MCP を渡す。確かめていないものが、もう動いていれば誤り。
+    pub(super) fn cover(&mut self, covered: HashSet<String>) -> Result<(), String> {
+        let met = std::mem::take(&mut self.met);
+        if let Some(name) = met.iter().find(|name| !covered.contains(*name)) {
+            return Err(unchecked(name));
+        }
+        self.covered = Some(covered);
+        Ok(())
     }
 
     pub(super) fn rollout(&self) -> Option<PathBuf> {
@@ -308,7 +325,8 @@ impl CodexReader {
         now: Instant,
     ) -> Result<(i64, String), Unwritten> {
         // 終わったと言われた後は、返事を待っている間でも差し込めない。
-        let Some(turn) = self.turn.as_ref().filter(|_| self.hold.is_none()) else {
+        let ending = self.hold.is_some();
+        let Some(turn) = self.turn.as_ref().filter(|_| !ending) else {
             return Err(Unwritten::NotAnswering);
         };
         let params = json!({ "threadId": self.thread, "expectedTurnId": turn.id,
@@ -377,6 +395,33 @@ impl CodexReader {
         }
         self.limited = None;
         out.tell(Signal::Began { token });
+    }
+
+    /// 入力の応答の番号が分かった。
+    fn bind(&mut self, id: String, token: Token, out: &mut Out) {
+        self.starting = None;
+        self.turn = Some(Turn { id, token });
+        if std::mem::take(&mut self.interrupt_next)
+            && let Some(line) = self.interrupt_line()
+        {
+            out.replies.push(line);
+        }
+    }
+
+    /// `turn/start` の返事より先に届いた、知らない応答の行なら、その番号。
+    ///
+    /// 再開のときに届き直す使用量は、前の応答のもの。
+    fn early(&self, line: &Value) -> Option<String> {
+        let params = &line["params"];
+        self.starting?;
+        if self.elsewhere(params) || line["method"] == "thread/tokenUsage/updated" {
+            return None;
+        }
+        let id = params["turnId"]
+            .as_str()
+            .or(params["turn"]["id"].as_str())?;
+        let past = self.past.iter().any(|turn| turn.id == id);
+        (!id.is_empty() && !past).then(|| id.to_string())
     }
 
     /// 知らない番号の応答。入力の返事を待っていなければ、自分から始めたもの。
@@ -452,7 +497,7 @@ impl CodexReader {
             // 断られたのか、読まれなかったのかを、返事で分ける。
             true => {
                 self.hold = Some(Hold {
-                    end: end.clone(),
+                    what: Held::End(end.clone()),
                     until: now + self.setup.steer_limit,
                     lines: Vec::new(),
                 });
@@ -461,14 +506,54 @@ impl CodexReader {
         }
     }
 
-    /// 待っていた返事が揃ったか、待つのをやめた。
+    /// 待っていた返事が揃ったか、待つのをやめた。取っておいた行を読む。
     fn release(&mut self, now: Instant, out: &mut Out) {
-        if let Some(hold) = self.hold.take() {
-            self.finish(&hold.end, out);
-            for line in hold.lines {
-                self.read(&line, now, out);
+        let Some(hold) = self.hold.take() else {
+            return;
+        };
+        match hold.what {
+            Held::End(end) => self.finish(&end, out),
+            // 返事が来ない。入力を書いた後に進み始めたので、その応答とみなす。
+            Held::Start(id) => {
+                if let Some(token) = self.starting {
+                    self.bind(id, token, out);
+                }
             }
         }
+        for line in hold.lines {
+            self.read(&line, now, out);
+        }
+    }
+
+    /// 後で読むために取っておいたら `true`。
+    fn keep(&mut self, line: &Value, now: Instant, out: &mut Out) -> bool {
+        // 返事は、待っているものなので、すぐ読む。
+        if line["method"].is_null() {
+            return false;
+        }
+        let early = self.early(line);
+        // 入力の番号が付いていれば、返事を待たなくても、その応答だと分かる。
+        let item = &line["params"]["item"];
+        if let (Some(id), Some(token)) = (&early, self.starting)
+            && item["type"] == "userMessage"
+            && item["clientId"].as_str().and_then(token_of) == Some(token)
+        {
+            self.bind(id.clone(), token, out);
+            self.release(now, out);
+            return false;
+        }
+        if let (None, Some(id)) = (&self.hold, early) {
+            self.hold = Some(Hold {
+                what: Held::Start(id),
+                until: now + self.setup.steer_limit,
+                lines: Vec::new(),
+            });
+        }
+        match &mut self.hold {
+            Some(hold) => hold.lines.push(line.clone()),
+            None => return false,
+        }
+        true
     }
 
     fn finish(&mut self, end: &Value, out: &mut Out) {
@@ -520,6 +605,9 @@ impl CodexReader {
                 out.tell(Signal::Broken { token, why });
             }
         }
+        // 終わりの知らせが来なかった道具。別のエージェントの分は、まだ動いているかもしれない。
+        let mine = Self::items_of(&json!(self.thread), &json!(turn.id));
+        self.items.retain(|key, _| !key.starts_with(&mine));
         self.past.push_back(turn);
         let extra = self.past.len().saturating_sub(PAST_KEPT);
         self.past.drain(..extra);
@@ -554,11 +642,8 @@ impl CodexReader {
     // ---- CLI から ----
 
     fn read(&mut self, line: &Value, now: Instant, out: &mut Out) {
-        // 返事だけは先に読む。待っているのは、差し込みへの返事のため。
-        if let Some(hold) = &mut self.hold
-            && !line["method"].is_null()
-        {
-            hold.lines.push(line.clone());
+        if self.keep(line, now, out) {
+            self.spoke = true;
             return;
         }
         match self.rpc.read(line) {
@@ -573,27 +658,42 @@ impl CodexReader {
             Got::Reply(call, reply) => {
                 self.spoke |= !matches!(call, Call::Open(_) | Call::Quota);
                 self.reply(call, reply, out);
-                if self.hold.is_some() && !self.waits() {
+                let ready = self.hold.as_ref().is_some_and(|hold| match hold.what {
+                    Held::Start(_) => self.starting.is_none(),
+                    Held::End(_) => !self.waits(),
+                });
+                if ready {
                     self.release(now, out);
                 }
             }
-            Got::Odd => {}
+            // 誰も待っていない返事。何か出したことには変わりない。
+            Got::Odd => {
+                self.spoke = true;
+                self.unknown("reply", line, out);
+            }
         }
     }
 
     fn reply(&mut self, call: Call, reply: Result<Value, RpcError>, out: &mut Out) {
         match (call, reply) {
-            (Call::Open(waiting), reply) => drop(waiting.send(reply)),
-            (Call::Start(token), Ok(value)) => {
-                self.starting = None;
-                let id = text_of(&value["turn"], "id").unwrap_or_default();
-                self.turn = Some(Turn { id, token });
-                if std::mem::take(&mut self.interrupt_next)
-                    && let Some(line) = self.interrupt_line()
+            (Call::Open(waiting), reply) => {
+                // 口の側が受け取る前に、次の知らせが届く。自分の会話の番号は、ここで覚える。
+                if let Ok(value) = &reply
+                    && let Some(id) = text_of(&value["thread"], "id")
                 {
-                    out.replies.push(line);
+                    self.thread = id;
+                }
+                drop(waiting.send(reply));
+            }
+            (Call::Start(token), Ok(value)) => {
+                // 知らせの方が先に届いて、もう番号を採っていれば、それに従う。
+                if self.starting == Some(token) {
+                    let id = text_of(&value["turn"], "id").unwrap_or_default();
+                    self.bind(id, token, out);
                 }
             }
+            // 進み始めたという知らせが、もう届いている。
+            (Call::Start(token), Err(_)) if self.starting != Some(token) => {}
             // 始められなかった。読まれてもいない。
             (Call::Start(token), Err(error)) => {
                 self.starting = None;
@@ -695,10 +795,15 @@ impl CodexReader {
     /// 確かめていない MCP は、問い合わせずに動くおそれがあるので、使わせない。
     fn mcp_started(&mut self, params: &Value, out: &mut Out) {
         let name = params["name"].as_str().unwrap_or_default();
-        let dead = matches!(params["status"].as_str(), Some("failed" | "cancelled"));
-        if !dead && !self.covered.is_empty() && self.covered.insert(name.into()) {
+        if matches!(params["status"].as_str(), Some("failed" | "cancelled")) {
+            return;
+        }
+        let Some(covered) = &mut self.covered else {
+            return self.met.push(name.into());
+        };
+        if covered.insert(name.into()) {
             out.tell(Signal::Warning {
-                message: format!("MCP {name} が問い合わせるかを確かめられないので、止めます"),
+                message: unchecked(name),
             });
             out.close = true;
         }
@@ -710,8 +815,12 @@ impl CodexReader {
         }
     }
 
+    fn items_of(thread: &Value, turn: &Value) -> String {
+        format!("{thread}/{turn}/")
+    }
+
     fn item_key(params: &Value, id: &str) -> String {
-        format!("{}/{}/{id}", params["threadId"], params["turnId"])
+        Self::items_of(&params["threadId"], &params["turnId"]) + id
     }
 
     fn item(&mut self, params: &Value, done: bool, out: &mut Out) {
@@ -783,15 +892,21 @@ impl CodexReader {
         let total = Totals::of(&usage["total"]);
         let thread = params["threadId"].as_str().unwrap_or_default().to_string();
         let ours = thread == self.thread;
-        let used = match self.totals.insert(thread, total) {
+        if ours {
+            self.output(params, Item::Context(context_of(usage)), out);
+        }
+        let before = self.totals.insert(thread, total);
+        // 再開すると、前の応答の使用量が、もう一度届く。数え終えたものなので、累計の土台にだけする。
+        let id = params["turnId"].as_str().unwrap_or_default();
+        if ours && !self.turn.iter().chain(&self.past).any(|turn| turn.id == id) {
+            return;
+        }
+        let used = match before {
             Some(before) => total.since(&before),
             // 再開した会話の累計は、前の分を含む。最初は、直近の分だけを数える。
             None if ours && self.resumed => Totals::of(&usage["last"]),
             None => total,
         };
-        if ours {
-            self.output(params, Item::Context(context_of(usage)), out);
-        }
         self.output(params, Item::Usage(used.usage(self.model.clone())), out);
     }
 
@@ -980,7 +1095,7 @@ impl Reader for CodexReader {
                 });
             }
         }
-        if self.hold.as_ref().is_some_and(|h| h.until <= now) || !self.waits() {
+        if self.hold.as_ref().is_some_and(|h| h.until <= now) {
             self.release(now, &mut out);
         }
         if self.interrupted.is_some_and(|until| until <= now) {
@@ -1017,3 +1132,6 @@ impl Reader for CodexReader {
         out
     }
 }
+
+#[cfg(test)]
+mod tests;

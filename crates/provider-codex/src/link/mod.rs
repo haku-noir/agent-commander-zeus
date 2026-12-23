@@ -178,7 +178,7 @@ fn greet(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Signal, String> {
     let read = json!({ "cwd": spec.cwd, "includeLayers": false });
     let config = call(talk, "config/read", read)?;
     let covered = settings::check_config(&config["config"], spec)?;
-    talk.lock().cover(covered);
+    talk.lock().cover(covered)?;
 
     let start = match &spec.how {
         How::New => Start::New,

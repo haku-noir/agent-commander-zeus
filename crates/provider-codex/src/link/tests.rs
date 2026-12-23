@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use acz_fake_provider::binary;
 use acz_fake_provider::harness::{Records, Script};
-use acz_provider_traits::link::{Ask, Break, EnvVars, Shell, ToolAct};
+use acz_provider_traits::link::{Ask, Break, EnvVars, Item, Shell, ToolAct};
 
 use super::show::{show, steps};
 use super::*;
@@ -278,6 +278,48 @@ impl Talking {
     fn next_is_warning(&mut self) -> bool {
         let signal = self.signals.recv_timeout(Duration::from_millis(300));
         matches!(signal, Ok(Signal::Warning { .. }))
+    }
+}
+
+/// 再開すると、前の応答の使用量が、その番号のまま届き直す。どちらの順番でも、数えるのは一度だけ。
+#[test]
+fn usage_is_counted_once_across_a_resume() {
+    let turn = |script: Script, n: u32, input: i64| {
+        script
+            .with(json!({ "do": "launch", "n": n }))
+            .then("await_input")
+            .then("ack")
+            .with(json!({ "do": "usage", "input_tokens": input, "output_tokens": 1 }))
+            .then("complete")
+    };
+    for after_start in [false, true] {
+        let script = turn(turn(Script::new(), 1, 100), 2, 20);
+        let user = json!({ "usage_after_start": after_start });
+        let trial = Trial::new(&script).user(user);
+        let run = |how: How, n: u128| {
+            let mut talk = trial.open_as(how).unwrap();
+            talk.send(n);
+            talk.until(&format!("completed U{n}"));
+            trial.records.wait_done(5 * usize::try_from(n).unwrap());
+            let mut id = String::new();
+            let mut used = Vec::new();
+            for signal in &talk.seen {
+                match signal {
+                    Signal::Opened { native_id, .. } => id = native_id.clone(),
+                    Signal::Output {
+                        item: Item::Usage(usage),
+                        ..
+                    } => used.push(usage.input_tokens.unwrap()),
+                    _ => {}
+                }
+            }
+            talk.finish();
+            (id, used)
+        };
+        let (native_id, used) = run(How::New, 1);
+        assert_eq!(used, [100]);
+        let (_, used) = run(How::Resume { native_id }, 2);
+        assert_eq!(used, [20], "usage_after_start: {after_start}");
     }
 }
 
