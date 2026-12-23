@@ -207,3 +207,13 @@ fn words_tools_and_paths_are_listed_once() {
         ("CHECK", "UPDATE path_rules SET ai = '{}'"),
     ]);
 }
+
+/// 答えを待つ許可は、判断のたびに探すので、索引で読む
+#[test]
+fn waiting_approvals_are_found_by_an_index() {
+    let db = Db::new();
+    let sql =
+        "EXPLAIN QUERY PLAN SELECT 1 FROM approvals WHERE thread_id = 'x' AND state = 'waiting'";
+    let plan: String = db.0.query_row(sql, [], |row| row.get(3)).unwrap();
+    assert!(plan.contains("INDEX approvals_waiting"), "{plan}");
+}

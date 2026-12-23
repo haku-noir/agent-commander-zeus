@@ -41,6 +41,11 @@ mod stop;
 pub(crate) mod table_tests;
 #[cfg(test)]
 mod tests;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "サーバーが使う口は、次に付ける")
+)]
+mod turns;
 
 pub use ai::{Access, AiValue, AiValueError};
 pub use backup::{

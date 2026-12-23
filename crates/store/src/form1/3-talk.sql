@@ -447,7 +447,6 @@ CREATE TABLE messages (
     confirm         INTEGER NOT NULL DEFAULT 0 CHECK (confirm IN (0, 1)),
     confirmed_at    TEXT,
     accepted_at     TEXT,
-    due_at          TEXT,
     reminded_at     TEXT,
     silence_told_at TEXT,
     halted_turn     INTEGER,

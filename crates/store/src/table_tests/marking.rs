@@ -82,7 +82,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "依頼の進みと文。戻すと、どの会話も止まる",
         "messages",
-        "id kind from_thread from_turn reply_thread to_thread reply_to reply_as task_ref task_version body written_reads stage ending confirm confirmed_at accepted_at due_at reminded_at silence_told_at halted_turn created_at closed_at",
+        "id kind from_thread from_turn reply_thread to_thread reply_to reply_as task_ref task_version body written_reads stage ending confirm confirmed_at accepted_at reminded_at silence_told_at halted_turn created_at closed_at",
     ),
     (
         "相手から最後に読んだ値。使う値の方を拾う",
