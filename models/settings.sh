@@ -1,19 +1,21 @@
 #!/bin/sh
 # 調べる範囲ごとの設定を作る
 # ---- AczTurn
-cfg() { cat > "$1.cfg" <<E
+cfg() {
+case $4 in 0) x='{}';; 1) x='{"ux"}';; *) x='{"ux", "uy"}';; esac
+cat > "$1.cfg" <<E
 SPECIFICATION $9
 CONSTANTS
   Users = $7
   MaxCrash = $2
   MaxStop = $3
-  MaxSteer = $4
+  Extra = $x
   MaxSelf = $5
   MaxResend = $6
   MaxDrop = ${11:-0}
   MaxCarry = ${12:-0}
   Bug = "$8"
-INVARIANTS ACZ1 ACZ2 ACZ3 ACZ4 Done
+INVARIANTS ACZ1 ACZ2 ACZ3 ACZ4 Done ReadOnly
 PROPERTIES ACZ6 ACZ7 ACZ8 NoSteerHeld Dropped ${10}
 E
 }
@@ -39,6 +41,12 @@ cfg b10_drop_keeps_prep 0 0 0 0 0 '{"u1", "u2"}' drop_keeps_prep Spec "" 1
 cfg c1_carry           1 1 1 0 1 '{"u1"}'       none Spec     "" 0 1
 cfg c2_carry_self_drop 1 0 1 1 0 '{"u1"}'       none Spec     "" 1 1
 cfg c3_carry_live      1 0 1 0 0 '{"u1"}'       none SpecUser "ACZ5 ACZ12" 0 1
+#   差し込みが2つで、まとめて引き継ぐもの
+cfg e1_two             1 0 2 0 1 '{"u1"}'       none Spec     "" 0 1
+cfg e2_two_stop_drop   0 1 2 0 0 '{"u1"}'       none Spec     "" 1 1
+cfg e3_two_live        1 0 2 0 0 '{"u1"}'       none SpecUser "ACZ5 ACZ12" 0 1
+cfg e4_two_self        1 0 2 1 0 '{"u1"}'       none Spec     "" 0 1
+cfg b13_ack_all        0 0 2 0 0 '{"u1"}'       ack_all Spec  "" 0 1
 cfg b12_steer_when_held 1 0 1 1 0 '{"u1"}'     steer_when_held Spec ""
 cfg b11_carry_requeue  0 0 1 0 0 '{"u1"}'       carry_requeue Spec "" 0 1
 
