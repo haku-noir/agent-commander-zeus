@@ -53,5 +53,5 @@ python -I -B -X utf8 contracts/bundle.py verify
 cd apps/web && npm run build && npm test
 ```
 
-- `contracts/` は、製品間の約束の写し。ここでは直さず、原本（`integration-kronos`）を直して写し直す。
+- `contracts/` は、製品間の約束の写し。ここでは直さず、原本（`integration-guardian-kronos`）を直して写し直す。
 - 入れてはいけないものは、`tools/repo-guard` で調べる。複製した後に一度 `install` を行う。`main` に取り込む前と公開の前に、`history` を流す。使い方は `tools/repo-guard/README.md`。
