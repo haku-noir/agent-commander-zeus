@@ -108,7 +108,7 @@ fn every_exported_column_is_written_as_it_is() {
     }
 }
 
-/// 値は、その行のTurnの値。確かめたことのない参照があれば、送れないものとして出す
+/// 値は、その行のTurnの値。確かめたことのない参照があれば、どこにも送れない
 #[test]
 fn each_line_has_the_value_of_its_turn() {
     let place = talk();
@@ -117,12 +117,12 @@ fn each_line_has_the_value_of_its_turn() {
     run(
         &mut writer,
         &format!(
-            "INSERT INTO turns (thread_id, number, state, created_at) VALUES ('{THREAD}', 2, 'waiting', 'x');
+            "INSERT INTO turns (thread_id, number, state, created_at) VALUES ('{THREAD}', 2, 'waiting', 'x'), ('{THREAD}', 3, 'waiting', 'x');
              UPDATE turns SET ai = '{}' WHERE number = 2;
              INSERT INTO turn_inputs (id, thread_id, turn, kind, body, created_at)
                  VALUES ('#1', '{THREAD}', 1, 'user', 'まだ', 'x'), ('#2', '{THREAD}', 2, 'user', '送れない', 'x');
              INSERT INTO turn_inputs (id, thread_id, turn, kind, body, origin_ref, created_at)
-                 VALUES ('#3', '{THREAD}', 2, 'wmh', 'x', 'wmh:question/1', 'x');
+                 VALUES ('#3', '{THREAD}', 3, 'wmh', 'x', 'wmh:question/1', 'x');
              INSERT INTO given_texts VALUES ('#4', zeroblob(32), '引き継ぎ', 'x');
              INSERT INTO given_items (thread_id, turn, position, how, text_id) VALUES ('{THREAD}', 2, 1, 'given', '#4');
              INSERT INTO notes VALUES ('{THREAD}', 1, '{{}}', 'user', NULL, NULL, 0, 'x');
@@ -141,17 +141,20 @@ fn each_line_has_the_value_of_its_turn() {
             .map(|line| line["ai"].clone())
             .collect()
     };
-    assert_eq!(ais("turn"), [Value::Null, strict.clone()]);
-    assert_eq!(ais("input"), [Value::Null, strict.clone(), Value::Null]);
+    let (open, closed) = (json!({"all": "allow"}), json!({"all": "deny"}));
+    // 確かめたことのない参照が入ったTurnは、どこにも送れない
+    let turns = [open, strict.clone(), closed.clone()];
+    assert_eq!(ais("turn"), turns);
+    assert_eq!(ais("input"), turns);
     assert_eq!(ais("given_text"), std::slice::from_ref(strict));
     assert_eq!(
         ais("note"),
-        std::slice::from_ref(strict),
+        std::slice::from_ref(&closed),
         "利用者の書いた現在地は、会話の値"
     );
     assert_eq!(
         ais("thread"),
-        [strict.clone(), Value::Null],
+        [closed, Value::Null],
         "消した会話には、値がない"
     );
     let turn = format!("acz:thread/{THREAD}#turn=2");
@@ -160,6 +163,134 @@ fn each_line_has_the_value_of_its_turn() {
     assert!(of(&all, "workspace")[0].get("ai").is_none());
     let text = fs::read_to_string(to.join("acz.jsonl")).unwrap();
     assert!(text.lines().all(|line| line.starts_with(r#"{"type":""#)));
+}
+
+/// 送り終えたTurnを足す。`context` は、会話に入っていた前のTurn
+fn sent(thread: &str, turn: u64, ai: &str, context: &str) -> String {
+    format!(
+        "INSERT INTO turns (thread_id, number, state, created_at) VALUES ('{thread}', {turn}, 'waiting', 'x');
+         INSERT INTO turn_inputs (id, thread_id, turn, kind, body, created_at)
+             VALUES ('#{turn}{}', '{thread}', {turn}, 'user', 'x', 'x');
+         UPDATE turns SET state = 'sent', sent_at = 'x', tokens = '[\"t\"]', answer_order = {turn},
+             included = '{context}', ai = '{ai}' WHERE thread_id = '{thread}' AND number = {turn};
+         UPDATE turns SET received_at = 'x' WHERE thread_id = '{thread}' AND number = {turn};
+         UPDATE turns SET state = 'completed', ended_at = 'x' WHERE thread_id = '{thread}' AND number = {turn};
+         INSERT INTO events (id, thread_id, turn, kind, at, text)
+             VALUES ('#9{turn}{}', '{thread}', {turn}, 'agent', 'x', '{turn}の発言');",
+        &thread[25..],
+        &thread[25..]
+    )
+}
+
+/// 会話の値、渡したものの値、会話に入っていた前のTurnの値が後から厳しくなっても、緩い値を付けない。
+/// 保存してある値を計算し直す前でも同じ
+#[test]
+fn no_line_is_looser_than_what_it_came_from() {
+    const OPEN: &str = r#"{"all":"allow"}"#;
+    const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let other = fill("#E");
+    // Aの1、2、3。3には1だけが入っている。2でEへ依頼し、Eの1が受けた
+    let sql = format!(
+        "INSERT INTO threads (id, workspace_id, profile_id, ai, created_at)
+             SELECT '{other}', workspace_id, profile_id, ai, 'x' FROM threads; {}{}{}
+         INSERT INTO given_items (thread_id, turn, position, how, ref, enforced_ai) VALUES
+             ('{THREAD}', 3, 1, 'given', 'wmh:doc/1', '{OPEN}'), ('{THREAD}', 3, 2, 'opened', 'wmh:doc/2', '{OPEN}');",
+        sent(THREAD, 2, OPEN, "[]"),
+        sent(THREAD, 3, OPEN, "[[2,2]]"),
+        sent(THREAD, 4, OPEN, "[]"),
+    );
+    run(&mut writer, &sql);
+    run(
+        &mut writer,
+        &format!(
+            "INSERT INTO messages (id, kind, from_thread, from_turn, reply_thread, to_thread, body, written_reads,
+                 stage, created_at) VALUES ('#M1', 'request', '{THREAD}', 3, '{THREAD}', '{other}', '一つ読んだ後', 1, 'open', 'x'),
+                 ('#M2', 'question', '{THREAD}', 3, '{THREAD}', '{other}', '二つ読んだ後', 2, 'open', 'x'),
+                 ('#M3', 'question', '{THREAD}', 3, '{THREAD}', '{other}', '記録より多く読んだ', 9, 'open', 'x');
+             INSERT INTO turns (thread_id, number, state, created_at) VALUES ('{other}', 1, 'waiting', 'x'), ('{other}', 2, 'waiting', 'x');
+             INSERT INTO turn_inputs (id, thread_id, turn, kind, from_thread, message_id, written_turn, written_reads, created_at)
+                 VALUES ('#71', '{other}', 1, 'request', '{THREAD}', '#M1', 3, 1, 'x'), ('#72', '{other}', 2, 'question', '{THREAD}', '#M2', 3, 2, 'x');
+             INSERT INTO notes VALUES ('{THREAD}', 1, '{{}}', 'agent', 3, 1, 0, 'x'), ('{THREAD}', 2, '{{}}', 'agent', 3, 2, 0, 'x');"
+        ),
+    );
+    // 行ごとの、codexに送ってよいか
+    let mut count = 0;
+    let mut codex = |writer: &mut Writer| -> BTreeMap<String, bool> {
+        count += 1;
+        let to = side(&place.root).with_extension(count.to_string());
+        export(writer, &to).unwrap();
+        let mut found = BTreeMap::new();
+        for line in lines(&to) {
+            let data = &line["data"];
+            let name = match line["type"].as_str().unwrap() {
+                "event" => data["text"].as_str().unwrap().to_owned(),
+                "message" => data["body"].as_str().unwrap().to_owned(),
+                "note" => format!("現在地{}", data["version"]),
+                "input" => format!("入力{}", &data["id"].as_str().unwrap()[24..]),
+                "given_item" => format!("資料{}", data["position"]),
+                "thread" => format!("会話{}", &data["id"].as_str().unwrap()[25..]),
+                _ => continue,
+            };
+            let ai: Option<crate::AiValue> = serde_json::from_value(line["ai"].clone()).unwrap();
+            let open = ai.is_some_and(|ai| ai.of("codex") == crate::Access::Allow);
+            found.insert(name, open);
+        }
+        found
+    };
+    let denied = |all: &BTreeMap<String, bool>| -> Vec<String> {
+        let denied = all.iter().filter(|(_, open)| !**open);
+        denied.map(|(name, _)| name.clone()).collect()
+    };
+    let known = ["記録より多く読んだ"];
+    assert_eq!(denied(&codex(&mut writer)), known);
+
+    // 開いた資料が厳しくなった。同じTurnと、それを読んだ後に書いたものと、その届け先だけ
+    let set = |value: &str, row: &str| {
+        format!("UPDATE given_items SET enforced_ai = '{value}' WHERE position = {row}")
+    };
+    run(&mut writer, &set(NO_CODEX, "2"));
+    let all = denied(&codex(&mut writer));
+    let wanted = [
+        "3の発言",
+        "二つ読んだ後",
+        "会話A",
+        "会話E",
+        "入力3A",
+        "入力72",
+        "現在地2",
+        "記録より多く読んだ",
+        "資料1",
+        "資料2",
+    ];
+    let mut wanted: Vec<_> = wanted.iter().map(|one| (*one).to_owned()).collect();
+    wanted.sort();
+    assert_eq!(all, wanted);
+    run(&mut writer, &set(OPEN, "2"));
+
+    // 前のTurnの値が厳しくなった。それが会話に入っていた3と、3で書いたものへ流れる。4には入っていない
+    run(
+        &mut writer,
+        &format!("UPDATE turns SET ai = '{NO_CODEX}' WHERE number = 2 AND thread_id = '{THREAD}'"),
+    );
+    let all = codex(&mut writer);
+    for name in ["2の発言", "3の発言", "一つ読んだ後", "入力71", "現在地1"] {
+        assert!(!all[name], "{name}");
+    }
+    assert!(all["4の発言"] && all["入力4A"]);
+    run(
+        &mut writer,
+        &format!("UPDATE turns SET ai = '{OPEN}' WHERE number = 2 AND thread_id = '{THREAD}'"),
+    );
+
+    // 会話の値を、利用者が厳しくした。どの行も送れない。依頼の届け先も
+    run(
+        &mut writer,
+        &format!("UPDATE threads SET ai = '{NO_CODEX}' WHERE id = '{THREAD}'"),
+    );
+    let all = codex(&mut writer);
+    assert!(all.values().all(|open| !open), "{all:?}");
 }
 
 /// 大きな結果と添付は横に写し、行から指す。ないものは、ないと示す

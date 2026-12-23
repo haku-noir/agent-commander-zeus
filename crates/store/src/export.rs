@@ -7,7 +7,7 @@
 //! - `attachments/<番号>`：添付。元の名前は、`attachment` の行にある。
 //!
 //! どの行も `type`、`ref`（`acz:` の参照。指せないものは `null`）、`data`（DBの列と同じ名前）を持つ。`ai` は、
-//! AIに送ってよいかの値。`null` は、確かめたことがないので、どこにも送れない。値を持たない種類
+//! AIに送ってよいかの値。`null` は、値が失われているので、どこにも送れない。値を持たない種類
 //! （設定、役割、作業場所）には、`ai` の項目そのものがない。
 //!
 //! 書いている間は、フォルダの名前に `.part` を付け、書き終えてから名前を変える。どこへ書き出したかは、
@@ -30,6 +30,7 @@ use crate::db::{Writer, connect_to_read, forms, generation};
 use crate::digest;
 use crate::results::{ResultStore, Working};
 use crate::sealed::{self, Found, unfinished};
+use crate::values::Computed;
 use crate::{StoreError, Ulid};
 
 /// 書き出したものに添える説明。画面と端末でも、書き出す前と後に示す
@@ -541,90 +542,49 @@ impl Writer {
     }
 }
 
-/// 値。`None` は、確かめたことがない
+/// 値。`None` は、確かめようがない
 type Ai = Option<AiValue>;
 
-fn both(a: &Ai, b: &Ai) -> Ai {
-    Some(a.as_ref()?.strictest(b.as_ref()?))
+fn both(a: AiValue, b: &AiValue) -> AiValue {
+    a.strictest(b)
 }
 
-/// ThreadとTurnの値
+/// 行に付ける値。計算は、送ってよいかを決めるときと同じもの（`values.rs`）を使う
 struct Values {
-    threads: BTreeMap<String, Ai>,
-    turns: BTreeMap<(String, i64), Ai>,
-    texts: BTreeMap<String, Ai>,
-}
-
-/// 読めない値は、どこにも送れないものとして扱う
-fn read_ai(text: Option<String>) -> Ai {
-    text.map(|text| text.parse().unwrap_or_else(|_| AiValue::closed()))
+    all: Computed,
+    /// 消した会話。値も失われている
+    gone: BTreeSet<String>,
+    /// 引き継ぎ文などの、渡したTurnすべての値を合わせたもの
+    texts: BTreeMap<String, AiValue>,
 }
 
 impl Values {
     fn read(conn: &Connection) -> Result<Self, StoreError> {
-        let (mut threads, mut turns) = (BTreeMap::new(), BTreeMap::new());
-        // 消した会話は、値も失われている
-        let mut gone = BTreeSet::new();
-        let sql = "SELECT id, ai, deleted_at IS NOT NULL FROM threads";
+        let all = Computed::read(conn)?;
+        let mut read = conn.prepare("SELECT id FROM threads WHERE deleted_at IS NOT NULL")?;
+        let gone = read.query_map([], |row| row.get(0))?;
+        let gone = gone.collect::<Result<_, _>>()?;
+        let sql =
+            "SELECT DISTINCT text_id, thread_id, turn FROM given_items WHERE text_id IS NOT NULL";
         let mut read = conn.prepare(sql)?;
         let mut rows = read.query([])?;
+        let mut texts: BTreeMap<String, AiValue> = BTreeMap::new();
         while let Some(row) = rows.next()? {
-            let (id, ai): (String, Ai) = (row.get(0)?, read_ai(row.get(1)?));
-            if row.get(2)? {
-                gone.insert(id.clone());
-            }
-            threads.insert(id.clone(), ai.filter(|_| !gone.contains(&id)));
-        }
-        let sql = "SELECT thread_id, number, ai, sent_at IS NOT NULL FROM turns";
-        let mut read = conn.prepare(sql)?;
-        let mut rows = read.query([])?;
-        while let Some(row) = rows.next()? {
-            let (thread, number): (String, i64) = (row.get(0)?, row.get(1)?);
-            let whole = threads.entry(thread.clone()).or_insert(None);
-            let ai = read_ai(row.get(2)?).filter(|_| !gone.contains(&thread));
-            // 会話の値は、すべてのTurnを合わせたもの。まだ送っていないTurnには、値がない
-            if ai.is_some() || row.get(3)? {
-                *whole = both(whole, &ai);
-            }
-            turns.insert((thread, number), ai);
-        }
-        let mut found = Self {
-            threads,
-            turns,
-            texts: BTreeMap::new(),
-        };
-        let sql = "SELECT text_id, thread_id, turn, ref, enforced_ai FROM given_items
-                   WHERE text_id IS NOT NULL";
-        let mut read = conn.prepare(sql)?;
-        let mut rows = read.query([])?;
-        while let Some(row) = rows.next()? {
-            let turn = found.turn(&row.get::<_, String>(1)?, row.get(2)?);
-            let ai = with_source(turn, row.get(3)?, row.get(4)?);
-            let known = found.texts.entry(row.get(0)?);
+            let ai = all.turn(&row.get::<_, String>(1)?, row.get(2)?);
+            let known = texts.entry(row.get(0)?);
             known
-                .and_modify(|known| *known = both(known, &ai))
+                .and_modify(|known| *known = known.strictest(&ai))
                 .or_insert(ai);
         }
-        Ok(found)
+        Ok(Self { all, gone, texts })
     }
 
     fn turn(&self, thread: &str, turn: Option<i64>) -> Ai {
-        match turn {
-            Some(turn) => self
-                .turns
-                .get(&(thread.to_owned(), turn))
-                .cloned()
-                .flatten(),
-            None => self.threads.get(thread).cloned().flatten(),
-        }
-    }
-}
-
-/// ほかの製品の参照があれば、その値も合わせる。確かめていない参照なら、送れない
-fn with_source(ai: Ai, reference: Option<String>, enforced: Option<String>) -> Ai {
-    match (reference, read_ai(enforced)) {
-        (None, None) => ai,
-        (_, enforced) => both(&ai, &enforced),
+        let value = match turn {
+            Some(turn) => self.all.turn(thread, turn),
+            None => self.all.thread(thread),
+        };
+        (!self.gone.contains(thread)).then_some(value)
     }
 }
 
@@ -832,11 +792,7 @@ impl Belongs {
     /// 参照と、値。値を持たない種類なら `None`
     fn of(self, data: &Map<String, Value>, values: &Values) -> (Option<String>, Option<Ai>) {
         let text = |column: &str| data.get(column).and_then(Value::as_str).map(str::to_owned);
-        // 値の列は、もうJSONとして読んである。書いた時の形のまま読み直す
-        let sourced = |ai: Ai, reference: &str| {
-            let enforced = data.get("enforced_ai").filter(|ai| !ai.is_null());
-            with_source(ai, text(reference), enforced.map(Value::to_string))
-        };
+        let number = |column: &str| data.get(column).and_then(Value::as_i64);
         match self {
             Self::Nowhere(place) => {
                 let place = place.and_then(|(kind, column)| Some((kind, text(column)?)));
@@ -850,31 +806,50 @@ impl Belongs {
                 None => (None, None),
             },
             Self::Turn(thread, turn) => {
-                let (id, turn) = (
-                    text(thread).unwrap_or_default(),
-                    data.get(turn).and_then(Value::as_i64),
-                );
-                let ai = values.turn(&id, turn);
+                let id = text(thread).unwrap_or_default();
+                let turn = number(turn);
+                let mut ai = values.turn(&id, turn);
+                // 現在地は、書いた時までに読んだものの値
+                if let (Some(value), Some(turn), Some(reads)) = (
+                    &mut ai,
+                    turn,
+                    number("reflected").and(number("written_reads")),
+                ) {
+                    *value = values.all.written(&id, turn, Some(reads));
+                }
+                // 省いた資料と、取り下げた入力は、Turnの値に入っていない
+                if let Some(value) = &mut ai {
+                    if data.contains_key("from_thread")
+                        && data.get("from_thread") != Some(&Value::Null)
+                        && let Some(message) = text("message_id")
+                    {
+                        *value = both(value.clone(), &values.all.message(&message));
+                    }
+                    let own = data.get("enforced_ai").filter(|own| !own.is_null());
+                    let own = own.map(Value::to_string);
+                    let own = own.map(|own| own.parse().unwrap_or_else(|_| AiValue::closed()));
+                    let pointed = text("origin_ref").or_else(|| text("ref"));
+                    let pointed = pointed.filter(|to| !to.starts_with("acz:"));
+                    let own = own.or_else(|| pointed.map(|_| AiValue::closed()));
+                    if let Some(own) = own {
+                        *value = both(value.clone(), &own);
+                    }
+                }
                 let reference = match turn {
                     Some(turn) => format!("acz:thread/{id}#turn={turn}"),
                     None => format!("acz:thread/{id}"),
                 };
-                let origin = if data.contains_key("origin_ref") {
-                    "origin_ref"
-                } else {
-                    "ref"
-                };
-                (Some(reference), Some(sourced(ai, origin)))
+                (Some(reference), Some(ai))
             }
             Self::Message => {
-                let turn = data.get("from_turn").and_then(Value::as_i64);
-                let ai = values.turn(&text("from_thread").unwrap_or_default(), turn);
-                let reference = text("id").map(|id| format!("acz:message/{id}"));
-                (reference, Some(sourced(ai, "task_ref")))
+                let id = text("id").unwrap_or_default();
+                let gone = text("from_thread").is_some_and(|from| values.gone.contains(&from));
+                let ai = (!gone).then(|| values.all.message(&id));
+                (Some(format!("acz:message/{id}")), Some(ai))
             }
             Self::GivenText => {
                 let id = text("id").unwrap_or_default();
-                (None, Some(values.texts.get(&id).cloned().flatten()))
+                (None, Some(values.texts.get(&id).cloned()))
             }
         }
     }
