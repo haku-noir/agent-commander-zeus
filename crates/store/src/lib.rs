@@ -37,10 +37,6 @@ mod stop;
 mod table_tests;
 #[cfg(test)]
 mod tests;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "サーバーが使う口は、次に付ける")
-)]
 mod turns;
 
 pub use ai::{Access, AiValue, AiValueError};
@@ -55,3 +51,7 @@ pub use id::{IdError, Source, SystemSource, Ulid};
 pub use keep::Day;
 pub use requests::{Applied, Item, Operation};
 pub use results::{Kept, ResultStore};
+pub use turns::{
+    Answer, Checked, Content, Event, Fresh, GivenItem, How, Letter, Mismatch, NewSession, Notice,
+    Once, Records, Removal, SendWith, SessionChange, Startable, TurnError, Usage, With,
+};

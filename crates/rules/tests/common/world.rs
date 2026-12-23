@@ -28,24 +28,39 @@ pub enum Asked<'a> {
     Message(MessageOp),
     FollowUp(ThreadId),
     Cycles,
+    /// 全部のThreadの後始末（T10）を、まとめて行う。
+    Restart(RestartKind),
+    /// 全部のThreadの催促（M3、M4）と待ちの輪（M7）を、まとめて行う。
+    Tend,
 }
 
 /// 同じ列を、横で別の保存にも流す口。`acz-store` の試験が、本物のDBを差し込む。
+///
+/// `ids` は、最後に使ったID。横の保存がIDを使ったら、その後から続くように進める。
 pub trait Beside {
     /// 規則に聞く前。`before` は、今の状態。
-    fn asked(&mut self, before: &BoardStore, asked: Asked<'_>, now: Time);
-    /// 変更を代役に当てはめた後。
-    fn saved(&mut self, saves: &[BoardSave], after: &BoardStore);
+    fn asked(&mut self, _before: &BoardStore, _asked: Asked<'_>, _now: Time, _ids: &mut u128) {}
+    /// 変更を代役に当てはめた後。`after` を、同じ意味の、保存から読み直したものに替えてよい。
+    fn saved(&mut self, _saves: &[BoardSave], _after: &mut BoardStore, _ids: &mut u128) {}
+    /// 変わらなかった。
+    fn unchanged(&mut self, _ids: &mut u128) {}
+    /// この権利で書けるか。答えないなら `None`。
+    fn spend(&mut self, _permit: &WritePermit) -> Option<bool> {
+        None
+    }
+    /// 催促と待ちの輪を、いつもまとめて行うか。
+    fn tends_all(&self) -> bool {
+        false
+    }
 }
 
 /// 代役だけに流す。
-impl Beside for () {
-    fn asked(&mut self, _: &BoardStore, _: Asked<'_>, _: Time) {}
-    fn saved(&mut self, _: &[BoardSave], _: &BoardStore) {}
-}
+impl Beside for () {}
 
 struct World {
     beside: Box<dyn Beside>,
+    /// まとめて行っている間は、保存することをここに集め、終わってから一度に伝える。
+    together: Option<Vec<BoardSave>>,
     s: BoardStore,
     up: bool,
     crashes: u32,
@@ -130,6 +145,7 @@ impl World {
     fn new(beside: Box<dyn Beside>) -> Self {
         World {
             beside,
+            together: None,
             s: BoardStore::new(&ALL),
             up: true,
             crashes: 0,
@@ -246,7 +262,10 @@ impl World {
         let unread: Vec<_> = unread.into_iter().map(|m| m.id).collect();
         let new = self.s.delivered(&change);
         self.s.save(&change.save);
-        self.beside.saved(&change.save, &self.s);
+        match &mut self.together {
+            Some(all) => all.extend(change.save.iter().cloned()),
+            None => (self.beside).saved(&change.save, &mut self.s, &mut self.ids),
+        }
         for save in &change.save {
             if let BoardSave::Thread(who, save) = save {
                 self.note(*who, save);
@@ -584,7 +603,37 @@ impl World {
             InputId(next)
         });
         self.ids = next;
+        if !matches!(decision, Decision::Change(_)) && self.together.is_none() {
+            self.beside.unchanged(&mut self.ids);
+        }
         decision
+    }
+
+    fn ask(&mut self, asked: Asked<'_>) {
+        if self.together.is_none() {
+            (self.beside).asked(&self.s, asked, self.now, &mut self.ids);
+        }
+    }
+
+    /// `all` を、一つの操作としてまとめて行う。
+    fn all_together(&mut self, asked: Asked<'_>, all: impl FnOnce(&mut Self) -> bool) -> bool {
+        self.ask(asked);
+        self.together = Some(vec![]);
+        let changed = all(self);
+        let saves = self.together.take().unwrap();
+        if changed {
+            (self.beside).saved(&saves, &mut self.s, &mut self.ids);
+        } else {
+            self.beside.unchanged(&mut self.ids);
+        }
+        changed
+    }
+
+    fn tend(&mut self) -> bool {
+        self.all_together(Asked::Tend, |w| {
+            let followed = ALL.map(|who| w.follow(who)).contains(&true);
+            w.cycles() || followed
+        })
     }
 
     /// 一つのThreadへの操作。変わったら真。
@@ -603,7 +652,7 @@ impl World {
             } => Some(Some(Pair::new(who, *peer))),
             _ => None,
         };
-        self.beside.asked(&self.s, Asked::Op(who, &op), self.now);
+        self.ask(Asked::Op(who, &op));
         let decision = self.decide(|board, now, ids| decide_in(board, who, op, now, ids));
         let Decision::Change(change) = decision else {
             return false;
@@ -638,7 +687,7 @@ impl World {
     }
 
     fn message(&mut self, by: ThreadId, op: MessageOp) -> bool {
-        self.beside.asked(&self.s, Asked::Message(op), self.now);
+        self.ask(Asked::Message(op));
         let decision = self.decide(|board, now, ids| decide_message(board, op, now, ids));
         let Decision::Change(change) = decision else {
             return false;
@@ -673,7 +722,10 @@ impl World {
     }
 
     fn follow(&mut self, who: ThreadId) -> bool {
-        self.beside.asked(&self.s, Asked::FollowUp(who), self.now);
+        if self.beside.tends_all() && self.together.is_none() {
+            return self.tend();
+        }
+        self.ask(Asked::FollowUp(who));
         let decision = self.decide(|board, now, ids| follow_up(board, who, now, ids));
         let Decision::Change(change) = decision else {
             return false;
@@ -689,8 +741,11 @@ impl World {
     }
 
     fn cycles(&mut self) -> bool {
+        if self.beside.tends_all() && self.together.is_none() {
+            return self.tend();
+        }
         let told = self.s.told.len();
-        self.beside.asked(&self.s, Asked::Cycles, self.now);
+        self.ask(Asked::Cycles);
         let Decision::Change(change) = find_cycles(&self.s.board(), self.now) else {
             return false;
         };
@@ -757,6 +812,9 @@ impl World {
     fn write(&mut self, at: usize) -> bool {
         let permit = self.permits.remove(at);
         let thread = self.thread(permit.thread());
+        if let Some(ok) = self.beside.spend(&permit) {
+            assert_eq!(ok, permit.is_valid(&thread), "書いてよいかの答えが違う");
+        }
         let (_, token) = match permit.spend(&thread) {
             Ok(write) => write,
             Err(permit) => {
@@ -924,9 +982,12 @@ impl World {
             n if n % 3 == 2 => RestartKind::CrashedTwice,
             _ => RestartKind::Normal,
         };
-        for who in ALL {
-            assert!(self.op(who, Op::Restart(kind)));
-        }
+        self.all_together(Asked::Restart(kind), |w| {
+            for who in ALL {
+                assert!(w.op(who, Op::Restart(kind)));
+            }
+            true
+        });
     }
 
     /// 応答中のエージェントが、ほかのThreadに対して行うこと。
