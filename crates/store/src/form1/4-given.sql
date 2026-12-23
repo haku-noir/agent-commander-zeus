@@ -73,6 +73,11 @@ WHEN EXISTS (SELECT 1 FROM given_items
              WHERE (thread_id, turn, position) = (NEW.thread_id, NEW.turn, NEW.position))
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 渡したものの一覧は置き換えられない'); END;
 
+CREATE TRIGGER given_items_not_erased BEFORE INSERT ON given_items
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
+
 -- 値と題は、確かめ直すたびに変わる。何を渡したかは変わらない
 CREATE TRIGGER given_items_keep BEFORE UPDATE ON given_items
 WHEN (NEW.thread_id, NEW.turn, NEW.position, NEW.how, NEW.count)
@@ -95,6 +100,11 @@ CREATE TABLE turn_files (
     FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number)
 ) STRICT, WITHOUT ROWID;
 
+CREATE TRIGGER turn_files_not_erased BEFORE INSERT ON turn_files
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
+
 -- 送れないものを含むTurnのうち、利用者が見て、このプロバイダに渡してよいとしたもの。turns は、
 -- turns.included と同じ書き方の、番号の範囲の列。見ていないTurnが間にあれば、範囲を分ける。
 -- 許した後に新しく送れなくなったら、行は残し、ended_at と理由を付けて外す
@@ -114,6 +124,11 @@ CREATE TABLE clearances (
 CREATE TRIGGER clearances_no_replace BEFORE INSERT ON clearances
 WHEN EXISTS (SELECT 1 FROM clearances WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 許した範囲は置き換えられない'); END;
+
+CREATE TRIGGER clearances_not_erased BEFORE INSERT ON clearances
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
 
 CREATE TRIGGER clearances_answered_turns BEFORE INSERT ON clearances
 WHEN EXISTS (

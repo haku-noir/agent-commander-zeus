@@ -74,6 +74,11 @@ CREATE TRIGGER approvals_no_replace BEFORE INSERT ON approvals
 WHEN EXISTS (SELECT 1 FROM approvals WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'approvals: 置き換えられない'); END;
 
+CREATE TRIGGER approvals_not_erased BEFORE INSERT ON approvals
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
+
 CREATE TRIGGER approvals_findings_insert BEFORE INSERT ON approvals
 WHEN EXISTS (SELECT 1 FROM json_each(NEW.findings) AS found, json_each(found.value) AS field
              WHERE CASE field.key
