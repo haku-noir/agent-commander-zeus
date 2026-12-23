@@ -13,6 +13,7 @@ members = [
     "crates/tool-rules",
     "crates/cli",
     "crates/server",
+    "tools/repo-guard",
 ]
 
 [workspace.package]
