@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::parse::Status;
 use super::session::{Open, Session};
-use super::{Call, Failure, Input, Outcome, State, Wire, send};
+use super::{Call, Decision, Failure, Input, Outcome, State, Wire, send};
 use crate::Provider;
 use crate::scenario::acp::config_options;
 
@@ -88,7 +88,10 @@ impl Wire for Acp {
         let Some(method) = message["method"].as_str() else {
             let request = id.as_str().unwrap_or_default();
             if let Some(answer) = state.asking.get_mut(request) {
-                *answer = Some(message["result"]["outcome"]["optionId"] == "allow");
+                *answer = Some(match message["result"]["outcome"]["optionId"] == "allow" {
+                    true => Decision::Allow,
+                    false => Decision::Deny("拒否されました".into()),
+                });
             }
             return;
         };

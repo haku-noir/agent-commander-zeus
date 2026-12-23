@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::parse::{Status, SteerMode};
 use super::session::Open;
-use super::{Call, Failure, Input, Outcome, State, Wire, send};
+use super::{Call, Decision, Failure, Input, Outcome, State, Wire, send};
 
 pub struct Codex;
 
@@ -148,7 +148,10 @@ impl Wire for Codex {
             let request = id.as_str().unwrap_or_default();
             if let Some(answer) = state.asking.get_mut(request) {
                 let decision = message["result"]["decision"].as_str().unwrap_or_default();
-                *answer = Some(decision.starts_with("accept"));
+                *answer = Some(match decision.starts_with("accept") {
+                    true => Decision::Allow,
+                    false => Decision::Deny("拒否されました".into()),
+                });
             }
             return;
         };

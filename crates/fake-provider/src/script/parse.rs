@@ -1,10 +1,10 @@
 //! 台本の読み取りと、始める前の確かめ。1 行に 1 つの動きを書く。
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Provider;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Completed,
@@ -12,7 +12,7 @@ pub enum Status {
     Interrupted,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SteerMode {
     #[default]
@@ -23,7 +23,7 @@ pub enum SteerMode {
 }
 
 /// 1 行の動き。
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     /// ここから次の `launch` までは、`n` 回目に開いた会話だけの動き。
@@ -61,6 +61,9 @@ pub enum Action {
     Ask {
         command: Option<String>,
         path: Option<String>,
+        /// フックが許可しても、CLI が自分の確認（`can_use_tool`）を出す（Claude）。
+        #[serde(default)]
+        even_if_hook_allows: bool,
     },
     OnAllow {},
     OnDeny {},
@@ -113,6 +116,8 @@ pub enum Action {
         #[serde(default)]
         code: i32,
     },
+    /// 強制終了、中断、標準入力が閉じるまで、ここで止まる。
+    Hold {},
 }
 
 impl Action {
@@ -128,6 +133,10 @@ impl Action {
             Action::SteerPolicy { .. } if provider != Codex => {
                 Some("差し込みを断るのは Codex だけです")
             }
+            Action::Ask {
+                even_if_hook_allows: true,
+                ..
+            } if provider != Claude => Some("フックがあるのは Claude だけです"),
             Action::SafetyStop { .. } if provider != Codex => {
                 Some("安全の仕組みによる打ち切りは Codex だけです")
             }
@@ -146,7 +155,7 @@ impl Action {
             Action::Say { text, chunks } if text.is_some() == chunks.is_some() => {
                 Some("text か chunks の一方を指定します")
             }
-            Action::Tool { command, path, .. } | Action::Ask { command, path }
+            Action::Tool { command, path, .. } | Action::Ask { command, path, .. }
                 if command.is_some() == path.is_some() =>
             {
                 Some("command か path の一方を指定します")

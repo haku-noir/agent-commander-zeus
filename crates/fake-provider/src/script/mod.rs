@@ -81,6 +81,15 @@ struct Failure {
     resets_at: Option<i64>,
 }
 
+/// 問い合わせへの答え。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Decision {
+    Allow,
+    Deny(String),
+    /// フックが判断しなかった（`ask` か、判断の欄がない）。
+    Pass,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Ok,
@@ -109,8 +118,14 @@ struct State {
     last_turn: String,
     turns: u32,
     seq: u32,
-    /// 回答を待っている許可の番号と、届いた回答。
-    asking: HashMap<String, Option<bool>>,
+    /// 回答を待っている問い合わせ（許可、フック）の番号と、届いた回答。
+    asking: HashMap<String, Option<Decision>>,
+    /// `initialize` で登録された `PreToolUse` のフックの番号（Claude）。
+    hook: Option<String>,
+    /// この応答で拒否した道具（Claude の `permission_denials`）。
+    denials: Vec<Value>,
+    /// 許可されて、直後の `run` が実行する呼び出し。
+    approved: Option<Call>,
     interrupted: bool,
     ignore_interrupt: bool,
     eof: bool,
@@ -212,6 +227,14 @@ trait Wire: Send + Sync {
     fn ack(&self, _state: &mut State, _picked: &[usize], _first: bool) {}
     fn say(&self, state: &mut State, chunks: &[String]);
     fn call(&self, state: &mut State, call: &Call);
+    /// フックが登録されていれば呼び出して、回答と突き合わせる番号を返す。
+    fn hook(&self, _state: &mut State, _call: &Call) -> Option<String> {
+        None
+    }
+    /// フックが拒否したときに、道具の結果になる文。
+    fn hook_denial(&self, _call: &Call, reason: &str) -> String {
+        reason.to_string()
+    }
     /// 許可を求め、回答と突き合わせる番号を返す。
     fn permission(&self, state: &mut State, call: &Call) -> String;
     fn result(&self, state: &mut State, call: &Call, output: &str, outcome: Outcome);
@@ -353,6 +376,9 @@ impl Engine {
             if state.interrupted && state.turn.is_some() {
                 let wire = self.wire.as_ref();
                 complete(wire, &mut state, None, Status::Interrupted, None, false);
+                // 遅れて届く回答は、捨てる。
+                state.asking.clear();
+                state.approved = None;
                 // 残りの動きは飛ばし、次の入力を待つところから続ける。
                 while at < lines.len() && !matches!(lines[at].1, Action::AwaitInput { .. }) {
                     at += 1;
@@ -381,10 +407,21 @@ impl Engine {
                 }
                 continue;
             }
-            match self.step(state, action, &mut allowed) {
+            // `ask` の直後（`on_allow` を挟んでもよい）の `run` は、同じ呼び出しの実行。
+            let next = |offset: usize| lines.get(at + offset).map(|l| &l.1);
+            let run_next = matches!(next(1), Some(Action::Run { .. }));
+            let continues = run_next
+                || matches!(next(1), Some(Action::OnAllow {}))
+                    && matches!(next(2), Some(Action::Run { .. }));
+            state
+                .record
+                .add("reach", json!({ "line": number, "action": action }));
+            match self.step(state, action, &mut allowed, continues) {
                 Ok(mut state) => {
                     state.record.add("step", json!({ "line": number }));
-                    at += 1;
+                    // 直後の `run` は、拒否されたら実行しない。
+                    let refused = matches!(action, Action::Ask { .. }) && !allowed && run_next;
+                    at += 1 + usize::from(refused);
                 }
                 Err(Stop::Closed) => self.close(),
                 // 中断は、次の周で扱う。
@@ -393,11 +430,45 @@ impl Engine {
         }
     }
 
+    /// 問い合わせを出した後、その回答を待つ。
+    fn answer<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+        request: &str,
+    ) -> Result<(MutexGuard<'a, State>, Decision), Stop> {
+        state.asking.insert(request.to_string(), None);
+        let (mut state, decision) =
+            self.until(state, |s| s.asking.get(request).cloned().flatten())?;
+        state.asking.remove(request);
+        Ok((state, decision))
+    }
+
+    /// 道具を使う前のフック。登録がなければ、判断なしで進む。
+    fn hook<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+        call: &Call,
+    ) -> Result<(MutexGuard<'a, State>, Decision), Stop> {
+        let Some(request) = self.wire.hook(&mut state, call) else {
+            return Ok((state, Decision::Pass));
+        };
+        let (mut state, decision) = self.answer(state, &request)?;
+        let (name, reason) = match &decision {
+            Decision::Allow => ("allow", None),
+            Decision::Deny(reason) => ("deny", Some(reason)),
+            Decision::Pass => ("pass", None),
+        };
+        let body = json!({ "request": request, "decision": name, "reason": reason });
+        state.record.add("hook", body);
+        Ok((state, decision))
+    }
+
     fn step<'a>(
         &'a self,
         mut state: MutexGuard<'a, State>,
         action: &Action,
         allowed: &mut bool,
+        continues: bool,
     ) -> Result<MutexGuard<'a, State>, Stop> {
         let wire = self.wire.as_ref();
         match action {
@@ -467,42 +538,83 @@ impl Engine {
                     command: command.clone(),
                     path: path.clone(),
                 };
-                let outcome = match error {
-                    true => Outcome::Failed,
-                    false => Outcome::Ok,
-                };
                 wire.call(&mut state, &call);
-                wire.result(&mut state, &call, output, outcome);
+                let (mut state, decision) = self.hook(state, &call)?;
+                match decision {
+                    Decision::Deny(reason) => {
+                        let text = wire.hook_denial(&call, &reason);
+                        wire.result(&mut state, &call, &text, Outcome::Denied);
+                    }
+                    _ => {
+                        let outcome = match error {
+                            true => Outcome::Failed,
+                            false => Outcome::Ok,
+                        };
+                        wire.result(&mut state, &call, output, outcome);
+                    }
+                }
+                return Ok(state);
             }
-            Action::Ask { command, path } => {
+            Action::Ask {
+                command,
+                path,
+                even_if_hook_allows,
+            } => {
                 let call = Call {
                     id: state.next("tool"),
                     command: command.clone(),
                     path: path.clone(),
                 };
                 wire.call(&mut state, &call);
-                let request = wire.permission(&mut state, &call);
-                state.asking.insert(request.clone(), None);
-                let (mut state, answer) = self.until(state, |s| s.asking[&request])?;
-                state.asking.remove(&request);
-                *allowed = answer;
-                state
-                    .record
-                    .add("permission", json!({ "request": request, "allow": answer }));
-                let (output, outcome) = match answer {
-                    true => ("", Outcome::Ok),
-                    false => ("拒否されました", Outcome::Denied),
+                let (mut state, hooked) = self.hook(state, &call)?;
+                let answer = match hooked {
+                    Decision::Deny(reason) => Decision::Deny(wire.hook_denial(&call, &reason)),
+                    Decision::Allow if !even_if_hook_allows => Decision::Allow,
+                    _ => {
+                        let request = wire.permission(&mut state, &call);
+                        let (next, answer) = self.answer(state, &request)?;
+                        state = next;
+                        let allow = answer == Decision::Allow;
+                        let body = json!({ "request": request, "allow": allow });
+                        state.record.add("permission", body);
+                        answer
+                    }
                 };
-                wire.result(&mut state, &call, output, outcome);
+                *allowed = answer == Decision::Allow;
+                match answer {
+                    Decision::Allow if continues && call.command.is_some() => {
+                        state.approved = Some(call);
+                    }
+                    Decision::Allow => wire.result(&mut state, &call, "", Outcome::Ok),
+                    Decision::Deny(text) => {
+                        wire.result(&mut state, &call, &text, Outcome::Denied);
+                    }
+                    Decision::Pass => {
+                        wire.result(&mut state, &call, "拒否されました", Outcome::Denied);
+                    }
+                }
                 return Ok(state);
             }
             Action::Run { argv } => {
-                let call = Call {
-                    id: state.next("tool"),
-                    command: Some(argv.join(" ")),
-                    path: None,
+                let (state, call) = match state.approved.take() {
+                    // 直前の `ask` で、呼び出し、フック、許可を済ませている。
+                    Some(call) => (state, call),
+                    None => {
+                        let call = Call {
+                            id: state.next("tool"),
+                            command: Some(argv.join(" ")),
+                            path: None,
+                        };
+                        wire.call(&mut state, &call);
+                        let (mut state, decision) = self.hook(state, &call)?;
+                        if let Decision::Deny(reason) = decision {
+                            let text = wire.hook_denial(&call, &reason);
+                            wire.result(&mut state, &call, &text, Outcome::Denied);
+                            return Ok(state);
+                        }
+                        (state, call)
+                    }
                 };
-                wire.call(&mut state, &call);
                 drop(state);
                 // 環境と作業フォルダは、渡されたまま使う。シェルは通さない。
                 let done = std::process::Command::new(&argv[0])
@@ -623,6 +735,10 @@ impl Engine {
                 return Ok(state);
             }
             Action::Stderr { text } => eprintln!("{text}"),
+            Action::Hold {} => {
+                let (state, ()) = self.until(state, |_| None)?;
+                return Ok(state);
+            }
             Action::Exit { code } => {
                 state.record.add("exit", json!({ "code": code }));
                 std::process::exit(*code);
@@ -662,6 +778,9 @@ pub fn run(provider: Provider, script: &Path) {
         turns: 0,
         seq: 0,
         asking: HashMap::new(),
+        hook: None,
+        denials: Vec::new(),
+        approved: None,
         interrupted: false,
         ignore_interrupt: false,
         eof: false,

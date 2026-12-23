@@ -5,9 +5,49 @@ use serde_json::{Value, json};
 
 use super::parse::Status;
 use super::session::Open;
-use super::{Call, Failure, Input, Outcome, State, Wire, send};
+use super::{Call, Decision, Failure, Input, Outcome, State, Wire, send};
 
 pub struct Claude;
+
+/// `initialize` のフックの登録を読む。全部の道具を対象にする `PreToolUse` を 1 つだけ扱い、
+/// ほかの形は、呼ばないまま進まないように断る。
+fn registered(hooks: &Value) -> Result<Option<String>, &'static str> {
+    let Some(events) = hooks.as_object() else {
+        return Ok(None);
+    };
+    if events.keys().any(|event| event != "PreToolUse") {
+        return Err("fake-claude supports only PreToolUse hooks");
+    }
+    let Some(entries) = events.get("PreToolUse") else {
+        return Ok(None);
+    };
+    let all = |m: &Value| m.is_null() || m == "" || m == "*";
+    match entries.as_array().map(Vec::as_slice) {
+        Some([entry]) if all(&entry["matcher"]) => {
+            match entry["hookCallbackIds"].as_array().map(Vec::as_slice) {
+                Some([Value::String(id)]) => Ok(Some(id.clone())),
+                _ => Err("fake-claude needs exactly one hookCallbackId"),
+            }
+        }
+        _ => Err("fake-claude needs exactly one PreToolUse entry without a matcher"),
+    }
+}
+
+/// `control_response` の中身から、答えを読む。
+fn decision(response: &Value) -> Decision {
+    let body = &response["response"];
+    let hook = &body["hookSpecificOutput"];
+    let text = |v: &Value| v.as_str().unwrap_or("拒否されました").to_string();
+    match (
+        body["behavior"].as_str(),
+        hook["permissionDecision"].as_str(),
+    ) {
+        (Some("allow"), _) | (None, Some("allow")) => Decision::Allow,
+        (Some(_), _) => Decision::Deny(text(&body["message"])),
+        (None, Some("deny")) => Decision::Deny(text(&hook["permissionDecisionReason"])),
+        _ => Decision::Pass,
+    }
+}
 
 /// 起動の引数から、会話を開く。知らない会話の再開は、本物と同じく何も返さずに終わる。
 pub(super) fn open(state: &mut State) {
@@ -155,20 +195,28 @@ impl Wire for Claude {
                 let response = &message["response"];
                 let id = response["request_id"].as_str().unwrap_or_default();
                 if let Some(answer) = state.asking.get_mut(id) {
-                    *answer = Some(response["response"]["behavior"] == "allow");
+                    *answer = Some(decision(response));
                 }
             }
             Some("control_request") => {
-                let interrupt = message["request"]["subtype"] == "interrupt";
-                let subtype = if interrupt { "success" } else { "error" };
-                emit(
-                    state,
-                    json!({ "type": "control_response",
-                    "response": { "subtype": subtype, "request_id": message["request_id"] } }),
-                );
-                if interrupt {
-                    state.interrupt();
+                let request = &message["request"];
+                let mut response = json!({ "subtype": "success",
+                                           "request_id": message["request_id"] });
+                match request["subtype"].as_str() {
+                    Some("initialize") => match registered(&request["hooks"]) {
+                        Ok(hook) => {
+                            state.hook = hook;
+                            response["response"] = json!({ "commands": [] });
+                        }
+                        Err(why) => {
+                            response["subtype"] = json!("error");
+                            response["error"] = json!(why);
+                        }
+                    },
+                    Some("interrupt") => state.interrupt(),
+                    _ => response["subtype"] = json!("error"),
                 }
+                send(&json!({ "type": "control_response", "response": response }));
             }
             _ => {}
         }
@@ -220,12 +268,32 @@ impl Wire for Claude {
         );
     }
 
+    fn hook(&self, state: &mut State, call: &Call) -> Option<String> {
+        let callback = state.hook.clone()?;
+        let request = state.next("request");
+        let (name, input) = tool_use(call);
+        let transcript = state.dir.join(format!("session-{}.json", state.session.id));
+        send(
+            &json!({ "type": "control_request", "request_id": request, "flush": true,
+            "request": { "subtype": "hook_callback", "callback_id": callback,
+                "tool_use_id": call.id,
+                "input": { "session_id": state.session.id, "transcript_path": transcript,
+                    "cwd": std::env::current_dir().ok(), "permission_mode": "default",
+                    "model": "fake-claude", "hook_event_name": "PreToolUse",
+                    "tool_name": name, "tool_input": input, "tool_use_id": call.id } } }),
+        );
+        Some(request)
+    }
+
+    fn hook_denial(&self, call: &Call, reason: &str) -> String {
+        format!("PreToolUse:{} hook error: {reason}", tool_use(call).0)
+    }
+
     fn permission(&self, state: &mut State, call: &Call) -> String {
         let request = state.next("request");
         let (name, input) = tool_use(call);
-        emit(
-            state,
-            json!({ "type": "control_request", "request_id": request, "request": {
+        send(
+            &json!({ "type": "control_request", "request_id": request, "request": {
             "subtype": "can_use_tool", "tool_name": name, "input": input,
             "tool_use_id": call.id } }),
         );
@@ -233,6 +301,12 @@ impl Wire for Claude {
     }
 
     fn result(&self, state: &mut State, call: &Call, output: &str, outcome: Outcome) {
+        if outcome == Outcome::Denied {
+            let (name, input) = tool_use(call);
+            state
+                .denials
+                .push(json!({ "tool_name": name, "tool_use_id": call.id, "tool_input": input }));
+        }
         emit(
             state,
             json!({ "type": "user", "parent_tool_use_id": null, "message": { "role": "user",
@@ -325,6 +399,7 @@ impl Wire for Claude {
                 |f| format!("Claude {}", f.message),
             ),
             "queued_turn_count": 0,
+            "permission_denials": std::mem::take(&mut state.denials),
             "terminal_reason": match status {
                 Status::Interrupted => "aborted_streaming",
                 Status::Completed => "completed",
