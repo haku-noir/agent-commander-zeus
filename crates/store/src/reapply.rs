@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::StoreError;
@@ -20,7 +20,7 @@ const SIGN: &str = "［消去］";
 const SHORT_SIGN: &str = "■";
 
 /// 当て直したこと。後で緩めたものも、厳しいまま戻っていることがあるので、利用者に示す
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "what", rename_all = "snake_case")]
 pub enum Reapplied {
     /// AIに送ってよいかの値を、厳しい方にした。`table` は、会話（threads）、Turn（turns）、入力
@@ -47,6 +47,17 @@ pub enum Reapplied {
     Browser { id: String },
     /// 今のDBから引き継いだ、守りに関わる設定の数
     Settings { table: String, count: u64 },
+}
+
+impl Reapplied {
+    /// 同じ種類で、同じ表のものか
+    pub(crate) fn alike(&self, other: &Self) -> bool {
+        let table = |of: &Self| match of {
+            Self::Value { table, .. } | Self::Erased { table, .. } => Some(table.clone()),
+            _ => None,
+        };
+        std::mem::discriminant(self) == std::mem::discriminant(other) && table(self) == table(other)
+    }
 }
 
 /// 直した結果
@@ -102,6 +113,7 @@ const REWRITTEN: &[(&str, &[&str])] = &[
     ("threads", &["title", "model", "effort"]),
     ("sessions", &["end_reason"]),
     ("turns", &["model", "actual_model", "effort"]),
+    ("given_items", &["title"]),
     ("clearances", &["end_reason"]),
     ("approvals", &["answer", "findings"]),
     ("tool_classes", &["tool"]),
@@ -208,6 +220,28 @@ impl Fix<'_> {
                     // 読めない値は、どこにも送れないものとして扱う
                     found.push((table, row, ai.parse().unwrap_or_else(|_| AiValue::closed())));
                 }
+            }
+        }
+        if self.now {
+            // 移したか送り直した入力の値は、元の入力にも当てる。写しにあるのは、元の方だけのことがある
+            let mut read = self.copy.prepare(
+                "WITH RECURSIVE up (leaf, id) AS (
+                     SELECT id, moved_from FROM now.turn_inputs WHERE moved_from IS NOT NULL
+                     UNION SELECT id, resent_from FROM now.turn_inputs WHERE resent_from IS NOT NULL
+                     UNION SELECT up.leaf, i.moved_from FROM up JOIN now.turn_inputs AS i USING (id)
+                         WHERE i.moved_from IS NOT NULL
+                     UNION SELECT up.leaf, i.resent_from FROM up JOIN now.turn_inputs AS i USING (id)
+                         WHERE i.resent_from IS NOT NULL)
+                 SELECT json_array(up.id), i.enforced_ai FROM up JOIN now.turn_inputs AS i ON i.id = up.leaf
+                 WHERE i.enforced_ai IS NOT NULL",
+            )?;
+            let rows = read.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for one in rows {
+                let (row, ai) = one?;
+                let ai = ai.parse().unwrap_or_else(|_| AiValue::closed());
+                found.push(("turn_inputs", row, ai));
             }
         }
         for (table, row, ai) in found {
@@ -661,10 +695,15 @@ impl Fix<'_> {
             "UPDATE clearances SET ended_at = ?1, end_reason = '控えから戻した' WHERE ended_at IS NULL",
         )?;
         run("UPDATE approvals SET state = 'withdrawn', decided_at = ?1 WHERE state = 'waiting'")?;
-        self.copy.execute(
-            "UPDATE approvals SET send_state = 'unknown' WHERE send_state = 'sending'",
-            [],
-        )?;
+        // 許可して、まだ送り始めていなかったpushは、控えの後に送り終えたかもしれない。二度送らないように、
+        // 送れたか分からないものにし、送り先を見て決める。送り始めたことを経て変えるのは、表の決まり
+        for (from, to) in [("NULL", "sending"), ("'sending'", "unknown")] {
+            let sql = format!(
+                "UPDATE approvals SET send_state = '{to}'
+                 WHERE kind = 'push' AND state = 'allowed' AND send_state IS {from}"
+            );
+            self.copy.execute(&sql, [])?;
+        }
         run(
             "INSERT INTO thread_holds (thread_id, reason, at)
              SELECT id, 'recovery', ?1 FROM threads WHERE deleted_at IS NULL AND NOT EXISTS (

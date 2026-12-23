@@ -16,6 +16,10 @@ fn numbers(place: &Place) -> Value {
 }
 
 fn place_mark(place: &Place) -> Value {
+    place_file(place)["place"].take()
+}
+
+fn place_file(place: &Place) -> Value {
     body(&place.root.sky().join("place.json"))
 }
 
@@ -144,6 +148,7 @@ fn a_mark_is_written_before_the_commit_and_void_without_it() {
     for (point, ceiling, written) in [
         ("change:done", 0, false),
         ("commit:ceiling", 1002, false),
+        ("commit:appended", 1002, true),
         ("commit:marked", 1002, true),
     ] {
         let place = talk();
@@ -191,6 +196,56 @@ fn marks_void_twice_in_a_row() {
     }
     tighten_and_send(&mut place.open().unwrap()).unwrap();
     assert_eq!((live(&place), meta(&place).0), (vec![4], 4));
+}
+
+/// 失われた印を書き始め直す途中で落ちても、次に開けば、そろって使える。世代は、いつも新しくなる
+#[test]
+fn a_new_generation_cut_off_by_a_kill_is_finished() {
+    for point in ["marks:written", "marks:renewed"] {
+        let place = talk();
+        set_value(&mut place.open().unwrap(), DENY).unwrap();
+        let series = |place: &Place| place_file(place)["marks"]["series"].clone();
+        let before = series(&place);
+        fs::remove_file(marks_file(&place)).unwrap();
+        drop(stopped(&place, "hold", point));
+        let mut writer = place.open().unwrap();
+        let after = series(&place);
+        assert!(after.as_str() > before.as_str(), "{point}");
+        let sql = "SELECT mark_series FROM meta";
+        let saved: String = place.direct().query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(after, json!(saved), "{point}");
+        set_value(&mut writer, r#"{"all":"allow"}"#).unwrap();
+        set_value(&mut writer, DENY).unwrap();
+        drop(writer);
+        let marks = lines(&place);
+        drop(place.open().unwrap());
+        assert_eq!(lines(&place), marks, "開くだけで変わった");
+        assert_eq!(place_file(&place)["marks"]["last"], json!(meta(&place).0));
+    }
+}
+
+/// `place.json` が覚えている最後の印は、いつも、DBに確定した最後の印と同じになる
+#[test]
+fn the_place_knows_the_last_mark() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    for (ai, last) in [(DENY, 1), (r#"{"all":"allow"}"#, 1), (DENY, 2)] {
+        set_value(&mut writer, ai).unwrap();
+        assert_eq!(place_file(&place)["marks"]["last"], last);
+        assert_eq!(meta(&place).0, last);
+    }
+    // 印の付かない確定では、書き直さない
+    let written = fs::metadata(place.root.sky().join("place.json")).unwrap();
+    add_turn(&mut writer, 3).unwrap();
+    add_turn(&mut writer, 4).unwrap();
+    let modified = || {
+        let file = fs::metadata(place.root.sky().join("place.json")).unwrap();
+        file.modified().unwrap()
+    };
+    let first = modified();
+    assert!(first > written.modified().unwrap());
+    add_turn(&mut writer, 5).unwrap();
+    assert_eq!(modified(), first);
 }
 
 /// 決めていない時点で止めても、確定した変更には印があり、確定しなかった印は残らない
@@ -316,11 +371,12 @@ fn a_broken_line_of_a_committed_mark_is_not_cut_off() {
     fs::write(marks_file(&place), &bytes).unwrap();
     drop(place.open().unwrap());
     let lines = lines(&place);
-    assert_eq!(lines.len(), 1);
+    assert_eq!(lines.len(), 2);
     assert_eq!(
-        (lines[0]["n"].as_i64(), lines[0].get("start").is_some()),
+        (lines[1]["n"].as_i64(), lines[1].get("start").is_some()),
         (Some(2), true)
     );
+    assert_ne!(lines[0]["start"]["series"], lines[1]["start"]["series"]);
     let names = fs::read_dir(place.root.backup()).unwrap();
     let mut names = names.map(|f| f.unwrap().path());
     let aside = names.find(|path| path.to_string_lossy().contains(".broken-"));
@@ -382,7 +438,7 @@ fn an_older_database_does_not_void_the_marks() {
     let last = lines(&place).pop().unwrap();
     assert_eq!(
         (last["n"].as_i64(), last.get("start").is_some()),
-        (Some(1), true)
+        (Some(2), true)
     );
 }
 
@@ -409,4 +465,118 @@ fn a_moved_place_is_written_again() {
     // もう動かしていなければ、書き直さない
     drop(moved.open().unwrap());
     assert_eq!(place_mark(&moved), after);
+}
+
+/// 印の行が増えたときの時間を測る。`cargo test --release -- --ignored --nocapture` で流す
+#[test]
+#[ignore = "時間を測るだけ"]
+fn how_long_many_marks_take() {
+    let clock = |name: &str, f: &mut dyn FnMut()| {
+        let from = std::time::Instant::now();
+        f();
+        println!("  {name}: {:.3} 秒", from.elapsed().as_secs_f64());
+    };
+    for count in [0_u64, 10_000, 30_000, 60_000] {
+        let place = talk();
+        let mut writer = place.open().unwrap();
+        let info = super::backup::take(&mut writer);
+        drop(writer);
+        let mut text = fs::read_to_string(marks_file(&place)).unwrap();
+        for n in 1..=count {
+            let row = [format!("{n:026}")];
+            let ai = json!({"all": "allow", "except": {"codex": "deny"}});
+            let mark = json!({"what": "value", "table": "turn_inputs", "row": row, "ai": ai});
+            let line = json!({"n": n, "at": "2030-01-01T00:00:00.000Z", "marks": [mark]});
+            text += &crate::sealed::seal(&line).unwrap();
+            text.push('\n');
+        }
+        fs::write(marks_file(&place), text).unwrap();
+        place.raw(&format!("UPDATE meta SET mark = {count}"));
+        println!("印 {count} 行");
+        let mut writer = None;
+        clock("開く", &mut || writer = Some(place.open().unwrap()));
+        let mut writer = writer.unwrap();
+        assert_eq!(meta(&place).0, count as i64);
+        clock("印のある確定 100回", &mut || {
+            for _ in 0..100 {
+                set_value(&mut writer, DENY).unwrap();
+                set_value(&mut writer, r#"{"all":"allow"}"#).unwrap();
+            }
+        });
+        let outside = crate::ledger::Outside::read(&place.root, &[]).unwrap();
+        clock("戻すときに集める", &mut || {
+            assert_eq!(outside.marks(&info).len() as u64, count + 100);
+        });
+        drop(writer);
+        let from = crate::RestoreFrom::Here(info.id.parse().unwrap());
+        clock("戻す", &mut || {
+            crate::restore(&place.root, SystemSource, &from, None, false).unwrap();
+        });
+    }
+}
+
+/// 時計が戻っていても、新しい世代は、前の世代より後になる
+#[test]
+fn a_new_generation_is_later_even_if_the_clock_went_back() {
+    let place = talk();
+    set_value(&mut place.open().unwrap(), DENY).unwrap();
+    let series = || place_file(&place)["marks"]["series"].to_string();
+    let before = series();
+    fs::remove_file(marks_file(&place)).unwrap();
+    // DBの中のIDからは、前の世代が分からない
+    place.raw("UPDATE meta SET generation = '00000000000000000000000001'");
+    let old = Fixed([1_000_000_000_000].into(), 1);
+    drop(Writer::open(&place.root, old).unwrap());
+    assert!(series() > before);
+}
+
+/// DBと印のファイルの両方が古い写しに替わっても、`place.json` で気づく。`place.json` と印のファイルが古ければ、
+/// DBで気づく。どちらも、新しい世代で書き始め直す
+#[test]
+fn two_older_files_are_noticed_by_the_third() {
+    for older_db in [true, false] {
+        let place = talk();
+        set_value(&mut place.open().unwrap(), DENY).unwrap();
+        let second = if older_db {
+            place.root.db()
+        } else {
+            place.root.sky().join("place.json")
+        };
+        let paths = [marks_file(&place), second];
+        let old = paths.each_ref().map(|path| fs::read(path).unwrap());
+        let mut writer = place.open().unwrap();
+        set_value(&mut writer, r#"{"all":"allow"}"#).unwrap();
+        set_value(&mut writer, DENY).unwrap();
+        drop(writer);
+        let before = lines(&place)[0]["start"]["series"].clone();
+        for (path, bytes) in paths.iter().zip(old) {
+            fs::write(path, bytes).unwrap();
+        }
+        drop(place.open().unwrap());
+        let last = lines(&place).pop().unwrap();
+        assert!(last["start"]["series"].as_str() > before.as_str());
+        assert_eq!(last["n"], 3);
+    }
+}
+
+/// 印のファイルを失っていても、`place.json` の番号と比べて、DBが古いものに替えられたと分かる
+#[test]
+fn an_older_database_is_noticed_without_the_marks() {
+    let place = talk();
+    drop(place.open().unwrap());
+    let old = fs::read(place.root.db()).unwrap();
+    let mut writer = place.open().unwrap();
+    for ai in [DENY, r#"{"all":"allow"}"#, DENY] {
+        set_value(&mut writer, ai).unwrap();
+    }
+    drop(writer);
+    fs::write(place.root.db(), old).unwrap();
+    fs::remove_file(marks_file(&place)).unwrap();
+    drop(place.open().unwrap());
+    let series = place_file(&place)["marks"]["series"].clone();
+    let sql = "SELECT mark_series FROM meta";
+    let saved: String = place.direct().query_row(sql, [], |row| row.get(0)).unwrap();
+    // 新しい世代は、DBには書かない。合っているように見せない
+    assert_ne!(series, json!(saved));
+    assert_eq!(meta(&place).0, 0);
 }

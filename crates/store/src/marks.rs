@@ -372,7 +372,48 @@ pub(crate) fn collect(conn: &Connection) -> Result<Vec<Mark>, StoreError> {
             columns: columns.into_iter().filter(|_| !all).cloned().collect(),
         });
     }
-    Ok(marks)
+    with_origins(conn, marks)
+}
+
+/// 入力 `?1` の元をたどる。控えから戻すときと、担当を替えるときは、新しい行へ移し（`moved_from`）、送り直す
+/// ときは、同じ内容の新しい行を作る（`resent_from`）。もう一度戻すと新しい行はなくなり、元の行に戻る
+const ORIGINS: &str = "
+    WITH RECURSIVE up (id) AS (
+        SELECT ?1
+        UNION SELECT i.moved_from FROM turn_inputs AS i JOIN up USING (id) WHERE i.moved_from IS NOT NULL
+        UNION SELECT i.resent_from FROM turn_inputs AS i JOIN up USING (id) WHERE i.resent_from IS NOT NULL)
+    SELECT id FROM up WHERE id <> ?1";
+
+/// 移したか送り直した入力の印を、元の入力にも付ける
+fn with_origins(conn: &Connection, marks: Vec<Mark>) -> Result<Vec<Mark>, StoreError> {
+    let mut all = vec![];
+    for mark in marks {
+        let row = match &mark {
+            Mark::Value { table, row, .. } if table == "turn_inputs" => Some(row),
+            Mark::Erased {
+                table,
+                row: Some(row),
+                columns,
+            } if table == "turn_inputs" && !columns.is_empty() => Some(row),
+            _ => None,
+        };
+        let Some(id) = row.and_then(|row| row.first()?.as_str()) else {
+            all.push(mark);
+            continue;
+        };
+        let mut read = conn.prepare_cached(ORIGINS)?;
+        let origins = read.query_map([id], |row| row.get::<_, String>(0))?;
+        let origins: Vec<String> = origins.collect::<Result<_, _>>()?;
+        for origin in origins {
+            let mut copy = mark.clone();
+            if let Mark::Value { row, .. } | Mark::Erased { row: Some(row), .. } = &mut copy {
+                *row = vec![origin.into()];
+            }
+            all.push(copy);
+        }
+        all.push(mark);
+    }
+    Ok(all)
 }
 
 fn row(s: &Seen) -> Result<Vec<Value>, StoreError> {

@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::config::DataRoot;
 use crate::db::{Reader, WriteTx, Writer};
 use crate::digest;
+use crate::ledger::MarksLock;
 use crate::sealed::UNFINISHED;
 use crate::{StoreError, Ulid};
 
@@ -61,6 +62,7 @@ struct Held {
     /// この口で置いた結果。DBがまだ指していなくても、掃除で消さない
     placed: Mutex<HashSet<[u8; 32]>>,
     doing: Mutex<Doing>,
+    marks: MarksLock,
     _lock: FileLock,
 }
 
@@ -107,6 +109,7 @@ impl ResultStore {
             placing: Mutex::new(()),
             placed: Mutex::default(),
             doing: Mutex::default(),
+            marks: MarksLock::default(),
             _lock: lock,
         })))
     }
@@ -117,6 +120,11 @@ impl ResultStore {
 
     pub(crate) fn root(&self) -> &DataRoot {
         &self.0.root
+    }
+
+    /// 印のファイルを触る間の鍵
+    pub(crate) fn marks_lock(&self) -> &MarksLock {
+        &self.0.marks
     }
 
     /// 控えを作るか、確かめる間の印。掃除の間は断る
@@ -310,7 +318,7 @@ impl Results {
     }
 
     /// 全文を読み、照合値と比べる
-    fn read(&self, digest: &[u8; 32]) -> Result<String, StoreError> {
+    pub(crate) fn read(&self, digest: &[u8; 32]) -> Result<String, StoreError> {
         let mut text = String::new();
         let read = File::open(self.path(digest))
             .and_then(|file| GzDecoder::new(file).read_to_string(&mut text));

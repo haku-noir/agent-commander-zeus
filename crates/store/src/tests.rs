@@ -544,6 +544,9 @@ fn child() {
             let mut writer = Writer::open(&root, SystemSource).unwrap();
             backup::take(&mut writer);
         }
+        "restore-last" => {
+            restore::last(&root).unwrap();
+        }
         "restore" => {
             restore::again(&root, false).unwrap();
         }

@@ -35,10 +35,14 @@ pub enum StoreError {
     NoBackup,
     #[error("控えを使えない: {0}")]
     BackupUnusable(#[from] crate::backup::BackupFault),
+    #[error("使える控えは、期限が来るまで消さない")]
+    BackupUsable,
+    #[error("データを読んでいるものがあるので、移せない。閉じてから、もう一度戻してください")]
+    InUse,
     #[error(
-        "今のデータも、控えの後の印も読めない。控えの後に送れなくしたものと、消した会話や文が、元に戻る。承知の上なら続けられる"
+        "控えの後に消したものと、送れなくしたものを、すべては確かめられない（{0}）。承知の上なら続けられる"
     )]
-    LossNotAccepted,
+    LossNotAccepted(crate::restore::Unsure),
     #[error("控えから戻せない: {0}")]
     NotRestored(&'static str),
     #[error("IDを作れない: {0}")]
@@ -55,10 +59,10 @@ impl StoreError {
     /// 製品間の約束の、断る記号
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Busy | Self::BackupRunning => "busy",
+            Self::Busy | Self::BackupRunning | Self::InUse => "busy",
             Self::NoBackup => "not_found",
             Self::Missing | Self::OldForm => "unavailable",
-            Self::AlreadyExists | Self::LossNotAccepted => "blocked",
+            Self::AlreadyExists | Self::BackupUsable | Self::LossNotAccepted(_) => "blocked",
             Self::NotAcz | Self::TooNew { .. } | Self::OldSqlite(_) | Self::NoWal => "unsupported",
             Self::OpMismatch => "op_mismatch",
             Self::Damaged

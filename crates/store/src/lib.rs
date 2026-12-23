@@ -27,9 +27,11 @@ mod db;
 mod digest;
 mod error;
 mod id;
+mod journal;
 mod keep;
 mod ledger;
 mod marks;
+mod note;
 mod reapply;
 mod requests;
 mod restore;
@@ -56,9 +58,12 @@ pub use db::{Reader, WriteTx, Writer};
 pub use error::StoreError;
 pub use id::{IdError, Source, SystemSource, Ulid};
 pub use keep::Day;
+pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
 pub use reapply::Reapplied;
 pub use requests::{Applied, Item, Operation};
-pub use restore::{LostResult, LostTurns, Previous, RestoreFrom, Restored, restore};
+pub use restore::{
+    DataLack, LostResult, LostTurns, MarksLack, Previous, RestoreFrom, Restored, Unsure, restore,
+};
 pub use results::{Kept, ResultStore};
 pub use turns::{
     Answer, Checked, Content, Event, Fresh, GivenItem, How, Letter, Mismatch, NewSession, Notice,

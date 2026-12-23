@@ -24,7 +24,7 @@ use crate::db::{APPLICATION, Writer, connect, connect_to_read, generation};
 use crate::digest;
 use crate::id::Ids;
 use crate::keep::{Aged, Day, to_remove};
-use crate::ledger::{Ceilings, Outside};
+use crate::ledger::{Ceilings, Outside, Saved, forget_old};
 use crate::results::{ResultStore, Working};
 use crate::sealed::{self, Found, UNFINISHED};
 use crate::{StoreError, Ulid};
@@ -72,7 +72,8 @@ pub struct BackupInfo {
     /// 作った場所の番号と、その時の上限。ほかの場所へ写した控えから戻すときに使う
     pub(crate) place: String,
     pub(crate) ceilings: Ceilings,
-    /// この番号までの印は、控えの中に入っている
+    /// 印の世代。この世代の、`mark` までの印は、控えの中に入っている
+    pub(crate) series: Option<String>,
     pub(crate) mark: u64,
 }
 
@@ -102,12 +103,14 @@ pub struct Listed {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tidied {
     pub removed: Vec<Ulid>,
-    /// 使えない控え。自動では消さない。一つでもあれば、使われていない結果も消さない
+    /// 使えない控え。自動では消さない。一つでもあれば、使われていない結果と、古い印も消さない
     pub unusable: Vec<(Ulid, BackupFault)>,
     /// 壊れて移したDB。これも自動では消さず、残っている間は、使われていない結果も消さない
     pub broken: Vec<BrokenDb>,
     /// 消した結果のファイルの数
     pub results: usize,
+    /// 残っている控えのどれにも要らないので、捨てた印の行の数
+    pub marks: usize,
 }
 
 /// 控えの記録と本体の場所
@@ -215,6 +218,12 @@ impl Files {
             return Err(StoreError::NoBackup);
         }
         self.check(id)
+    }
+
+    /// 使えそうな控えの記録。中身までは読まない
+    pub(crate) fn records(&self) -> Result<Vec<BackupInfo>, StoreError> {
+        let all = self.list()?.into_iter();
+        Ok(all.filter_map(|one| one.info.ok()).collect())
     }
 
     fn list(&self) -> Result<Vec<Listed>, StoreError> {
@@ -328,6 +337,7 @@ pub(crate) fn begin(
     let source = connect_to_read(&results.root().db())?;
     // 読み始めた時点の内容が、`source` を閉じるまで見え続ける
     source.execute_batch("BEGIN")?;
+    let saved = Saved::read(&source)?;
     let info = BackupInfo {
         id: id.to_string(),
         by: by.map(str::to_owned),
@@ -342,9 +352,8 @@ pub(crate) fn begin(
         results: BTreeSet::new(),
         place,
         ceilings,
-        mark: source.query_row("SELECT mark FROM meta", [], |row| {
-            row.get::<_, i64>(0).map(|n| n as u64)
-        })?,
+        series: saved.series,
+        mark: saved.mark,
     };
     Ok(Backup {
         source,
@@ -356,7 +365,7 @@ pub(crate) fn begin(
 
 /// DBの形を変える前の控え。作れなければ、形を変えない
 pub(crate) fn before_form(results: &ResultStore, ids: &mut Ids) -> Result<BackupInfo, StoreError> {
-    let outside = Outside::read(results.root())?;
+    let outside = Outside::read(results.root(), &[])?;
     let place = outside.place().unwrap_or_default().to_owned();
     ids.start_after(newest(results.root())?);
     let (id, at) = (ids.next()?, ids.now());
@@ -550,8 +559,14 @@ pub fn broken_dbs(root: &DataRoot) -> Result<Vec<BrokenDb>, StoreError> {
             continue;
         };
         let mut bytes = 0;
+        let mut empty = true;
         for file in fs::read_dir(folder.path())? {
             bytes += file?.metadata()?.len();
+            empty = false;
+        }
+        // 移し始める前に止まった。何も入っていない
+        if empty {
+            continue;
         }
         let id = id.to_owned();
         found.push(BrokenDb { id, bytes });
@@ -569,7 +584,24 @@ impl Backups {
         }
     }
 
-    /// 控えを広げて開き、記録と比べる。使えれば、欠けている結果の数を返す。
+    /// 使えない控えを消す。直せるかもしれないので、利用者が選んだときだけ呼ぶ。使える控えは断る
+    pub fn remove_unusable(&self, id: Ulid) -> Result<(), StoreError> {
+        let _sweeping = self.0.start_sweeping()?;
+        let files = Files::new(self.0.root());
+        if files.find(id)?.is_ok() {
+            return Err(StoreError::BackupUsable);
+        }
+        // 途中で落ちても、使えない控えのまま残るので、もう一度消せる
+        for kind in [BODY, RECORD] {
+            match fs::remove_file(files.of(id, kind)) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+                _ => {}
+            }
+        }
+        files.sync()
+    }
+
+    /// 控えを広げて開き、記録と比べる。使えれば、欠けているか、中身の壊れている結果の数を返す。
     /// 結果が欠けていても、控えからは戻せる
     pub fn verify(&self, id: Ulid) -> Result<usize, StoreError> {
         let files = Files::new(self.0.root());
@@ -581,7 +613,7 @@ impl Backups {
         let mut lost = 0;
         for one in &info.results {
             let digest = digest::from_hex(one).ok_or(BackupFault::Differs)?;
-            lost += usize::from(!self.0.files().path(&digest).try_exists()?);
+            lost += usize::from(self.0.files().read(&digest).is_err());
         }
         Ok(lost)
     }
@@ -623,6 +655,11 @@ impl Backups {
         }
         tidied.broken = broken_dbs(self.0.root())?;
         if tidied.unusable.is_empty() && tidied.broken.is_empty() {
+            let kept: Vec<_> = good
+                .values()
+                .map(|info| (info.series.clone(), info.mark))
+                .collect();
+            tidied.marks = forget_old(self.0.root(), self.0.marks_lock(), &kept)?;
             let mut used: HashSet<String> =
                 good.into_values().flat_map(|info| info.results).collect();
             used.extend(used_results(&connect_to_read(&self.0.root().db())?)?);

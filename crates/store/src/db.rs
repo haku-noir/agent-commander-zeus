@@ -107,7 +107,7 @@ impl Writer {
         ids.start_after(newest_id(&conn)?);
         // 同じ番号の控えを上書きしない
         ids.start_after(crate::backup::newest(root)?);
-        let ledger = Ledger::open(root, &mut conn, &mut ids)?;
+        let ledger = Ledger::open(root, results.marks_lock().clone(), &mut conn, &mut ids)?;
         Ok(Self {
             conn,
             ids,

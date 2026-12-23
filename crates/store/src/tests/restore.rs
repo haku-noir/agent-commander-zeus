@@ -9,8 +9,8 @@ use super::results::long;
 use super::*;
 use crate::turns::whole_board;
 use crate::{
-    BackupInfo, BackupReason, Listed, Previous, Reapplied, RestoreFrom, Restored, backups,
-    broken_dbs, restore,
+    BackupInfo, BackupReason, DataLack, Listed, MarksLack, NOTE_ITEMS, Previous, Reapplied,
+    RestoreFrom, RestoreNote, Restored, Unsure, backups, broken_dbs, restore,
 };
 
 /// `#名前` を26文字のULIDに、`@数` を時刻にする。ULIDにない文字は、似た数字に替える
@@ -237,6 +237,14 @@ pub(super) fn again(root: &DataRoot, accept_loss: bool) -> Result<Restored, Stor
     let mut daily = all.filter(|one| one.info.as_ref().unwrap().reason == BackupReason::Daily);
     let from = RestoreFrom::Here(daily.next().unwrap().id);
     restore(root, SystemSource, &from, None, accept_loss)
+}
+
+/// 利用者が取った、最も新しい控えから戻す
+pub(super) fn last(root: &DataRoot) -> Result<Restored, StoreError> {
+    let all = backups(root).unwrap().into_iter();
+    let mut daily = all.filter(|one| one.info.as_ref().unwrap().reason == BackupReason::Daily);
+    let from = RestoreFrom::Here(daily.next_back().unwrap().id);
+    restore(root, SystemSource, &from, None, false)
 }
 
 /// 本体の初めを壊す
@@ -755,7 +763,7 @@ fn an_unknown_loss_is_not_restored_silently() {
     // 書き直した印は、控えの後のものが揃っているとは言えない。承知の上で戻せば、書き足した分が効く
     break_db(&place);
     let refused = back(&place, &info);
-    assert!(matches!(refused, Err(StoreError::LossNotAccepted)));
+    assert!(matches!(refused, Err(StoreError::LossNotAccepted(_))));
     assert!(again(&place.root, true).unwrap().accepted_loss);
     strict(&place);
     used.check(&place, &numbers_in(&info, &place));
@@ -785,7 +793,10 @@ fn an_unknown_loss_is_not_restored_silently() {
         };
         let before = files();
         let refused = back(&place, &info);
-        assert!(matches!(refused, Err(StoreError::LossNotAccepted)), "{how}");
+        assert!(
+            matches!(refused, Err(StoreError::LossNotAccepted(_))),
+            "{how}"
+        );
         assert!(files() == before, "断っただけで、変えた");
         let done = again(&place.root, true).unwrap();
         assert!(done.accepted_loss, "{how}");
@@ -828,7 +839,7 @@ fn a_backup_carried_to_another_place_skips_by_days() {
         };
         // 写した後に、元の場所で厳しくしたことは分からない
         let refused = restore(&there.root, SystemSource, &from, None, false);
-        assert!(matches!(refused, Err(StoreError::LossNotAccepted)));
+        assert!(matches!(refused, Err(StoreError::LossNotAccepted(_))));
         let days = 10;
         let later_on = crate::id::ms_of(&info.at).unwrap() + days * 86_400_000 + 60_000;
         let source = Fixed([later_on].into(), 9);
@@ -854,9 +865,10 @@ fn a_backup_carried_to_another_place_skips_by_days() {
         );
         drop(writer);
         break_db(&there);
-        let second = restore(&there.root, SystemSource, &from, None, !with_all);
-        let second = second.unwrap();
-        assert_eq!(second.accepted_loss, !with_all);
+        // 元の場所で続けたことは、二度目も分からない。この場所で厳しくした分は当たる
+        let second = restore(&there.root, SystemSource, &from, None, false);
+        assert!(matches!(second, Err(StoreError::LossNotAccepted(_))));
+        restore(&there.root, SystemSource, &from, None, true).unwrap();
         let next = numbers(
             &there,
             "SELECT min(turn) FROM turn_inputs WHERE moved_from IS NOT NULL",
@@ -901,7 +913,7 @@ fn an_older_database_without_marks_is_an_unknown_loss() {
     fs::copy(&old, place.root.db()).unwrap();
     fs::remove_file(place.root.backup().join("marks.jsonl")).unwrap();
     let refused = back(&place, &info);
-    assert!(matches!(refused, Err(StoreError::LossNotAccepted)));
+    assert!(matches!(refused, Err(StoreError::LossNotAccepted(_))));
 }
 
 /// 移す待ちのTurnが多くても、上限の中に収める
@@ -1185,4 +1197,374 @@ fn any_order(mut seed: u64) {
             }
         }
     }
+}
+
+/// 断られたわけ
+#[track_caller]
+fn refused(place: &Place, info: &BackupInfo) -> Unsure {
+    match back(place, info) {
+        Err(StoreError::LossNotAccepted(unsure)) => unsure,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn set_ai(writer: &mut Writer, thread: &str, ai: &str) {
+    go(
+        writer,
+        &format!("UPDATE threads SET ai = '{ai}' WHERE id = '#{thread}'"),
+    );
+}
+
+fn ai_of(place: &Place, thread: &str) -> String {
+    text(
+        place,
+        &format!("SELECT ai FROM threads WHERE id = '#{thread}'"),
+    )
+}
+
+/// 印のファイルが、行の切れ目で短い写しに替わったら、揃っていると見なさない。`place.json` がなくても、
+/// 残っている控えの記録で気づく
+#[test]
+fn a_shorter_copy_of_the_marks_is_noticed() {
+    let (place, info) = story();
+    let marks = place.root.backup().join("marks.jsonl");
+    let mut writer = place.open().unwrap();
+    set_ai(&mut writer, "d", NO_CODEX);
+    let old = fs::read(&marks).unwrap();
+    set_ai(&mut writer, "b", NO_CODEX);
+    erase_talk(&mut writer, "#a");
+    drop(writer);
+    let whole = fs::read(&marks).unwrap();
+    fs::write(&marks, &old).unwrap();
+    break_db(&place);
+    let unsure = refused(&place, &info);
+    let (data, marks_lack) = (DataLack::Unreadable, MarksLack::Short);
+    assert_eq!((unsure.data, unsure.marks), (data, marks_lack));
+    // 元に戻せば、揃っている
+    fs::write(&marks, whole).unwrap();
+    assert!(!back(&place, &info).unwrap().accepted_loss);
+    assert_eq!(ai_of(&place, "b"), NO_CODEX);
+
+    // 控えの記録だけが、もっと先の印を知っている
+    let (place, info) = story();
+    let files = [
+        place.root.backup().join("marks.jsonl"),
+        place.root.sky().join("place.json"),
+    ];
+    let mut writer = place.open().unwrap();
+    set_ai(&mut writer, "d", NO_CODEX);
+    let old = files.each_ref().map(|file| fs::read(file).unwrap());
+    set_ai(&mut writer, "b", NO_CODEX);
+    take(&mut writer);
+    drop(writer);
+    for (file, bytes) in files.iter().zip(old) {
+        fs::write(file, bytes).unwrap();
+    }
+    break_db(&place);
+    assert_eq!(refused(&place, &info).marks, MarksLack::Short);
+}
+
+/// 印を失って戻した後の番号を、前の世代の番号と比べない
+#[test]
+fn marks_of_another_generation_are_not_taken_as_inside() {
+    // 印のファイルがなくなったか、場所の印もなくなって、番号が前に戻るか、初めの数行だけが残ったか
+    for (broken, how) in [
+        (false, "ない"),
+        (true, "ない"),
+        (true, "番号も戻る"),
+        (false, "初めだけ"),
+    ] {
+        let (place, first) = story();
+        let mut writer = place.open().unwrap();
+        for _ in 0..5 {
+            set_ai(&mut writer, "d", NO_CODEX);
+            set_ai(&mut writer, "d", ALLOW);
+        }
+        let second = take(&mut writer);
+        drop(writer);
+        let marks = place.root.backup().join("marks.jsonl");
+        let lines = fs::read_to_string(&marks).unwrap();
+        fs::remove_file(&marks).unwrap();
+        if how != "ない" {
+            fs::remove_file(place.root.sky().join("place.json")).unwrap();
+        }
+        if how == "初めだけ" {
+            let few: String = lines.split_inclusive('\n').take(2).collect();
+            fs::write(&marks, few).unwrap();
+        }
+        break_db(&place);
+        let lack = refused(&place, &first).marks;
+        let wanted = if how == "初めだけ" {
+            MarksLack::PlaceUnknown
+        } else {
+            MarksLack::Missing
+        };
+        assert_eq!(lack, wanted);
+        let done = again(&place.root, true).unwrap();
+        assert_eq!(done.unsure.unwrap().marks, wanted);
+
+        let mut writer = place.open().unwrap();
+        set_ai(&mut writer, "a", NO_CODEX);
+        erase_talk(&mut writer, "#b");
+        go(
+            &mut writer,
+            "UPDATE repositories SET push_policy = 'deny' WHERE id = 'r1';
+             DELETE FROM browsers WHERE id = '#br1'",
+        );
+        for _ in 0..12 {
+            set_ai(&mut writer, "d", NO_CODEX);
+            set_ai(&mut writer, "d", ALLOW);
+        }
+        drop(writer);
+        if broken {
+            break_db(&place);
+        }
+        let unsure = refused(&place, &second);
+        assert_eq!(unsure.marks, MarksLack::Renewed);
+        let from = id(&second);
+        let done = restore(&place.root, SystemSource, &from, None, true).unwrap();
+        assert!(done.accepted_loss);
+        assert_eq!(ai_of(&place, "a"), NO_CODEX);
+        let gone = "threads WHERE id = '#b' AND deleted_at IS NOT NULL";
+        assert_eq!(place.count(&fill(gone)), 1);
+        let policy = "SELECT push_policy FROM repositories WHERE id = 'r1'";
+        assert_eq!(text(&place, policy), "deny");
+        assert_eq!(place.count(&fill("browsers WHERE id = '#br1'")), 0);
+        readable_and_stopped(&place, &["a", "c", "d"]);
+    }
+}
+
+/// 移した入力の値は、元の入力にも効く。何度戻しても緩まない。送り直した入力も同じ
+#[test]
+fn the_value_of_a_moved_input_stays() {
+    for broken in [false, true] {
+        let (place, _) = story();
+        let mut writer = place.open().unwrap();
+        go(
+            &mut writer,
+            &format!(
+                "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, origin_ref, source_ai,
+                         source_checked_at, enforced_ai, created_at)
+                     VALUES ('#iw', '#a', 3, 'wmh', '回答', 'wmh:question/1', '{ALLOW}', '@1', '{ALLOW}', '@1')"
+            ),
+        );
+        let info = take(&mut writer);
+        drop(writer);
+        let live = "SELECT id FROM turn_inputs WHERE kind = 'wmh' AND withdrawn_at IS NULL";
+        let value =
+            "SELECT enforced_ai FROM turn_inputs WHERE kind = 'wmh' AND withdrawn_at IS NULL";
+        back(&place, &info).unwrap();
+        // 戻した控えを、もう一度取って戻すと、二段になる
+        let info = if broken {
+            info
+        } else {
+            take(&mut place.open().unwrap())
+        };
+        back(&place, &info).unwrap();
+        let moved = text(&place, live);
+        let mut writer = place.open().unwrap();
+        go(
+            &mut writer,
+            &format!(
+                "UPDATE turn_inputs SET source_ai = '{NO_CODEX}', source_checked_at = '@9',
+                     enforced_ai = '{NO_CODEX}' WHERE id = '{moved}'"
+            ),
+        );
+        drop(writer);
+        for _ in 0..2 {
+            if broken {
+                break_db(&place);
+            }
+            assert!(!back(&place, &info).unwrap().accepted_loss);
+            assert_ne!(text(&place, live), moved);
+            assert_eq!(text(&place, value), NO_CODEX);
+        }
+    }
+}
+
+/// 印を失っていても、今のDBから、移した入力の値を元の入力に当てる
+#[test]
+fn the_value_of_a_moved_input_is_read_from_the_database() {
+    let (place, _) = story();
+    let mut writer = place.open().unwrap();
+    let waiting = format!(
+        "INSERT INTO turns (thread_id, number, state, created_at) VALUES ('#d', 1, 'waiting', '@8');
+         INSERT INTO turn_inputs (id, thread_id, turn, kind, body, origin_ref, enforced_ai, created_at)
+             VALUES ('#x1', '#d', 1, 'wmh', '回答', 'wmh:question/1', '{ALLOW}', '@8')"
+    );
+    go(&mut writer, &waiting);
+    let info = take(&mut writer);
+    // 控えの後に、別の行へ移して厳しくした
+    go(
+        &mut writer,
+        &format!(
+            "UPDATE turn_inputs SET withdrawn_at = '@9' WHERE id = '#x1';
+             INSERT INTO turns (thread_id, number, state, created_at) VALUES ('#d', 2, 'waiting', '@9');
+             INSERT INTO turn_inputs (id, thread_id, turn, kind, body, origin_ref, enforced_ai, moved_from, created_at)
+                 VALUES ('#x2', '#d', 2, 'wmh', '回答', 'wmh:question/1', '{NO_CODEX}', '#x1', '@9')"
+        ),
+    );
+    drop(writer);
+    fs::remove_file(place.root.backup().join("marks.jsonl")).unwrap();
+    assert_eq!(back(&place, &info).unwrap().unsure, None);
+    let value = "SELECT enforced_ai FROM turn_inputs WHERE kind = 'wmh' AND withdrawn_at IS NULL";
+    assert_eq!(text(&place, value), NO_CODEX);
+}
+
+/// ACZ-31：許可して、まだ送っていなかったpushも、控えの後に送ったかもしれない
+#[test]
+fn an_allowed_push_is_not_sent_twice() {
+    let (place, _) = story();
+    let mut writer = place.open().unwrap();
+    go(
+        &mut writer,
+        "INSERT INTO approvals (id, thread_id, turn, kind, subject, state, repository_id, remote, commits,
+                 findings, created_at, decided_at)
+             VALUES ('#k3', '#a', 1, 'push', '{}', 'allowed', 'r1', 'origin', '[\"c3\"]', '[]', '@5', '@6');
+         INSERT INTO approvals (id, thread_id, turn, kind, subject, state, created_at, decided_at)
+             VALUES ('#k4', '#a', 1, 'run', '{}', 'allowed', '@5', '@6')",
+    );
+    let info = take(&mut writer);
+    drop(writer);
+    back(&place, &info).unwrap();
+    let state = |name: &str| {
+        let sql = format!("SELECT send_state FROM approvals WHERE id = '#{name}'");
+        text(&place, &sql)
+    };
+    assert_eq!(
+        ["k2", "k3", "k4"].map(state),
+        ["unknown", "unknown", "なし"]
+    );
+    let mut writer = place.open().unwrap();
+    let send = fill("UPDATE approvals SET send_state = 'sending' WHERE id = '#k3'");
+    let again = writer.change(|tx| Ok::<_, StoreError>(tx.conn().execute(&send, [])?));
+    assert_eq!(code(again), "internal");
+}
+
+/// 何が欠けて止まったかを、型で返す
+#[test]
+fn what_is_lacking_is_told() {
+    // 印を失っても、DBが控えの続きなら戻せる。続けて、それより前の控えへは、確かめられない
+    let (place, first) = story();
+    let mut writer = place.open().unwrap();
+    set_ai(&mut writer, "d", NO_CODEX);
+    let second = take(&mut writer);
+    drop(writer);
+    fs::remove_file(place.root.backup().join("marks.jsonl")).unwrap();
+    assert_eq!(back(&place, &second).unwrap().unsure, None);
+    let unsure = refused(&place, &first);
+    let (data, marks) = (DataLack::RestoredSince, MarksLack::Renewed);
+    assert_eq!((unsure.data, unsure.marks), (data, marks));
+    let shown = StoreError::LossNotAccepted(unsure).to_string();
+    assert!(shown.contains("控えから戻したもの") && shown.contains("書き始め直している"));
+
+    let (place, info) = story();
+    later(&place);
+    fs::remove_file(place.root.sky().join("place.json")).unwrap();
+    break_db(&place);
+    assert_eq!(refused(&place, &info).marks, MarksLack::PlaceUnknown);
+
+    let (place, info) = story();
+    later(&place);
+    let marks = place.root.backup().join("marks.jsonl");
+    let bytes = fs::read_to_string(&marks).unwrap();
+    fs::write(&marks, bytes.replacen("deny", "dent", 1)).unwrap();
+    fs::remove_file(place.root.db()).unwrap();
+    let unsure = refused(&place, &info);
+    // DBがなくても、`backup/` に中身があるので、失われたものとして扱う
+    let (data, marks) = (DataLack::Unreadable, MarksLack::Broken);
+    assert_eq!((unsure.data, unsure.marks), (data, marks));
+}
+
+/// 題を読み直しただけなら、消したことにしない
+#[test]
+fn a_title_read_again_is_not_erased() {
+    let (place, _) = story();
+    let mut writer = place.open().unwrap();
+    go(
+        &mut writer,
+        "UPDATE given_items SET title = '前の題' WHERE position = 1",
+    );
+    let info = take(&mut writer);
+    go(
+        &mut writer,
+        "UPDATE given_items SET title = '新しい題' WHERE position = 1",
+    );
+    drop(writer);
+    assert_eq!(back(&place, &info).unwrap().reapplied, []);
+}
+
+/// 読む口が残っていて動かせなければ、何も変えずに断る。閉じれば戻せる
+#[test]
+fn an_open_reader_of_a_broken_database_is_told() {
+    let (place, info) = story();
+    later(&place);
+    let conn = place.direct();
+    conn.query_row("SELECT count(*) FROM turns", [], |_| Ok(()))
+        .unwrap();
+    break_db(&place);
+    // Windowsのほかでは、開いていても動かせる
+    if let Err(error) = back(&place, &info) {
+        assert_eq!(error.code(), "busy");
+        assert!(matches!(error, StoreError::InUse));
+        let names = fs::read_dir(place.root.sky()).unwrap();
+        let mut names = names.map(|file| file.unwrap().file_name().into_string().unwrap());
+        assert!(names.all(|name| !name.starts_with("broken-")));
+        drop(conn);
+        back(&place, &info).unwrap();
+    }
+    sound(&place);
+    strict(&place);
+}
+
+/// 戻した結果は、戻したDBの中にも残る。長くても、並べる数は決まっている
+#[test]
+fn the_result_is_kept_in_the_restored_database() {
+    let (place, _) = story();
+    let mut writer = place.open().unwrap();
+    go(
+        &mut writer,
+        &format!(
+            "WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM n WHERE i < 59)
+                 INSERT INTO given_items (thread_id, turn, position, how, ref, enforced_ai)
+                 SELECT t.thread_id, 1, i, 'given', 'wmh:doc/1', '{ALLOW}' FROM n, turns AS t WHERE number = 1;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+                 INSERT INTO events (id, thread_id, turn, kind, at, text)
+                 SELECT printf('%026d', i), '#a', 1, 'agent', '@3', '発言' FROM n"
+        ),
+    );
+    let info = take(&mut writer);
+    erase(
+        &mut writer,
+        "UPDATE events SET text = '［消去］' WHERE text = '発言'",
+    );
+    drop(writer);
+    later(&place);
+    drop(stopped(&place, "restore-last", "restore:done"));
+    let note = |place: &Place| -> RestoreNote {
+        let sql = "SELECT body FROM notifications WHERE kind = 'restored' AND read_at IS NULL";
+        serde_json::from_str(&text(place, sql)).unwrap()
+    };
+    let told = note(&place);
+    assert_eq!(
+        (told.backup.as_str(), told.unsure),
+        (info.id.as_str(), None)
+    );
+    assert_eq!(told.repositories.first, ["r3"]);
+    assert!(told.changed.contains(&"profile_versions".into()));
+    assert!(told.lost_turns.count >= 5);
+    let events = told.reapplied.iter().find(
+        |group| matches!(&group.first[0], Reapplied::Erased { table, .. } if table == "events"),
+    );
+    let events = events.unwrap();
+    assert_eq!((events.count, events.first.len()), (51, NOTE_ITEMS));
+
+    // 分からないまま戻したことも残る。返した結果と同じ中身になる
+    fs::remove_file(place.root.backup().join("marks.jsonl")).unwrap();
+    break_db(&place);
+    let done = again(&place.root, true).unwrap();
+    let told = note(&place);
+    assert!(told.unsure.is_some() && told.unsure == done.unsure);
+    assert_eq!(told, RestoreNote::new(&done));
+    assert_eq!(told.lost_turns.count, done.lost_turns.len() as u64);
 }

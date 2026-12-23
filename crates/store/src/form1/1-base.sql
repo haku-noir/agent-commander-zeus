@@ -3,11 +3,13 @@
 -- 書く前に同じ鍵の行を調べるトリガーも置く。
 
 -- 1行だけ。generation はDBの世代で、控えから戻すと変わる。
--- mark は最後の印の番号、turn_ceiling と number_ceiling は使ってよい番号の上限（Turnと、更新番号）。
+-- mark_series と mark は最後の印の世代と番号、turn_ceiling と number_ceiling は使ってよい番号の上限
+-- （Turnと、更新番号）。mark_series は、初めて開くまではNULL。
 -- どれも backup/ に先に書き、同じ確定でここにも残す。合えば、手で古いものに替えられたDBではない
 CREATE TABLE meta (
     id             INTEGER PRIMARY KEY CHECK (id = 1),
     generation     TEXT NOT NULL CHECK (length(generation) = 26),
+    mark_series    TEXT CHECK (length(mark_series) = 26),
     mark           INTEGER NOT NULL DEFAULT 0 CHECK (mark >= 0),
     turn_ceiling   INTEGER NOT NULL DEFAULT 0 CHECK (turn_ceiling >= 0),
     number_ceiling INTEGER NOT NULL DEFAULT 0 CHECK (number_ceiling >= 0)

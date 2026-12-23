@@ -18,8 +18,8 @@ use std::path::PathBuf;
 
 use acz_rules::{Ceiling, Numbers, NumbersRefusal, extend_ceiling, numbers_after_restore};
 use rusqlite::backup::{Backup as Copying, StepResult};
-use rusqlite::{Connection, OpenFlags};
-use serde::Serialize;
+use rusqlite::{Connection, OpenFlags, params};
+use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
 use crate::backup::{
@@ -32,6 +32,7 @@ use crate::db::{
 };
 use crate::id::{Ids, Source, Ulid};
 use crate::ledger::{Ceilings, Ledger, Outside, Saved, copied};
+use crate::note::{RESTORED, RestoreNote};
 use crate::reapply::{Fix, Reapplied};
 use crate::results::{ResultStore, Results};
 use crate::sealed::UNFINISHED;
@@ -45,7 +46,48 @@ pub enum RestoreFrom {
     Folder(PathBuf, Ulid),
 }
 
-/// 戻した結果。利用者に示すものを、すべて持つ
+/// 今のDBだけでは、控えの後のことが分からないわけ
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum DataLack {
+    #[error("今のデータがない")]
+    Missing,
+    #[error("今のデータを読めない")]
+    Unreadable,
+    #[error("今のデータが、手で古いものに替えられたおそれがある")]
+    Old,
+    #[error("今のデータは、この控えを取った後に、控えから戻したもの")]
+    RestoredSince,
+}
+
+/// 控えの後の印が、揃っているとは言えないわけ
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum MarksLack {
+    #[error("印のファイルがない")]
+    Missing,
+    #[error("印のファイルが壊れている")]
+    Broken,
+    #[error("印のファイルが、途中までしかない")]
+    Short,
+    #[error("この控えの後に、印を書き始め直している")]
+    Renewed,
+    #[error("ほかの場所で作った控え")]
+    OtherPlace,
+    #[error("印が、この場所で書き続けてきたものか分からない")]
+    PlaceUnknown,
+}
+
+/// 控えの後に厳しくしたことと消したことが、すべては分からないわけ。二つが重なったときだけ起こる
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("{data}。{marks}")]
+pub struct Unsure {
+    pub data: DataLack,
+    pub marks: MarksLack,
+}
+
+/// 戻した結果。利用者に示すものを、すべて持つ。同じ中身を、戻したDBの `notifications` にも残す
+/// （[`RestoreNote`]）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Restored {
     pub backup: BackupInfo,
@@ -66,20 +108,22 @@ pub struct Restored {
     pub skipped: bool,
     /// 控えの後に厳しくしたことと消したことが、すべては分からないまま戻した
     pub accepted_loss: bool,
+    /// そのわけ
+    pub unsure: Option<Unsure>,
     /// 戻す前のDB
     pub previous: Previous,
     /// 戻す前のDBにあった、動いているはずのプロセスの番号と開始時刻。戻したDBには残らない
     pub processes: Vec<(u32, i64)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LostTurns {
     pub thread: String,
     pub first: u64,
     pub last: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LostResult {
     pub thread: String,
     pub turn: u64,
@@ -154,8 +198,10 @@ pub fn restore(
     crate::stop::at("restore:unpacked");
 
     // 2
-    let current = open_current(root, &mut ids)?;
-    let outside = Outside::read(root)?;
+    let current = open_current(root, &results, &mut ids)?;
+    let mut kept = Files::new(root).records()?;
+    kept.push(info.clone());
+    let outside = Outside::read(root, &kept)?;
     let mut copy = connect(&plain.0, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     // 落ちたら捨てる写しなので、ディスクを待たない。直し終えてから、まとめて届ける
     copy.execute_batch(
@@ -180,12 +226,19 @@ pub fn restore(
         )?;
     }
     let same_place = outside.place() == Some(&info.place);
-    let covered = outside.covers(&info.place, info.mark);
-    if !(direct || covered || accept_loss) {
-        return Err(StoreError::LossNotAccepted);
+    let lack = outside.lack(&info);
+    let covered = lack.is_none();
+    let data = match &current {
+        Current::None => DataLack::Missing,
+        Current::Unreadable => DataLack::Unreadable,
+        Current::Readable(_) if !now => DataLack::Old,
+        Current::Readable(_) => DataLack::RestoredSince,
+    };
+    let unsure = lack.filter(|_| !direct).map(|marks| Unsure { data, marks });
+    if let Some(unsure) = unsure.filter(|_| !accept_loss) {
+        return Err(StoreError::LossNotAccepted(unsure));
     }
-    // ほかの場所の控えなら、番号を比べられないので、すべて当てる。ない行には効かない
-    let marks = outside.marks(same_place.then_some(info.mark));
+    let marks = outside.marks(&info);
 
     // 3
     let at = ids.now();
@@ -221,28 +274,49 @@ pub fn restore(
     let (mut ledger, conn) = match current {
         Current::Readable(open) => (open.1, Some(open.0)),
         Current::Unreadable | Current::None => {
-            (Ledger::without_db(root, &outside, &mut ids)?, None)
+            let lock = results.marks_lock().clone();
+            (Ledger::without_db(root, lock, &outside, &mut ids)?, None)
         }
     };
     // 印が揃っていなかったら、今のDBから読んだ厳しさを書き足す。次に戻すときは、今のDBが読めないかもしれない
     let missing = if now && !covered { fixed.marks } else { vec![] };
-    let mark = if missing.is_empty() {
-        let mark = outside.last();
-        if same_place {
-            mark.max(info.mark)
-        } else {
-            mark
-        }
-    } else {
-        ledger.next_mark()
-    };
+    let planned = ledger.plan(&outside, !missing.is_empty(), &mut ids)?;
     let generation = ids.next()?.to_string();
     tx.execute("UPDATE meta SET generation = ?1", [&generation])?;
-    Saved { mark, ceilings }.write(&tx)?;
+    let saved = Saved {
+        series: Some(planned.series.clone()),
+        mark: planned.mark,
+        ceilings,
+    };
+    saved.write(&tx)?;
+    let mut restored = Restored {
+        backup: info,
+        generation,
+        position,
+        reapplied: fixed.reapplied.into_iter().collect(),
+        changed: fixed.changed.into_iter().collect(),
+        repositories: fixed.repositories.into_iter().collect(),
+        lost_turns: lost_turns(&tx, &at)?,
+        lost_results: lost_results(&tx, results.files())?,
+        skipped,
+        accepted_loss: unsure.is_some(),
+        unsure,
+        previous: Previous::None,
+        processes,
+    };
+    // 返事が届く前に止まっても、分からないまま戻したことなどを、後で示せるようにする
+    tx.execute(
+        "INSERT INTO notifications (id, kind, body, once, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            ids.next()?.to_string(),
+            RESTORED,
+            serde_json::to_string(&RestoreNote::new(&restored))?,
+            format!("{RESTORED}:{}", restored.generation),
+            at,
+        ],
+    )?;
     tx.execute("DELETE FROM erase_gate", [])?;
     tx.commit()?;
-    let lost_turns = lost_turns(&copy, &at)?;
-    let lost_results = lost_results(&copy, results.files())?;
     if conn.is_some() {
         copy.execute("DETACH now", [])?;
     }
@@ -269,12 +343,12 @@ pub fn restore(
     crate::stop::at("restore:kept");
 
     // 5
-    ledger.before_restore(ceilings, missing, &at)?;
+    ledger.before_restore(outside, &planned, ceilings, missing, &at)?;
     #[cfg(test)]
     crate::stop::at("restore:noted");
 
     // 6
-    let previous = match (previous, conn) {
+    restored.previous = match (previous, conn) {
         (Some(previous), conn) => {
             drop(conn);
             write_back(root, &plain)?;
@@ -284,24 +358,15 @@ pub fn restore(
     };
     #[cfg(test)]
     crate::stop::at("restore:done");
-    Ok(Restored {
-        backup: info,
-        generation,
-        position,
-        reapplied: fixed.reapplied.into_iter().collect(),
-        changed: fixed.changed.into_iter().collect(),
-        repositories: fixed.repositories.into_iter().collect(),
-        lost_turns,
-        lost_results,
-        skipped,
-        accepted_loss: !(direct || covered),
-        previous,
-        processes,
-    })
+    Ok(restored)
 }
 
 /// 今のDBを開く。壊れているものは、開けないものとして扱う。ほかの製品のDBなら、触らずに断る
-fn open_current(root: &DataRoot, ids: &mut Ids) -> Result<Current, StoreError> {
+fn open_current(
+    root: &DataRoot,
+    results: &ResultStore,
+    ids: &mut Ids,
+) -> Result<Current, StoreError> {
     let known = FORMS.len();
     match examine(root) {
         // 形を変える前の控えは、開くときに取る。先に一度開いてもらう
@@ -318,7 +383,7 @@ fn open_current(root: &DataRoot, ids: &mut Ids) -> Result<Current, StoreError> {
     let mut conn = connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     prepare_to_write(&conn)?;
     conn.execute("DELETE FROM erase_gate", [])?;
-    let ledger = Ledger::open(root, &mut conn, ids)?;
+    let ledger = Ledger::open(root, results.marks_lock().clone(), &mut conn, ids)?;
     Ok(Current::Readable(Box::new((conn, ledger))))
 }
 
@@ -574,7 +639,16 @@ fn replace(root: &DataRoot, plain: &Plain, id: Ulid) -> Result<Previous, StoreEr
             continue;
         }
         fs::create_dir_all(&folder)?;
-        fs::rename(&from, folder.join(from.file_name().expect("DBの名前")))?;
+        let to = folder.join(from.file_name().expect("DBの名前"));
+        fs::rename(&from, to).map_err(|error| {
+            // 何も移していなければ、空のフォルダを残さない
+            let _ = fs::remove_dir(&folder);
+            if acz_os_platform::is_in_use(&error) {
+                StoreError::InUse
+            } else {
+                StoreError::Io(error)
+            }
+        })?;
         acz_os_platform::sync_dir(&folder)?;
         acz_os_platform::sync_dir(&root.sky())?;
         previous = Previous::Broken(id.to_string());
