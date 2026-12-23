@@ -13,4 +13,5 @@ serde_json.workspace = true
 acz-os-platform.workspace = true
 
 [dev-dependencies]
+acz-fake-provider.workspace = true
 tempfile.workspace = true

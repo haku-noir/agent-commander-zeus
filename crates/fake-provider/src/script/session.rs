@@ -25,6 +25,9 @@ pub struct Session {
     /// 最後に起動したときに渡された指示。圧縮で効くようになる。
     pub latest: Option<String>,
     pub history: Vec<Past>,
+    /// 最後に知らせた使用量（Codex）。再開すると、もう一度知らせる。
+    #[serde(default)]
+    pub usage: Option<serde_json::Value>,
 }
 
 pub enum Open {
@@ -59,6 +62,7 @@ impl Session {
                 effective: instructions.clone(),
                 latest: instructions,
                 history: Vec::new(),
+                usage: None,
             },
             Open::Resume(id) => {
                 let mut session = load(dir, &id)?;

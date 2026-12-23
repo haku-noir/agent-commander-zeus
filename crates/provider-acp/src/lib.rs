@@ -6,6 +6,8 @@
 //! 流れは、`initialize`（版の取り決め）→ `session/new` → `session/prompt`。エージェントからは、
 //! 進み具合が `session/update` の通知で、ツールの許可が `session/request_permission` の要求で届く。
 
+pub mod link;
+
 use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -389,17 +391,21 @@ fn stop_reason_of(reply: &Value) -> TurnStopReason {
 }
 
 fn is_limit_error(error: &RpcError) -> bool {
-    let lower = error.message.to_lowercase();
-    error.code == 429
-        || [
-            "rate limit",
-            "quota",
-            "usage limit",
-            "resource exhausted",
-            "resource_exhausted",
-        ]
-        .iter()
-        .any(|phrase| lower.contains(phrase))
+    error.code == 429 || is_limit_text(&error.message)
+}
+
+/// 利用上限に達したことを示す文面か。
+fn is_limit_text(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    [
+        "rate limit",
+        "quota",
+        "usage limit",
+        "resource exhausted",
+        "resource_exhausted",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
 }
 
 /// 回答を待っている許可の要求。

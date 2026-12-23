@@ -29,7 +29,7 @@ JSON Lines。1 行に 1 つの動きを `{"do": "<名前>", …}` で書く。�
 | `ack` | `inputs?` | 受領を返す（agy にはない）。`inputs` は届いた順の番号（1 から） |
 | `say` | `text` か `chunks` | 話す |
 | `tool` | `command` か `path`、`output?`、`error?` | 許可を求めずに、道具を使った結果を出す |
-| `ask` | `command` か `path`、`even_if_hook_allows?` | 許可を求める |
+| `ask` | `command` か `path` か `mcp`（Codex、`<サーバー>/<道具>`）、`even_if_hook_allows?`（Claude）、`outside?`（Codex、囲いの外で動かしたいわけ） | 許可を求める |
 | `on_allow` `on_deny` `end` | | `ask` のすぐ後に置く分岐 |
 | `run` | `argv` | コマンドを実際に実行する（渡された環境のまま、シェルなし） |
 | `usage` | `input_tokens`、`output_tokens`、`cached_tokens?`、`context_window?` | 使用量 |
@@ -44,7 +44,7 @@ JSON Lines。1 行に 1 つの動きを `{"do": "<名前>", …}` で書く。�
 | `hold` | | 強制終了、中断、標準入力が閉じるまで止まる |
 | `stderr` | `text` | 標準エラーに出す |
 | `exit` | `code?` | そこで終わる（落ちる） |
-| `options` | `lifecycle?`（Claude）、`ignore_interrupt?` | 版の違いと、中断に応じないこと |
+| `options` | `lifecycle?`（Claude）、`ignore_interrupt?`、`rollout?`（Codex。`false` なら、応答の終わりを会話の記録に書かない） | 版の違いと、中断に応じないこと |
 | `launch` | `n` | ここからは `n` 回目に開いた会話だけ。最初の `launch` より前は毎回 |
 
 台本に書かなくても起きること：
@@ -54,6 +54,10 @@ JSON Lines。1 行に 1 つの動きを `{"do": "<名前>", …}` で書く。�
 - 再開と分岐は、記録のフォルダの会話を使う。agy は過去の発言を流し直す。指示は、再開では替わらず圧縮で替わる（agy は再開で替わる）。効いている指示は `turn` の記録に残る。
 - `ask` の直後（`on_allow` を挟んでもよい）の `run` は、許可を求めたコマンドの実行になる。拒否されたら実行しない。その他の `run` と `tool` は、許可を求めずに動いた形になる。
 - Claude に `initialize` で `PreToolUse` を登録すると、`tool`、`ask`、`run` の前に `hook_callback` を出して待つ。拒否なら道具を動かさない。許可なら `can_use_tool` を出さない。`ask` か判断なしなら、`ask` だけが `can_use_tool` に進む。
+
+Codex の設定：記録のフォルダに `user-config.json` を置くと、利用者の設定の代わりになる。`config/read` は、それに `-c` の引数を重ねた値を返す。`fixed` に書いた設定は、引数より強い。`forced` に書いた値（`approvalPolicy` など）は、会話を開くときに渡した値に代わって効く。`plugin_mcp` に並べた名前は、設定に出ないのに動く MCP になる。再開すると、前の応答の使用量を、その番号のまま届け直す。`usage_after_start` が `true` なら、会話を開いた直後ではなく、`turn/start` の返事の前に届ける。
+
+agy の設定：同じ場所の `user-config.json` に、`mode`（始めのモード）、`stuck`（`true` なら、モードを変えられない）、`no_prompt`（`true` なら、指示欄に対応しない版）を書ける。
 
 ## 例
 

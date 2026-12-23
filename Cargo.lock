@@ -38,6 +38,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -55,9 +56,11 @@ name = "acz-provider-acp"
 version = "0.1.0"
 dependencies = [
  "acz-core-domain",
+ "acz-fake-provider",
  "acz-os-platform",
  "acz-provider-traits",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -65,8 +68,10 @@ name = "acz-provider-claude"
 version = "0.1.0"
 dependencies = [
  "acz-core-domain",
+ "acz-fake-provider",
  "acz-provider-traits",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -74,6 +79,7 @@ name = "acz-provider-codex"
 version = "0.1.0"
 dependencies = [
  "acz-core-domain",
+ "acz-fake-provider",
  "acz-os-platform",
  "acz-provider-traits",
  "serde_json",
@@ -85,9 +91,12 @@ name = "acz-provider-traits"
 version = "0.1.0"
 dependencies = [
  "acz-core-domain",
+ "acz-fake-provider",
  "acz-os-platform",
+ "acz-rules",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 

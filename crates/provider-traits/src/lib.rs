@@ -5,6 +5,7 @@
 //! 実行ファイルを子プロセスとして起動し、標準入出力で直接やり取りする。
 
 pub mod jsonrpc;
+pub mod link;
 pub mod oneshot;
 pub mod quota;
 pub mod stdio;

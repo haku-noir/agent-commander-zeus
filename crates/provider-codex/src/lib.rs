@@ -6,6 +6,8 @@
 //! 流れは、`initialize` → `initialized` の通知 → `thread/start`（または `thread/resume`、`thread/fork`）→
 //! `turn/start`。進み具合は通知で、ツールの許可は Codex からの要求で届く。
 
+pub mod link;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
