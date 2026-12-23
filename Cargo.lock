@@ -85,9 +85,12 @@ name = "acz-provider-traits"
 version = "0.1.0"
 dependencies = [
  "acz-core-domain",
+ "acz-fake-provider",
  "acz-os-platform",
+ "acz-rules",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 
