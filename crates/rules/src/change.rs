@@ -98,7 +98,7 @@ pub enum Save {
     DoubtCarried {
         turn: TurnNo,
     },
-    /// 計画した停止の続きを始めた。`Why::PlannedStop` の `resumed` を真にする。
+    /// 計画した停止か利用上限の続きを始めたか、もう始めないと決まった。`Why` の `resumed` を真にする。
     MarkResumed {
         turn: TurnNo,
     },
@@ -214,19 +214,40 @@ impl WritePermit {
             }
     }
 
-    /// 書く直前に使い切り、書く先と番号を受け取る。
+    /// 書く直前に使い切り、使った印を受け取る。
     ///
     /// 使えなければ、書かずに権利を返す。まだ書いていない証拠なので、Turnなら
     /// [`ReturnProof::Unwritten`]、差し込みなら [`SteerResult::Unwritten`] で待ちに戻す。
     ///
     /// [`ReturnProof::Unwritten`]: crate::ReturnProof::Unwritten
     /// [`SteerResult::Unwritten`]: crate::SteerResult::Unwritten
-    pub fn spend(self, thread: &Thread) -> Result<(WriteTo, Token), WritePermit> {
+    pub fn spend(self, thread: &Thread) -> Result<Spent, WritePermit> {
         if self.is_valid(thread) {
-            Ok((self.to, self.token))
+            Ok(Spent(self))
         } else {
             Err(self)
         }
+    }
+}
+
+/// 使い切った書く権利。書こうとした印で、[`WritePermit::spend`] だけが作る。写せない。
+///
+/// **1バイトも書けなかったと分かったときだけ**、Turnなら [`ReturnProof::NotWritten`]、差し込みなら
+/// [`SteerResult::NotWritten`] で待ちに戻す。書けたときと、書けたか分からないときは捨てる。
+///
+/// [`ReturnProof::NotWritten`]: crate::ReturnProof::NotWritten
+/// [`SteerResult::NotWritten`]: crate::SteerResult::NotWritten
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub struct Spent(pub(crate) WritePermit);
+
+impl Spent {
+    pub fn to(&self) -> WriteTo {
+        self.0.to
+    }
+
+    pub fn token(&self) -> Token {
+        self.0.token
     }
 }
 
@@ -263,6 +284,8 @@ pub enum Refusal {
     CannotRelease,
     /// 不明のTurnか差し込みではない。
     NotUnknown,
+    /// 利用上限で止まったまま、続きを作っていないTurnがない。
+    NothingToResume,
     NoSuchThread,
     /// 消したか、保管したThread。
     ThreadGone,

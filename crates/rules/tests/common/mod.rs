@@ -241,7 +241,7 @@ impl Store {
             }
             Save::MarkResumed { turn } => match self.state_mut(turn) {
                 S::Interrupted {
-                    why: Why::PlannedStop { resumed },
+                    why: Why::PlannedStop { resumed } | Why::UsageLimit { resumed },
                     ..
                 } if !*resumed => *resumed = true,
                 s => panic!("続ける停止ではない: {s:?}"),

@@ -827,6 +827,145 @@ fn t13_unwritten_steer_comes_back_even_after_the_turn_was_stopped() {
     }
 }
 
+// ── 書けなかったときと、書けたか分からないとき ──
+
+/// 使い切った印で戻せるのは、今の送信と、その差し込みだけ。断られたときと違い、停止は外れない。
+#[test]
+fn acz_2_t8_t13_nothing_written_goes_back_to_waiting() {
+    let (mut t, permit) = sent_request();
+    let spent = permit.spend(&t.s.thread(B).thread()).unwrap();
+    t.op(B, Op::Return(ReturnProof::NotWritten(spent)));
+    assert_eq!(t.waiting(B).len(), 1);
+    // もう一度送った後では、前の印は使えない
+    let mut t = answering();
+    let permit = t.steer(B, 2, Source::User);
+    let spent = permit.spend(&t.s.thread(B).thread()).unwrap();
+    t.op(B, Op::Hold(Hold::Stopped(Stopper::User)));
+    let (input, result) = (InputId(2), SteerResult::NotWritten(spent));
+    t.op(B, Op::SteerResult { input, result });
+    assert_eq!(t.waiting(B), [Source::User]);
+    let holds = t.s.thread(B).holds.as_slice();
+    assert_eq!(holds, [Hold::Stopped(Stopper::User)]);
+
+    let (mut t, permit) = sent_request();
+    let old = permit.spend(&t.s.thread(B).thread()).unwrap();
+    let exit = ReturnProof::SilentExit(old.token());
+    t.op(B, Op::Return(exit));
+    let _ = t.commit(B, 11);
+    let late = t.decide_op(B, Op::Return(ReturnProof::NotWritten(old)));
+    assert_eq!(late, Decision::Refuse(Rule::T8, Refusal::WrongPermit));
+}
+
+/// 受領していなければ不明、受領していれば中断。どちらも、待つ側に知らせる。
+#[test]
+fn acz_8_acz_51_t7_unsure_is_unknown_only_before_the_receipt() {
+    let halted = |turn| (A, Source::Acz(Own::Halted(M, TurnNo(turn))));
+    let (mut t, _) = sent_request();
+    assert_eq!(t.fail(B, Cause::Unsure), [halted(1)]);
+    assert!(matches!(t.s.thread(B).state(1), TurnState::Unknown { .. }));
+    t.arrive(B, Source::User);
+    let prep = PrepId(1);
+    let got = t.decide_op(B, Op::Prepare { prep });
+    let why = Refusal::CannotStart(vec![Reason::Undecided(TurnNo(1))]);
+    assert_eq!(got, Decision::Refuse(Rule::T2, why));
+
+    let mut t = answering();
+    t.fail(B, Cause::Unsure);
+    let TurnState::Interrupted { why, .. } = t.s.thread(B).state(1) else {
+        panic!()
+    };
+    assert_eq!(*why, Why::ProcessExit);
+    // 引き継いだ入力は、もう届いている。ほかの中断と同じに、どれも不明の差し込みにする
+    let mut t = carried();
+    t.fail(B, Cause::Unsure);
+    let TurnState::Interrupted { body, .. } = t.s.thread(B).state(2) else {
+        panic!()
+    };
+    assert_eq!(body.steers.len(), 3);
+}
+
+// ── 利用上限の続き ──
+
+fn limited(until: Option<Time>) -> Test {
+    let mut t = answering();
+    t.fail(B, Cause::UsageLimit { until });
+    t
+}
+
+/// 解けていれば一度だけ続ける。待っている入力があれば、同じTurnに入れる。
+#[test]
+fn t12_a_limited_turn_goes_on_once_in_the_waiting_turn() {
+    let resume = |switched| Op::Resume { switched };
+    let mut t = limited(Some(NOW));
+    let _ = t.arrive(B, Source::User);
+    t.op(B, Op::Prepare { prep: PrepId(1) });
+    assert_eq!(t.op(B, resume(false)), [(B, Source::Acz(Own::Resume))]);
+    assert_eq!(t.waiting(B), [Source::User, Source::Acz(Own::Resume)]);
+    let thread = t.s.thread(B).thread();
+    assert_eq!(thread.waiting().count(), 1);
+    assert!(thread.preparing().is_none(), "準備をやり直していない");
+    assert_eq!(t.s.thread(B).holds.as_slice(), []);
+    let again = Decision::Refuse(Rule::T12, Refusal::NothingToResume);
+    for switched in [false, true] {
+        assert_eq!(t.decide_op(B, resume(switched)), again);
+    }
+
+    // 解けていなければ、プロバイダを替えたときだけ続ける
+    for until in [None, Some(Time(NOW.0 + 1))] {
+        let mut t = limited(until);
+        let held = vec![Reason::Held(Hold::UsageLimit { until })];
+        let wait = Decision::Refuse(Rule::T12, Refusal::CannotStart(held));
+        assert_eq!(t.decide_op(B, resume(false)), wait);
+        t.op(B, resume(true));
+        assert_eq!(t.waiting(B), [Source::Acz(Own::Resume)]);
+    }
+}
+
+/// 利用者が止めたら、その後に何をしても続けない。ほかの理由なら、外れてから続ける。
+#[test]
+fn t12_a_stopped_or_held_talk_does_not_go_on() {
+    let resume = || Op::Resume { switched: true };
+    let by = Stopper::User;
+    let mut t = limited(Some(NOW));
+    let unwritten = None;
+    t.op(B, Op::Stop { by, unwritten });
+    t.arrive(B, Source::User);
+    let nothing = Decision::Refuse(Rule::T12, Refusal::NothingToResume);
+    assert_eq!(t.decide_op(B, resume()), nothing);
+    // 次の送信を、書く前に止めたときも同じ
+    let mut t = limited(Some(NOW));
+    t.arrive(B, Source::User);
+    let permit = t.commit(B, 11);
+    let unwritten = Some(permit);
+    t.op(B, Op::Stop { by, unwritten });
+    assert_eq!(t.decide_op(B, resume()), nothing);
+
+    let mut t = limited(Some(NOW));
+    let hold = Hold::RoundTrip { peer: A };
+    t.op(B, Op::Hold(hold));
+    let held = vec![Reason::Held(hold)];
+    let wait = Decision::Refuse(Rule::T12, Refusal::CannotStart(held));
+    assert_eq!(t.decide_op(B, resume()), wait);
+    let by = ReleasedBy::User;
+    t.op(B, Op::Release { hold, by });
+    t.op(B, resume());
+}
+
+/// 解除の時刻は、止めている間だけ直す。外した後の知らせで、また止めない。
+#[test]
+fn t12_the_time_of_the_limit_moves_only_while_it_holds() {
+    let until = Some(Time(9_000));
+    let mut t = limited(Some(NOW));
+    t.op(B, Op::MoveLimit { until });
+    let hold = Hold::UsageLimit { until };
+    assert_eq!(t.s.thread(B).holds.as_slice(), [hold]);
+    let nothing = Decision::RecordOnly(Rule::T12);
+    assert_eq!(t.decide_op(B, Op::MoveLimit { until }), nothing);
+    let by = ReleasedBy::User;
+    t.op(B, Op::Release { hold, by });
+    assert_eq!(t.decide_op(B, Op::MoveLimit { until: None }), nothing);
+}
+
 // ── 書いた人と、返信先 ──
 
 /// 送った側の仕事がCへ移った。返信、取り下げ、知らせは、今のThreadのものになる。

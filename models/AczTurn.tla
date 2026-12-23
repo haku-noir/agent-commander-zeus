@@ -16,6 +16,8 @@ CONSTANTS
   MaxResend,   \* 利用者が「もう一度送る」を選ぶ回数の上限
   MaxDrop,     \* 利用者が待ちの入力を取り下げる回数の上限
   MaxCarry,    \* 差し込みが読まれずに応答が終わることがあるか（0 か 1）
+  MaxFail,     \* 書けなかったか、書けたか分からない回数の上限
+  MaxLimit,    \* 利用上限で応答が終わる回数の上限（0 か 1）
   Bug          \* わざと誤らせる箇所。"none" なら設計のとおり
 
 VARIABLES
@@ -32,7 +34,8 @@ VARIABLES
 vars == <<turns, holds, up, steer, used, pend, wake, got, again, read>>
 
 Threads == {"A", "B"}
-Inputs  == Users \cup {"req", "rep"} \cup Extra
+Go      == IF MaxLimit > 0 THEN {"go"} ELSE {}   \* 上限の後に、ACZ が作る「再開」の入力
+Inputs  == Users \cup {"req", "rep"} \cup Extra \cup Go
 First   == Inputs \ {"req"}      \* 次に送る Turn に入れるもの。依頼は後ろ
 
 \* prep は、組み立てた文章に入っている入力。空なら準備していない。
@@ -60,7 +63,7 @@ Init ==
   /\ up = TRUE
   /\ steer = [x \in Extra |-> [st |-> "none", at |-> 0]]
   /\ used = [crash |-> 0, stop |-> 0, self |-> 0, resend |-> 0, drop |-> 0,
-              arrived |-> {}, gone |-> {}]
+              fail |-> 0, limit |-> 0, owed |-> {}, arrived |-> {}, gone |-> {}]
   /\ pend = {}
   /\ wake = [t \in Threads |-> FALSE]
   /\ got = [i \in Inputs |-> 0]
@@ -110,7 +113,8 @@ Commit(t) ==
        /\ Bug = "write_first" => turns[t][n].wrote
        /\ turns' = [turns EXCEPT ![t][n].st = "sent", ![t][n].ack = FALSE,
                               ![t][n].sep = FALSE]   \* 送り直すときは、一つの文章、一つの番号
-  /\ UNCHANGED <<holds, up, steer, used, pend, wake, got, again, read>>
+  /\ used' = [used EXCEPT !.owed = @ \ {t}]   \* 会話が先へ進んだので、上限の続きは作らない
+  /\ UNCHANGED <<holds, up, steer, pend, wake, got, again, read>>
 
 \* T4 書き込む。DB は変わらない（wrote は確かめるための値）
 Write(t) ==
@@ -120,6 +124,31 @@ Write(t) ==
        /\ turns' = [turns EXCEPT ![t][n].wrote = TRUE]
        /\ Deliver(turns[t][n].prep, 1)
   /\ UNCHANGED <<holds, up, steer, used, pend, wake, again, read>>
+
+\* T4・T8 書こうとしたが、1 バイトも書けなかったと分かった。待ちに戻す。
+\* 誤らせた版：書けたか分からないときも、書けなかったことにして戻す
+WriteFails(t) ==
+  /\ up /\ used.fail < MaxFail
+  /\ \E n \in Sent(t) :
+       /\ ~turns[t][n].wrote
+       /\ turns' = [turns EXCEPT ![t][n].st = "waiting", ![t][n].prep = {}]
+       /\ IF Bug = "unclear_returns" THEN Deliver(turns[t][n].prep, 1) ELSE UNCHANGED got
+  /\ used' = [used EXCEPT !.fail = @ + 1]
+  /\ Signal(t)
+  /\ UNCHANGED <<holds, up, steer, pend, again, read>>
+
+\* T7 書けたか分からないまま、プロセスが終わった。受領の知らせがなければ、不明にする。
+\* 差し込みを引き継いだ Turn は、書いていないので当たらない
+Unsure(t) ==
+  /\ up /\ used.fail < MaxFail
+  /\ \E n \in Sent(t) :
+       /\ turns[t][n].wrote /\ ~turns[t][n].ack /\ ~turns[t][n].sep
+       /\ turns' = [turns EXCEPT ![t][n].st = IF Bug = "unsure_requeue" THEN "waiting" ELSE "unknown",
+                                ![t][n].prep = IF Bug = "unsure_requeue" THEN {} ELSE @,
+                                ![t][n].wrote = IF Bug = "unsure_requeue" THEN FALSE ELSE @]
+  /\ holds' = IF Bug = "unsure_requeue" THEN holds ELSE [holds EXCEPT ![t] = @ \cup {"undecided"}]
+  /\ used' = [used EXCEPT !.fail = @ + 1]
+  /\ UNCHANGED <<up, steer, pend, wake, got, again, read>>
 
 \* T5 受領。差し込みを引き継いだ Turn で、一部の番号だけが来たら、その入力だけを受領し、
 \* 残りは、その Turn への差し込み中にする
@@ -186,10 +215,41 @@ Interrupt(t) ==
   /\ Signal(t)
   /\ UNCHANGED <<holds, up, used, pend, got, again, read>>
 
+\* T7 利用上限で終わる。続きの「再開」を、まだ作っていないと覚える
+LimitHit(t) ==
+  /\ up /\ used.limit < MaxLimit
+  /\ \E n \in Sent(t) : /\ turns[t][n].ack
+                        /\ turns' = [turns EXCEPT ![t][n].st = "interrupted"]
+                        /\ SettleSteer(t, n)
+  /\ holds' = [holds EXCEPT ![t] = @ \cup {"limit"}]
+  /\ used' = [used EXCEPT !.limit = @ + 1, !.owed = @ \cup {t}]
+  /\ UNCHANGED <<up, pend, wake, got, again, read>>
+
+\* T12 上限が解けた。ほかに止める理由がなければ、「再開」の入力を一度だけ作り、待ちの Turn に入れる
+LimitResume(t) ==
+  /\ up /\ t \in used.owed
+  /\ CASE Bug = "resume_when_held" -> "limit" \in holds[t]
+       [] Bug = "resume_twice" -> holds[t] \subseteq {"limit"} /\ Sent(t) = {}
+       [] OTHER -> holds[t] = {"limit"}
+  /\ holds' = [holds EXCEPT ![t] = @ \ {"limit"}]
+  /\ turns' = [turns EXCEPT ![t] = Place(@, "go")]
+  /\ used' = [used EXCEPT !.owed = IF Bug = "resume_twice" THEN @ ELSE @ \ {t},
+                          !.arrived = @ \cup {"go"}]
+  /\ Signal(t)
+  /\ UNCHANGED <<up, steer, pend, got, again, read>>
+
+\* T12 上限が解けた。続きを作らない会話では、止める理由だけが外れる
+LimitLift(t) ==
+  /\ up /\ "limit" \in holds[t] /\ t \notin used.owed
+  /\ holds' = [holds EXCEPT ![t] = @ \ {"limit"}]
+  /\ Signal(t)
+  /\ UNCHANGED <<turns, up, steer, used, pend, got, again, read>>
+
 \* T7・T8・T12 利用者が止める。書く前なら待ちに戻し、書いた後なら中断にする
 Stop(t) ==
   /\ up /\ used.stop < MaxStop
-  /\ used' = [used EXCEPT !.stop = @ + 1]
+  \* 止めた後は、上限の続きを作らない
+  /\ used' = [used EXCEPT !.stop = @ + 1, !.owed = IF Bug = "resume_when_held" THEN @ ELSE @ \ {t}]
   /\ holds' = [holds EXCEPT ![t] = @ \cup {"stopped"}]
   /\ IF Sent(t) = {} THEN turns' = [turns EXCEPT ![t] = NoPrep(@)] /\ UNCHANGED steer
      ELSE LET n == Min(Sent(t))
@@ -275,6 +335,14 @@ SteerWrite(x) ==
   /\ steer' = [steer EXCEPT ![x].st = "written"]
   /\ Deliver({x}, 1)
   /\ UNCHANGED <<turns, holds, up, used, pend, wake, again, read>>
+SteerFails(x) ==         \* 1 バイトも書けなかった。待ちの Turn に移す
+  /\ up /\ steer[x].st = "saving" /\ used.fail < MaxFail
+  /\ steer' = [steer EXCEPT ![x] = [st |-> "moved", at |-> 0]]
+  /\ turns' = [turns EXCEPT !["A"] = Place(@, x)]
+  /\ used' = [used EXCEPT !.fail = @ + 1]
+  /\ IF Bug = "unclear_returns" THEN Deliver({x}, 1) ELSE UNCHANGED got
+  /\ Signal("A")
+  /\ UNCHANGED <<holds, up, pend, again, read>>
 SteerAccepted(x) ==
   /\ up /\ steer[x].st = "written" /\ steer' = [steer EXCEPT ![x].st = "accepted"]
   /\ read' = read \cup {x}
@@ -304,7 +372,7 @@ SelfStart(t) ==
   /\ up /\ used.self < MaxSelf /\ turns[t] # <<>>
   /\ Bug = "self_ignores_sent" \/ Sent(t) = {}
   /\ turns' = [turns EXCEPT ![t] = Append(NoPrep(@), [New({}) EXCEPT !.st = "sent", !.ack = TRUE, !.wrote = TRUE])]
-  /\ used' = [used EXCEPT !.self = @ + 1]
+  /\ used' = [used EXCEPT !.self = @ + 1, !.owed = @ \ {t}]
   /\ UNCHANGED <<holds, up, steer, pend, wake, got, again, read>>
 
 \* T15 利用者が、待ちの入力を取り下げる。準備中なら、準備もやり直す。送ると決めた後はできない
@@ -346,11 +414,13 @@ Next ==
   \/ \E t \in Threads : \/ Prepare(t) \/ LoseSignal(t) \/ Commit(t) \/ Write(t) \/ Ack(t)
                         \/ Complete(t) \/ CompleteCarry(t) \/ ForeignDone(t) \/ Interrupt(t) \/ Stop(t)
                         \/ SilentEnd(t) \/ SelfStart(t)
+                        \/ WriteFails(t) \/ Unsure(t) \/ LimitHit(t) \/ LimitResume(t) \/ LimitLift(t)
                         \/ \E why \in {"stopped", "recovery"} : Release(t, why)
                         \/ \E n \in DOMAIN turns[t] : \E r \in BOOLEAN : Decide(t, n, r)
                         \/ \E n \in DOMAIN turns[t] : \E i \in turns[t][n].ins : Drop(t, n, i)
   \/ Crash \/ Restart
   \/ \E x \in Extra : \/ SteerSave(x) \/ SteerWrite(x) \/ SteerAccepted(x) \/ SteerRejected(x) \/ SteerLost(x)
+                      \/ SteerFails(x)
                       \/ \E r \in BOOLEAN : SteerDecide(x, r)
   \/ SendRequest \/ SendReply \/ LateDeliver \/ ForgetPending
 
@@ -382,11 +452,15 @@ Dropped == [][\A i \in used.gone : got'[i] <= got[i]]_vars
 \* 不明のTurnか、止める理由がある間は、差し込みを始めない
 NoSteerHeld == [][(\E x \in Extra : steer[x].st = "none" /\ steer'[x].st = "saving") => holds["A"] = {} /\ ~Has("A", "unknown")]_vars
 
+\* ほかに止める理由がある間は、上限の続きを作らない
+NoResumeHeld == [][("go" \in used'.arrived \ used.arrived) =>
+                     \E t \in Threads : holds[t] = {"limit"} /\ holds'[t] = {}]_vars
+
 \* いつか起きる性質
 Fair ==
   /\ \A t \in Threads : /\ WF_vars(Prepare(t)) /\ WF_vars(Commit(t)) /\ WF_vars(Write(t))
                         /\ WF_vars(Ack(t) \/ SilentEnd(t)) /\ WF_vars(Complete(t) \/ CompleteCarry(t) \/ Interrupt(t))
-                        /\ WF_vars(LoseSignal(t))
+                        /\ WF_vars(LoseSignal(t)) /\ WF_vars(LimitResume(t)) /\ WF_vars(LimitLift(t))
   /\ WF_vars(Restart)
   /\ \A x \in Extra : WF_vars(SteerWrite(x)) /\ WF_vars(SteerAccepted(x) \/ SteerRejected(x) \/ SteerLost(x))
   /\ WF_vars(LateDeliver)

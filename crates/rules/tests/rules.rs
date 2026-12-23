@@ -519,7 +519,10 @@ fn t7_interrupts_the_turn_it_names_and_settles_steers() {
         panic!()
     };
     let fate = SteerFate::Unknown;
-    assert_eq!((*why, body.steers[0].fate), (Why::UsageLimit, fate));
+    assert_eq!(
+        (*why, body.steers[0].fate),
+        (Why::UsageLimit { resumed: false }, fate)
+    );
     assert!(s.holds.contains(Hold::UsageLimit { until }));
     ignored(&s, Op::Interrupt { token, cause }, Rule::T7);
 }
@@ -973,7 +976,8 @@ fn acz_1_permit_is_valid_only_for_the_current_write() {
     other.id = B;
     assert!(!new.is_valid(&other.thread()), "別のThread");
     let to = WriteTo::Turn(TurnNo(1));
-    assert_eq!(new.spend(&s.thread()), Ok((to, Token(11))));
+    let spent = new.spend(&s.thread()).unwrap();
+    assert_eq!((spent.to(), spent.token()), (to, Token(11)));
 }
 
 #[test]

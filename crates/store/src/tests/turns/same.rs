@@ -515,6 +515,9 @@ fn copy(op: &Op) -> Op {
         Op::Return(ReturnProof::Unwritten(permit)) => {
             Op::Return(ReturnProof::Unwritten(again(permit)))
         }
+        Op::Return(ReturnProof::NotWritten(spent)) => {
+            Op::Return(ReturnProof::NotWritten(spent_again(spent)))
+        }
         Op::Return(ReturnProof::SilentExit(token)) => Op::Return(ReturnProof::SilentExit(*token)),
         Op::Restart(kind) => Op::Restart(*kind),
         Op::Resolve { target, resend } => Op::Resolve {
@@ -530,6 +533,10 @@ fn copy(op: &Op) -> Op {
             hold: *hold,
             by: *by,
         },
+        Op::MoveLimit { until } => Op::MoveLimit { until: *until },
+        Op::Resume { switched } => Op::Resume {
+            switched: *switched,
+        },
         Op::Steer {
             input,
             token,
@@ -544,6 +551,7 @@ fn copy(op: &Op) -> Op {
             result: match result {
                 SteerResult::Rejected => SteerResult::Rejected,
                 SteerResult::Unwritten(permit) => SteerResult::Unwritten(again(permit)),
+                SteerResult::NotWritten(spent) => SteerResult::NotWritten(spent_again(spent)),
                 SteerResult::NoAnswer => SteerResult::NoAnswer,
             },
         },
@@ -560,10 +568,27 @@ fn copy(op: &Op) -> Op {
 
 /// 同じ権利が出る場面を作り、規則に出させる
 fn again(permit: &WritePermit) -> WritePermit {
-    let token = permit.token();
-    let (WriteTo::Turn(no) | WriteTo::Steer(no, _)) = permit.to();
+    let (made, _) = permit_for(permit.thread(), permit.to(), permit.token());
+    assert_eq!(made, *permit);
+    made
+}
+
+/// 使い切った印も、同じ場面でもう一度使い切って作る。どのThreadのものかは、元の印の表示から読む
+fn spent_again(spent: &Spent) -> Spent {
+    let shown = format!("{spent:?}");
+    let thread = shown.split("ThreadId(").nth(1).unwrap();
+    let thread = ThreadId(thread.split(')').next().unwrap().parse().unwrap());
+    let (permit, after) = permit_for(thread, spent.to(), spent.token());
+    let made = permit.spend(&after).unwrap();
+    assert_eq!(made, *spent);
+    made
+}
+
+/// 権利と、それを保存した後のThread
+fn permit_for(who: ThreadId, to: WriteTo, token: Token) -> (WritePermit, Thread) {
+    let (WriteTo::Turn(no) | WriteTo::Steer(no, _)) = to;
     let prep = PrepId(1);
-    let (state, sending, op) = match permit.to() {
+    let (state, sending, op) = match to {
         WriteTo::Turn(_) => (
             TurnState::Waiting {
                 inputs: Inputs::one(Input::new(InputId(1), Source::User)),
@@ -601,7 +626,7 @@ fn again(permit: &WritePermit) -> WritePermit {
         undone: false,
     };
     let next = TurnNo(no.0 + 1);
-    let thread = Thread::new(permit.thread(), vec![turn], next, Holds::default(), false).unwrap();
+    let thread = Thread::new(who, vec![turn], next, Holds::default(), false).unwrap();
     let Decision::Change(change) = decide(&thread, op, Time(0), &mut || InputId(2)) else {
         panic!("権利が出ない")
     };
@@ -609,16 +634,19 @@ fn again(permit: &WritePermit) -> WritePermit {
         Act::Write(permit) => Some(permit),
         _ => None,
     });
-    let made = made.unwrap();
-    assert_eq!(made, *permit);
-    made
+    let mut after = BoardStore::new(&[who]);
+    after.threads[0].turns = thread.turns().to_vec();
+    after.threads[0].next = next.0;
+    let saves = change.save.into_iter().map(|s| BoardSave::Thread(who, s));
+    after.save(&saves.collect::<Vec<_>>());
+    (made.unwrap(), after.thread(who).thread())
 }
 
 /// ACZ-1〜8、ACZ-11、ACZ-56ほか。規則の性質の試験（`acz-rules` の `properties.rs`）と同じ列の、初めの方を流す
 #[test]
 fn the_database_follows_the_rules_in_any_order() {
     let kinds = Kinds::default();
-    let runs: [(u8, &[&str]); 6] = [
+    let runs: [(u8, &[&str]); 7] = [
         (1, &["arrive", "user-drop"]),
         (2, &["steer", "steer-lost", "steer-reject", "late-proof"]),
         (
@@ -636,6 +664,16 @@ fn the_database_follows_the_rules_in_any_order() {
         (4, &["chat", "complete", "check", "ask-person", "withhold"]),
         (5, &["planned-stop", "interrupt", "crash"]),
         (6, &["self-start", "abandon", "hold", "time"]),
+        (
+            7,
+            &[
+                "write-fails",
+                "unsure",
+                "limit",
+                "limit-over",
+                "limit-moved",
+            ],
+        ),
     ];
     std::thread::scope(|all| {
         for (seed, often) in runs {

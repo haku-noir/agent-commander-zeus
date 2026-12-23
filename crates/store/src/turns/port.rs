@@ -8,7 +8,7 @@
 
 use acz_rules::{
     Act, Hold, Input, InputId, MessageId, MessageOp, NextStep, Op, PrepId, RestartKind, Rule,
-    Source, Thread, ThreadId, Time, Token, TurnNo, WritePermit, WriteTo, next_step,
+    Source, Spent, Thread, ThreadId, Time, Token, TurnNo, WritePermit, next_step,
 };
 use rusqlite::params;
 
@@ -245,10 +245,7 @@ impl Writer {
     }
 
     /// プロバイダへ書く直前に、権利を使い切る（T4）。`Err` で返った権利は、まだ書いていない証拠になる
-    pub fn spend(
-        &mut self,
-        permit: WritePermit,
-    ) -> Result<Result<(WriteTo, Token), WritePermit>, TurnError> {
+    pub fn spend(&mut self, permit: WritePermit) -> Result<Result<Spent, WritePermit>, TurnError> {
         Ok(match self.thread(permit.thread())? {
             Some(thread) => permit.spend(&thread),
             None => Err(permit),

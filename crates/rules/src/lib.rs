@@ -45,7 +45,9 @@ pub use board::{
     Board, BoardChange, BoardSave, BrokenBoard, Cycle, Ending, Marks, Message, MessageKind, Nudge,
     Pair, ROUND_TRIP_LIMIT, Seat, Stage, UserNotice,
 };
-pub use change::{Act, Change, Decision, Opening, Refusal, Rule, Save, WritePermit, WriteTo};
+pub use change::{
+    Act, Change, Decision, Opening, Refusal, Rule, Save, Spent, WritePermit, WriteTo,
+};
 pub use deliver::{MessageOp, ReplyAs, decide_in, decide_message};
 pub use feed::{
     About, ActorId, Attachment, DeliveredKey, Delivery, Feed, History, Interest, Listeners, Look,
@@ -65,7 +67,8 @@ pub use restore::{
     Ceiling, Numbers, NumbersRefusal, Restored, extend_ceiling, numbers_after_restore,
 };
 pub use transition::{
-    Cause, Op, ReleasedBy, ResolveTarget, RestartKind, ReturnProof, SteerResult, Withdrawer, decide,
+    Cause, Op, ReleasedBy, ResolveTarget, RestartKind, ReturnProof, SteerResult, Withdrawer,
+    after_limit, decide,
 };
 pub use turn::{
     Body, Broken, Hold, Holds, PrepId, Saving, Sending, Sent, Steer, SteerFate, Stopper, Thread,

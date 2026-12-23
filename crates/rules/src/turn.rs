@@ -128,7 +128,14 @@ impl Sent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     Stopped(Stopper),
-    UsageLimit,
+    /// 利用上限で終わった。
+    ///
+    /// `resumed` は、続きの「再開」の入力を作ったか、もう作らないと決まったか。
+    UsageLimit {
+        resumed: bool,
+    },
+    /// プロバイダの安全の仕組みに打ち切られた。動きは `Failed` と同じ。
+    Safety,
     Failed,
     ProcessExit,
     /// 計画した停止で、終わるのを待たずに止めた。
@@ -751,9 +758,13 @@ impl TurnState {
                 body: Body::of(inputs),
                 why: *why,
             },
-            (S::Interrupted { body, .. }, Save::MarkResumed { .. }) => S::Interrupted {
+            (S::Interrupted { body, why }, Save::MarkResumed { .. }) => S::Interrupted {
                 body,
-                why: Why::PlannedStop { resumed: true },
+                why: match why {
+                    Why::PlannedStop { .. } => Why::PlannedStop { resumed: true },
+                    Why::UsageLimit { .. } => Why::UsageLimit { resumed: true },
+                    other => other,
+                },
             },
             (
                 S::Sent(Sent::Received {

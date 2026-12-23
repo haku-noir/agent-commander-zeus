@@ -116,9 +116,12 @@ impl Ask {
                         want.turn = Some(*no);
                     }
                     Op::SteerResult { result, .. } => {
-                        if let SteerResult::Unwritten(permit) = result
-                            && let WriteTo::Steer(no, _) = permit.to()
-                        {
+                        let to = match result {
+                            SteerResult::Unwritten(permit) => Some(permit.to()),
+                            SteerResult::NotWritten(spent) => Some(spent.to()),
+                            SteerResult::Rejected | SteerResult::NoAnswer => None,
+                        };
+                        if let Some(WriteTo::Steer(no, _)) = to {
                             want.turn = Some(no);
                         }
                     }
@@ -129,7 +132,9 @@ impl Ask {
                     | Op::Restart(_)
                     | Op::Stop { .. }
                     | Op::Hold(_)
-                    | Op::Release { .. } => {}
+                    | Op::Release { .. }
+                    | Op::MoveLimit { .. }
+                    | Op::Resume { .. } => {}
                 }
             }
             Ask::Message(op) => match op {

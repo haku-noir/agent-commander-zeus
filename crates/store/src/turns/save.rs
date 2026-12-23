@@ -209,7 +209,10 @@ impl Saver<'_, '_> {
             ),
             Save::Interrupt { turn, why, at } => {
                 let (name, by) = names::why(*why);
-                let resumed = matches!(why, Why::PlannedStop { resumed: true });
+                let resumed = matches!(
+                    why,
+                    Why::PlannedStop { resumed: true } | Why::UsageLimit { resumed: true }
+                );
                 self.one(
                     "中断したTurn",
                     "UPDATE turns SET state = 'interrupted', why = ?3, stopped_by = ?4, resumed = ?5,
@@ -238,7 +241,7 @@ impl Saver<'_, '_> {
             Save::MarkResumed { turn } => self.one(
                 "続きを始めたTurn",
                 "UPDATE turns SET resumed = 1
-                 WHERE thread_id = ?1 AND number = ?2 AND why = 'planned_stop' AND resumed = 0",
+                 WHERE thread_id = ?1 AND number = ?2 AND why IN ('planned_stop', 'usage_limit') AND resumed = 0",
                 params![me, no(turn)],
             ),
             Save::MarkUnknown { turn, at: _ } => {

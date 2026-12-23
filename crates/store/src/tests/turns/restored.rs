@@ -33,7 +33,17 @@ impl Beside for Restoring {
     fn saved(&mut self, saves: &[BoardSave], after: &mut BoardStore, ids: &mut u128) {
         self.db.saved(saves, after, ids);
         self.saves += 1;
-        if self.saves == 9 + self.case % 7 * 8 {
+        // 差し込み中と不明は、まれか短い。列の一部では、そこを待って取る
+        let had = |wanted: fn(&Save) -> bool| {
+            let mut saves = saves.iter();
+            saves.any(|s| matches!(s, BoardSave::Thread(_, save) if wanted(save)))
+        };
+        let here = match self.case % 4 {
+            0 => had(|s| matches!(s, Save::AddSteer { .. })),
+            1 => had(|s| matches!(s, Save::MarkUnknown { .. })),
+            _ => self.saves >= 9 + self.case % 7 * 8,
+        };
+        if self.backup.is_none() && here {
             let started = self.db.writer().start_backup(None, BackupReason::Daily);
             let made = started.unwrap().finish().unwrap();
             // 控えもIDを使うので、規則の側も、その後から数える
