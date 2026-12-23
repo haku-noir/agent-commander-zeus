@@ -1344,6 +1344,30 @@ fn the_same_operation_goes_on_from_where_it_stopped() {
     assert_eq!(count("SELECT count(*) FROM requests"), 1);
 }
 
+/// 消し終えた印を書く順番が回ってこなくても、誤りにしない。次に開いたときに書く
+#[test]
+fn an_end_that_cannot_be_written_is_written_at_the_next_start() {
+    let place = story();
+    let mut writer = place.open().unwrap();
+    let first = wish(SECRET);
+    let op = first.op;
+    let prepared = writer.redactor().prepare(first).unwrap().go();
+    let erasing = writer.erase(prepared).unwrap();
+    let busy = place.direct();
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let done = erasing.finish().unwrap();
+    assert!(done.left.is_empty() && !done.pending, "{done:?}");
+    drop(busy);
+    let ended = "SELECT count(finished_at) FROM erasures";
+    assert_eq!(one::<i64>(&place, ended), 0);
+    assert!(pending_erasures(&place.root).unwrap().is_empty());
+    drop(writer);
+    let mut writer = place.open().unwrap();
+    assert_eq!(one::<i64>(&place, ended), 1);
+    let same = Wish { op, ..wish(SECRET) };
+    assert!(matches!(writer.redact(same).unwrap(), Redacted::Before(_)));
+}
+
 /// 控えを直して確かめている間も、会話の保存は断られず、待たされない
 #[test]
 fn talks_go_on_while_the_backups_are_rewritten() {
