@@ -294,6 +294,13 @@ WHEN OLD.received_at IS NULL AND NEW.received_at IS NOT NULL AND EXISTS (
         AND delivery = 'with_turn' AND token NOT IN (SELECT value FROM json_each(NEW.tokens)))
 BEGIN SELECT RAISE(ABORT, 'ACZ-3: 受領していない入力を、「差し込み中」に変えていない'); END;
 
+-- まとめたTurnの入力は、受領の前だけ、番号を持ったまま with_turn になる
+CREATE TRIGGER turns_cut_carried BEFORE UPDATE ON turns
+WHEN OLD.state = 'sent' AND OLD.received_at IS NULL AND NEW.state = 'interrupted' AND EXISTS (
+        SELECT 1 FROM turn_inputs WHERE thread_id = OLD.thread_id AND turn = OLD.number
+        AND delivery = 'with_turn' AND token IS NOT NULL)
+BEGIN SELECT RAISE(ABORT, 'ACZ-3: 読まれたか分からない入力を、「不明」に変えていない'); END;
+
 CREATE TRIGGER turns_send_without_token BEFORE UPDATE ON turns
 WHEN OLD.state = 'waiting' AND NEW.state = 'sent' AND EXISTS (
         SELECT 1 FROM turn_inputs WHERE thread_id = OLD.thread_id AND turn = OLD.number
@@ -536,8 +543,13 @@ CREATE TABLE thread_pairs (
 -- 読まれずに終わったら、番号を残したまま with_turn にして、送信済みの新しいTurnへ移す（T6）。
 -- まとめたTurnの一部だけが受領されたら、残りを、そのTurnへの「差し込み中」に変える（T5）。先に入力を
 -- 変えてから、Turnに受領の時刻を付け、tokens を受領した番号だけにする。
--- まとめたTurnが、受領の前に中断したら（T7）、どれも「差し込み中」を経て不明にする。読まれたかが
--- 分からないため。Turnごと不明にするとき（T10、T11）は、with_turn のまま残す。
+-- carried は、その残りか。新しく差し込んだものは0。完了の知らせに番号がないとき、残りは続きのTurnへ
+-- 移すが、新しいものは、読まれたかを確かめてから決める。
+-- まとめたTurnが、受領の前に中断したら（T7）、どれも不明の差し込みに変えてから、Turnを中断にする。
+-- 読まれたかが分からないため。Turnごと不明にするとき（T10、T11）は、with_turn のまま残す。
+-- 不明の差し込みも、書いていないと分かれば、番号を空けて待ちのTurnへ戻す（T13）。
+-- **書いたかどうかは、DBでは分からない。書いたものを戻すと二度届くが、ここでは断れない。** 断れるのは、
+-- 引き継いだもの（もう届いている）だけなので、使っていない書く権利があることを、判断の規則が確かめる。
 -- まとめたTurnが待ちに戻ったら（T8）、番号を空ける。
 -- 送り直し（T11）は、新しい行を作り、resent_from で元を指す。元は、読まれたかもしれない。
 -- 担当を新しいThreadへ移すときは、元を取り下げ、移した先の新しい行が moved_from で元を指す。元はまだ
@@ -569,6 +581,7 @@ CREATE TABLE turn_inputs (
     delivery      TEXT NOT NULL DEFAULT 'with_turn' CHECK (delivery IN ('with_turn', 'steer')),
     token         TEXT,
     steer_state   TEXT CHECK (steer_state IN ('saving', 'read', 'unknown', 'resent')),
+    carried       INTEGER NOT NULL DEFAULT 0 CHECK (carried IN (0, 1)),
     resent_from   TEXT REFERENCES turn_inputs (id),
     moved_from    TEXT UNIQUE REFERENCES turn_inputs (id),
     created_at    TEXT NOT NULL,
@@ -589,13 +602,14 @@ CREATE TABLE turn_inputs (
         AND (written_turn IS NULL OR from_thread IS NOT NULL)),
     CONSTRAINT steer_is_whole CHECK ((delivery = 'steer') = (steer_state IS NOT NULL)
         AND (delivery = 'with_turn' OR token IS NOT NULL)),
+    CONSTRAINT only_steer_is_carried CHECK (carried = 0 OR delivery = 'steer'),
     CONSTRAINT not_steerable CHECK (delivery <> 'steer' OR kind NOT IN ('request', 'reply')),
     CONSTRAINT steer_is_not_withdrawn CHECK (withdrawn_at IS NULL OR delivery = 'with_turn')
 ) STRICT, WITHOUT ROWID;
 
 -- Threadの判断には、本文のほかを全部読む。本文は大きいので、索引だけで足りるようにする
 CREATE INDEX turn_inputs_turn ON turn_inputs (thread_id, turn, kind, from_thread, message_id, about_turn,
-    delivery, token, steer_state, resent_from, withdrawn_at);
+    delivery, token, steer_state, carried, resent_from, withdrawn_at);
 CREATE INDEX turn_inputs_message ON turn_inputs (message_id) WHERE message_id IS NOT NULL;
 CREATE INDEX turn_inputs_resent ON turn_inputs (resent_from) WHERE resent_from IS NOT NULL;
 
@@ -624,22 +638,27 @@ CREATE TRIGGER turn_inputs_put BEFORE INSERT ON turn_inputs
 WHEN NOT EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
         AND CASE NEW.delivery
             WHEN 'with_turn' THEN state = 'waiting' AND prep_id IS NULL AND NEW.token IS NULL
-            ELSE NEW.steer_state = 'saving' AND state = 'sent' AND received_at IS NOT NULL END)
+            ELSE NEW.steer_state = 'saving' AND NEW.carried = 0 AND state = 'sent'
+                 AND received_at IS NOT NULL END)
 BEGIN SELECT RAISE(ABORT, 'ACZ-3: 入れられるのは準備中でない待ちのTurn、差し込めるのは応答中のTurnだけ'); END;
 
--- 動かせるのは、結果の決まっていない差し込みだけ。断られたら待ちのTurnへ（T13）、読まれずに終わったら、
--- 送信済みの新しいTurnへ（T6）。ほかの形を許すと、同じ入力が二度届く
+-- 動かせるのは、結果の決まっていない差し込みだけ。断られたか、書いていなければ、準備中でない待ちの
+-- Turnへ（T13）、読まれずに終わったら、送信済みの新しいTurnへ（T6）。終わったTurnから待ちへ動かせるのは、
+-- 不明のものだけ。ほかの形を許すと、同じ入力が二度届く
 CREATE TRIGGER turn_inputs_move BEFORE UPDATE ON turn_inputs
 WHEN NEW.thread_id <> OLD.thread_id OR (NEW.turn <> OLD.turn AND NOT EXISTS (
         SELECT 1 FROM turns AS was, turns AS now
         WHERE (was.thread_id, was.number) = (OLD.thread_id, OLD.turn)
         AND (now.thread_id, now.number) = (NEW.thread_id, NEW.turn)
         AND OLD.delivery = 'steer' AND NEW.delivery = 'with_turn' -- 結果は、次のトリガーが見る
-        AND (was.state, now.state) IN (VALUES ('sent', 'waiting'), ('completed', 'sent'))))
+        AND now.prep_id IS NULL
+        AND ((was.state, now.state) IN (VALUES ('sent', 'waiting'), ('completed', 'sent'))
+             OR OLD.steer_state = 'unknown')))
 BEGIN SELECT RAISE(ABORT, 'ACZ-2: この入力は、別のTurnへ動かせない'); END;
 
 CREATE TRIGGER turn_inputs_settle BEFORE UPDATE ON turn_inputs
-WHEN (NEW.delivery, NEW.token, NEW.steer_state) IS NOT (OLD.delivery, OLD.token, OLD.steer_state)
+WHEN (NEW.delivery, NEW.token, NEW.steer_state, NEW.carried)
+     IS NOT (OLD.delivery, OLD.token, OLD.steer_state, OLD.carried)
      AND NOT CASE
         -- 待ちに戻ったので、番号を空ける（T8）
         WHEN OLD.delivery = 'with_turn' AND NEW.delivery = 'with_turn' THEN NEW.token IS NULL
@@ -647,16 +666,18 @@ WHEN (NEW.delivery, NEW.token, NEW.steer_state) IS NOT (OLD.delivery, OLD.token,
                 AND state = 'waiting')
         -- まとめたTurnの、受領されなかった残り（T5）と、受領の前に中断した分（T7）。番号があるのは、
         -- まとめたTurnへ移した入力だけ
-        WHEN OLD.delivery = 'with_turn' THEN NEW.steer_state = 'saving' AND NEW.token IS OLD.token
+        WHEN OLD.delivery = 'with_turn' THEN NEW.steer_state IN ('saving', 'unknown')
+            AND NEW.token IS OLD.token AND NEW.carried = 1
             AND EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
                 AND state = 'sent' AND received_at IS NULL)
-        -- 断られて待ちへ（T13）、または、番号を残してまとめたTurnへ（T6）
-        WHEN NEW.delivery = 'with_turn' THEN OLD.steer_state = 'saving'
+        -- 断られたか、書いていないので待ちへ（T13）、または、番号を残してまとめたTurnへ（T6）
+        WHEN NEW.delivery = 'with_turn' THEN
+            (OLD.steer_state = 'saving' OR (OLD.steer_state = 'unknown' AND OLD.carried = 0))
             AND EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
                 AND CASE state WHEN 'waiting' THEN NEW.token IS NULL
-                    ELSE received_at IS NULL AND NEW.token IS OLD.token
+                    ELSE OLD.steer_state = 'saving' AND received_at IS NULL AND NEW.token IS OLD.token
                          AND NEW.token IN (SELECT value FROM json_each(tokens)) END)
-        WHEN NEW.token IS NOT OLD.token THEN 0
+        WHEN (NEW.token, NEW.carried) IS NOT (OLD.token, OLD.carried) THEN 0
         WHEN OLD.steer_state = 'saving' THEN ifnull(NEW.steer_state IN ('read', 'unknown'), 0)
         WHEN OLD.steer_state = 'unknown' THEN ifnull(NEW.steer_state IN ('read', 'resent'), 0)
         ELSE 0 END

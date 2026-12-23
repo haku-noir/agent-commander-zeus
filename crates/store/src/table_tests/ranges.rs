@@ -100,6 +100,7 @@ fn values_stay_in_their_range() {
         ("turn_inputs", "written_reads", below),
         ("turn_inputs", "delivery", word),
         ("turn_inputs", "steer_state", word),
+        ("turn_inputs", "carried", two),
         ("turn_inputs", "withdrawn_at", "'@6'"),
         ("events", "kind", empty),
         ("events", "data", list),
@@ -154,6 +155,10 @@ fn a_steer_is_whole_without_triggers() {
         let sql = format!("UPDATE turn_inputs SET {set} WHERE id = '#t'");
         db.refuse(reason, &sql);
     }
+    db.refuse(
+        "only_steer_is_carried",
+        "UPDATE turn_inputs SET carried = 1 WHERE id = '#q'",
+    );
     let steer = "delivery = 'steer', token = 't', steer_state = 'saving'";
     db.refuse(
         "not_steerable",

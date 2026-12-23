@@ -117,7 +117,9 @@ fn a_steered_input_takes_every_path_of_the_design() {
              VALUES ('#a', {number}, 'sent', '@6', '@6', '{tokens}', {number}, '[[1,1]]')"
         )
     };
-    let into = |number: u32| format!("turn = {number}, delivery = 'with_turn', steer_state = NULL");
+    let into = |number: u32| {
+        format!("turn = {number}, delivery = 'with_turn', steer_state = NULL, carried = 0")
+    };
     db.accept(&once(&[
         &set("s2", "steer_state = 'read'"),
         &of(COMPLETE, "a", 1),
@@ -127,7 +129,10 @@ fn a_steered_input_takes_every_path_of_the_design() {
     ]));
     // T5。一つだけが受領されたので、残りは「差し込み中」になる
     db.accept(&once(&[
-        &set("s4", "delivery = 'steer', steer_state = 'saving'"),
+        &set(
+            "s4",
+            "delivery = 'steer', steer_state = 'saving', carried = 1",
+        ),
         &of(&format!("{RECEIVE}, tokens = '[\"s3\"]'"), "a", 3),
     ]));
     // それも読まれないまま終わったので、もう一度、新しいTurnへ移す
@@ -166,9 +171,11 @@ fn a_steered_input_takes_every_path_of_the_design() {
 #[test]
 fn a_part_of_a_carried_turn_is_received() {
     let set = |id: &str, set: &str| format!("UPDATE turn_inputs SET {set} WHERE id = '#{id}'");
-    let rest = "delivery = 'steer', steer_state = 'saving'";
+    let rest = "delivery = 'steer', steer_state = 'saving', carried = 1";
     let read = "steer_state = 'read'";
-    let into = |number: u32| format!("turn = {number}, delivery = 'with_turn', steer_state = NULL");
+    let into = |number: u32| {
+        format!("turn = {number}, delivery = 'with_turn', steer_state = NULL, carried = 0")
+    };
     let carried = |number: u32, tokens: &str| {
         format!(
             "INSERT INTO turns (thread_id, number, state, created_at, sent_at, tokens, answer_order, included)
@@ -241,16 +248,20 @@ fn a_carried_turn_is_cut_before_it_is_received() {
             tokens.join(",")
         );
         let mut save = vec![of(COMPLETE, "a", 1), carried];
-        save.extend(
-            ids.iter()
-                .map(|id| set(id, "turn = 2, delivery = 'with_turn', steer_state = NULL")),
-        );
+        save.extend(ids.iter().map(|id| {
+            set(
+                id,
+                "turn = 2, delivery = 'with_turn', steer_state = NULL, carried = 0",
+            )
+        }));
         db.accept(&once(&save.iter().map(String::as_str).collect::<Vec<_>>()));
 
         let mut save = vec![];
         for id in ids {
-            save.push(set(id, "delivery = 'steer', steer_state = 'saving'"));
-            save.push(set(id, "steer_state = 'unknown'"));
+            save.push(set(
+                id,
+                "delivery = 'steer', steer_state = 'unknown', carried = 1",
+            ));
         }
         save.push(of(&stopped("failed"), "a", 2));
         db.accept(&once(&save.iter().map(String::as_str).collect::<Vec<_>>()));
@@ -264,6 +275,33 @@ fn a_carried_turn_is_cut_before_it_is_received() {
         ]));
         if ids.len() > 1 {
             db.accept(&set("s2", "steer_state = 'read'"));
+        }
+    }
+}
+
+/// T13。書いていないと分かった差し込みは、待ちへ戻る。応答中、終わった後、止めた後のどれでも起こる
+#[test]
+fn an_unwritten_steer_returns_to_waiting() {
+    let set = |id: &str, set: &str| format!("UPDATE turn_inputs SET {set} WHERE id = '#{id}'");
+    let stop = "UPDATE turns SET state = 'interrupted', why = 'stopped', ended_at = '@6'";
+    for end in [None, Some(COMPLETE), Some(stop)] {
+        let db = Db::new();
+        db.answering("a", 1);
+        for id in ["s1", "s2"] {
+            let columns = ", body, delivery, token, steer_state";
+            let values = format!(", 'x', 'steer', '{id}', 'saving'");
+            db.accept(&input(id, "a", 1, "user", columns, &values));
+            db.accept(&set(id, "steer_state = 'unknown'"));
+        }
+        if let Some(end) = end {
+            db.accept(&of(end, "a", 1));
+        }
+        // 一つ目は新しい待ちのTurnへ、二つ目は今ある待ちのTurnへ
+        let into = "turn = 2, delivery = 'with_turn', token = NULL, steer_state = NULL";
+        db.accept(&once(&[&open("a", 2), &set("s1", into)]));
+        db.accept(&set("s2", into));
+        if end.is_some() {
+            db.accept(&of(SEND, "a", 2));
         }
     }
 }

@@ -58,7 +58,7 @@ fn a_settled_steer_never_moves_again() {
         db.refuse("ACZ-2", &change(id, &to_waiting(2)));
         db.refuse("ACZ-2", &change(id, "turn = 2"));
     }
-    // 送り直しは、不明にしたものだけ。不明のまま移すこともできない
+    // 送り直しは、不明にしたものだけ
     db.accept(&steer("s3", 1, "saving"));
     db.refuse("ACZ-2", &change("s3", "steer_state = 'resent'"));
     db.refuse(
@@ -67,9 +67,8 @@ fn a_settled_steer_never_moves_again() {
     );
     db.accept(&change("s3", "steer_state = 'unknown'"));
     db.refuse("ACZ-2", &change("s3", "steer_state = 'saving'"));
-    db.refuse("ACZ-2", &change("s3", &to_waiting(2)));
     // 一緒に送った入力を、差し込みだったことにして移すこともできない
-    let disguised = "delivery = 'steer', token = 't', steer_state = 'saving'";
+    let disguised = "delivery = 'steer', token = 't', steer_state = 'saving', carried = 1";
     db.refuse("ACZ-2", &change("ia1", disguised));
 }
 
@@ -115,7 +114,7 @@ fn only_an_unread_steer_is_carried_over() {
     db.accept(&change("read", "steer_state = 'read'"));
     db.accept(&on(COMPLETE, 2));
     db.accept(&carried(3, "[\"t\"]"));
-    let carry = "turn = 3, delivery = 'with_turn', steer_state = NULL";
+    let carry = "turn = 3, delivery = 'with_turn', steer_state = NULL, carried = 0";
     db.refuse("ACZ-2", &change("cut", carry));
     db.refuse("ACZ-2", &change("read", carry));
     db.refuse("ACZ-2", &change("left", "turn = 3"));
@@ -144,7 +143,7 @@ fn a_carried_input_matches_a_token_of_its_turn() {
     db.accept(&steer("s", 1, "saving"));
     db.accept(&on(COMPLETE, 1));
     db.accept(&carried(2, "[\"other\"]"));
-    let carry = "turn = 2, delivery = 'with_turn', steer_state = NULL";
+    let carry = "turn = 2, delivery = 'with_turn', steer_state = NULL, carried = 0";
     db.refuse("ACZ-2", &change("s", carry));
 
     // ほかの入力の番号に替えることもできない
@@ -170,12 +169,14 @@ fn only_an_unreceived_part_of_a_carried_turn_becomes_a_steer() {
     for id in ["s1", "s2"] {
         db.accept(&change(
             id,
-            "turn = 2, delivery = 'with_turn', steer_state = NULL",
+            "turn = 2, delivery = 'with_turn', steer_state = NULL, carried = 0",
         ));
     }
-    let back = "delivery = 'steer', steer_state = 'saving'";
+    let back = "delivery = 'steer', steer_state = 'saving', carried = 1";
     db.refuse("ACZ-2", &change("s2", &back.replace("saving", "read")));
-    db.refuse("ACZ-2", &change("s2", &back.replace("saving", "unknown")));
+    // 引き継いだ残りか、新しく差し込んだものかを、取り違えない
+    let fresh = "delivery = 'steer', steer_state = 'saving'";
+    db.refuse("ACZ-2", &change("s2", fresh));
     db.refuse("ACZ-2", &change("s2", &format!("{back}, token = 's1'")));
     db.refuse("ACZ-2", &change("s2", &format!("{back}, turn = 1")));
     // 残りを変えないまま受領すると、読まれていない入力が、読まれたように見える（ACZ-3）
@@ -183,6 +184,11 @@ fn only_an_unreceived_part_of_a_carried_turn_becomes_a_steer() {
     db.refuse("received_one_token", &on(RECEIVE, 2));
     db.refuse("ACZ-3", &received);
     db.accept(&change("s2", back));
+    db.refuse("ACZ-2", &change("s2", "carried = 0"));
+    db.refuse(
+        "ACZ-2",
+        &change("s2", "steer_state = 'unknown', carried = 0"),
+    );
     db.accept(&received);
     // 受領した入力は、受領していない形に戻らない
     db.refuse("ACZ-2", &change("s1", back));
@@ -198,12 +204,71 @@ fn only_an_unreceived_part_of_a_carried_turn_becomes_a_steer() {
     db.refuse("ACZ-2", &change("ia3", &format!("{back}, token = 'x'")));
 }
 
+/// ACZ-3：引き継いだ入力を不明にしないまま中断すると、どれも読まれたように見える（T7）
+#[test]
+fn a_carried_turn_is_not_cut_while_its_inputs_look_read() {
+    let db = Db::new();
+    db.answering("a", 1);
+    db.accept(&steer("s", 1, "saving"));
+    db.accept(&on(COMPLETE, 1));
+    db.accept(&carried(2, "[\"t\"]"));
+    db.accept(&change(
+        "s",
+        "turn = 2, delivery = 'with_turn', steer_state = NULL, carried = 0",
+    ));
+    db.refuse("ACZ-3", &on(INTERRUPT, 2));
+    let doubt = "delivery = 'steer', steer_state = 'unknown', carried = 1";
+    db.refuse("ACZ-2", &change("s", &format!("{doubt}, token = 'x'")));
+    db.refuse(
+        "ACZ-2",
+        &change("s", &doubt.replace("carried = 1", "carried = 0")),
+    );
+    db.accept(&change("s", doubt));
+    db.accept(&on(INTERRUPT, 2));
+
+    // 引き継いだものは、もう届いている。書いていないことはあり得ないので、待ちには戻らない
+    db.waiting("a", 3);
+    let back = format!("{}, carried = 0", to_waiting(3));
+    db.refuse("ACZ-2", &change("s", &back));
+}
+
+/// ACZ-2：不明の差し込みが戻れるのは、準備中でない待ちのTurnだけ。番号は空ける
+#[test]
+fn an_unwritten_steer_returns_only_to_an_open_waiting_turn() {
+    let db = Db::new();
+    db.answering("a", 1);
+    for id in ["s1", "s2"] {
+        db.accept(&steer(id, 1, "saving"));
+        db.accept(&change(id, "steer_state = 'unknown'"));
+    }
+    db.accept(&on(COMPLETE, 1));
+    db.waiting("a", 2);
+    let numbered = to_waiting(2).replace("token = NULL, ", "");
+    db.refuse("ACZ-2", &change("s1", &numbered));
+    db.refuse("ACZ-2", &change("s1", "turn = 2"));
+    // 準備を終えた一覧にない入力が、送ったことになってしまう
+    db.accept(&on("UPDATE turns SET prep_id = '#p1'", 2));
+    db.refuse("ACZ-2", &change("s1", &to_waiting(2)));
+    db.accept(&on("UPDATE turns SET prep_id = NULL", 2));
+    db.accept(&change("s1", &to_waiting(2)));
+
+    // まとめたTurnへは移せない。読まれなかったと確かめたものだけが移る
+    db.accept(&on(SEND, 2));
+    db.accept(&on(RECEIVE, 2));
+    db.accept(&on(COMPLETE, 2));
+    db.accept(&carried(3, "[\"t\"]"));
+    let carry = "turn = 3, delivery = 'with_turn', steer_state = NULL";
+    db.refuse("ACZ-2", &change("s2", carry));
+}
+
 /// ACZ-2：全部が受領されたか、届いたか分からないTurnの入力は、「差し込み中」に戻らない
 #[test]
 fn a_carried_input_does_not_go_back_after_the_turn_moved_on() {
     let db = Db::new();
-    let into = |number: u32| format!("turn = {number}, delivery = 'with_turn', steer_state = NULL");
-    let back = "delivery = 'steer', steer_state = 'saving'";
+    let into = |number: u32| {
+        format!("turn = {number}, delivery = 'with_turn', steer_state = NULL, carried = 0")
+    };
+    let back = "delivery = 'steer', steer_state = 'saving', carried = 1";
     let received = format!("{RECEIVE}, tokens = '[\"t\"]'");
     let unknown = "UPDATE turns SET state = 'unknown'";
     for (number, next) in [(1, received.as_str()), (3, unknown)] {
@@ -231,7 +296,7 @@ fn a_carried_turn_can_return_to_waiting() {
     db.accept(&carried(2, "[\"t\"]"));
     db.accept(&change(
         "s",
-        "turn = 2, delivery = 'with_turn', steer_state = NULL",
+        "turn = 2, delivery = 'with_turn', steer_state = NULL, carried = 0",
     ));
     db.refuse("ACZ-2", &change("s", "token = NULL"));
     db.accept(&on(RETURN, 2));
@@ -239,7 +304,10 @@ fn a_carried_turn_can_return_to_waiting() {
     db.refuse("ACZ-2", &on(SEND, 2));
     db.refuse(
         "ACZ-2",
-        &change("s", "delivery = 'steer', steer_state = 'saving'"),
+        &change(
+            "s",
+            "delivery = 'steer', steer_state = 'saving', carried = 1",
+        ),
     );
     db.accept(&change("s", "token = NULL"));
     db.accept(&change("s", "withdrawn_at = '@7'"));
@@ -260,6 +328,10 @@ fn nothing_is_put_into_a_turn_that_is_not_waiting() {
     db.refuse("ACZ-3", &steer("x", 1, "saving").replace("'#a'", "'#b'"));
     // 結果の決まった差し込みとして足すこともできない
     db.refuse("ACZ-3", &steer("x", 2, "read"));
+    // 新しく差し込んだものを、引き継いだものとして足すこともできない
+    let as_carried = steer("x", 2, "saving").replace("steer_state,", "steer_state, carried,");
+    let as_carried = as_carried.replace("'saving',", "'saving', 1,");
+    db.refuse("ACZ-3", &as_carried);
     db.accept(&steer("s", 2, "saving"));
     db.accept(&on(COMPLETE, 2));
     db.refuse("ACZ-2", &change("s", "turn = 1"));
