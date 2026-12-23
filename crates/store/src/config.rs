@@ -80,6 +80,11 @@ impl DataRoot {
         self.sky().join("results")
     }
 
+    /// 控え、使ってよい番号の上限、印
+    pub(crate) fn backup(&self) -> PathBuf {
+        self.sky().join("backup")
+    }
+
     pub(crate) fn lock(&self) -> PathBuf {
         self.sky().join("lock")
     }

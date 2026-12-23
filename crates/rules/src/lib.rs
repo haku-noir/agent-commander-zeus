@@ -53,7 +53,7 @@ pub use feed::{
 };
 pub use flow::{
     BrokenFlow, CanGive, Clearance, Item, Recomputed, SwitchAnswer, SwitchBy, SwitchCheck,
-    ThreadFlow, TurnFlow, Values, Written, compute, compute_restored,
+    ThreadFlow, TurnFlow, Values, Written, compute,
 };
 pub use follow::{find_cycles, follow_up};
 pub use input::{Input, InputId, Inputs, Mail, MessageId, Own, Source, ThreadId};

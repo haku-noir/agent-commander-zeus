@@ -481,25 +481,6 @@ fn acz_24_unverified_content_is_never_cleared_anywhere() {
     }
 }
 
-/// 控えの後に送れなくなったものは、当て直した値だけを見ると、初めから送れなかったように見える。
-#[test]
-fn acz_24_44_restored_values_end_the_clearance() {
-    let flows = |second| {
-        let items = vec![source(no("codex")), source(second)];
-        [thread(A, vec![turn(1, items)])]
-    };
-    let (backup, after) = (flows(Visibility::open()), flows(no("codex")));
-    let seen = [clear(A, set(&[1]))];
-    let now = compute_restored(&backup, &after, &seen).unwrap();
-    assert_eq!(
-        (&now.expired[..], now.values.cleared()),
-        (&seen[..], &[][..])
-    );
-    // 当て直すものがなければ、許しは残る
-    let same = compute_restored(&backup, &backup, &seen).unwrap();
-    assert_eq!(same.values.cleared(), seen);
-}
-
 #[test]
 fn acz_24_fork_copies_the_restrictions_but_not_the_clearance() {
     let mut old = restricted();

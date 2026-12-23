@@ -197,8 +197,8 @@ impl Node {
 /// つながりをたどって、すべてのTurnの値を計算する。**起動したときにだけ使う。**
 ///
 /// `cleared` は、保存してある許し。前に計算してから値が変わっていないものとして、そのまま使う。
-/// 値が変わった後は [`Values::recompute`]、控えから戻した後は [`compute_restored`] を使う。
-/// これらを使わないと、効かないはずの許しが残る。
+/// 値が変わった後は [`Values::recompute`] を使う。使わないと、効かないはずの許しが残る。
+/// 控えから戻すときは、許しをすべて終わらせてから、ここで計算する。
 /// 厳しくなる向きにしか動かないので、つながりが輪になっていても止まる。
 pub fn compute(threads: &[ThreadFlow], cleared: &[Clearance]) -> Result<Values, BrokenFlow> {
     let mut values = Values {
@@ -232,19 +232,6 @@ pub fn compute(threads: &[ThreadFlow], cleared: &[Clearance]) -> Result<Values, 
             return Ok(values);
         }
     }
-}
-
-/// 控えから戻した後に、値を計算する。
-///
-/// `in_backup` は控えの中の値、`reapplied` は、控えの後に厳しくした値を当て直し終えたもの。`cleared` は
-/// 控えの中の許し。当て直して新しく送れなくなったものが届く許しは、終わらせる。当て直した値だけから
-/// 計算すると、初めから送れなかったように見え、許しが残ってしまう。
-pub fn compute_restored(
-    in_backup: &[ThreadFlow],
-    reapplied: &[ThreadFlow],
-    cleared: &[Clearance],
-) -> Result<Recomputed, BrokenFlow> {
-    compute(in_backup, cleared)?.recompute(reapplied)
 }
 
 fn start(flow: &ThreadFlow) -> Result<Thread, BrokenFlow> {

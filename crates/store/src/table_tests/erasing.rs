@@ -5,16 +5,16 @@ use std::collections::BTreeSet;
 use super::ranges::bare;
 use super::{Db, message};
 
-const SECRET: &str = "秘密";
+pub(super) const SECRET: &str = "秘密";
 const ERASED: &str = "［消去］";
 
 /// 口を開けて行う
-fn through(sql: &str) -> String {
+pub(super) fn through(sql: &str) -> String {
     format!("BEGIN; INSERT INTO erase_gate DEFAULT VALUES; {sql}; DELETE FROM erase_gate; COMMIT")
 }
 
 /// 秘密が入り得るので、置き換えられなければならない列と、秘密の入った値の例
-const ERASABLE: &[(&str, &str, &str)] = &[
+pub(super) const ERASABLE: &[(&str, &str, &str)] = &[
     ("repositories", "push_refs", "[\"秘密\"]"),
     ("workspaces", "name", "秘密"),
     ("workspaces", "path", "秘密"),
@@ -166,7 +166,7 @@ const NO_SECRET: &[(&str, &[&str])] = &[
 ];
 
 /// 文章の照合値。元の文を消したら、新しい値か空にできなければならない
-const DIGESTS: &[(&str, &str, &str)] = &[
+pub(super) const DIGESTS: &[(&str, &str, &str)] = &[
     ("requests", "digest", "NULL"),
     ("given_texts", "digest", "zeroblob(32)"),
     ("events", "result_digest", "randomblob(32)"),
@@ -174,7 +174,7 @@ const DIGESTS: &[(&str, &str, &str)] = &[
 ];
 
 /// すべての表に、値のそろった行があるDB。まだトリガーはない
-fn filled() -> Db {
+pub(super) fn filled() -> Db {
     let db = bare();
     db.accept(
         "INSERT INTO requests VALUES ('#op', 'send', randomblob(32), '[]', '@1');
@@ -200,7 +200,7 @@ fn filled() -> Db {
 }
 
 /// 値を入れる行。ほかの列との決まりで、入れられない行を除く
-fn rows(table: &str, column: &str) -> &'static str {
+pub(super) fn rows(table: &str, column: &str) -> &'static str {
     match (table, column) {
         ("events", "text") => "id = '#e'",
         ("events", "result_head" | "result_tail") => "id = '#e2'",
@@ -211,7 +211,7 @@ fn rows(table: &str, column: &str) -> &'static str {
     }
 }
 
-fn put_triggers_back(db: &Db) {
+pub(super) fn put_triggers_back(db: &Db) {
     let fresh = Db::new();
     let sql = "SELECT sql FROM sqlite_schema WHERE type = 'trigger'";
     let mut all = fresh.0.prepare(sql).unwrap();

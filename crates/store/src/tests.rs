@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod broken;
+mod ledger;
 mod results;
 
 const OP: &str = "01JZZZZZZZ0000000000000001";
@@ -530,6 +531,11 @@ fn child() {
             let mut writer = Writer::open(&root, SystemSource).unwrap();
             results::save(&mut writer, &results::long()).unwrap();
         }
+        "mark" => {
+            let mut writer = Writer::open(&root, SystemSource).unwrap();
+            ledger::tighten_and_send(&mut writer).unwrap();
+        }
+        "marks" => ledger::keep_changing(&root),
         "results" => {
             let mut writer = Writer::open(&root, SystemSource).unwrap();
             let mut ids = Ids::new(SystemSource);

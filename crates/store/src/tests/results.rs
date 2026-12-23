@@ -2,7 +2,7 @@
 
 use super::*;
 
-const THREAD: &str = "0000000000000000000000000A";
+pub(super) const THREAD: &str = "0000000000000000000000000A";
 
 /// 16 KBを超える結果。3バイトの文字が、先頭と末尾の切れ目にかかる
 pub(super) fn long() -> String {
@@ -10,7 +10,7 @@ pub(super) fn long() -> String {
 }
 
 /// 会話が一つあるデータ
-fn talk() -> Place {
+pub(super) fn talk() -> Place {
     let place = made();
     let (w, p) = ("0".repeat(25) + "W", "0".repeat(25) + "P");
     place.raw(&format!(
@@ -31,7 +31,7 @@ pub(super) fn save(writer: &mut Writer, text: &str) -> Result<Ulid, StoreError> 
 }
 
 /// `results/` の中のファイル
-fn files(place: &Place) -> Vec<std::path::PathBuf> {
+pub(super) fn files(place: &Place) -> Vec<std::path::PathBuf> {
     let mut found = vec![];
     let mut folders = vec![place.root.results()];
     while let Some(folder) = folders.pop() {

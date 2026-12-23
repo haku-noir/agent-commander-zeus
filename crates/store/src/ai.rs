@@ -49,6 +49,19 @@ impl AiValue {
         self.all
     }
 
+    /// どのプロバイダにも送れない
+    pub(crate) fn closed() -> Self {
+        Self {
+            all: Access::Deny,
+            except: BTreeMap::new(),
+        }
+    }
+
+    /// このプロバイダに効く値
+    pub(crate) fn of(&self, provider: &str) -> Access {
+        self.except.get(provider).copied().unwrap_or(self.all)
+    }
+
     /// プロバイダごとに書かれた値。書かれていないプロバイダには、一括の値が効く
     pub fn except(&self) -> impl Iterator<Item = (&str, Access)> {
         self.except

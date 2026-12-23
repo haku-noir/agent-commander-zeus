@@ -27,6 +27,8 @@ pub enum StoreError {
     OpMismatch,
     #[error("ツールの結果の全文を読めない。失われたか、壊れている")]
     ResultLost,
+    #[error("番号を使い切った")]
+    NumbersUsedUp,
     #[error("IDを作れない: {0}")]
     Id(#[from] IdError),
     #[error("保存の入出力に失敗した: {0}")]
@@ -48,6 +50,7 @@ impl StoreError {
             Self::OpMismatch => "op_mismatch",
             Self::Damaged
             | Self::ResultLost
+            | Self::NumbersUsedUp
             | Self::Id(_)
             | Self::Io(_)
             | Self::Sql(_)
