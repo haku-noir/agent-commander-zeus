@@ -6,6 +6,7 @@ members = [
     "crates/os-platform",
     "crates/storage",
     "crates/store",
+    "crates/runner",
     "crates/provider-traits",
     "crates/provider-acp",
     "crates/provider-claude",
@@ -31,6 +32,7 @@ acz-rules = { path = "crates/rules" }
 acz-os-platform = { path = "crates/os-platform" }
 acz-storage = { path = "crates/storage" }
 acz-store = { path = "crates/store" }
+acz-runner = { path = "crates/runner" }
 acz-provider-traits = { path = "crates/provider-traits" }
 acz-provider-acp = { path = "crates/provider-acp" }
 acz-provider-claude = { path = "crates/provider-claude" }

@@ -1,0 +1,403 @@
+//! プロバイダの合図を、規則の操作に変えて保存する。
+//!
+//! 状態を変える合図と、利用者に見せる合図の前には、ためた出力を必ず先に保存する。「完了しているのに最後の
+//! 文章がない」「尋ねているのに、その道具の呼び出しがない」形を作らないため。
+
+use acz_provider_traits::CompactionPhase;
+use acz_provider_traits::link::{
+    Ask, AskId, Break, Item, Signal, SteerAnswer, Token, ToolAct, Verdict,
+};
+use acz_rules::{Cause, InputId, Op, Refusal, SteerResult, Time};
+use acz_store::{NewApproval, SendWith, SessionChange, With};
+use serde_json::{Value, json};
+
+use super::{Asked, Done, Gone, Owner};
+use crate::db::End;
+use crate::records::{said, veil};
+use crate::{News, Ruling};
+
+/// 上限の解除の時刻に足す余裕（ミリ秒）。時計のずれで、解ける前に送らないため。
+const LIMIT_MARGIN: i64 = 30_000;
+
+impl Owner {
+    pub(super) fn on_signal(&mut self, signal: Signal) -> Result<(), End> {
+        match signal {
+            Signal::Opened {
+                native_id, model, ..
+            } => self.opened(native_id, model),
+            Signal::Began { token } => self.began(token),
+            Signal::SelfBegan { token } => self.self_began(token),
+            Signal::Completed {
+                read,
+                unread,
+                point,
+                doubt,
+            } => self.completed(read, &unread, point, doubt),
+            Signal::Broken { token, why } => self.broken(token, why),
+            Signal::Steer { token, answer } => self.steered(token, answer),
+            Signal::Output { of, item, .. } => self.output(of, item),
+            Signal::Ask(ask) => self.asked(ask),
+            Signal::AskGone { id, why } => self.withdrawn(&id, why),
+            Signal::Compaction { phase } => self.compaction(phase),
+            Signal::Quota { snapshot } => {
+                (self.shared.news)(News::Quota { snapshot });
+                Ok(())
+            }
+            Signal::LimitMoved { until } => {
+                let until = Some(Time(until.saturating_add(LIMIT_MARGIN)));
+                let none = With::default();
+                self.op(|_| Op::MoveLimit { until }, &none).map(|_| ())
+            }
+            Signal::Stray { kind, body } => self.odd("stray", kind, body),
+            Signal::Unknown { kind, body } => self.odd("unknown", kind, body),
+            Signal::Warning { message } => self.note(None, said("warning", Some(message), None)),
+            Signal::Exited {
+                last,
+                silent,
+                code,
+                closed: _,
+                stderr,
+            } => {
+                let code = code.map_or("なし".into(), |code| code.to_string());
+                self.on_gone(Gone {
+                    silent: last.filter(|_| silent),
+                    note: Some(format!(
+                        "プロセスが終わりました（終了コード {code}）\n{stderr}"
+                    )),
+                    remains: false,
+                })
+            }
+        }
+    }
+
+    fn odd(&mut self, what: &str, kind: String, body: String) -> Result<(), End> {
+        let data = json!({ "kind": kind, "body": body });
+        self.note(None, said(what, None, Some(data)))
+    }
+
+    fn opened(&mut self, native_id: String, model: Option<String>) -> Result<(), End> {
+        let Some(live) = &mut self.live else {
+            return Ok(());
+        };
+        live.model = model.or(live.model.take());
+        if live.name.as_ref() == Some(&native_id) {
+            return Ok(());
+        }
+        live.name = Some(native_id.clone());
+        let (session, named) = (live.session, SessionChange::Named(native_id));
+        let save = |w: &mut acz_store::Writer| w.change_session(session, &named);
+        self.shared.db.with(save)
+    }
+
+    /// 応答が始まったTurnに、実際のモデルを残す。
+    fn put_model(&mut self, token: Token) -> Result<(), End> {
+        let model = self.live.as_ref().and_then(|live| live.model.clone());
+        if let (Some(model), Some(turn)) = (model, self.turn_of(Some(token))) {
+            if self.pending.is_for_another(turn) {
+                self.flush(true)?;
+            }
+            self.pending.model(turn, model);
+        }
+        Ok(())
+    }
+
+    /// T5、T13。
+    fn began(&mut self, token: Token) -> Result<(), End> {
+        self.flush(true)?;
+        self.shared.was_read(self.who);
+        let mut with = With::default();
+        if let Some(live) = &mut self.live {
+            live.answering = true;
+            // 渡したものが読まれた
+            if std::mem::take(&mut live.needs_context) {
+                let read = SessionChange::NeedsContext(false);
+                with.sessions.push((live.session, read));
+            }
+        }
+        match self.op(|_| Op::Ack { token }, &with)? {
+            Done::Changed(_) => self.put_model(token),
+            // CLIが自分で付けた番号など。応答の終わりは、応答の番号で届く
+            Done::Recorded | Done::Refused(_) => {
+                let data = json!({ "token": format!("{:032x}", token.0) });
+                self.note(Some(token), said("began_unknown", None, Some(data)))
+            }
+        }
+    }
+
+    /// T14。送信済みのTurnがあれば（行き違い）、新しいTurnは作らず、出力をそのTurnに付ける。
+    fn self_began(&mut self, token: Token) -> Result<(), End> {
+        self.flush(true)?;
+        let Some(live) = &mut self.live else {
+            return Ok(());
+        };
+        live.answering = true;
+        let with = With {
+            sending: Some(SendWith {
+                session: Some(live.session),
+                model: live.open.model.clone(),
+                effort: live.open.effort.clone(),
+                profile: None,
+            }),
+            ..With::default()
+        };
+        let left_out = self.left_out.clone();
+        match self.op(|_| Op::SelfStart { token, left_out }, &with)? {
+            Done::Changed(_) => self.put_model(token),
+            Done::Recorded => {
+                if let Some(now) = &self.now {
+                    let no = now.no;
+                    self.remember(token, no);
+                }
+                let data = json!({ "token": format!("{:032x}", token.0) });
+                self.note(Some(token), said("self_began", None, Some(data)))
+            }
+            // 片付けた会話で、応答を続けさせない
+            Done::Refused(_) => {
+                self.start_closing();
+                Ok(())
+            }
+        }
+    }
+
+    /// 応答が終わった。DBに送信済みのTurnが残っていれば、プロバイダは続けて応答する。
+    fn ended(&mut self) {
+        let more = self.now.is_some();
+        if let Some(live) = &mut self.live {
+            live.answering = more;
+        }
+        self.shared.poke();
+    }
+
+    /// 差し込みの番号を、入力のIDに直す。もう結果が決まっているものは入らない。
+    fn steer(&self, token: Token) -> Option<InputId> {
+        let mut saving = self.now.iter().flat_map(|now| &now.saving);
+        saving.find(|s| s.0 == token).map(|s| s.1)
+    }
+
+    /// T6。
+    fn completed(
+        &mut self,
+        read: Vec<Token>,
+        unread: &[Token],
+        point: Option<String>,
+        doubt: Option<String>,
+    ) -> Result<(), End> {
+        let ours = self
+            .now
+            .as_ref()
+            .is_some_and(|now| read.iter().any(|t| now.has(*t)));
+        let first = read.first().copied();
+        // 分岐するときに渡す位置
+        let data = json!({ "point": point, "ours": ours });
+        self.note(first, said("completed", None, Some(data)))?;
+        self.flush(true)?;
+        let with = With {
+            end_note: doubt.filter(|_| ours).map(|why| self.env.redact(&why)),
+            ..With::default()
+        };
+        let mut left: Vec<InputId> = unread.iter().filter_map(|t| self.steer(*t)).collect();
+        loop {
+            let (tokens, unread) = (read.clone(), left.clone());
+            match self.op(|_| Op::Complete { tokens, unread }, &with)? {
+                // 読まれたとも、読まれていないとも言われなかった差し込み。分からないものとする
+                Done::Refused(Refusal::SteerPending(input)) => {
+                    let result = SteerResult::NoAnswer;
+                    let none = With::default();
+                    self.op(|_| Op::SteerResult { input, result }, &none)?;
+                    left.retain(|id| *id != input);
+                }
+                Done::Refused(why) => {
+                    return Err(End::Fatal(format!("完了を断られた: {why:?}")));
+                }
+                Done::Changed(_) | Done::Recorded => break,
+            }
+        }
+        if ours {
+            self.shared.went_well(self.who);
+        }
+        self.ended();
+        Ok(())
+    }
+
+    /// T7。
+    fn broken(&mut self, token: Token, why: Break) -> Result<(), End> {
+        let (cause, note) = match why {
+            // こちらが止めたなら、Turnはもう中断になっている。まだなら、プロバイダの側で止まった
+            Break::Interrupted => (Cause::Failed, Some("プロバイダの側で中断しました".into())),
+            Break::Limit { until, message } => {
+                let until = until.map(|at| Time(at.saturating_add(LIMIT_MARGIN)));
+                (Cause::UsageLimit { until }, message)
+            }
+            Break::Safety { message } => (Cause::Safety, Some(message)),
+            Break::Refused { message } => {
+                let message = message.unwrap_or_else(|| "モデルが断りました".into());
+                (Cause::Failed, Some(message))
+            }
+            Break::CutShort => {
+                let why = "出力の長さか、やり取りの回数の上限に達しました";
+                (Cause::Failed, Some(why.into()))
+            }
+            Break::Failed { message } => (Cause::Failed, message),
+        };
+        let note = note.map(|note| self.env.redact(&note));
+        self.interrupt(token, cause, note, vec![])?;
+        self.ended();
+        Ok(())
+    }
+
+    /// T13の結果。預かっただけなら、まだ何も決まらない。
+    fn steered(&mut self, token: Token, answer: SteerAnswer) -> Result<(), End> {
+        let result = match &answer {
+            SteerAnswer::Accepted => return Ok(()),
+            SteerAnswer::Refused(_) => SteerResult::Rejected,
+            SteerAnswer::NoAnswer => SteerResult::NoAnswer,
+        };
+        let event = said(
+            "steer",
+            None,
+            Some(json!({ "answer": format!("{answer:?}") })),
+        );
+        self.note(Some(token), event)?;
+        self.flush(true)?;
+        let Some(input) = self.steer(token) else {
+            return Ok(());
+        };
+        let none = With::default();
+        self.op(|_| Op::SteerResult { input, result }, &none)
+            .map(|_| ())
+    }
+
+    fn output(&mut self, of: Option<Token>, item: Item) -> Result<(), End> {
+        // 送ったことのない会話の出力は、付ける所がない
+        let Some(turn) = self.turn_of(of) else {
+            return Ok(());
+        };
+        if self.pending.is_for_another(turn) {
+            self.flush(true)?;
+        }
+        let provider = self.live.as_ref().map(|live| live.open.provider.clone());
+        let provider = provider.unwrap_or_default();
+        let shown = self
+            .pending
+            .item(turn, item, &provider, &self.env, &self.shared.results)
+            .map_err(|error| End::Fatal(error.to_string()))?;
+        self.show(turn, shown);
+        Ok(())
+    }
+
+    fn compaction(&mut self, phase: CompactionPhase) -> Result<(), End> {
+        let data = json!({ "phase": format!("{phase:?}").to_lowercase() });
+        self.note(None, said("compaction", None, Some(data)))?;
+        if phase != CompactionPhase::Completed {
+            return Ok(());
+        }
+        // 圧縮で、渡したものが失われた。次に渡すまで、印を残す（8章）
+        self.flush(true)?;
+        let Some(live) = &mut self.live else {
+            return Ok(());
+        };
+        live.needs_context = true;
+        let (session, needs) = (live.session, SessionChange::NeedsContext(true));
+        let save = |w: &mut acz_store::Writer| w.change_session(session, &needs);
+        self.shared.db.with(save)
+    }
+
+    // ── 許可 ──
+
+    /// 必ず答えるか、利用者に尋ねていると保存する。
+    fn asked(&mut self, ask: Ask) -> Result<(), End> {
+        let Some(turn) = self.turn_of(ask.of) else {
+            // 尋ねる先のTurnがない。答えないと、CLIが待ち続ける
+            let reason = "どの応答のものか分からないので、許しません".into();
+            self.reply(&ask.id, Verdict::Deny { reason });
+            return Ok(());
+        };
+        let verdict = match self.shared.gate.rule(self.who, &ask) {
+            Ruling::AskPerson(kind) => {
+                if self.pending.is_for_another(turn) {
+                    self.flush(true)?;
+                }
+                let new = NewApproval {
+                    turn,
+                    kind,
+                    subject: self.subject(&ask),
+                };
+                // ためた出力（この道具の呼び出し）と、同じ確定で保存する
+                let taken = self.pending.take(true, &self.env);
+                let (before, shown) = match taken {
+                    Some((_, records, shown)) => (records, shown),
+                    None => Default::default(),
+                };
+                self.show(turn, shown);
+                let save = |w: &mut acz_store::Writer| w.ask_person(self.who, &new, &before);
+                let approval = self.shared.db.with(save)?;
+                self.asks.insert(ask.id, Asked { approval, turn });
+                let thread = self.who;
+                (self.shared.news)(News::Asked { thread, approval });
+                return Ok(());
+            }
+            Ruling::Allow => Verdict::Allow,
+            Ruling::Deny { reason } => Verdict::Deny { reason },
+        };
+        let (answer, reason) = match &verdict {
+            Verdict::Allow => ("allow", None),
+            Verdict::Deny { reason } => ("deny", Some(reason)),
+        };
+        let data = json!({ "call_id": ask.call_id, "tool": ask.tool, "answer": answer,
+                           "reason": reason });
+        self.note(ask.of, said("ruled", None, Some(data)))?;
+        self.flush(true)?;
+        self.reply(&ask.id, verdict);
+        Ok(())
+    }
+
+    fn reply(&self, id: &AskId, verdict: Verdict) {
+        if let Some(live) = &self.live {
+            // 書けないのは、CLIが終わったか、読まなくなったとき。終わりの合図で片付く
+            let _ = live.link.answer(id, verdict);
+        }
+    }
+
+    /// 画面に出す、尋ねる内容。
+    fn subject(&self, ask: &Ask) -> Value {
+        let subject = json!({
+            "call_id": ask.call_id,
+            "tool": ask.tool,
+            "act": act(&ask.act),
+            "outside": ask.outside,
+            "raw": ask.raw,
+        });
+        veil(&self.env, &subject)
+    }
+
+    fn withdrawn(&mut self, id: &AskId, why: String) -> Result<(), End> {
+        let Some(asked) = self.asks.remove(id) else {
+            return Ok(());
+        };
+        let data = json!({ "approval": asked.approval.to_string(), "why": why });
+        self.note(None, said("ask_gone", None, Some(data)))?;
+        self.flush(true)?;
+        let approval = asked.approval;
+        let save = |w: &mut acz_store::Writer| w.withdraw_approval(approval);
+        self.shared.db.with(save)?;
+        self.ask_gone(approval);
+        self.shared.poke();
+        Ok(())
+    }
+}
+
+/// 道具が何をしようとしているか。
+fn act(act: &ToolAct) -> Value {
+    match act {
+        ToolAct::Shell { command, .. } => json!({ "do": "shell", "command": command }),
+        ToolAct::Read { path } => json!({ "do": "read", "path": path }),
+        ToolAct::Search { path } => json!({ "do": "search", "path": path }),
+        ToolAct::Write { path } => json!({ "do": "write", "path": path }),
+        ToolAct::Delete { path } => json!({ "do": "delete", "path": path }),
+        ToolAct::Mcp { server, tool } => json!({ "do": "mcp", "server": server, "tool": tool }),
+        ToolAct::Many(all) => {
+            json!({ "do": "many", "acts": all.iter().map(self::act).collect::<Vec<_>>() })
+        }
+        ToolAct::Unknown => json!({ "do": "unknown" }),
+    }
+}
