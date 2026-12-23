@@ -38,6 +38,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -76,6 +77,7 @@ name = "acz-provider-codex"
 version = "0.1.0"
 dependencies = [
  "acz-core-domain",
+ "acz-fake-provider",
  "acz-os-platform",
  "acz-provider-traits",
  "serde_json",

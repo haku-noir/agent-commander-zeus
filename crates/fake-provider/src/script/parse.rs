@@ -36,6 +36,8 @@ pub enum Action {
         /// 中断の要求に応じない。
         #[serde(default)]
         ignore_interrupt: bool,
+        /// `false` なら、応答の終わりを会話の記録に書かない（Codex）。
+        rollout: Option<bool>,
     },
     AwaitInput {
         /// 受け取ったことを何も出さない。
@@ -64,6 +66,10 @@ pub enum Action {
         /// フックが許可しても、CLI が自分の確認（`can_use_tool`）を出す（Claude）。
         #[serde(default)]
         even_if_hook_allows: bool,
+        /// `<サーバー>/<道具>`。MCP の道具の許可を求める（Codex）。
+        mcp: Option<String>,
+        /// 囲いの外で動かしたいわけ（Codex）。
+        outside: Option<String>,
     },
     OnAllow {},
     OnDeny {},
@@ -137,6 +143,11 @@ impl Action {
                 even_if_hook_allows: true,
                 ..
             } if provider != Claude => Some("フックがあるのは Claude だけです"),
+            Action::Ask { mcp, outside, .. }
+                if provider != Codex && (mcp.is_some() || outside.is_some()) =>
+            {
+                Some("mcp と outside は Codex だけの指定です")
+            }
             Action::SafetyStop { .. } if provider != Codex => {
                 Some("安全の仕組みによる打ち切りは Codex だけです")
             }
@@ -146,6 +157,9 @@ impl Action {
             Action::Options {
                 lifecycle: Some(_), ..
             } if provider != Claude => Some("lifecycle は Claude だけの指定です"),
+            Action::Options {
+                rollout: Some(_), ..
+            } if provider != Codex => Some("rollout は Codex だけの指定です"),
             _ => None,
         }
     }
@@ -155,10 +169,13 @@ impl Action {
             Action::Say { text, chunks } if text.is_some() == chunks.is_some() => {
                 Some("text か chunks の一方を指定します")
             }
-            Action::Tool { command, path, .. } | Action::Ask { command, path, .. }
-                if command.is_some() == path.is_some() =>
-            {
+            Action::Tool { command, path, .. } if command.is_some() == path.is_some() => {
                 Some("command か path の一方を指定します")
+            }
+            Action::Ask {
+                command, path, mcp, ..
+            } if [command, path, mcp].iter().filter(|f| f.is_some()).count() != 1 => {
+                Some("command、path、mcp のどれか一つを指定します")
             }
             Action::Wait { ms, file } if ms.is_some() == file.is_some() => {
                 Some("ms か file の一方を指定します")

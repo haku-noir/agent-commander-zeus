@@ -97,10 +97,13 @@ enum Outcome {
     Denied,
 }
 
+#[derive(Default)]
 struct Call {
     id: String,
     command: Option<String>,
     path: Option<String>,
+    mcp: Option<String>,
+    outside: Option<String>,
 }
 
 struct State {
@@ -128,6 +131,8 @@ struct State {
     approved: Option<Call>,
     interrupted: bool,
     ignore_interrupt: bool,
+    /// 応答の終わりを、会話の記録に書く（Codex）。
+    rollout: bool,
     eof: bool,
     compacting: bool,
     lifecycle: bool,
@@ -476,9 +481,11 @@ impl Engine {
             Action::Options {
                 lifecycle,
                 ignore_interrupt,
+                rollout,
             } => {
                 state.lifecycle = lifecycle.unwrap_or(state.lifecycle);
                 state.ignore_interrupt = *ignore_interrupt;
+                state.rollout = rollout.unwrap_or(state.rollout);
             }
             Action::AwaitInput { silent } => {
                 let (mut state, index) =
@@ -537,6 +544,7 @@ impl Engine {
                     id: state.next("tool"),
                     command: command.clone(),
                     path: path.clone(),
+                    ..Call::default()
                 };
                 wire.call(&mut state, &call);
                 let (mut state, decision) = self.hook(state, &call)?;
@@ -559,11 +567,15 @@ impl Engine {
                 command,
                 path,
                 even_if_hook_allows,
+                mcp,
+                outside,
             } => {
                 let call = Call {
                     id: state.next("tool"),
                     command: command.clone(),
                     path: path.clone(),
+                    mcp: mcp.clone(),
+                    outside: outside.clone(),
                 };
                 wire.call(&mut state, &call);
                 let (mut state, hooked) = self.hook(state, &call)?;
@@ -603,7 +615,7 @@ impl Engine {
                         let call = Call {
                             id: state.next("tool"),
                             command: Some(argv.join(" ")),
-                            path: None,
+                            ..Call::default()
                         };
                         wire.call(&mut state, &call);
                         let (mut state, decision) = self.hook(state, &call)?;
@@ -783,6 +795,7 @@ pub fn run(provider: Provider, script: &Path) {
         approved: None,
         interrupted: false,
         ignore_interrupt: false,
+        rollout: true,
         eof: false,
         compacting: false,
         lifecycle: true,
