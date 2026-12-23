@@ -2,14 +2,51 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use acz_rules::{Hold, NextStep, ThreadId, Time, next_step};
+
 use super::backup::take;
 use super::results::long;
-use super::{rules, *};
-use crate::table_tests::fill;
+use super::*;
+use crate::turns::whole_board;
 use crate::{
     BackupInfo, BackupReason, Listed, Previous, Reapplied, RestoreFrom, Restored, backups,
     broken_dbs, restore,
 };
+
+/// `#名前` を26文字のULIDに、`@数` を時刻にする。ULIDにない文字は、似た数字に替える
+fn fill(sql: &str) -> String {
+    let mut out = String::new();
+    let mut in_name = false;
+    for c in sql.chars() {
+        in_name = c == '#' || (in_name && c.is_ascii_alphanumeric());
+        out.push(match c.to_ascii_uppercase() {
+            _ if !in_name => c,
+            'I' | 'L' => '1',
+            'O' => '0',
+            'U' => 'V',
+            upper => upper,
+        });
+    }
+    crate::table_tests::fill(&out)
+}
+
+/// 会話の番号
+fn talk_id(name: &str) -> ThreadId {
+    let id: Ulid = fill(&format!("#{name}")).parse().unwrap();
+    ThreadId(id.number())
+}
+
+/// 規則の側で読めて、止めてある
+#[track_caller]
+fn readable_and_stopped(place: &Place, talks: &[&str]) {
+    let board = whole_board(&place.direct());
+    for name in talks {
+        let seat = board.seat(talk_id(name)).unwrap();
+        let next = next_step(&seat.thread, Time(0));
+        assert!(matches!(next, NextStep::Wait(_)), "{name}: {next:?}");
+        assert!(seat.thread.holds().contains(Hold::Recovery), "{name}");
+    }
+}
 
 fn go(writer: &mut Writer, sql: &str) {
     let done = writer.change(|tx| Ok::<_, StoreError>(tx.conn().execute_batch(&fill(sql))?));
@@ -46,7 +83,7 @@ fn waiting(thread: &str, number: u64) -> String {
 
 fn sent(thread: &str, number: u64) -> String {
     format!(
-        "UPDATE turns SET state = 'sent', sent_at = '@2', tokens = '[\"t\"]',
+        "UPDATE turns SET state = 'sent', sent_at = '@2', tokens = '[\"#t\"]',
              answer_order = (SELECT ifnull(max(answer_order), 0) + 1 FROM turns WHERE thread_id = '#{thread}')
              WHERE thread_id = '#{thread}' AND number = {number};
          UPDATE turns SET received_at = '@3' WHERE thread_id = '#{thread}' AND number = {number};"
@@ -110,7 +147,7 @@ fn story() -> (Place, BackupInfo) {
              VALUES ('#im', '#b', 2, 'request', '#a', '#m', 1, 0, '@5');
          INSERT INTO turn_inputs (id, thread_id, turn, kind, from_thread, message_id, written_turn, written_reads,
                  delivery, token, steer_state, created_at)
-             VALUES ('#iq', '#c', 2, 'question', '#b', '#q', 1, 0, 'steer', 'k', 'saving', '@5');
+             VALUES ('#iq', '#c', 2, 'question', '#b', '#q', 1, 0, 'steer', '#k', 'saving', '@5');
          UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#iq';
          INSERT INTO repositories VALUES ('r1', NULL, 'private', 'confirm', NULL, NULL);
          INSERT INTO repositories VALUES ('r2', NULL, 'private', 'confirm', NULL, NULL);
@@ -129,24 +166,9 @@ fn story() -> (Place, BackupInfo) {
          INSERT INTO changes (type, thread_id, op_id, at) VALUES ('redacted', '#a', 'op', '@6');";
     go(&mut writer, &sql);
     let kept = writer.result_store().keep(&long()).unwrap();
+    let talk = fill("#a").parse().unwrap();
     writer
-        .change(|tx| {
-            // 結果を足す口はULIDの会話だけを受けるので、記録の会話だけを後で合わせる
-            tx.conn().execute_batch("PRAGMA defer_foreign_keys = ON")?;
-            let none = "00000000000000000000000000".parse()?;
-            tx.add_tool_result(none, 1, &json!({}), &kept)?;
-            tx.conn().execute_batch(&fill(
-                "INSERT INTO erase_gate DEFAULT VALUES;
-                 DROP TRIGGER events_no_update;
-                 UPDATE events SET thread_id = '#a' WHERE kind = 'tool_result';
-                 DELETE FROM erase_gate",
-            ))?;
-            let trigger = crate::db::FORMS[0];
-            let from = trigger.find("CREATE TRIGGER events_no_update").unwrap();
-            let to = from + trigger[from..].find("END;").unwrap() + 4;
-            tx.conn().execute_batch(&trigger[from..to])?;
-            Ok::<_, StoreError>(())
-        })
+        .change(|tx| tx.add_tool_result(talk, 1, &json!({}), &kept))
         .unwrap();
     let info = take(&mut writer);
     (place, info)
@@ -294,10 +316,7 @@ fn numbers_in(info: &BackupInfo, place: &Place) -> BTreeMap<String, i64> {
 /// 戻した後に、いつも成り立つこと
 #[track_caller]
 fn sound(place: &Place) {
-    let conn = place.direct();
-    let board = rules::board(&conn);
-    let live = ["a", "b", "d"].map(|id| fill(&format!("#{id}")));
-    rules::nothing_starts(&board, &live.each_ref().map(String::as_str));
+    readable_and_stopped(place, &["a", "b", "d"]);
     for (what, sql) in [
         (
             "Session",
@@ -403,18 +422,12 @@ fn a_readable_database_hands_over_everything() {
     let lost: Vec<_> = done
         .lost_turns
         .iter()
-        .map(|lost| (lost.thread.trim_start_matches('0'), lost.first, lost.last))
+        .map(|lost| {
+            let name = lost.thread.trim_start_matches('0').to_lowercase();
+            format!("{name} {}-{}", lost.first, lost.last)
+        })
         .collect();
-    assert_eq!(
-        lost,
-        [
-            ("a", 2, 2),
-            ("a", 3, 3),
-            ("a", 4, 4),
-            ("b", 2, 2),
-            ("d", 1, 1)
-        ]
-    );
+    assert_eq!(lost, ["a 2-2", "a 3-3", "a 4-4", "b 2-2", "d 1-1"]);
     let moved =
         "SELECT turn FROM turn_inputs WHERE thread_id = '#a' AND withdrawn_at IS NULL AND turn > 1";
     assert_eq!(numbers(&place, moved), [5, 6]);
@@ -716,8 +729,7 @@ fn three_changes_to_the_same_talk_are_all_reapplied() {
                 text(&place, "SELECT ending FROM messages WHERE id = '#m'"),
                 "thread_gone"
             );
-            let board = rules::board(&place.direct());
-            rules::nothing_starts(&board, &[&fill("#b"), &fill("#c"), &fill("#d")]);
+            readable_and_stopped(&place, &["b", "c", "d"]);
         }
     }
 }
@@ -1169,7 +1181,7 @@ fn any_order(mut seed: u64) {
                 assert!(numbers(&place, last)[0] >= most);
                 let ai = text(&place, "SELECT ai FROM threads WHERE id = '#d'");
                 assert_eq!(ai == NO_CODEX, denied, "{ai}");
-                rules::board(&place.direct());
+                whole_board(&place.direct());
             }
         }
     }

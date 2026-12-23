@@ -26,7 +26,6 @@ mod keep;
 mod ledger;
 mod restore;
 mod results;
-mod rules;
 mod turns;
 
 const OP: &str = "01JZZZZZZZ0000000000000001";
