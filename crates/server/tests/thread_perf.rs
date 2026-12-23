@@ -141,7 +141,7 @@ async fn list_shows_the_selected_provider_and_its_latest_run() {
     providers.register(
         "test",
         Arc::new(ClaudeAdapter::new(ClaudeConfig {
-            program: env!("CARGO_BIN_EXE_fake-claude").into(),
+            program: acz_fake_provider::binary("fake-claude"),
             model: None,
             effort: None,
         })),

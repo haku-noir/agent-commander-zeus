@@ -12,7 +12,7 @@ fn agy_requires_a_distinct_fork_and_replayed_boundary() {
         cwd: dir.path().to_string_lossy().into_owned(),
         ..Default::default()
     };
-    let mut launch = AcpLaunchConfig::agy(env!("CARGO_BIN_EXE_fake-acp"));
+    let mut launch = AcpLaunchConfig::agy(&acz_fake_provider::binary("fake-acp"));
     let source = "acp-session-1";
     assert!(
         AcpAdapter::new(launch.clone())

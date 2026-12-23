@@ -10,19 +10,6 @@ authors.workspace = true
 name = "acz-server"
 path = "src/main.rs"
 
-# 試験用の偽のプロバイダ CLI。配布物には含めない。
-[[bin]]
-name = "fake-claude"
-path = "fakes/claude.rs"
-
-[[bin]]
-name = "fake-codex"
-path = "fakes/codex.rs"
-
-[[bin]]
-name = "fake-acp"
-path = "fakes/acp.rs"
-
 [dependencies]
 acz-core-domain.workspace = true
 acz-storage.workspace = true
@@ -44,6 +31,7 @@ toml.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+acz-fake-provider.workspace = true
 rusqlite.workspace = true
 tower.workspace = true
 tempfile.workspace = true
