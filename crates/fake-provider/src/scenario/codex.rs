@@ -1,12 +1,10 @@
 //! 試験用の、偽の `codex app-server`（`jsonrpc` の欄が無い JSON-RPC）。
 
-#[path = "support.rs"]
-mod support;
-
 use std::io::BufRead;
 
 use serde_json::{Value, json};
-use support::{Ask, Scenario, send};
+
+use super::{self as support, Ask, Scenario, send};
 
 const THREAD: &str = "codex-thread-1";
 const TURN: &str = "turn-1";
@@ -30,7 +28,7 @@ fn complete(status: &str, error: Value) {
     );
 }
 
-fn main() {
+pub fn run() {
     support::record_start("codex");
     let mut asked: Option<Value> = None;
     let mut native_turn = 0;

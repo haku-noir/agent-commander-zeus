@@ -50,7 +50,7 @@ fn registry(names: &[&str]) -> ProviderRegistry {
             "claude" => registry.register(
                 "claude",
                 Arc::new(ClaudeAdapter::new(ClaudeConfig {
-                    program: env!("CARGO_BIN_EXE_fake-claude").into(),
+                    program: acz_fake_provider::binary("fake-claude"),
                     model: None,
                     effort: None,
                 })),
@@ -60,7 +60,7 @@ fn registry(names: &[&str]) -> ProviderRegistry {
             "codex" => registry.register(
                 "codex",
                 Arc::new(CodexAdapter::new(CodexConfig {
-                    program: Some(env!("CARGO_BIN_EXE_fake-codex").into()),
+                    program: Some(acz_fake_provider::binary("fake-codex")),
                     model: None,
                     effort: None,
                 })),
@@ -71,7 +71,7 @@ fn registry(names: &[&str]) -> ProviderRegistry {
                 "agy",
                 Arc::new(AcpAdapter::new(AcpLaunchConfig {
                     provider_id: "agy".into(),
-                    program: env!("CARGO_BIN_EXE_fake-acp").into(),
+                    program: acz_fake_provider::binary("fake-acp"),
                     args: Vec::new(),
                     usage_args: Some(vec!["usage".into(), "--json".into()]),
                 })),
