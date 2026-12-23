@@ -205,7 +205,8 @@ pub fn restore(
     let mut copy = connect(&plain.0, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     // 落ちたら捨てる写しなので、ディスクを待たない。直し終えてから、まとめて届ける
     copy.execute_batch(
-        "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF; PRAGMA foreign_keys = ON;",
+        "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF; PRAGMA foreign_keys = ON;
+         PRAGMA secure_delete = ON;",
     )?;
     bring_up(&mut copy, FORMS, &mut ids, |_, _| Ok(()))?;
     ids.start_after(newest_id(&copy)?);

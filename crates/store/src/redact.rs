@@ -1,0 +1,628 @@
+//! 会話を残したまま、書いてしまった秘密を消す（docs/DETAIL.md 11章「秘密を消す」、ACZ-46）。
+//!
+//! 段は八つ。どの段も「探して、あれば消す」なので、どこで落ちても、初めからもう一度行えば終わる。
+//!
+//! 1. 探す（[`Redactor::look`]）。何も変えない。使えない控えがあれば、承知の上かを確かめる。
+//! 2. 途中の印 `sky/erasing.json` を置く。
+//! 3. 消した後の大きな結果と添付を、別の名前で置く。
+//! 4. DBを、一つの確定で変える（[`Writer::erase`]）。印（`backup/marks.jsonl`）も、この確定で書く。
+//! 5. DBを詰め直し、WALを空にする。4と5の間だけ、会話を止める。
+//! 6. 控えを一つずつ、消した中身で置き直す（[`Erasing::finish`]）。
+//! 7. どこからも指されなくなった、古い結果のファイルを消す。
+//! 8. `sky/` の全ファイルを確かめ、残っていなければ、途中の印を外す。
+//!
+//! 文字列は、どこにも残さない。続きを行うときは、もう一度渡してもらう。照合値も残さないのは、短い文字列が、
+//! 照合値から当てられるため。返すものにも、誤りの文にも、文字列と、その前後の文は入れない。
+
+mod files;
+mod needle;
+mod pending;
+mod table;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use rusqlite::{Connection, OpenFlags, params};
+use serde::Serialize;
+use serde_json::json;
+
+use crate::backup::{BackupFault, BackupInfo, BrokenDb, Files, Plain, broken_dbs};
+use crate::db::{FORMS, Writer, connect, connect_to_read, prepare_to_write};
+use crate::requests::{record, recorded};
+use crate::results::{ResultStore, Sweeping};
+use crate::sealed::UNFINISHED;
+use crate::{Item, Operation, StoreError, Ulid};
+
+pub use files::{Left, OtherAttachment};
+pub use needle::{Secrets, TooPlain};
+pub use pending::{Pending, pending_erasures};
+pub(crate) use pending::{finish_on_open, mark_attachments, settle_attachments, try_to_empty_wal};
+pub use table::{Effect, Guard, Place};
+
+use files::{Check, in_use, look_at_attachments, look_at_results, lost, not_known};
+use pending::{Entry, Stage, compact, set, stored};
+use table::{Finder, Paper, Swaps};
+
+#[derive(Debug, thiserror::Error)]
+pub enum RedactError {
+    /// 使えない控えか、壊れて移したDBがあり、その中は調べられない
+    #[error("調べられない控えか、壊れて移したDBがあるので、消し切れない。承知の上なら続けられる")]
+    Unreachable {
+        unusable: Vec<Unusable>,
+        broken: Vec<BrokenDb>,
+    },
+    /// 短い文字列なのに、件数を見て選んでいないか、見た時より増えている
+    #[error("短い文字列なので、消す前に件数（{0}件）を確かめる")]
+    Many(u64),
+    #[error("前に消し始めた文字列と違う。前と同じ文字列を渡すか、前の続きをやめる")]
+    NotTheSame,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+impl From<rusqlite::Error> for RedactError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Store(error.into())
+    }
+}
+
+impl RedactError {
+    /// 製品間の約束の、断る記号
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Unreachable { .. } | Self::Many(_) | Self::NotTheSame => "blocked",
+            Self::Store(error) => error.code(),
+        }
+    }
+}
+
+/// 消したいこと
+#[derive(Debug)]
+pub struct Wish {
+    pub op: Ulid,
+    pub secrets: Secrets,
+    pub reason: Option<String>,
+    /// 消した人の参照
+    pub by: String,
+    /// 途中で止まった、前の操作の続きなら、その番号。続きにしないと、前の途中の印は残る
+    pub continues: Option<Ulid>,
+    /// 使えない控えと、壊れて移したDBに残ることを承知した
+    pub accept_unreachable: bool,
+    /// 短い文字列のとき、利用者に示した件数
+    pub shown: Option<u64>,
+    /// 中を調べられない添付のうち、消すと選んだもの
+    pub attachments: Vec<Ulid>,
+}
+
+/// 使えない控え
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unusable {
+    pub id: String,
+    #[serde(skip)]
+    pub fault: BackupFault,
+    /// 消すと、後で直してもこの控えから欠ける、大きなツールの結果の数。記録を読めなければ `None`
+    pub lost_results: Option<u64>,
+}
+
+/// 探した結果。利用者に示して、消すかを決めてもらう
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Look {
+    pub places: Vec<Place>,
+    /// 文字列の入っている控えと、その数
+    pub backups: Vec<(String, u64)>,
+    /// 今のDBと控えの、件数の合計。短い文字列を消すとき、`Wish::shown` に渡す
+    pub total: u64,
+    /// 消すと変わる守り
+    pub guards: Vec<Guard>,
+    pub unusable: Vec<Unusable>,
+    pub broken: Vec<BrokenDb>,
+    pub other_attachments: Vec<OtherAttachment>,
+    /// 壊れていて、終わりまで読めない結果のファイル
+    pub unread: Vec<String>,
+    /// ACZの決めた言葉や番号と偶然に重なる列。消せない
+    pub fixed: Vec<(String, u64)>,
+    /// 短いので、件数を見てから選んでもらう
+    pub short: bool,
+}
+
+/// 消した結果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Erased {
+    pub op: String,
+    pub places: Vec<Place>,
+    /// 変わった守り
+    pub guards: Vec<Guard>,
+    /// 中を直した控えの数
+    pub backups: u64,
+    pub unusable: Vec<Unusable>,
+    pub broken: Vec<BrokenDb>,
+    /// 消した後に、まだあった所。残っているものと、また書かれたものがある
+    pub left: Vec<Left>,
+    /// 確かめられなかったファイル
+    pub unread: Vec<String>,
+    /// ファイルのバイト列でも確かめたか。番号や決まった言葉と重なる文字列では、列ごとにだけ確かめる
+    pub raw_checked: bool,
+    pub other_attachments: Vec<OtherAttachment>,
+    /// まだ消し切れていない所がある
+    pub pending: bool,
+}
+
+/// 一つの控えの中
+struct InBackup {
+    info: BackupInfo,
+    count: u64,
+    /// 文字列か、消す照合値がある
+    needs: bool,
+}
+
+/// 探した結果の、中で使う分
+struct Survey {
+    look: Look,
+    swaps: Swaps,
+    papers: BTreeMap<String, Paper>,
+    backups: Vec<InBackup>,
+}
+
+/// 探す口。`Writer` とは別に持てるので、探している間も会話を続けられる。残っている間は、鍵を放さない
+#[derive(Clone)]
+pub struct Redactor(ResultStore);
+
+impl Redactor {
+    /// 消す前に示すものを集める。何も変えない（`--dry-run`）
+    pub fn look(&self, secrets: &Secrets) -> Result<Look, StoreError> {
+        // 掃除に消されないように、控えを作るときと同じ印を立てる
+        let _working = self.0.start_working()?;
+        Ok(self.survey(secrets, &[])?.look)
+    }
+
+    fn survey(&self, secrets: &Secrets, chosen: &[Ulid]) -> Result<Survey, StoreError> {
+        let root = self.0.root();
+        let mut swaps = Swaps::default();
+        let unread = look_at_results(&self.0, secrets, &mut swaps, self.0.all()?, false)?;
+        let conn = connect_to_read(&root.db())?;
+        conn.execute_batch("BEGIN")?;
+        let (papers, other_attachments) = look_at_attachments(root, &conn, secrets, chosen, false)?;
+        let finder = Finder::new(secrets, &swaps, &papers);
+        let found = finder.scan(&conn)?;
+        let places = found.places();
+
+        let files = Files::new(root);
+        let (mut backups, mut unusable) = (vec![], vec![]);
+        for one in files.list()? {
+            let fault = match files.check(one.id)? {
+                Ok(info) => match self.in_backup(&files, info, &finder)? {
+                    Ok(inside) => {
+                        backups.push(inside);
+                        continue;
+                    }
+                    Err(fault) => fault,
+                },
+                Err(fault) => fault,
+            };
+            let record = files.record(one.id)?;
+            unusable.push(Unusable {
+                id: one.id.to_string(),
+                fault,
+                lost_results: record.map(|info| lost(&info.results, &swaps)),
+            });
+        }
+        let in_backups = backups.iter().filter(|one| one.count > 0);
+        let in_backups: Vec<_> = in_backups
+            .map(|one| (one.info.id.clone(), one.count))
+            .collect();
+        let count = places.iter().map(|place| place.count).sum::<u64>();
+        let look = Look {
+            total: count + in_backups.iter().map(|(_, count)| count).sum::<u64>(),
+            guards: finder.guards(&conn, &found)?,
+            fixed: finder.fixed(&conn)?,
+            places,
+            backups: in_backups,
+            unusable,
+            broken: broken_dbs(root)?,
+            other_attachments,
+            unread,
+            short: secrets.short(),
+        };
+        Ok(Survey {
+            look,
+            swaps,
+            papers,
+            backups,
+        })
+    }
+
+    fn in_backup(
+        &self,
+        files: &Files,
+        info: BackupInfo,
+        finder: &Finder<'_>,
+    ) -> Result<Result<InBackup, BackupFault>, StoreError> {
+        if info.form > FORMS.len() as u32 {
+            return Ok(Err(BackupFault::NotOpen));
+        }
+        let folder = self.0.root().backup();
+        let plain: PathBuf = folder.join(format!("{}.look.{UNFINISHED}", info.id));
+        let plain = Plain(plain);
+        match files.unpack(&info, &plain.0) {
+            Err(StoreError::BackupUnusable(fault)) => return Ok(Err(fault)),
+            done => done?,
+        }
+        let conn = connect_to_read(&plain.0)?;
+        let found = finder.scan(&conn)?;
+        let sql = "SELECT 1 FROM requests WHERE digest IS NOT NULL";
+        let needs = !found.is_empty() || conn.prepare(sql)?.exists([])?;
+        let count = found.places().iter().map(|place| place.count).sum();
+        Ok(Ok(InBackup { info, count, needs }))
+    }
+
+    /// 探し直して、消す用意をする。`None` なら、消すものがない。
+    /// ここから [`Erasing::finish`] が終わるまで、新しい控えは作れない。会話は続けられる
+    pub fn prepare(&self, wish: Wish) -> Result<Option<Prepared>, RedactError> {
+        let sweeping = self.0.start_sweeping()?;
+        let root = self.0.root();
+        let mut survey = self.survey(&wish.secrets, &wish.attachments)?;
+        let look = &survey.look;
+        let unreachable = !look.unusable.is_empty() || !look.broken.is_empty();
+        if unreachable && !wish.accept_unreachable {
+            return Err(RedactError::Unreachable {
+                unusable: look.unusable.clone(),
+                broken: look.broken.clone(),
+            });
+        }
+        let known = pending::read(root)?;
+        let before = wish.continues.unwrap_or(wish.op).to_string();
+        let before = known.into_iter().find(|entry| entry.op == before);
+        if let Some(before) = &before
+            && !self.the_same(before, &survey)?
+        {
+            return Err(RedactError::NotTheSame);
+        }
+        // 中を調べられない添付を消すと選んだだけのときも、続ける
+        let nothing = look.total == 0 && survey.papers.values().all(|paper| paper.count == 0);
+        if before.is_none() && nothing && survey.swaps.hits.is_empty() {
+            return Ok(None);
+        }
+        if look.short && wish.shown.is_none_or(|shown| look.total > shown) {
+            return Err(RedactError::Many(look.total));
+        }
+
+        let conn = connect_to_read(&root.db())?;
+        let with_it = survey.backups.iter().filter(|one| one.count > 0);
+        let mut entry = Entry {
+            op: before.map_or_else(|| wish.op.to_string(), |before| before.op),
+            at: String::new(),
+            stage: Stage::Noted,
+            in_data: !look.places.is_empty(),
+            backups: with_it
+                .map(|one| (one.info.id.clone(), one.info.digest.clone()))
+                .collect(),
+            results: survey
+                .swaps
+                .hits
+                .keys()
+                .map(|one| crate::digest::hex(one))
+                .collect(),
+            unusable: look.unusable.iter().map(|one| one.id.clone()).collect(),
+            broken: look.broken.iter().map(|one| one.id.clone()).collect(),
+        };
+        entry.at = crate::id::rfc3339(wish.op.time_ms());
+        set(root, &entry.op.clone(), Some(entry.clone()))?;
+        #[cfg(test)]
+        crate::stop::at("redact:noted");
+
+        let hits: Vec<_> = survey
+            .swaps
+            .hits
+            .drain()
+            .map(|(digest, _)| digest)
+            .collect();
+        for digest in &hits {
+            survey.swaps.known.remove(digest);
+        }
+        look_at_results(&self.0, &wish.secrets, &mut survey.swaps, hits, true)?;
+        survey.papers = look_at_attachments(root, &conn, &wish.secrets, &wish.attachments, true)?.0;
+        #[cfg(test)]
+        crate::stop::at("redact:placed");
+        Ok(Some(Prepared {
+            store: self.0.clone(),
+            wish,
+            survey,
+            entry,
+            _sweeping: sweeping,
+        }))
+    }
+
+    /// 前に消し始めた文字列と同じか。まだ直していない所には、必ずあるはず
+    fn the_same(&self, before: &Entry, survey: &Survey) -> Result<bool, StoreError> {
+        let backups = survey.backups.iter().all(|one| {
+            let undone = (one.info.id.clone(), one.info.digest.clone());
+            one.count > 0 || !before.backups.contains(&undone)
+        });
+        let results = before.results.iter().all(|name| {
+            crate::digest::from_hex(name).is_none_or(|digest| {
+                survey.swaps.hits.contains_key(&digest) || !survey.swaps.known.contains(&digest)
+            })
+        });
+        let conn = connect_to_read(&self.0.root().db())?;
+        let nowhere = survey.look.total == 0
+            && before.in_data
+            && before.stage == Stage::Noted
+            && !stored(&conn, &before.op)?;
+        Ok(backups && results && !nowhere)
+    }
+}
+
+/// 消す用意ができたもの。捨てると、途中の印は残る
+pub struct Prepared {
+    store: ResultStore,
+    wish: Wish,
+    survey: Survey,
+    entry: Entry,
+    _sweeping: Sweeping,
+}
+
+/// DBから消し終え、控えと確かめが残っているもの。`Writer` とは別のスレッドで仕上げられる
+#[must_use = "finish を呼ぶまで、控えには残っている"]
+pub struct Erasing {
+    prepared: Prepared,
+    /// 消した時刻
+    at: String,
+    places: Vec<Place>,
+    guards: Vec<Guard>,
+    /// 消したすぐ後にも残っていた所
+    kept: Vec<Place>,
+}
+
+impl Writer {
+    pub fn redactor(&self) -> Redactor {
+        Redactor(self.result_store())
+    }
+
+    /// 探すところから確かめるところまでを、続けて行う。`None` なら、消すものがない
+    pub fn redact(&mut self, wish: Wish) -> Result<Option<Erased>, RedactError> {
+        match self.redactor().prepare(wish)? {
+            Some(prepared) => Ok(Some(self.erase(prepared)?.finish()?)),
+            None => Ok(None),
+        }
+    }
+
+    /// 途中の印を外す。文字列が分からなくなったか、残ってもよいと利用者が決めたとき
+    pub fn dismiss_erasure(&mut self, op: Option<Ulid>) -> Result<(), StoreError> {
+        let _sweeping = self.results.start_sweeping()?;
+        let op = op.map(|op| op.to_string()).unwrap_or_default();
+        set(self.results.root(), &op, None)
+    }
+
+    /// DBから消し、詰め直す。この間だけ、会話の記録を待たせる
+    pub fn erase(&mut self, mut prepared: Prepared) -> Result<Erasing, RedactError> {
+        let root = self.results.root().clone();
+        let Prepared {
+            store,
+            wish,
+            survey,
+            entry,
+            ..
+        } = &mut prepared;
+        let reason = wish.reason.as_ref().map(|one| wish.secrets.masked(one));
+        let input = json!({ "reason": reason });
+        let operation = Operation {
+            id: wish.op,
+            name: "redact",
+            caller: &wish.by,
+            input: &input,
+        };
+        let digest = operation.digest();
+        let mut tx = self.begin()?;
+        let again = recorded(&tx, wish.op, &digest)?.is_some();
+        // 探した後に置かれた、大きな結果
+        let new = not_known(tx.conn(), &survey.swaps)?;
+        look_at_results(store, &wish.secrets, &mut survey.swaps, new, true)?;
+        let finder = Finder::new(&wish.secrets, &survey.swaps, &survey.papers);
+        let found = finder.scan(tx.conn())?;
+        let (places, mut names) = (found.places(), found.names());
+        let guards = finder.guards(tx.conn(), &found)?;
+        let threads = found.threads(tx.conn())?;
+        let at = tx.now();
+        // 前の回で確定してあれば、その後に書かれた分は、別の番号で記録する
+        let op = if again {
+            tx.new_id().map_err(StoreError::from)?
+        } else {
+            wish.op
+        };
+        let op = op.to_string();
+        let gate = "INSERT INTO erase_gate DEFAULT VALUES";
+        tx.conn().execute(gate, [])?;
+        finder.erase(tx.conn(), &found, &at)?;
+        let kept = finder.scan(tx.conn())?.places();
+
+        let backups = survey.backups.iter().filter(|one| one.count > 0);
+        names.extend(backups.map(|one| format!("backup:{}", one.info.id)));
+        if !names.is_empty() {
+            let sql = "INSERT INTO erasures (op_id, places, reason, actor, at)
+                       VALUES (?1, ?2, ?3, ?4, ?5)";
+            let names = json!(names).to_string();
+            tx.conn()
+                .execute(sql, params![op, names, reason, wish.by, at])?;
+        }
+        let mut items = vec![];
+        for (thread, first) in &threads {
+            let sql = "INSERT INTO changes (type, thread_id, first_turn, actor, op_id, at)
+                       VALUES ('redacted', ?1, ?2, ?3, ?4, ?5)";
+            tx.conn()
+                .execute(sql, params![thread, first, wish.by, op, at])?;
+            items.push(Item {
+                reference: format!("acz:thread/{thread}"),
+                state: None,
+                version: None,
+                rev: None,
+                created: false,
+            });
+        }
+        tx.conn().execute("DELETE FROM erase_gate", [])?;
+        if !again {
+            record(&mut tx, &operation, &digest, &items)?;
+        }
+        #[cfg(test)]
+        crate::stop::at("redact:changed");
+        tx.commit()?;
+        #[cfg(test)]
+        crate::stop::at("redact:committed");
+
+        entry.at.clone_from(&at);
+        entry.stage = Stage::Stored;
+        set(&root, &entry.op, Some(entry.clone()))?;
+        settle_attachments(&root, &self.conn)?;
+        #[cfg(test)]
+        crate::stop::at("redact:stored");
+        // できなくても、もうDBからは消えている。控えの後で、もう一度試す
+        if compact(&self.conn).unwrap_or(false) {
+            entry.stage = Stage::Compacted;
+            set(&root, &entry.op, Some(entry.clone()))?;
+        }
+        #[cfg(test)]
+        crate::stop::at("redact:compacted");
+        Ok(Erasing {
+            prepared,
+            at,
+            places,
+            guards,
+            kept,
+        })
+    }
+}
+
+impl Erasing {
+    /// 控えを直し、古い結果のファイルを消し、残っていないことを確かめる。会話は続けられる
+    pub fn finish(self) -> Result<Erased, RedactError> {
+        let Self {
+            prepared,
+            at,
+            places,
+            guards,
+            mut kept,
+        } = self;
+        let Prepared {
+            store,
+            wish,
+            survey,
+            mut entry,
+            _sweeping,
+        } = prepared;
+        let Survey {
+            look,
+            mut swaps,
+            papers,
+            backups,
+        } = survey;
+        let root = store.root();
+        let secrets = &wish.secrets;
+
+        let files = Files::new(root);
+        let (mut done, mut used) = (0, BTreeSet::new());
+        for one in backups {
+            if !one.needs {
+                used.extend(one.info.results);
+                continue;
+            }
+            let finder = Finder::new(secrets, &swaps, &papers);
+            let (info, left) = files.rewrite(one.info, |conn| {
+                finder.erase(conn, &finder.scan(conn)?, &at)?;
+                Ok(!finder.scan(conn)?.is_empty())
+            })?;
+            if left {
+                kept.push(Place {
+                    reference: None,
+                    table: "backup".into(),
+                    column: "sqlite3".into(),
+                    row: info.id.clone(),
+                    count: 1,
+                });
+            }
+            used.extend(info.results);
+            done += 1;
+            #[cfg(test)]
+            crate::stop::at("redact:backup");
+        }
+
+        let conn = connect_to_read(&root.db())?;
+        for digest in swaps.hits.keys() {
+            // 使えない控えだけが指しているものは消す。直せても、その結果は欠ける
+            if !in_use(&conn, digest)? && !used.contains(&crate::digest::hex(digest)) {
+                store.discard(digest)?;
+            }
+        }
+        drop(conn);
+        #[cfg(test)]
+        crate::stop::at("redact:discarded");
+
+        if entry.stage < Stage::Compacted {
+            let again = connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            prepare_to_write(&again)?;
+            again.execute_batch("PRAGMA temp_store = MEMORY")?;
+            if compact(&again).unwrap_or(false) {
+                entry.stage = Stage::Compacted;
+            }
+        }
+        let accepted: Vec<String> = [&entry.unusable[..], &entry.broken[..]].concat();
+        let conn: Connection = connect_to_read(&root.db())?;
+        let check = Check {
+            store: &store,
+            conn: &conn,
+            secrets,
+            at: &at,
+            kept: &kept,
+            accepted: &accepted,
+        };
+        let mut checked = check.run(&mut swaps)?;
+        for one in kept.iter().filter(|one| one.table == "backup") {
+            let place = format!("backup/{}.sqlite3.gz", one.row);
+            if !checked.left.iter().any(|left| left.place == place) {
+                checked.left.push(Left {
+                    place,
+                    reference: None,
+                    again: false,
+                    at: None,
+                });
+            }
+        }
+        #[cfg(test)]
+        crate::stop::at("redact:checked");
+
+        let clean =
+            checked.left.is_empty() && checked.unread.is_empty() && entry.stage >= Stage::Compacted;
+        let pending = !clean || !accepted.is_empty();
+        let op = entry.op.clone();
+        if clean {
+            entry.stage = Stage::Waiting;
+        }
+        set(root, &op, pending.then_some(entry))?;
+        Ok(Erased {
+            op,
+            places,
+            guards,
+            backups: done,
+            unusable: look.unusable,
+            broken: look.broken,
+            left: checked.left,
+            unread: checked.unread,
+            raw_checked: checked.raw,
+            other_attachments: look.other_attachments,
+            pending,
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local!(static SKIP: std::cell::Cell<Option<(&'static str, &'static str)>> =
+    const { std::cell::Cell::new(None) });
+
+/// 試験のために、消し忘れる列を決める
+#[cfg(test)]
+pub(crate) fn skip(column: Option<(&'static str, &'static str)>) {
+    SKIP.set(column);
+}
+
+#[cfg(test)]
+fn skipped(table: &str, column: &str) -> bool {
+    SKIP.get() == Some((table, column))
+}

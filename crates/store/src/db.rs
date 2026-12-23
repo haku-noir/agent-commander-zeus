@@ -108,6 +108,7 @@ impl Writer {
         // 同じ番号の控えを上書きしない
         ids.start_after(crate::backup::newest(root)?);
         let ledger = Ledger::open(root, results.marks_lock().clone(), &mut conn, &mut ids)?;
+        crate::redact::finish_on_open(root, &conn)?;
         Ok(Self {
             conn,
             ids,
@@ -269,7 +270,10 @@ pub(crate) fn prepare_to_write(conn: &Connection) -> Result<(), StoreError> {
     #[cfg(test)]
     crate::stop::at("create:wal");
     // FULLは、確定のたびにディスクまで届ける。電源が落ちても、返事をした操作は残る
-    conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
+    // secure_deleteは、消した所を0で埋める。なければ、消した文字列が、空いた所に残る
+    conn.execute_batch(
+        "PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;",
+    )?;
     Ok(())
 }
 

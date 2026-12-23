@@ -33,6 +33,7 @@ mod ledger;
 mod marks;
 mod note;
 mod reapply;
+mod redact;
 mod requests;
 mod restore;
 mod results;
@@ -41,6 +42,7 @@ mod sealed;
 mod stop;
 #[cfg(test)]
 pub(crate) mod table_tests;
+mod talk;
 #[cfg(test)]
 mod tests;
 mod turns;
@@ -60,11 +62,16 @@ pub use id::{IdError, Source, SystemSource, Ulid};
 pub use keep::Day;
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
 pub use reapply::Reapplied;
+pub use redact::{
+    Effect, Erased, Erasing, Guard, Left, Look, OtherAttachment, Pending, Place, Prepared,
+    RedactError, Redactor, Secrets, TooPlain, Unusable, Wish, pending_erasures,
+};
 pub use requests::{Applied, Item, Operation};
 pub use restore::{
     DataLack, LostResult, LostTurns, MarksLack, Previous, RestoreFrom, Restored, Unsure, restore,
 };
 pub use results::{Kept, ResultStore};
+pub use talk::{Reaching, TalkTraces, talk_traces};
 pub use turns::{
     Answer, Checked, Content, Event, Fresh, GivenItem, How, Letter, Mismatch, NewSession, Notice,
     Once, Records, Removal, SendWith, SessionChange, Startable, TurnError, Usage, With,

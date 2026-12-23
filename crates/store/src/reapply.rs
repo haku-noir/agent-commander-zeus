@@ -15,9 +15,9 @@ use crate::id::Ids;
 use crate::marks::{ERASED, Guarded, Mark, VALUES};
 
 /// 消した文の代わりに置く文字
-const SIGN: &str = "［消去］";
+pub(crate) const SIGN: &str = "［消去］";
 /// 長さの上限を超えるときに置く文字
-const SHORT_SIGN: &str = "■";
+pub(crate) const SHORT_SIGN: &str = "■";
 
 /// 当て直したこと。後で緩めたものも、厳しいまま戻っていることがあるので、利用者に示す
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -86,7 +86,7 @@ pub(crate) struct Fix<'a> {
 }
 
 /// `alias` の表の、行を指す条件。`?1` に、行を指す列の値の配列を渡す
-fn at(alias: &str, keys: &[&str]) -> String {
+pub(crate) fn at(alias: &str, keys: &[&str]) -> String {
     let each = keys
         .iter()
         .enumerate()
@@ -94,7 +94,7 @@ fn at(alias: &str, keys: &[&str]) -> String {
     each.collect::<Vec<_>>().join(" AND ")
 }
 
-fn key(alias: &str, keys: &[&str]) -> String {
+pub(crate) fn key(alias: &str, keys: &[&str]) -> String {
     let keys: Vec<_> = keys.iter().map(|key| format!("{alias}.{key}")).collect();
     format!("json_array({})", keys.join(", "))
 }
@@ -145,7 +145,7 @@ const DELETED: &[&str] = &[
 const INHERITED: &[&str] = &["scan_words", "path_rules", "tool_classes"];
 
 /// 消した所に置く値。列の制約に合う形にする。値のない列は、ないままにする
-fn blank(table: &str, column: &str) -> String {
+pub(crate) fn blank(table: &str, column: &str) -> String {
     let value = match (table, column) {
         ("threads", "title") => {
             return format!("iif(deleted_at IS NULL AND title IS NOT NULL, '{SIGN}', NULL)");

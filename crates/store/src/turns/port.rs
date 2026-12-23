@@ -15,9 +15,9 @@ use rusqlite::params;
 use super::names::id;
 use super::read::{self, Depth};
 use super::with::{self, NewSession, Records, SessionChange};
-use super::{Ask, Mismatch, TurnError, Want, With, save, step, time};
+use super::{Ask, Mismatch, Removal, TurnError, Want, With, save, step, time};
 use crate::db::{WriteTx, Writer};
-use crate::{Applied, Item, Operation, StoreError, Ulid};
+use crate::{Applied, Item, Operation, StoreError, Ulid, reapply, redact};
 
 #[derive(Debug)]
 pub enum Answer {
@@ -160,6 +160,82 @@ impl Writer {
         })?;
         Ok(match (applied, answer) {
             (Applied::First(_), Some(answer)) => Once::First(answer),
+            (Applied::First(items) | Applied::Again(items), _) => Once::Again(items),
+        })
+    }
+
+    /// 会話を消す。番号と日時だけを残し、`acz changes` に `lost` を出す（docs/DETAIL.md 11章「会話を消すとき」）。
+    ///
+    /// 終わっていない依頼と質問は、規則（M8）を通して終わりにし、相手に知らせる。保管した会話は、保管のときに
+    /// 片付けてあるので、中身だけを消す。どちらも、同じ確定で保存する。
+    /// 応答中なら断る。先に止める
+    pub fn erase_talk(
+        &mut self,
+        operation: &Operation<'_>,
+        who: ThreadId,
+        by: Option<&str>,
+    ) -> Result<Once, TurnError> {
+        let me = id(who.0);
+        let mut answer = None;
+        let root = self.results.root().clone();
+        let applied = self.apply(operation, |tx| -> Result<_, TurnError> {
+            let sql = "SELECT 1 FROM threads WHERE id = ?1 AND archived_at IS NOT NULL AND deleted_at IS NULL";
+            let archived = tx.conn().prepare(sql)?.exists([&me])?;
+            // 題は、口を開ける前に空ける。消した会話の印は、一つで足りる
+            let sql = "UPDATE threads SET title = NULL, model = NULL, effort = NULL WHERE id = ?1";
+            tx.conn().execute(sql, [&me])?;
+            let made = if archived {
+                let sql = "UPDATE threads SET rev = rev + 1 WHERE id = ?1";
+                tx.conn().execute(sql, [&me])?;
+                None
+            } else {
+                let with = With {
+                    removal: Removal::Delete,
+                    ..With::default()
+                };
+                Some(run(
+                    tx,
+                    |_| Ask::Message(MessageOp::Remove { thread: who }),
+                    &with,
+                )?)
+            };
+            let files = {
+                let mut read = tx
+                    .conn()
+                    .prepare("SELECT id FROM attachments WHERE thread_id = ?1")?;
+                let all = read.query_map([&me], |row| row.get(0))?;
+                all.collect::<Result<Vec<String>, _>>()?
+            };
+            let at = tx.now();
+            let conn = tx.conn();
+            conn.execute("INSERT INTO erase_gate DEFAULT VALUES", [])?;
+            reapply::erase_talk(conn, &me, &at)?;
+            conn.execute(
+                "INSERT INTO changes (type, thread_id, actor, op_id, at) VALUES ('lost', ?1, ?2, ?3, ?4)",
+                params![me, by, operation.id.to_string(), at],
+            )?;
+            conn.execute("DELETE FROM erase_gate", [])?;
+            redact::mark_attachments(&root, &files)?;
+            let (mut items, then) = match made {
+                Some(Answer::Changed { items, then }) => (items, then),
+                _ => (vec![], vec![]),
+            };
+            items.retain(|item| item.reference != format!("acz:thread/{me}"));
+            items.extend(self::items(tx, &[], &[], &[who])?);
+            answer = Some(Answer::Changed {
+                items: items.clone(),
+                then,
+            });
+            Ok(items)
+        })?;
+        Ok(match (applied, answer) {
+            (Applied::First(_), Some(answer)) => {
+                #[cfg(test)]
+                crate::stop::at("talk:erased");
+                redact::settle_attachments(&root, &self.conn)?;
+                redact::try_to_empty_wal(&self.conn)?;
+                Once::First(answer)
+            }
             (Applied::First(items) | Applied::Again(items), _) => Once::Again(items),
         })
     }

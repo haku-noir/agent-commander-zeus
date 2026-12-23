@@ -72,7 +72,7 @@ impl Writer {
 
 impl Operation<'_> {
     /// 内容の照合値。項目の境目がずれて同じ並びにならないよう、JSONの配列にしてから計算する
-    fn digest(&self) -> [u8; 32] {
+    pub(crate) fn digest(&self) -> [u8; 32] {
         let all = serde_json::json!([self.name, self.caller, self.input]);
         Sha256::digest(all.to_string()).into()
     }
@@ -80,7 +80,7 @@ impl Operation<'_> {
 
 /// 前に受けていれば、その結果。内容が違えば断る。
 /// 秘密を消して照合値がなくなっていれば、比べられないので、最初の結果を返す
-fn recorded(
+pub(crate) fn recorded(
     tx: &WriteTx<'_>,
     id: Ulid,
     digest: &[u8; 32],
@@ -100,7 +100,7 @@ fn recorded(
     }
 }
 
-fn record(
+pub(crate) fn record(
     tx: &mut WriteTx<'_>,
     operation: &Operation<'_>,
     digest: &[u8; 32],

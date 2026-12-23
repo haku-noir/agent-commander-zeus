@@ -24,6 +24,7 @@ mod backup;
 mod broken;
 mod keep;
 mod ledger;
+mod redact;
 mod restore;
 mod results;
 mod turns;
@@ -550,6 +551,8 @@ fn child() {
         "restore" => {
             restore::again(&root, false).unwrap();
         }
+        "redact" => redact::again(&root, false),
+        "erase-talk" => turns::erase_b(&root),
         "tidy" => {
             let writer = Writer::open(&root, SystemSource).unwrap();
             backup::tidy(&writer, "2040-01-01");

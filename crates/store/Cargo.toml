@@ -11,6 +11,7 @@ acz-os-platform.workspace = true
 acz-rules.workspace = true
 flate2.workspace = true
 getrandom.workspace = true
+memchr = "2"
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

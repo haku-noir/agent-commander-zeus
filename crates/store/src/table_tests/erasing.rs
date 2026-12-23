@@ -8,13 +8,37 @@ use super::{Db, message};
 pub(super) const SECRET: &str = "秘密";
 const ERASED: &str = "［消去］";
 
+/// すべての列に `secret` を入れたDBを、ACZのデータとして `to` に置く
+pub(crate) fn full_of(secret: &str, to: &std::path::Path) {
+    let db = filled();
+    let quoted = serde_json::Value::from(secret).to_string();
+    let quoted = &quoted[1..quoted.len() - 1];
+    for (table, column, value) in ERASABLE {
+        let json = value.starts_with(['{', '[', '"']);
+        let value = value.replace(SECRET, if json { quoted } else { secret });
+        let sql = format!(
+            "UPDATE {table} SET {column} = ?1 WHERE {}",
+            rows(table, column)
+        );
+        db.0.execute(&super::fill(&sql), [value]).unwrap();
+    }
+    put_triggers_back(&db);
+    db.accept(&format!(
+        "INSERT INTO meta (id, generation) VALUES (1, '#1');
+         PRAGMA application_id = {}; PRAGMA user_version = 1",
+        crate::db::APPLICATION
+    ));
+    db.0.execute("VACUUM INTO ?1", [to.to_str().unwrap()])
+        .unwrap();
+}
+
 /// 口を開けて行う
 pub(super) fn through(sql: &str) -> String {
     format!("BEGIN; INSERT INTO erase_gate DEFAULT VALUES; {sql}; DELETE FROM erase_gate; COMMIT")
 }
 
 /// 秘密が入り得るので、置き換えられなければならない列と、秘密の入った値の例
-pub(super) const ERASABLE: &[(&str, &str, &str)] = &[
+pub(crate) const ERASABLE: &[(&str, &str, &str)] = &[
     ("repositories", "push_refs", "[\"秘密\"]"),
     ("workspaces", "name", "秘密"),
     ("workspaces", "path", "秘密"),
