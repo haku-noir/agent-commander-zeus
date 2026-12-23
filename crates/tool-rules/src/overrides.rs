@@ -18,15 +18,16 @@ pub enum OverrideError {
 /// data_roots = ["<守るデータ領域>"]
 ///
 /// [[shell]]
-/// command = "rm -rf target"
-/// decision = "allow"
+/// command = "cargo publish"
+/// decision = "deny"
 ///
 /// [[path]]
 /// glob = "migrations/**"
 /// decision = "require_approval"
 /// ```
 ///
-/// `allow` で緩められるのは確認止まりの規則だけで、データ領域を守る規則は残る。
+/// 作業フォルダの中のファイルなので、エージェントも書き換えられる。厳しくする方向だけに効き、
+/// `allow` は何も変えない（7章）。同じものに複数の行が当たれば、最も厳しいものを使う。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuleOverrides {
@@ -64,51 +65,52 @@ impl RuleOverrides {
 
     pub(crate) fn apply_to_context(&self, ctx: &EvalContext) -> EvalContext {
         let mut ctx = ctx.clone();
-        if let Some(branches) = &self.protected_branches {
-            ctx.protected_branches = branches.clone();
-        }
+        ctx.protected_branches
+            .extend(self.protected_branches.iter().flatten().cloned());
         ctx.data_roots.extend(self.data_roots.iter().cloned());
         ctx
     }
 
-    pub(crate) fn adjust_path_hits(&self, located: &Located, hits: Vec<RuleHit>) -> Vec<RuleHit> {
-        let Some(relative) = &located.relative else {
-            return hits;
-        };
-        let matched = self
-            .path
-            .iter()
-            .find(|rule| glob_match(&rule.glob, relative));
-        match matched {
-            Some(found) => apply(found.decision, &found.glob, hits),
-            None => hits,
+    pub(crate) fn adjust_path_hits(
+        &self,
+        located: &Located,
+        mut hits: Vec<RuleHit>,
+    ) -> Vec<RuleHit> {
+        if let Some(relative) = &located.relative {
+            let matched = self
+                .path
+                .iter()
+                .filter(|rule| glob_match(&rule.glob, relative));
+            hits.extend(strictest(matched.map(|r| (r.decision, r.glob.as_str()))));
         }
+        hits
     }
 
-    pub(crate) fn adjust_shell_hits(&self, words: &[String], hits: Vec<RuleHit>) -> Vec<RuleHit> {
-        let matched = self.shell.iter().find(|rule| {
+    pub(crate) fn adjust_shell_hits(
+        &self,
+        words: &[String],
+        mut hits: Vec<RuleHit>,
+    ) -> Vec<RuleHit> {
+        let matched = self.shell.iter().filter(|rule| {
             let prefix: Vec<&str> = rule.command.split_whitespace().collect();
             !prefix.is_empty()
                 && words.len() >= prefix.len()
                 && prefix.iter().zip(words).all(|(a, b)| a == b)
         });
-        match matched {
-            Some(found) => apply(found.decision, &found.command, hits),
-            None => hits,
-        }
+        hits.extend(strictest(matched.map(|r| (r.decision, r.command.as_str()))));
+        hits
     }
 }
 
-fn apply(decision: Verdict, source: &str, mut hits: Vec<RuleHit>) -> Vec<RuleHit> {
-    match decision {
-        Verdict::Allow => hits.retain(|hit| hit.hard),
-        stricter => hits.push(hit(
+fn strictest<'a>(matched: impl Iterator<Item = (Verdict, &'a str)>) -> Option<RuleHit> {
+    let (decision, source) = matched.max_by_key(|(decision, _)| *decision)?;
+    (decision != Verdict::Allow).then(|| {
+        hit(
             rule::PROJECT_OVERRIDE,
-            stricter,
+            decision,
             format!("プロジェクトの規則: {source}"),
-        )),
-    }
-    hits
+        )
+    })
 }
 
 /// `/` 区切りのパスを glob と照合する。

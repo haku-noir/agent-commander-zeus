@@ -1,9 +1,9 @@
 # プロジェクトごとのツール規則の例。
-# プロジェクトの .acz/rules.toml に置くと、既定の安全境界に追加・上書きされる。
-# allow で緩められるのは確認止まりの規則だけで、データ領域を守る規則は残る。
+# プロジェクトの .acz/rules.toml に置くと、既定の規則に加わる。
+# 厳しくする方向だけに効く。allow と書いても、何も変わらない。
 
-# 強制削除を確認に回すブランチ（既定は main と master）。
-protected_branches = ["main", "master"]
+# main と master のほかに、強制削除を確認に回すブランチ。
+protected_branches = ["release"]
 
 # 守るデータ領域。この中を直接読むことも書くことも、どの承認モードでも拒否する。
 # アプリ自身のデータの置き場所は、書かなくても守る。
@@ -11,8 +11,8 @@ protected_branches = ["main", "master"]
 
 # コマンドの先頭の語が一致する区切りに適用する。
 [[shell]]
-command = "rm -rf target"
-decision = "allow"
+command = "cargo publish"
+decision = "deny"
 
 # worktree の根からの相対パスに適用する。* は 1 階層の中、** は階層をまたいで合う。
 [[path]]
