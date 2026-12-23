@@ -15,9 +15,10 @@ use rusqlite::{OptionalExtension, Params, params};
 use serde_json::json;
 
 use super::names::{self, id};
-use super::{Checked, Mismatch, Removal, Reply, TurnError, With, time};
-use crate::StoreError;
+use super::with::{self, checked};
+use super::{Checked, Mismatch, Notice, Removal, Reply, TurnError, With, port, time};
 use crate::db::WriteTx;
+use crate::{Item, StoreError};
 
 /// `saves` を全部書く。`now` は、規則に渡した時刻
 pub(super) fn change(
@@ -26,7 +27,7 @@ pub(super) fn change(
     now: Time,
     with: &With,
     reply: Option<Reply>,
-) -> Result<(), TurnError> {
+) -> Result<Vec<Item>, TurnError> {
     let mut saver = Saver {
         tx,
         saves,
@@ -35,6 +36,9 @@ pub(super) fn change(
         reply,
         reply_row: None,
         taken: BTreeSet::new(),
+        messages: vec![],
+        turns: vec![],
+        threads: vec![],
     };
     for save in saves {
         match save {
@@ -53,12 +57,19 @@ pub(super) fn change(
             BoardSave::TellUser(notice) => saver.tell(notice)?,
         }
     }
-    match saver.taken.first() {
-        Some(left) => {
-            Err(Mismatch::Row(format!("外した差し込みの行き先がない: {}", id(left.0))).into())
-        }
-        None => Ok(()),
+    if let Some(left) = saver.taken.first() {
+        let left = id(left.0);
+        return Err(Mismatch::Row(format!("外した差し込みの行き先がない: {left}")).into());
     }
+    port::items(saver.tx, &saver.messages, &saver.turns, &saver.threads)
+}
+
+/// 規則を通さずに止める。起動し直したときに、食い違ったThreadに使う
+pub(super) fn stop(tx: &mut WriteTx<'_>, who: ThreadId, hold: Hold) -> Result<(), TurnError> {
+    let now = time::read(&tx.now())?;
+    let saves = [BoardSave::Thread(who, Save::AddHold(hold))];
+    change(tx, &saves, now, &With::default(), None)?;
+    Ok(())
 }
 
 struct Saver<'a, 'w> {
@@ -71,6 +82,10 @@ struct Saver<'a, 'w> {
     reply_row: Option<String>,
     /// 外して、まだ次のTurnに入れていない差し込み
     taken: BTreeSet<InputId>,
+    /// 変わったメッセージとTurnと、新しく作ったか。止め方か片付けの変わったThread
+    messages: Vec<(String, bool)>,
+    turns: Vec<((ThreadId, TurnNo), bool)>,
+    threads: Vec<ThreadId>,
 }
 
 impl Saver<'_, '_> {
@@ -90,6 +105,14 @@ impl Saver<'_, '_> {
     fn thread(&mut self, who: ThreadId, save: &Save) -> Result<(), TurnError> {
         let me = &id(who.0);
         let no = |turn: &TurnNo| turn.0.cast_signed();
+        if let Some((turn, created)) = turn_of(save) {
+            match self.turns.iter_mut().find(|t| t.0 == (who, turn)) {
+                Some(known) => known.1 |= created,
+                None => self.turns.push(((who, turn), created)),
+            }
+        } else if !self.threads.contains(&who) {
+            self.threads.push(who);
+        }
         match save {
             Save::OpenTurn { turn, opening, at } => self.open(who, *turn, opening, *at),
             Save::PutInput { turn, input } => self.put(who, *turn, input),
@@ -122,20 +145,23 @@ impl Saver<'_, '_> {
                 token,
                 sending,
                 at,
-            } => self.one(
-                "送るTurn",
-                "UPDATE turns SET state = 'sent', prep_id = NULL, sent_at = ?3, tokens = ?4,
-                        answer_order = ?5, included = ?6
-                 WHERE thread_id = ?1 AND number = ?2 AND state = 'waiting'",
-                params![
-                    me,
-                    no(turn),
-                    time::write(*at)?,
-                    tokens(&[*token]),
-                    sending.order.cast_signed(),
-                    included(sending)
-                ],
-            ),
+            } => {
+                self.one(
+                    "送るTurn",
+                    "UPDATE turns SET state = 'sent', prep_id = NULL, sent_at = ?3, tokens = ?4,
+                            answer_order = ?5, included = ?6
+                     WHERE thread_id = ?1 AND number = ?2 AND state = 'waiting'",
+                    params![
+                        me,
+                        no(turn),
+                        time::write(*at)?,
+                        tokens(&[*token]),
+                        sending.order.cast_signed(),
+                        included(sending)
+                    ],
+                )?;
+                self.send_with(me, *turn)
+            }
             Save::MarkReceived { turn, rest, at } => {
                 // 残りを「差し込み中」にしてから、受領にする。逆だと、読まれたように見える時がある
                 for left in rest {
@@ -308,14 +334,50 @@ impl Saver<'_, '_> {
                 for input in inputs.as_slice() {
                     self.move_in(turn, input, true)?;
                 }
-                Ok(())
+                // 同じ会話が続くので、Sessionなども同じ
+                self.one(
+                    "続きのTurn",
+                    "UPDATE turns SET (session_id, model, effort, profile_id, profile_version) = (
+                         SELECT iif(s.ended_at IS NULL, session_id, NULL), model, effort,
+                                was.profile_id, was.profile_version
+                         FROM turns AS was LEFT JOIN sessions AS s ON s.id = was.session_id
+                         WHERE was.thread_id = ?1 AND was.answer_order < ?3
+                         ORDER BY was.answer_order DESC LIMIT 1)
+                     WHERE thread_id = ?1 AND number = ?2",
+                    params![me, no, order],
+                )?;
+                self.send_with(&me, turn)
             }
             Opening::SelfStarted { token, sending } => {
                 let (tokens, order) = (tokens(&[*token]), sending.order.cast_signed());
                 let row = params![me, no, "sent", at, at, at, tokens, order, included(sending)];
-                self.one(what, insert, row)
+                self.one(what, insert, row)?;
+                self.send_with(&me, turn)
             }
         }
+    }
+
+    /// SessionとモデルとProfileの版。渡されなかった項目は変えない
+    fn send_with(&self, me: &str, turn: TurnNo) -> Result<(), TurnError> {
+        let Some(with) = &self.with.sending else {
+            return Ok(());
+        };
+        self.one(
+            "送るTurnのSession",
+            "UPDATE turns SET session_id = ifnull(?3, session_id), model = ifnull(?4, model),
+                    effort = ifnull(?5, effort), profile_id = ifnull(?6, profile_id),
+                    profile_version = ifnull(?7, profile_version)
+             WHERE thread_id = ?1 AND number = ?2",
+            params![
+                me,
+                turn.0.cast_signed(),
+                with.session.map(|s| s.to_string()),
+                with.model,
+                with.effort,
+                with.profile.map(|p| p.0.to_string()),
+                with.profile.map(|p| p.1)
+            ],
+        )
     }
 
     /// 待ちのTurnに入れる
@@ -447,6 +509,9 @@ impl Saver<'_, '_> {
             .query_row([&me], |_| Ok(()))
             .optional()?
             .is_some();
+        if !self.messages.iter().any(|(id, _)| *id == me) {
+            self.messages.push((me.clone(), !known));
+        }
         if !known {
             return self.write_letter(&me, (m.from, m.to), (kind, stage, ending, confirm), None);
         }
@@ -518,6 +583,7 @@ impl Saver<'_, '_> {
             ("reply", "closed", None, false),
             Some(reply),
         )?;
+        self.messages.push((row.clone(), true));
         self.reply_row = Some(row);
         Ok(())
     }
@@ -565,7 +631,8 @@ impl Saver<'_, '_> {
 
     // ── 片付けと知らせ ──
 
-    fn gone(&self, who: ThreadId) -> Result<(), TurnError> {
+    fn gone(&mut self, who: ThreadId) -> Result<(), TurnError> {
+        self.threads.push(who);
         let me = &id(who.0);
         let sql = match self.with.removal {
             Removal::Archive => {
@@ -589,28 +656,52 @@ impl Saver<'_, '_> {
         Ok(())
     }
 
-    /// 利用者への知らせ。文章は画面が作るので、参照だけを書く
     fn tell(&mut self, notice: &UserNotice) -> Result<(), TurnError> {
-        let row = self.tx.new_id().map_err(StoreError::from)?.to_string();
-        let (kind, thread, body, once) = match notice {
-            UserNotice::RoundTrip { from, stopped } => {
-                let body = json!({ "peer": id(from.0) });
-                ("round_trip", Some(id(stopped.0)), body, None)
-            }
+        let notice = match notice {
+            UserNotice::RoundTrip { from, stopped } => Notice {
+                kind: "round_trip".into(),
+                thread: Some(*stopped),
+                body: json!({ "peer": id(from.0) }),
+                once: None,
+            },
             UserNotice::Cycle(cycle) => {
                 let links = cycle.0.iter();
                 let links =
                     links.map(|(m, who)| json!({ "message": id(m.0), "holder": id(who.0) }));
-                let body = json!({ "links": links.collect::<Vec<_>>() });
-                ("cycle", None, body, Some(names::cycle(cycle)))
+                Notice {
+                    kind: "cycle".into(),
+                    thread: None,
+                    body: json!({ "links": links.collect::<Vec<_>>() }),
+                    once: Some(names::cycle(cycle)),
+                }
             }
         };
-        self.one(
-            "利用者への知らせ",
-            "INSERT INTO notifications (id, kind, thread_id, body, once, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![row, kind, thread, body.to_string(), once, self.now],
-        )
+        with::notify(self.tx, &notice)?;
+        Ok(())
+    }
+}
+
+/// 状態か入力の変わったTurnと、新しく作ったか
+fn turn_of(save: &Save) -> Option<(TurnNo, bool)> {
+    match save {
+        Save::OpenTurn { turn, .. } => Some((*turn, true)),
+        Save::PutInput { turn, .. }
+        | Save::WithdrawInput { turn, .. }
+        | Save::CloseUnsent { turn, .. }
+        | Save::StartPrep { turn, .. }
+        | Save::ClearPrep { turn }
+        | Save::MarkSent { turn, .. }
+        | Save::MarkReceived { turn, .. }
+        | Save::ReturnToWaiting { turn, .. }
+        | Save::Complete { turn, .. }
+        | Save::Interrupt { turn, .. }
+        | Save::DoubtCarried { turn }
+        | Save::MarkResumed { turn }
+        | Save::MarkUnknown { turn, .. }
+        | Save::AddSteer { turn, .. }
+        | Save::SettleSteer { turn, .. }
+        | Save::TakeSteer { turn, .. } => Some((*turn, false)),
+        Save::AddHold(_) | Save::RemoveHold(_) => None,
     }
 }
 
@@ -624,15 +715,4 @@ fn included(sending: &Sending) -> Option<String> {
     let ranges = sending.context.as_ref()?.ranges().iter();
     let ranges: Vec<_> = ranges.map(|(a, b)| [a.0, b.0]).collect();
     Some(json!(ranges).to_string())
-}
-
-type CheckedRow = (Option<String>, Option<String>, Option<String>);
-
-fn checked(value: &Checked) -> Result<CheckedRow, TurnError> {
-    let (source, at) = match &value.source {
-        Some((source, at)) => (Some(source.to_string()), Some(time::write(*at)?)),
-        None => (None, None),
-    };
-    let enforced = value.enforced.as_ref().map(ToString::to_string);
-    Ok((source, at, enforced))
 }

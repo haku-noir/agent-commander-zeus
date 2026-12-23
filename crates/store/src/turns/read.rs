@@ -7,9 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use acz_rules::{
-    Board, Body, Cycle, Holds, Input, InputId, Inputs, Marks, Message, MessageId, MessageKind,
-    Nudge, Pair, PrepId, Saving, Seat, Sending, Sent, Stage, Steer, Thread, ThreadId, Token,
-    Tokens, Turn, TurnNo, TurnSet, TurnState,
+    Board, Body, BrokenBoard, Cycle, Hold, Holds, Input, InputId, Inputs, Marks, Message,
+    MessageId, MessageKind, Nudge, Pair, PrepId, Saving, Seat, Sending, Sent, Stage, Steer, Thread,
+    ThreadId, Token, Tokens, Turn, TurnNo, TurnSet, TurnState,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -31,38 +31,58 @@ pub(crate) struct Parts {
     pub messages: Vec<Message>,
     pub counts: Vec<(Pair, u32)>,
     pub told: Vec<Cycle>,
+    /// 食い違うので、止まったものとして扱ったThread。操作するThreadは入らない
+    pub stopped: Stopped,
 }
 
-pub(super) fn board(conn: &Connection, want: &Want, depth: Depth) -> Result<Board, TurnError> {
+pub(super) type Stopped = BTreeMap<ThreadId, Mismatch>;
+
+pub(super) fn board(
+    conn: &Connection,
+    want: &Want,
+    depth: Depth,
+) -> Result<(Board, Stopped), TurnError> {
     let Parts {
         seats,
         messages,
         counts,
         told,
+        stopped,
     } = parts(conn, want, depth)?;
-    Board::new(seats, messages, counts, told).map_err(|broken| Mismatch::Board(broken).into())
+    let board = Board::new(seats, messages, counts, told).map_err(Mismatch::Board)?;
+    Ok((board, stopped))
 }
 
 pub(super) fn parts(conn: &Connection, want: &Want, depth: Depth) -> Result<Parts, TurnError> {
-    let messages = messages(conn, want.message, depth)?;
+    let mut messages = messages(conn, want.message, depth)?;
     let mut ids: BTreeSet<ThreadId> = want.threads.iter().copied().collect();
     let open = messages.iter().filter(|m| m.open().is_some());
     ids.extend(open.flat_map(|m| [m.reply_to, m.to]));
     if depth == Depth::Whole {
-        let all = rows(conn, "SELECT id FROM threads", [], |row| text(row, 0))?;
-        for one in all {
-            ids.insert(ThreadId(number(&one)?));
-        }
+        ids.extend(threads(conn)?);
     }
     let nothing = Want::default();
     let mut seats = Vec::new();
+    let mut stopped = Stopped::new();
+    let acting = want.threads.first();
     for who in ids {
-        let mine = want.threads.first() == Some(&who);
+        let mine = acting == Some(&who);
         // ないThreadは、規則が「ない」と断る
-        if let Some(thread) = thread(conn, who, if mine { want } else { &nothing }, depth)? {
+        let found = match thread(conn, who, if mine { want } else { &nothing }, depth) {
+            // 食い違ったThreadが一つあっても、ほかのThreadは続けられるようにする
+            Err(TurnError::Mismatch(found)) if !mine && depth == Depth::Needed => {
+                stopped.insert(who, found);
+                Some(stand_in(conn, who)?)
+            }
+            found => found?,
+        };
+        if let Some(thread) = found {
             let asking = asking(conn, who)?;
             seats.push(Seat { thread, asking });
         }
+    }
+    if depth == Depth::Needed {
+        set_aside(&mut messages, &seats, acting, &mut stopped)?;
     }
     let told = if want.told || depth == Depth::Whole {
         let sql = "SELECT once FROM notifications WHERE once >= ?1 AND once < 'cycle;' ORDER BY id";
@@ -77,7 +97,118 @@ pub(super) fn parts(conn: &Connection, want: &Want, depth: Depth) -> Result<Part
         messages,
         counts: counts(conn)?,
         told,
+        stopped,
     })
+}
+
+/// 片付けたThreadとの、終わっていないメッセージを外す。操作するThreadのものなら、誤りにする
+fn set_aside(
+    messages: &mut Vec<Message>,
+    seats: &[Seat],
+    acting: Option<&ThreadId>,
+    stopped: &mut Stopped,
+) -> Result<(), TurnError> {
+    let gone = |who| {
+        seats
+            .iter()
+            .any(|s| s.thread.id() == who && s.thread.gone())
+    };
+    let mut mine = None;
+    messages.retain(|m| {
+        let ends = [m.reply_to, m.to];
+        if m.open().is_none() || !ends.into_iter().any(gone) {
+            return true;
+        }
+        for who in ends {
+            let found = Mismatch::Board(BrokenBoard::MissingEnd(m.id));
+            if acting == Some(&who) {
+                mine = Some(found);
+            } else {
+                stopped.entry(who).or_insert(found);
+            }
+        }
+        false
+    });
+    mine.map_or(Ok(()), |found| Err(found.into()))
+}
+
+/// 片付けたか。使った番号の、最も大きいもの
+fn head(conn: &Connection, me: &str) -> Result<Option<(bool, u64)>, TurnError> {
+    let mut found = conn.prepare_cached(
+        "SELECT archived_at IS NOT NULL OR deleted_at IS NOT NULL,
+                max(ifnull((SELECT max(number) FROM turns WHERE thread_id = ?1), 0),
+                    ifnull((SELECT max(last) FROM lost_turns WHERE thread_id = ?1), 0))
+         FROM threads WHERE id = ?1",
+    )?;
+    let found = found.query_row([me], |row| Ok((row.get(0)?, whole(row, 1)?)));
+    Ok(found.optional()?)
+}
+
+/// 食い違ったThreadの代わり。「起動できない」で止まり、中身がない。届いたものは、新しい番号の待ちに積む
+fn stand_in(conn: &Connection, who: ThreadId) -> Result<Thread, TurnError> {
+    let (gone, last) = head(conn, &id(who.0))?.unwrap_or_default();
+    let holds = [Hold::CannotStart].into_iter().collect();
+    let made = Thread::new(who, vec![], TurnNo(last + 1), holds, gone);
+    made.map_err(|broken| Mismatch::Thread(who, broken).into())
+}
+
+fn threads_of(conn: &Connection, sql: &str) -> Result<Vec<ThreadId>, TurnError> {
+    let found = rows(conn, sql, [], |row| text(row, 0))?;
+    found.iter().map(|one| Ok(ThreadId(number(one)?))).collect()
+}
+
+pub(super) fn threads(conn: &Connection) -> Result<Vec<ThreadId>, TurnError> {
+    threads_of(conn, "SELECT id FROM threads ORDER BY id")
+}
+
+/// 待ちのTurnがあるThread
+pub(super) fn waiting(conn: &Connection) -> Result<Vec<ThreadId>, TurnError> {
+    let sql = "SELECT DISTINCT thread_id FROM turns WHERE state = 'waiting' ORDER BY thread_id";
+    threads_of(conn, sql)
+}
+
+/// 番を持つThread
+pub(super) fn holders(conn: &Connection) -> Result<Vec<ThreadId>, TurnError> {
+    let sql = "SELECT DISTINCT holder FROM messages WHERE stage <> 'closed' ORDER BY holder";
+    threads_of(conn, sql)
+}
+
+/// 送信済みのTurn
+pub(super) fn sent(conn: &Connection) -> Result<Vec<(ThreadId, u64)>, TurnError> {
+    let sql = "SELECT thread_id, number FROM turns INDEXED BY turns_one_active
+               WHERE (state = 'sent' OR prep_id IS NOT NULL) AND state = 'sent' ORDER BY thread_id";
+    let found = rows(conn, sql, [], |row| Ok((text(row, 0)?, whole(row, 1)?)))?;
+    let read = found
+        .into_iter()
+        .map(|(who, no)| Ok((ThreadId(number(&who)?), no)));
+    read.collect()
+}
+
+/// 中断か不明なら、その名前
+pub(super) fn ended_state(
+    conn: &Connection,
+    who: ThreadId,
+    turn: u64,
+) -> Result<Option<String>, TurnError> {
+    let sql = "SELECT state FROM turns WHERE thread_id = ?1 AND number = ?2
+               AND state IN ('interrupted', 'unknown')";
+    let mut found = conn.prepare_cached(sql)?;
+    let found = found.query_row(params![id(who.0), turn.cast_signed()], |row| text(row, 0));
+    Ok(found.optional()?)
+}
+
+/// 全部を読んで、食い違ったThreadを探す
+pub(super) fn check(conn: &Connection, all: &[ThreadId]) -> Result<Stopped, TurnError> {
+    let nothing = Want::default();
+    let (_, mut broken) = board(conn, &nothing, Depth::Needed)?;
+    for who in all {
+        match thread(conn, *who, &nothing, Depth::Whole) {
+            Ok(_) => {}
+            Err(TurnError::Mismatch(found)) => _ = broken.insert(*who, found),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(broken)
 }
 
 fn rows<T>(
@@ -243,14 +374,7 @@ pub(super) fn thread(
     depth: Depth,
 ) -> Result<Option<Thread>, TurnError> {
     let me = id(who.0);
-    let mut found = conn.prepare_cached(
-        "SELECT archived_at IS NOT NULL OR deleted_at IS NOT NULL,
-                max(ifnull((SELECT max(number) FROM turns WHERE thread_id = ?1), 0),
-                    ifnull((SELECT max(last) FROM lost_turns WHERE thread_id = ?1), 0))
-         FROM threads WHERE id = ?1",
-    )?;
-    let found = found.query_row([&me], |row| Ok((row.get(0)?, whole(row, 1)?)));
-    let Some((gone, last)) = found.optional()? else {
+    let Some((gone, last)) = head(conn, &me)? else {
         return Ok(None);
     };
     let numbers = if depth == Depth::Whole {
