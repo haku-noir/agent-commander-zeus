@@ -33,21 +33,6 @@ fn unknown_usage_is_not_zero() {
     db.refuse("CHECK", "UPDATE usage_records SET input_tokens = -1");
 }
 
-/// 待ちの輪の知らせ（M7）は、同じ輪で一度だけ
-#[test]
-fn some_notices_are_given_once() {
-    let db = Db::new();
-    let add = |id: &str, once: &str| {
-        format!(
-            "INSERT INTO notifications VALUES ('#{id}', 'cycle', '#a', '本文', {once}, '@1', NULL)"
-        )
-    };
-    db.accept(&add("n1", "'輪1'"));
-    db.refuse("UNIQUE", &add("n2", "'輪1'"));
-    db.accept(&add("n2", "NULL"));
-    db.accept(&add("n3", "NULL"));
-}
-
 #[test]
 fn attachments_and_settings_have_a_form() {
     let db = Db::new();

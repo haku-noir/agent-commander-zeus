@@ -116,6 +116,8 @@ CREATE TABLE tool_classes (
 CREATE TABLE path_rules (
     path_key TEXT NOT NULL PRIMARY KEY,
     path     TEXT NOT NULL CHECK (path <> ''),
-    ai       TEXT NOT NULL CHECK (ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)),
+    ai       TEXT NOT NULL CHECK ((json_valid(ai)
+                      AND ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)
+                      AND ifnull(json_type(ai, '$.except'), 'object') = 'object')),
     added_at TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;

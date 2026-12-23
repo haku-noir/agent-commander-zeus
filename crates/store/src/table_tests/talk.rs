@@ -58,7 +58,7 @@ fn a_thread_stays_and_keeps_its_origin() {
         ("deleted_has_no_title", "UPDATE threads SET deleted_at = '@2' WHERE id = '#a'"),
         ("CHECK", "UPDATE threads SET ai = '{}'"),
         ("CHECK", "UPDATE threads SET ai = '{\"all\":\"maybe\"}'"),
-        ("malformed", "UPDATE threads SET ai = 'allow'"),
+        ("CHECK", "UPDATE threads SET ai = 'allow'"),
         (
             "FOREIGN KEY",
             "INSERT INTO threads (id, workspace_id, profile_id, forked_from, forked_turn, ai, created_at)
@@ -405,8 +405,8 @@ fn an_input_belongs_to_one_turn_and_is_not_lost() {
         )
     };
     db.refuse("ACZ-3", &put("ia1", "2"));
-    db.refuse("FOREIGN KEY", &put("i9", "9"));
-    db.refuse("NOT NULL", &put("i9", "NULL"));
+    db.refuse("ACZ-3", &put("i9", "9"));
+    db.refuse("ACZ-3", &put("i9", "NULL"));
     db.refuse_all(&[
         ("ACZ-3", "DELETE FROM turn_inputs"),
         ("ACZ-2", "UPDATE turn_inputs SET turn = 2 WHERE id = '#ia1'"),
@@ -545,75 +545,6 @@ fn values_of_answers_and_tasks_are_kept_in_two() {
     );
 }
 
-/// 差し込み（T13）と、読まれずに終わった差し込み（T6）。ACZ-2、ACZ-4
-#[test]
-fn a_steered_input_moves_only_when_it_was_not_read() {
-    let db = Db::with_request();
-    let steer = |id: &str, turn: u32, kind: &str| {
-        format!(
-            "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, delivery, steer_token, steer_state,
-                 created_at)
-             VALUES ('#{id}', '#a', {turn}, '{kind}', '差し込み', 'steer', 't', 'saving', '@5')"
-        )
-    };
-    db.refuse("差し込める", &steer("s1", 1, "user"));
-    db.waiting("a", 2);
-    db.accept(&at(SEND, 2));
-    db.refuse("差し込める", &steer("s1", 2, "user"));
-    db.accept(&at(RECEIVE, 2));
-    db.accept(&steer("s1", 2, "user"));
-    db.accept(&steer("s2", 2, "user"));
-    db.refuse(
-        "not_steerable",
-        "INSERT INTO turn_inputs (id, thread_id, turn, kind, from_thread, message_id, delivery, steer_token,
-             steer_state, created_at)
-         VALUES ('#s3', '#a', 2, 'reply', '#b', '#m', 'steer', 't', 'saving', '@5')",
-    );
-    db.refuse_all(&[
-        (
-            "steer_is_whole",
-            "UPDATE turn_inputs SET steer_state = NULL WHERE id = '#s1'",
-        ),
-        (
-            "ACZ-2",
-            "UPDATE turn_inputs SET withdrawn_at = '@6' WHERE id = '#s1'",
-        ),
-    ]);
-    db.accept("UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#s1'");
-
-    // 完了と、読まれなかった差し込みをまとめた送信済みのTurnを、一度に保存する。番号は入力に残る
-    db.accept(&steer("s3", 2, "user"));
-    let carry = |number: u32, unread: &str| {
-        let opened = turn(number, "sent", ", sent_at, tokens", ", '@4', '[\"t\"]'");
-        format!(
-            "BEGIN; {}; {opened}; UPDATE turn_inputs SET turn = {number} WHERE id IN ({unread}); COMMIT",
-            at(
-                &COMPLETE.replace("SET", "SET received_at = '@3',"),
-                number - 1
-            )
-        )
-    };
-    db.accept(&carry(3, "'#s2', '#s3'"));
-    // まとめたTurnの完了の知らせに一部の番号しかなければ、残りをもう一度移す
-    db.accept("UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#s2'");
-    db.accept(&carry(4, "'#s3'"));
-    for read in ["#s1", "#s2"] {
-        db.refuse(
-            "ACZ-2",
-            &format!("UPDATE turn_inputs SET turn = 4 WHERE id = '{read}'"),
-        );
-    }
-
-    // 不明にしても番号は残り、後から番号が来れば、読まれたとする
-    db.accept("UPDATE turn_inputs SET steer_state = 'unknown' WHERE id = '#s3'");
-    db.refuse(
-        "steer_is_whole",
-        "UPDATE turn_inputs SET steer_token = NULL WHERE id = '#s3'",
-    );
-    db.accept(&at(INTERRUPT, 4));
-    db.accept("UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#s3'");
-}
-
 // ---- 止めている理由 ----
 
 #[test]
@@ -740,7 +671,6 @@ fn a_sent_message_never_changes() {
     let db = Db::with_request();
     db.refuse_all(&[
         ("ACZ-9", "UPDATE messages SET body = '別の本文'"),
-        ("ACZ-9", "UPDATE messages SET to_thread = '#c'"),
         ("ACZ-9", "UPDATE messages SET written_reads = 5"),
         ("ACZ-9", "DELETE FROM messages"),
     ]);
@@ -749,16 +679,15 @@ fn a_sent_message_never_changes() {
 }
 
 #[test]
-fn a_reply_goes_between_the_same_two_threads() {
+fn a_reply_points_at_a_request_or_a_question() {
     let db = Db::with_request();
-    let reply = |id: &str, from: &str, to: &str, target: &str| {
+    let reply = |id: &str, target: &str| {
         let values = format!(", '#{target}', 'result'");
-        message(id, "reply", from, to, ", reply_to, reply_as", &values)
+        message(id, "reply", "b", "a", ", reply_to, reply_as", &values)
     };
-    db.accept(&reply("r", "b", "a", "m"));
-    db.refuse("二つのThread", &reply("x", "c", "a", "m"));
-    db.refuse("二つのThread", &reply("x", "a", "b", "r"));
-    db.refuse("二つのThread", &reply("x", "b", "a", "none"));
+    db.accept(&reply("r", "m"));
+    db.refuse("返信の先", &reply("x", "r"));
+    db.refuse("返信の先", &reply("x", "none"));
     let whole = "reply_is_whole";
     db.refuse(
         whole,
@@ -805,6 +734,10 @@ fn the_record_of_a_talk_only_grows() {
     db.accept(&format!(
         "{SAY} VALUES ('#e2', '#a', 1, 'agent', '@5', '返答')"
     ));
+    db.accept(
+        "INSERT INTO events (seq, id, thread_id, turn, kind, at)
+         VALUES (9, '#e9', '#a', 1, 'agent', '@5')",
+    );
     let or_replace = SAY.replace("INSERT", "INSERT OR REPLACE");
     db.refuse_all(&[
         ("ACZ-9", "UPDATE events SET text = '書き換え'"),
@@ -827,7 +760,7 @@ fn the_record_of_a_talk_only_grows() {
         (
             "ACZ-9",
             "INSERT INTO events (seq, id, thread_id, turn, kind, at)
-             VALUES (0, '#e3', '#a', 1, 'agent', '@5')",
+             VALUES (8, '#e3', '#a', 1, 'agent', '@5')",
         ),
         (
             "FOREIGN KEY",
@@ -866,7 +799,7 @@ fn records_are_erased_only_through_the_gate() {
     for sql in [
         "UPDATE events SET turn = 2",
         "UPDATE events SET kind = 'user'",
-        "UPDATE messages SET to_thread = '#c'",
+        "UPDATE messages SET from_thread = '#c'",
         "UPDATE turn_inputs SET kind = 'resume'",
         "UPDATE notes SET version = 2",
         "DELETE FROM messages",

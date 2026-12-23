@@ -97,7 +97,7 @@ fn files_and_clearances_point_at_real_turns() {
     );
     let clear = |first: u32, last: u32| {
         format!(
-            "INSERT INTO clearances VALUES ('#k', '#a', 'codex', {first}, {last}, 'user', '@6')"
+            "INSERT INTO clearances VALUES ('#k', '#a', 'codex', {first}, {last}, 'user', '@6', NULL, NULL)"
         )
     };
     db.refuse("CHECK", &clear(2, 1));

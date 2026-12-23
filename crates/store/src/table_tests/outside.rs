@@ -38,7 +38,7 @@ fn a_decision_is_delivered_to_a_thread_once() {
     let db = Db::new();
     let add = |thread: &str| {
         format!(
-            "INSERT OR REPLACE INTO delivered VALUES ('op', 'wmh:question/1', '#{thread}', '@1')"
+            "INSERT OR REPLACE INTO delivered VALUES ('op', 'wmh:question/1', '#{thread}', 'ruling', '@1')"
         )
     };
     db.accept(&add("a"));
@@ -83,7 +83,8 @@ fn changes_for_other_products_only_grow() {
     // 最後の1行も、置き換えられない
     db.refuse("追記だけ", &add("3", "visibility", "1", "NULL"));
     db.refuse("追記だけ", &add("2", "visibility", "1", "NULL"));
-    db.refuse("追記だけ", &add("0", "visibility", "1", "NULL"));
+    db.accept(&add("9", "visibility", "1", "NULL"));
+    db.refuse("追記だけ", &add("8", "visibility", "1", "NULL"));
     db.refuse(
         "change_has_turn",
         &add("NULL", "visibility", "NULL", "NULL"),

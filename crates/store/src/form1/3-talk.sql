@@ -1,7 +1,10 @@
 -- 会話とやり取り。状態の名前は docs/DETAIL.md 4章と5章。
 --
 -- source_ai、source_checked_at、enforced_ai は、WMHとKBPの参照の値。意味と、【注意】source_ai を
--- enforced_ai へ丸ごと写さないことは、4-given.sql の given_items と同じ。参照がなければ、三つともNULL
+-- enforced_ai へ丸ごと写さないことは、4-given.sql の given_items と同じ。参照がなければ、三つともNULL。
+--
+-- 値の列（ai、source_ai、enforced_ai）は、必ず Rust の AiValue で書き、読む。ここで見るのは大まかな形
+-- だけで、鍵の重なりは分からない。重なると、読む道具によって違う値になる
 
 -- 会話や秘密を消す間だけ、追記だけの決まりを外す口。使い方：
 --   BEGIN IMMEDIATE;
@@ -31,7 +34,9 @@ CREATE TABLE threads (
     started_by   TEXT REFERENCES threads (id),
     forked_from  TEXT,
     forked_turn  INTEGER,
-    ai           TEXT NOT NULL CHECK (ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)),
+    ai           TEXT NOT NULL CHECK ((json_valid(ai)
+                      AND ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)
+                      AND ifnull(json_type(ai, '$.except'), 'object') = 'object')),
     rev          INTEGER NOT NULL DEFAULT 1,
     created_at   TEXT NOT NULL,
     archived_at  TEXT,
@@ -118,9 +123,10 @@ WHEN (NEW.id, NEW.thread_id, NEW.provider) IS NOT (OLD.id, OLD.thread_id, OLD.pr
              OR (thread_id = NEW.thread_id AND pid IS NOT NULL AND NEW.pid IS NOT NULL)))
 BEGIN SELECT RAISE(ABORT, 'sessions: 同じ会話か、プロセスのあるSessionが、もうある'); END;
 
--- 終わったSessionへは戻らない。控えから戻した後に、前の会話を続けないため
+-- 終わったSessionへは戻らない。控えから戻した後に、前の会話を続けないため。プロバイダ側のIDを空けると、
+-- 同じ会話を新しいSessionで続けられるので、行のどこも変えられない
 CREATE TRIGGER sessions_stay_ended BEFORE UPDATE ON sessions
-WHEN OLD.ended_at IS NOT NULL AND (NEW.ended_at, NEW.pid) IS NOT (OLD.ended_at, OLD.pid)
+WHEN OLD.ended_at IS NOT NULL
 BEGIN SELECT RAISE(ABORT, 'ACZ-43: 終わったSessionは続けられない'); END;
 
 CREATE TRIGGER sessions_no_delete BEFORE DELETE ON sessions
@@ -149,6 +155,8 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-42: 失われた番号の記録は消せない');
 
 -- prep_id は準備中の印で、その準備のID。tokens は入力の番号で、読まれなかった差し込みを
 -- まとめたTurn（T6）では二つ以上になる。returned は、何も出さずに終わって戻した回数（T8）。
+-- resumed は、計画した停止で止めたTurnの続きを始めたか。left_out は、送ったときに会話から抜いた、
+-- 前のTurnの番号。空なら、前のTurnはすべて入っていたとする。
 -- why の withdrawn は、一度も送らないまま、入力をすべて取り下げたもの（T15）
 CREATE TABLE turns (
     thread_id       TEXT NOT NULL REFERENCES threads (id),
@@ -171,9 +179,14 @@ CREATE TABLE turns (
     effort          TEXT,
     profile_id      TEXT,
     profile_version INTEGER,
+    resumed         INTEGER NOT NULL DEFAULT 0 CHECK (resumed IN (0, 1)),
+    left_out        TEXT NOT NULL DEFAULT '[]'
+                    CHECK (json_valid(left_out) AND json_type(left_out) = 'array'),
     undone          INTEGER NOT NULL DEFAULT 0 CHECK (undone IN (0, 1)),
     ai              TEXT CHECK (ai IS NULL
-                        OR ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)),
+                        OR (json_valid(ai)
+                        AND ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)
+                        AND ifnull(json_type(ai, '$.except'), 'object') = 'object')),
     PRIMARY KEY (thread_id, number),
     FOREIGN KEY (profile_id, profile_version) REFERENCES profile_versions (profile_id, version),
     CONSTRAINT only_waiting_prepares CHECK (prep_id IS NULL OR state = 'waiting'),
@@ -188,6 +201,7 @@ CREATE TABLE turns (
         END),
     CONSTRAINT interrupted_has_why CHECK ((state = 'interrupted') = (why IS NOT NULL)),
     CONSTRAINT stopper_only_when_stopped CHECK (stopped_by IS NULL OR why IS 'stopped'),
+    CONSTRAINT resumed_after_planned_stop CHECK (resumed = 0 OR why IS 'planned_stop'),
     CONSTRAINT only_ended_is_undone CHECK (undone = 0 OR state IN ('completed', 'interrupted'))
 ) STRICT, WITHOUT ROWID;
 
@@ -241,6 +255,46 @@ WHEN OLD.state = 'waiting' AND NEW.state = 'sent' AND NOT EXISTS (
         AND withdrawn_at IS NULL)
 BEGIN SELECT RAISE(ABORT, 'ACZ-2: 取り下げていない入力がない'); END;
 
+CREATE TRIGGER turns_withdraw_all BEFORE UPDATE ON turns
+WHEN OLD.state = 'waiting' AND NEW.why = 'withdrawn' AND EXISTS (
+        SELECT 1 FROM turn_inputs WHERE thread_id = OLD.thread_id AND turn = OLD.number
+        AND withdrawn_at IS NULL)
+BEGIN SELECT RAISE(ABORT, 'ACZ-3: 取り下げていない入力が残っている'); END;
+
+CREATE TRIGGER turns_resume_once BEFORE UPDATE ON turns
+WHEN NEW.resumed < OLD.resumed
+BEGIN SELECT RAISE(ABORT, 'ACZ-2: 続きを始めた印は戻せない'); END;
+
+-- 使えるのは、同じThreadの、終わっていないSessionだけ。付けるときと、送ると決めるときに見る
+CREATE TRIGGER turns_insert_session BEFORE INSERT ON turns
+WHEN NEW.session_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM sessions WHERE id = NEW.session_id AND thread_id = NEW.thread_id
+        AND ended_at IS NULL)
+BEGIN SELECT RAISE(ABORT, 'ACZ-43: このSessionは使えない'); END;
+
+CREATE TRIGGER turns_update_session BEFORE UPDATE ON turns
+WHEN NEW.session_id IS NOT NULL
+     AND (NEW.session_id IS NOT OLD.session_id OR (OLD.state <> 'sent' AND NEW.state = 'sent'))
+     AND NOT EXISTS (
+        SELECT 1 FROM sessions WHERE id = NEW.session_id AND thread_id = NEW.thread_id
+        AND ended_at IS NULL)
+BEGIN SELECT RAISE(ABORT, 'ACZ-43: このSessionは使えない'); END;
+
+CREATE TRIGGER turns_insert_left_out BEFORE INSERT ON turns
+WHEN EXISTS (SELECT 1 FROM json_each(NEW.left_out)
+             WHERE type <> 'integer' OR value < 1 OR value >= NEW.number)
+BEGIN SELECT RAISE(ABORT, 'turns: left_out は、前のTurnの番号だけ'); END;
+
+CREATE TRIGGER turns_update_left_out BEFORE UPDATE ON turns
+WHEN EXISTS (SELECT 1 FROM json_each(NEW.left_out)
+             WHERE type <> 'integer' OR value < 1 OR value >= NEW.number)
+BEGIN SELECT RAISE(ABORT, 'turns: left_out は、前のTurnの番号だけ'); END;
+
+CREATE TRIGGER turns_keep_value BEFORE UPDATE ON turns
+WHEN (OLD.ai IS NOT NULL AND NEW.ai IS NULL)
+     OR (OLD.state <> 'waiting' AND NEW.left_out <> OLD.left_out)
+BEGIN SELECT RAISE(ABORT, 'ACZ-24: 決めた値は空にできず、抜いたTurnは送った後に変えられない'); END;
+
 CREATE TRIGGER turns_no_delete BEFORE DELETE ON turns
 BEGIN SELECT RAISE(ABORT, 'ACZ-6: Turnの行は消せない'); END;
 
@@ -277,10 +331,14 @@ CREATE TABLE messages (
     task_ref        TEXT,
     task_version    INTEGER,
     source_ai       TEXT CHECK (source_ai IS NULL
-                        OR ifnull(json_extract(source_ai, '$.all') IN ('allow', 'deny'), 0)),
+                        OR (json_valid(source_ai)
+                        AND ifnull(json_extract(source_ai, '$.all') IN ('allow', 'deny'), 0)
+                        AND ifnull(json_type(source_ai, '$.except'), 'object') = 'object')),
     source_checked_at TEXT,
     enforced_ai     TEXT CHECK (enforced_ai IS NULL
-                        OR ifnull(json_extract(enforced_ai, '$.all') IN ('allow', 'deny'), 0)),
+                        OR (json_valid(enforced_ai)
+                        AND ifnull(json_extract(enforced_ai, '$.all') IN ('allow', 'deny'), 0)
+                        AND ifnull(json_type(enforced_ai, '$.except'), 'object') = 'object')),
     body            TEXT NOT NULL,
     written_reads   INTEGER NOT NULL CHECK (written_reads >= 0),
     stage           TEXT NOT NULL CHECK (stage IN ('open', 'asked', 'closed')),
@@ -328,20 +386,28 @@ CREATE TRIGGER messages_no_replace BEFORE INSERT ON messages
 WHEN EXISTS (SELECT 1 FROM messages WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'messages: 置き換えられない'); END;
 
-CREATE TRIGGER messages_reply_between_two BEFORE INSERT ON messages
+-- 返信できる人は、担当が移ることもあるので、acz-rules が決める
+CREATE TRIGGER messages_reply_target BEFORE INSERT ON messages
 WHEN NEW.kind = 'reply' AND NOT EXISTS (
-        SELECT 1 FROM messages WHERE id = NEW.reply_to AND kind IN ('request', 'question')
-        AND ((from_thread, to_thread) = (NEW.from_thread, NEW.to_thread)
-             OR (to_thread, from_thread) = (NEW.from_thread, NEW.to_thread)))
-BEGIN SELECT RAISE(ABORT, 'messages: 返信は、依頼か質問の、二つのThreadの間だけ'); END;
+        SELECT 1 FROM messages WHERE id = NEW.reply_to AND kind IN ('request', 'question'))
+BEGIN SELECT RAISE(ABORT, 'messages: 返信の先は、依頼か質問だけ'); END;
 
+-- 宛先だけは、担当を新しいThreadへ移すとき、終わる前なら変えられる（7章）
 CREATE TRIGGER messages_keep_content BEFORE UPDATE ON messages
-WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.from_turn, NEW.to_thread, NEW.reply_to, NEW.reply_as,
+WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.from_turn, NEW.reply_to, NEW.reply_as,
       NEW.task_ref, NEW.task_version, NEW.written_reads, NEW.confirm, NEW.created_at)
-     IS NOT (OLD.id, OLD.kind, OLD.from_thread, OLD.from_turn, OLD.to_thread, OLD.reply_to,
+     IS NOT (OLD.id, OLD.kind, OLD.from_thread, OLD.from_turn, OLD.reply_to,
       OLD.reply_as, OLD.task_ref, OLD.task_version, OLD.written_reads, OLD.confirm, OLD.created_at)
+     OR (NEW.to_thread <> OLD.to_thread AND OLD.stage = 'closed')
      OR (NEW.body <> OLD.body AND NOT EXISTS (SELECT 1 FROM erase_gate))
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 送ったメッセージは変えられない'); END;
+
+-- 催促と「返信なし」の印（M3、M4）は、番が替わったときだけ戻る
+CREATE TRIGGER messages_keep_marks BEFORE UPDATE ON messages
+WHEN (NEW.stage, NEW.to_thread) IS (OLD.stage, OLD.to_thread)
+     AND ((OLD.reminded_at IS NOT NULL AND NEW.reminded_at IS NOT OLD.reminded_at)
+          OR (OLD.silence_told_at IS NOT NULL AND NEW.silence_told_at IS NOT OLD.silence_told_at))
+BEGIN SELECT RAISE(ABORT, 'ACZ-13: 番が替わるまで、催促の印は消せない'); END;
 
 CREATE TRIGGER messages_keep_value BEFORE UPDATE ON messages
 WHEN (OLD.source_ai IS NOT NULL AND NEW.source_ai IS NULL)
@@ -366,17 +432,22 @@ CREATE TABLE thread_pairs (
 ) STRICT, WITHOUT ROWID;
 
 -- Turnに入れる入力。ほかのThreadから届いたものと、それについての知らせは message_id で本文を指す。
--- halted は「止まった」の知らせで、about_turn は止まったTurn。origin_ref はWMHとKBPの参照。
--- steer は差し込み。結果は、差し込み中（saving）、読まれた（read）、分からない（unknown）。
+-- halted は「止まった」の知らせで、about_turn は止まったTurn。undelivered は、利用者が返信を送らないと
+-- 決めたことの知らせ。origin_ref はWMHとKBPの参照。
+-- steer は差し込み。結果は、差し込み中（saving）、読まれた（read）、分からない（unknown）、分からないものを
+-- 送り直した（resent）。read と resent は終わりで、もう変えられない。
 -- 読まれずに終わって新しいTurnに移したもの（T6）も、番号を残すために steer のままにする。
 -- まとめたTurnが一部だけ読まれて終わったら、残りをもう一度移す。不明にしても、番号は残す。
--- 送り直し（T11）は、新しい行を作り、resent_from で元を指す
+-- T8で待ちに戻すときは、先にTurnを待ちに戻してから、with_turn にする。
+-- 送り直し（T11）は、新しい行を作り、resent_from で元を指す。担当を新しいThreadへ移すときも、元を
+-- 取り下げ、移した先の新しい行が元を指す
 CREATE TABLE turn_inputs (
     id            TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
     thread_id     TEXT NOT NULL,
     turn          INTEGER NOT NULL,
     kind          TEXT NOT NULL CHECK (kind IN ('user', 'request', 'question', 'reply', 'notice',
-                      'withdrawn', 'wmh', 'kbp', 'resume', 'reminder', 'silent', 'halted', 'closed')),
+                      'withdrawn', 'wmh', 'kbp', 'resume', 'reminder', 'silent', 'halted', 'closed',
+                      'undelivered')),
     body          TEXT,
     attachments   TEXT NOT NULL DEFAULT '[]' CHECK (json_type(attachments) = 'array'),
     from_thread   TEXT REFERENCES threads (id),
@@ -384,15 +455,19 @@ CREATE TABLE turn_inputs (
     about_turn    INTEGER,
     origin_ref    TEXT,
     source_ai     TEXT CHECK (source_ai IS NULL
-                      OR ifnull(json_extract(source_ai, '$.all') IN ('allow', 'deny'), 0)),
+                      OR (json_valid(source_ai)
+                      AND ifnull(json_extract(source_ai, '$.all') IN ('allow', 'deny'), 0)
+                      AND ifnull(json_type(source_ai, '$.except'), 'object') = 'object')),
     source_checked_at TEXT,
     enforced_ai   TEXT CHECK (enforced_ai IS NULL
-                      OR ifnull(json_extract(enforced_ai, '$.all') IN ('allow', 'deny'), 0)),
+                      OR (json_valid(enforced_ai)
+                      AND ifnull(json_extract(enforced_ai, '$.all') IN ('allow', 'deny'), 0)
+                      AND ifnull(json_type(enforced_ai, '$.except'), 'object') = 'object')),
     written_turn  INTEGER,
     written_reads INTEGER CHECK (written_reads >= 0),
     delivery      TEXT NOT NULL DEFAULT 'with_turn' CHECK (delivery IN ('with_turn', 'steer')),
     steer_token   TEXT,
-    steer_state   TEXT CHECK (steer_state IN ('saving', 'read', 'unknown')),
+    steer_state   TEXT CHECK (steer_state IN ('saving', 'read', 'unknown', 'resent')),
     resent_from   TEXT UNIQUE REFERENCES turn_inputs (id),
     created_at    TEXT NOT NULL,
     withdrawn_at  TEXT,
@@ -428,19 +503,39 @@ WHEN EXISTS (SELECT 1 FROM turn_inputs WHERE id = NEW.id OR resent_from = NEW.re
             AND withdrawn_at IS NULL AND (thread_id, turn) = (NEW.thread_id, NEW.turn)))
 BEGIN SELECT RAISE(ABORT, 'ACZ-3: 同じ入力か、二件目の依頼は入れられない'); END;
 
+-- 終わったTurnに入れると、送られないまま消えたのと同じになる
 CREATE TRIGGER turn_inputs_put BEFORE INSERT ON turn_inputs
-WHEN EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
-        AND (prep_id IS NOT NULL
-             OR (NEW.steer_state = 'saving' AND (state <> 'sent' OR received_at IS NULL))))
-BEGIN SELECT RAISE(ABORT, 'turn_inputs: 準備中のTurnには入れられず、差し込めるのは応答中だけ'); END;
+WHEN NOT EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
+        AND CASE NEW.delivery WHEN 'with_turn' THEN state = 'waiting' AND prep_id IS NULL
+            ELSE NEW.steer_state = 'saving' AND state = 'sent' AND received_at IS NOT NULL END)
+BEGIN SELECT RAISE(ABORT, 'ACZ-3: 入れられるのは準備中でない待ちのTurn、差し込めるのは応答中のTurnだけ'); END;
 
--- 動かせるのは、断られたか、読まれずに終わった差し込みだけ
+-- 動かせるのは、結果の決まっていない差し込みだけ。断られたら待ちのTurnへ（T13）、読まれずに終わったら、
+-- 送信済みの新しいTurnへ（T6）。ほかの形を許すと、同じ入力が二度届く
 CREATE TRIGGER turn_inputs_move BEFORE UPDATE ON turn_inputs
-WHEN NEW.thread_id <> OLD.thread_id OR (NEW.turn <> OLD.turn AND (OLD.delivery <> 'steer'
-        OR OLD.steer_state = 'read'
-        OR EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
-                   AND prep_id IS NOT NULL)))
+WHEN NEW.thread_id <> OLD.thread_id OR (NEW.turn <> OLD.turn AND NOT EXISTS (
+        SELECT 1 FROM turns AS was, turns AS now
+        WHERE (was.thread_id, was.number) = (OLD.thread_id, OLD.turn)
+        AND (now.thread_id, now.number) = (NEW.thread_id, NEW.turn)
+        AND OLD.steer_state IS 'saving'
+        AND CASE NEW.delivery
+            WHEN 'with_turn' THEN was.state = 'sent' -- 移す先は、次のトリガーが見る
+            ELSE was.state = 'completed' AND now.state = 'sent' END))
 BEGIN SELECT RAISE(ABORT, 'ACZ-2: この入力は、別のTurnへ動かせない'); END;
+
+CREATE TRIGGER turn_inputs_settle BEFORE UPDATE ON turn_inputs
+WHEN (NEW.delivery, NEW.steer_token, NEW.steer_state)
+     IS NOT (OLD.delivery, OLD.steer_token, OLD.steer_state)
+     AND NOT CASE
+        WHEN OLD.delivery = 'with_turn' THEN 0
+        WHEN NEW.delivery = 'with_turn' THEN OLD.steer_state = 'saving' AND EXISTS (
+            SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
+            AND state = 'waiting')
+        WHEN NEW.steer_token IS NOT OLD.steer_token THEN 0
+        WHEN OLD.steer_state = 'saving' THEN ifnull(NEW.steer_state IN ('read', 'unknown'), 0)
+        WHEN OLD.steer_state = 'unknown' THEN ifnull(NEW.steer_state IN ('read', 'resent'), 0)
+        ELSE 0 END
+BEGIN SELECT RAISE(ABORT, 'ACZ-2: 決まった差し込みの結果は変えられない'); END;
 
 CREATE TRIGGER turn_inputs_withdraw BEFORE UPDATE ON turn_inputs
 WHEN NEW.withdrawn_at IS NOT OLD.withdrawn_at AND (OLD.withdrawn_at IS NOT NULL OR NOT EXISTS (
@@ -470,7 +565,7 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-3: 受け付けた入力は消せない'); END;
 -- 16 KBを超えるツールの結果は text を空け、先頭、末尾、大きさ、全文の照合値を持つ。
 -- 全文は results/ にあり、照合値がファイルの名前になる
 CREATE TABLE events (
-    seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+    seq           INTEGER PRIMARY KEY AUTOINCREMENT CHECK (seq >= 1),
     id            TEXT NOT NULL UNIQUE CHECK (length(id) = 26),
     thread_id     TEXT NOT NULL,
     turn          INTEGER NOT NULL,

@@ -34,6 +34,18 @@ CREATE TABLE notifications (
     read_at   TEXT
 ) STRICT, WITHOUT ROWID;
 
+CREATE TRIGGER notifications_insert_once BEFORE INSERT ON notifications
+WHEN EXISTS (SELECT 1 FROM notifications WHERE id = NEW.id OR once = NEW.once)
+BEGIN SELECT RAISE(ABORT, 'notifications: もう一度だけの知らせを出してある'); END;
+
+CREATE TRIGGER notifications_keep_once BEFORE UPDATE ON notifications
+WHEN (NEW.id, NEW.once) IS NOT (OLD.id, OLD.once)
+BEGIN SELECT RAISE(ABORT, 'notifications: 一度だけの印は変えられない'); END;
+
+CREATE TRIGGER notifications_no_delete BEFORE DELETE ON notifications
+WHEN OLD.once IS NOT NULL AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, 'notifications: 一度だけの知らせは消せない'); END;
+
 -- 添付。実体は attachments/ に、id の名前で置く
 CREATE TABLE attachments (
     id         TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),

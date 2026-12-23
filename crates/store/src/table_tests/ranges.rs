@@ -5,6 +5,8 @@ use super::{Db, message};
 /// すべての表に行があり、トリガーのないDB
 fn bare() -> Db {
     let db = Db::with_request();
+    db.waiting("b", 2);
+    db.answering("c", 2);
     db.accept(&message(
         "r",
         "reply",
@@ -23,10 +25,10 @@ fn bare() -> Db {
          INSERT INTO thread_holds VALUES ('#a', 'materials', NULL, '@2', 1, '@1');
          INSERT INTO turn_inputs (id, thread_id, turn, kind, from_thread, message_id, written_turn,
                  written_reads, created_at)
-             VALUES ('#q', '#b', 1, 'request', '#a', '#m', 1, 0, '@5');
+             VALUES ('#q', '#b', 2, 'request', '#a', '#m', 1, 0, '@5');
          INSERT INTO turn_inputs (id, thread_id, turn, kind, body, delivery, steer_token, steer_state,
                  created_at)
-             VALUES ('#t', '#a', 1, 'user', '', 'steer', 't', 'read', '@5');
+             VALUES ('#t', '#c', 2, 'user', '', 'steer', 't', 'saving', '@5');
          INSERT INTO events (id, thread_id, turn, kind, at, data)
              VALUES ('#e', '#a', 1, 'tool_call', '@5', '{}');
          INSERT INTO notes VALUES ('#a', 1, '{}', 'agent', 1, 0, 0, '@5');
@@ -81,6 +83,8 @@ fn values_stay_in_their_range() {
         ("lost_turns", "first", zero),
         ("turns", "number", zero),
         ("turns", "why", word),
+        ("turns", "resumed", two),
+        ("turns", "left_out", object),
         ("turns", "undone", two),
         ("turns", "ai", object),
         ("thread_holds", "tries", zero),
@@ -136,6 +140,26 @@ fn values_stay_in_their_range() {
     }
 }
 
+/// ACZ-2：差し込みの列は、そろっているか、どれもないか
+#[test]
+fn a_steer_is_whole_without_triggers() {
+    let db = bare();
+    for (reason, set) in [
+        ("steer_is_whole", "steer_state = NULL"),
+        ("steer_is_whole", "steer_token = NULL"),
+        ("steer_is_whole", "delivery = 'with_turn'"),
+        ("steer_is_not_withdrawn", "withdrawn_at = '@6'"),
+    ] {
+        let sql = format!("UPDATE turn_inputs SET {set} WHERE id = '#t'");
+        db.refuse(reason, &sql);
+    }
+    let steer = "delivery = 'steer', steer_token = 't', steer_state = 'saving'";
+    db.refuse(
+        "not_steerable",
+        &format!("UPDATE turn_inputs SET {steer} WHERE id = '#q'"),
+    );
+}
+
 /// ACZ-3、ACZ-6、ACZ-21：トリガーがなくても、索引と主キーが守る
 #[test]
 fn unique_things_stay_unique_without_triggers() {
@@ -154,7 +178,7 @@ fn unique_things_stay_unique_without_triggers() {
         (
             "UNIQUE",
             "INSERT INTO turn_inputs (id, thread_id, turn, kind, from_thread, message_id, created_at)
-             VALUES ('#q2', '#b', 1, 'request', '#a', '#m', '@5')",
+             VALUES ('#q2', '#b', 2, 'request', '#a', '#m', '@5')",
         ),
         (
             "UNIQUE",

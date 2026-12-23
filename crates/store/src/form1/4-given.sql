@@ -21,6 +21,7 @@ WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 渡した文章は消せない'); END;
 
 -- how は、渡した（given）、省いた（omitted）、エージェントが開いた（opened）。position はTurnの中の順番。
+-- 待ちに戻したTurn（T8）をもう一度送るときは、前の回の行を残し、続きの番号から足す。
 -- count は、まとめて省いた件数。title は、相手から最後に読んだ題。
 --
 -- 送ってよいかの値は、二つに分けて持つ。messages と turn_inputs の同じ名前の列も、同じ決まりにする。
@@ -46,10 +47,14 @@ CREATE TABLE given_items (
     reason            TEXT,
     title             TEXT,
     source_ai         TEXT CHECK (source_ai IS NULL
-                          OR ifnull(json_extract(source_ai, '$.all') IN ('allow', 'deny'), 0)),
+                          OR (json_valid(source_ai)
+                          AND ifnull(json_extract(source_ai, '$.all') IN ('allow', 'deny'), 0)
+                          AND ifnull(json_type(source_ai, '$.except'), 'object') = 'object')),
     source_checked_at TEXT,
     enforced_ai       TEXT CHECK (enforced_ai IS NULL
-                          OR ifnull(json_extract(enforced_ai, '$.all') IN ('allow', 'deny'), 0)),
+                          OR (json_valid(enforced_ai)
+                          AND ifnull(json_extract(enforced_ai, '$.all') IN ('allow', 'deny'), 0)
+                          AND ifnull(json_type(enforced_ai, '$.except'), 'object') = 'object')),
     PRIMARY KEY (thread_id, turn, position),
     FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number),
     CONSTRAINT given_points_somewhere CHECK (how = 'omitted' OR ref IS NOT NULL
@@ -86,7 +91,8 @@ CREATE TABLE turn_files (
     FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number)
 ) STRICT, WITHOUT ROWID;
 
--- 送れないものを含むTurnのうち、利用者が見て、このプロバイダに渡してよいとした範囲
+-- 送れないものを含むTurnのうち、利用者が見て、このプロバイダに渡してよいとした範囲。
+-- 許した後に新しく送れなくなったら、行は残し、ended_at と理由を付けて外す
 CREATE TABLE clearances (
     id         TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
     thread_id  TEXT NOT NULL,
@@ -95,7 +101,24 @@ CREATE TABLE clearances (
     last_turn  INTEGER NOT NULL,
     actor      TEXT NOT NULL,
     at         TEXT NOT NULL,
+    ended_at   TEXT,
+    end_reason TEXT,
     FOREIGN KEY (thread_id, first_turn) REFERENCES turns (thread_id, number),
     FOREIGN KEY (thread_id, last_turn) REFERENCES turns (thread_id, number),
-    CHECK (last_turn >= first_turn)
+    CHECK (last_turn >= first_turn),
+    CONSTRAINT clearance_end_has_reason CHECK ((ended_at IS NULL) = (end_reason IS NULL))
 ) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER clearances_no_replace BEFORE INSERT ON clearances
+WHEN EXISTS (SELECT 1 FROM clearances WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'ACZ-24: 許した範囲は置き換えられない'); END;
+
+CREATE TRIGGER clearances_only_end BEFORE UPDATE ON clearances
+WHEN OLD.ended_at IS NOT NULL
+     OR (NEW.id, NEW.thread_id, NEW.provider, NEW.first_turn, NEW.last_turn, NEW.actor, NEW.at)
+        IS NOT (OLD.id, OLD.thread_id, OLD.provider, OLD.first_turn, OLD.last_turn, OLD.actor, OLD.at)
+BEGIN SELECT RAISE(ABORT, 'ACZ-24: 許した範囲は変えられず、外したら戻せない'); END;
+
+CREATE TRIGGER clearances_no_delete BEFORE DELETE ON clearances
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, 'ACZ-24: 許しの記録は消せない'); END;

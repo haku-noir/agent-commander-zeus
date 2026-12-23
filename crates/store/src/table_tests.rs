@@ -6,13 +6,16 @@ use rusqlite::Connection;
 
 use crate::db::FORMS;
 
+mod ai;
 mod given;
+mod holes;
 mod outside;
 mod permits;
 mod places;
 mod ranges;
 mod records;
 mod talk;
+mod whole;
 
 /// 作業場所、Profile、三つのThread（a、b、c）が入ったDB
 struct Db(Connection);
@@ -161,6 +164,16 @@ impl Db {
         self.accept(&format!(
             "{COMPLETE} WHERE thread_id = '#{thread}' AND number = {number}"
         ));
+    }
+
+    /// 入力の入った待ちのTurnを、完了まで進める
+    #[track_caller]
+    fn completed_as_is(&self, thread: &str, number: u32) {
+        for update in [SEND, RECEIVE, COMPLETE] {
+            self.accept(&format!(
+                "{update} WHERE thread_id = '#{thread}' AND number = {number}"
+            ));
+        }
     }
 
     /// Threadごとに終わったTurnが一つあり、aからbへの依頼 `m` がある

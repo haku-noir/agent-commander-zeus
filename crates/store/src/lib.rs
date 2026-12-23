@@ -18,6 +18,7 @@
 //! # Ok(()) }
 //! ```
 
+mod ai;
 mod config;
 mod db;
 mod error;
@@ -31,6 +32,7 @@ mod table_tests;
 #[cfg(test)]
 mod tests;
 
+pub use ai::{Access, AiValue, AiValueError};
 pub use config::{
     ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places,
     Programs, Remote, Settings, locate, settings,

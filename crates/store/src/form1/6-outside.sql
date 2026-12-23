@@ -28,6 +28,13 @@ WHEN (NEW.op_id, NEW.product, NEW.command, NEW.actor, NEW.thread_id, NEW.created
      OR (NEW.input <> OLD.input AND NOT EXISTS (SELECT 1 FROM erase_gate))
 BEGIN SELECT RAISE(ABORT, 'ACZ-29: 同じ操作IDの内容は変えられない'); END;
 
+-- 済んだ操作は、相手の履歴から消えたと分かったとき（missing）だけ、利用者が選んで送り直せる
+CREATE TRIGGER outbox_stay_done BEFORE UPDATE ON outbox
+WHEN OLD.state = 'done' AND (NEW.state NOT IN ('done', 'missing')
+        OR NEW.finished_at IS NOT OLD.finished_at
+        OR (NEW.result IS NOT OLD.result AND NOT EXISTS (SELECT 1 FROM erase_gate)))
+BEGIN SELECT RAISE(ABORT, 'ACZ-29: 済んだ操作は、待ちに戻せない'); END;
+
 CREATE TRIGGER outbox_no_delete BEFORE DELETE ON outbox
 BEGIN SELECT RAISE(ABORT, 'ACZ-29: 送る操作は消せない'); END;
 
@@ -41,18 +48,19 @@ CREATE TABLE feed_positions (
     PRIMARY KEY (product, purpose)
 ) STRICT, WITHOUT ROWID;
 
--- 届けた知らせの鍵
+-- 届けた知らせの鍵。about は、決まったこと（ruling）か、それが履歴から消えたこと（vanished）か
 CREATE TABLE delivered (
     op_id      TEXT NOT NULL,
     target_ref TEXT NOT NULL,
     thread_id  TEXT NOT NULL REFERENCES threads (id),
+    about      TEXT NOT NULL CHECK (about IN ('ruling', 'vanished')),
     at         TEXT NOT NULL,
-    PRIMARY KEY (op_id, target_ref, thread_id)
+    PRIMARY KEY (op_id, target_ref, thread_id, about)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TRIGGER delivered_once BEFORE INSERT ON delivered
-WHEN EXISTS (SELECT 1 FROM delivered WHERE (op_id, target_ref, thread_id)
-             = (NEW.op_id, NEW.target_ref, NEW.thread_id))
+WHEN EXISTS (SELECT 1 FROM delivered WHERE (op_id, target_ref, thread_id, about)
+             = (NEW.op_id, NEW.target_ref, NEW.thread_id, NEW.about))
 BEGIN SELECT RAISE(ABORT, 'ACZ-30: もう届けてある'); END;
 
 CREATE TRIGGER delivered_no_update BEFORE UPDATE ON delivered
@@ -64,7 +72,7 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-30: 届けた記録は消せない'); END;
 -- acz changes が返す変化。seq と meta の世代が、位置になる。places は消した場所の一覧で、
 -- 消した文字列は入れない。first_turn は、変わったか、消した、最初のTurn
 CREATE TABLE changes (
-    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT CHECK (seq >= 1),
     type       TEXT NOT NULL CHECK (type IN ('visibility', 'redacted', 'lost')),
     thread_id  TEXT NOT NULL REFERENCES threads (id),
     first_turn INTEGER,

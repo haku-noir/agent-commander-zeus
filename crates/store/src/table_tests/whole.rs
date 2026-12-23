@@ -1,0 +1,377 @@
+//! 設計にある正しい操作が、すべて保存できること。守りが、正しい操作まで断らないことを見る。
+//!
+//! 保存の順番は、`acz-rules` が返す順番に合わせてある。
+
+use super::{COMPLETE, Db, RECEIVE, SEND, message};
+
+fn of(update: &str, thread: &str, number: u32) -> String {
+    format!("{update} WHERE thread_id = '#{thread}' AND number = {number}")
+}
+
+fn open(thread: &str, number: u32) -> String {
+    format!(
+        "INSERT INTO turns (thread_id, number, state, created_at)
+         VALUES ('#{thread}', {number}, 'waiting', '@1')"
+    )
+}
+
+/// `columns` と `values` で列を足した入力
+fn input(id: &str, thread: &str, turn: u32, kind: &str, columns: &str, values: &str) -> String {
+    format!(
+        "INSERT INTO turn_inputs (id, thread_id, turn, kind, created_at{columns})
+         VALUES ('#{id}', '#{thread}', {turn}, '{kind}', '@5'{values})"
+    )
+}
+
+fn mail(id: &str, to: &str, turn: u32, kind: &str, from: &str, message: &str) -> String {
+    let columns = ", from_thread, message_id, written_turn, written_reads";
+    input(
+        id,
+        to,
+        turn,
+        kind,
+        columns,
+        &format!(", '#{from}', '#{message}', 1, 0"),
+    )
+}
+
+fn once(all: &[&str]) -> String {
+    format!("BEGIN; {}; COMMIT", all.join("; "))
+}
+
+const PREPARE: &str = "UPDATE turns SET prep_id = '#p1'";
+const CLEAR: &str = "UPDATE turns SET prep_id = NULL";
+const RETURN: &str =
+    "UPDATE turns SET state = 'waiting', returned = 1, sent_at = NULL, tokens = NULL";
+const UNKNOWN: &str = "UPDATE turns SET state = 'unknown'";
+
+fn stopped(why: &str) -> String {
+    format!("UPDATE turns SET state = 'interrupted', why = '{why}', ended_at = '@6'")
+}
+
+/// T1〜T8、T10、T11
+#[test]
+fn a_turn_is_sent_returned_lost_and_sent_again() {
+    let db = Db::new();
+    db.accept(&once(&[
+        &open("a", 1),
+        &input("i", "a", 1, "user", ", body", ", '入力'"),
+    ]));
+    db.accept(&of(PREPARE, "a", 1));
+    let give = |position: u32| {
+        format!(
+            "INSERT INTO given_items (thread_id, turn, position, how, ref)
+             VALUES ('#a', 1, {position}, 'given', 'wmh:task/1')"
+        )
+    };
+    db.accept(&once(&[&of(SEND, "a", 1), &give(1)]));
+    // T8。渡したものの一覧は残し、次は続きの番号から足す
+    db.accept(&of(RETURN, "a", 1));
+    db.accept(&of(PREPARE, "a", 1));
+    db.refuse("ACZ-24", &once(&[&of(SEND, "a", 1), &give(1)]));
+    db.accept(&once(&[&of(SEND, "a", 1), &give(2)]));
+    // T10、T11
+    db.accept(&of(UNKNOWN, "a", 1));
+    let again = input("r", "a", 2, "user", ", body, resent_from", ", '入力', '#i'");
+    db.accept(&once(&[
+        &of(&stopped("decided"), "a", 1),
+        &open("a", 2),
+        &again,
+    ]));
+    db.accept(&of(SEND, "a", 2));
+    // 受領の知らせを逃しても、番号が合えば、受領と完了を同時に付ける
+    db.accept(&once(&[&of(RECEIVE, "a", 2), &of(COMPLETE, "a", 2)]));
+}
+
+/// T6、T13。差し込みが断られる、読まれずに終わる、一部だけ読まれる、分からなくなる
+#[test]
+fn a_steered_input_takes_every_path_of_the_design() {
+    let db = Db::new();
+    db.answering("a", 1);
+    let steer = |id: &str, turn: u32| {
+        let columns = ", body, delivery, steer_token, steer_state";
+        input(
+            id,
+            "a",
+            turn,
+            "user",
+            columns,
+            &format!(", 'x', 'steer', '{id}', 'saving'"),
+        )
+    };
+    let set = |id: &str, set: &str| format!("UPDATE turn_inputs SET {set} WHERE id = '#{id}'");
+    for id in ["s1", "s2", "s3", "s4"] {
+        db.accept(&steer(id, 1));
+    }
+    let waiting = "delivery = 'with_turn', steer_token = NULL, steer_state = NULL";
+    db.accept(&once(&[
+        &open("a", 2),
+        &set("s1", &format!("turn = 2, {waiting}")),
+    ]));
+
+    // 読まれなかった二つをまとめた、送信済みのTurn
+    let carried = |number: u32, tokens: &str| {
+        format!(
+            "INSERT INTO turns (thread_id, number, state, created_at, sent_at, tokens)
+             VALUES ('#a', {number}, 'sent', '@6', '@6', '{tokens}')"
+        )
+    };
+    db.accept(&once(&[
+        &set("s2", "steer_state = 'read'"),
+        &of(COMPLETE, "a", 1),
+        &carried(3, "[\"s3\", \"s4\"]"),
+        &set("s3", "turn = 3"),
+        &set("s4", "turn = 3"),
+    ]));
+    // 一つだけが読まれて終わったので、残りをもう一度移す
+    db.accept(&once(&[
+        &of(RECEIVE, "a", 3),
+        &set("s3", "steer_state = 'read'"),
+        &of(COMPLETE, "a", 3),
+        &carried(4, "[\"s4\"]"),
+        &set("s4", "turn = 4"),
+    ]));
+    // まとめたTurnが、何も出さずに終わって待ちに戻る（T8）。取り下げもできる
+    db.accept(&once(&[&of(RETURN, "a", 4), &set("s4", waiting)]));
+    db.accept(&set("s4", "withdrawn_at = '@7'"));
+    db.accept(&of(&stopped("withdrawn"), "a", 4));
+
+    // 返事がなく、不明にする。後から番号が来れば読まれたとし、来なければ送り直せる
+    db.accept(&of(SEND, "a", 2));
+    db.accept(&of(RECEIVE, "a", 2));
+    for id in ["u1", "u2"] {
+        db.accept(&steer(id, 2));
+    }
+    db.accept(&once(&[
+        &set("u1", "steer_state = 'unknown'"),
+        &set("u2", "steer_state = 'unknown'"),
+        &of(&stopped("server_crash"), "a", 2),
+    ]));
+    db.accept(&set("u1", "steer_state = 'read'"));
+    let again = input("r", "a", 5, "user", ", body, resent_from", ", 'x', '#u2'");
+    db.accept(&once(&[
+        &set("u2", "steer_state = 'resent'"),
+        &open("a", 5),
+        &again,
+    ]));
+}
+
+/// T7、T10、T12、T14、T15と、計画した停止の「再開」
+#[test]
+fn a_thread_stops_starts_and_drops_its_inputs() {
+    let db = Db::new();
+    db.answering("a", 1);
+    db.accept(&of(&stopped("planned_stop"), "a", 1));
+    let resume = input("r", "a", 2, "resume", "", "");
+    db.accept(&once(&[
+        &of("UPDATE turns SET resumed = 1", "a", 1),
+        &open("a", 2),
+        &resume,
+    ]));
+    db.accept(&of(PREPARE, "a", 2));
+    let hold = "INSERT INTO thread_holds (thread_id, reason, at) VALUES ('#a', 'stopped', '@6')";
+    db.accept(&once(&[&of(CLEAR, "a", 2), hold]));
+    db.accept("DELETE FROM thread_holds");
+    db.accept(&of(PREPARE, "a", 2));
+    let own =
+        "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, tokens)
+               VALUES ('#a', 3, 'sent', '@6', '@6', '@6', '[\"own\"]')";
+    db.accept(&once(&[&of(CLEAR, "a", 2), own]));
+    db.accept(&of(COMPLETE, "a", 3));
+    db.accept(&of(PREPARE, "a", 2));
+    let drop = "UPDATE turn_inputs SET withdrawn_at = '@7' WHERE id = '#r'";
+    db.accept(&once(&[
+        drop,
+        &of(CLEAR, "a", 2),
+        &of(&stopped("withdrawn"), "a", 2),
+    ]));
+}
+
+/// M1〜M8と、送らないと決めた返信
+#[test]
+fn messages_take_every_path_of_the_design() {
+    let db = Db::new();
+    ["a", "b"].iter().for_each(|thread| db.completed(thread, 1));
+    db.accept(&once(&[&open("a", 2), &open("b", 2)]));
+    db.accept(&once(&[
+        &message("m", "request", "a", "b", ", confirm", ", 1"),
+        &mail("i", "b", 2, "request", "a", "m"),
+    ]));
+    let set = |set: &str| format!("UPDATE messages SET {set} WHERE id = '#m'");
+    for (id, from, to, how, update) in [
+        ("q", "b", "a", "question", "stage = 'asked'"),
+        (
+            "n",
+            "a",
+            "b",
+            "answer",
+            "stage = 'open', confirmed_at = '@6'",
+        ),
+        ("k", "b", "a", "accept", "accepted_at = '@7'"),
+    ] {
+        let columns = ", reply_to, reply_as";
+        let reply = message(id, "reply", from, to, columns, &format!(", '#m', '{how}'"));
+        db.accept(&once(&[
+            &set(update),
+            &reply,
+            &mail(id, to, 2, "reply", from, id),
+        ]));
+    }
+    // M5、M3、M4
+    db.accept(&of(SEND, "b", 2));
+    let about = |id: &str, to: &str, turn: u32, kind: &str| {
+        input(id, to, turn, kind, ", message_id", ", '#m'")
+    };
+    let halted = input(
+        "h",
+        "a",
+        2,
+        "halted",
+        ", message_id, about_turn",
+        ", '#m', 2",
+    );
+    db.accept(&once(&[
+        &of(&stopped("failed"), "b", 2),
+        &set("halted_turn = 2"),
+        &halted,
+    ]));
+    db.accept(&set("halted_turn = NULL"));
+    db.accept(&once(&[
+        &set("reminded_at = '@8'"),
+        &open("b", 3),
+        &about("e", "b", 3, "reminder"),
+    ]));
+    db.accept(&once(&[
+        &set("silence_told_at = '@9'"),
+        &about("s", "a", 2, "silent"),
+    ]));
+    // 返信を送らないと決めた。中身の代わりに、届けられなかったことを届ける
+    db.accept(&once(&[
+        "UPDATE turn_inputs SET withdrawn_at = '@9' WHERE id = '#k'",
+        &about("d", "a", 2, "undelivered"),
+    ]));
+    // M6、M8
+    db.accept(&once(&[
+        &mail("w", "b", 3, "withdrawn", "a", "m"),
+        &set("stage = 'closed', ending = 'withdrawn', closed_at = '@9'"),
+    ]));
+    db.accept(&once(&[
+        &message("m2", "question", "a", "b", "", ""),
+        &mail("i2", "b", 3, "question", "a", "m2"),
+    ]));
+    db.accept(&once(&[
+        "UPDATE turn_inputs SET withdrawn_at = '@9' WHERE id = '#i2'",
+        "UPDATE messages SET stage = 'closed', ending = 'user_dropped', closed_at = '@9' WHERE id = '#m2'",
+        &input("c", "a", 2, "closed", ", message_id", ", '#m2'"),
+    ]));
+}
+
+/// 同じ担当を、新しいThreadで続ける（7章）。宛先と、まだ送っていない入力を移す
+#[test]
+fn an_actor_goes_on_in_a_new_thread() {
+    let db = Db::new();
+    ["a", "b"].iter().for_each(|thread| db.completed(thread, 1));
+    db.accept("INSERT INTO thread_actors VALUES ('#b', 'wmh:actor/1', '@1', NULL)");
+    let answer = input(
+        "o",
+        "b",
+        2,
+        "wmh",
+        ", body, origin_ref",
+        ", '回答', 'wmh:question/1'",
+    );
+    db.accept(&once(&[
+        &open("b", 2),
+        &message("m", "request", "a", "b", "", ""),
+        &mail("i", "b", 2, "request", "a", "m"),
+        &answer,
+    ]));
+    // 前のThreadでは取り下げ、移した先の新しい入力が、元を指す
+    let moved = |id: &str, from: &str| {
+        format!(
+            "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, from_thread, message_id, origin_ref,
+                 written_turn, written_reads, resent_from, created_at)
+             SELECT '#{id}', '#c', 1, kind, body, from_thread, message_id, origin_ref, written_turn,
+                 written_reads, id, created_at FROM turn_inputs WHERE id = '#{from}'"
+        )
+    };
+    db.accept(&once(&[
+        "UPDATE thread_actors SET detached_at = '@6' WHERE thread_id = '#b'",
+        "INSERT INTO thread_actors VALUES ('#c', 'wmh:actor/1', '@6', NULL)",
+        "UPDATE messages SET to_thread = '#c', reminded_at = NULL WHERE id = '#m'",
+        "UPDATE turn_inputs SET withdrawn_at = '@6' WHERE turn = 2",
+        &of(&stopped("withdrawn"), "b", 2),
+        &open("c", 1),
+        &moved("i2", "i"),
+        &moved("o2", "o"),
+    ]));
+    db.completed_as_is("c", 1);
+    let columns = ", reply_to, reply_as";
+    db.accept(&message(
+        "r",
+        "reply",
+        "c",
+        "a",
+        columns,
+        ", '#m', 'result'",
+    ));
+    let done =
+        "UPDATE messages SET stage = 'closed', ending = 'result', closed_at = '@7' WHERE id = '#m'";
+    db.accept(done);
+    // 終わった依頼の宛先は、変えられない
+    db.refuse(
+        "ACZ-9",
+        "UPDATE messages SET to_thread = '#b' WHERE id = '#m'",
+    );
+}
+
+/// 分岐（4章）。終わったTurnを、同じ番号で写す。写すときも、待ちから順に進める
+#[test]
+fn a_fork_copies_ended_turns_with_their_numbers() {
+    let db = Db::new();
+    db.completed("a", 1);
+    db.answering("a", 2);
+    let columns = ", body, delivery, steer_token, steer_state";
+    db.accept(&input(
+        "s",
+        "a",
+        2,
+        "user",
+        columns,
+        ", 'x', 'steer', 't', 'saving'",
+    ));
+    db.accept("UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#s'");
+    db.accept(&of(COMPLETE, "a", 2));
+    db.accept(
+        "INSERT INTO threads (id, workspace_id, profile_id, forked_from, forked_turn, ai, created_at)
+         VALUES ('#f', '#w', '#p', '#a', 2, '{\"all\":\"allow\"}', '@9')",
+    );
+    let mut copy = vec![];
+    for number in [1, 2] {
+        copy.push(open("f", number));
+        copy.push(input(
+            &format!("f{number}"),
+            "f",
+            number,
+            "user",
+            ", body",
+            ", '入力'",
+        ));
+        copy.push(of(SEND, "f", number));
+        copy.push(of(RECEIVE, "f", number));
+        if number == 2 {
+            copy.push(input(
+                "fs",
+                "f",
+                2,
+                "user",
+                columns,
+                ", 'x', 'steer', 't', 'saving'",
+            ));
+            copy.push("UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#fs'".into());
+        }
+        copy.push(of(COMPLETE, "f", number));
+    }
+    let copy: Vec<&str> = copy.iter().map(String::as_str).collect();
+    db.accept(&once(&copy));
+}
