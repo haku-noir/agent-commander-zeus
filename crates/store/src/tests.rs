@@ -25,6 +25,7 @@ mod broken;
 mod keep;
 mod ledger;
 mod results;
+mod turns;
 
 const OP: &str = "01JZZZZZZZ0000000000000001";
 const THREAD: &str = "acz:thread/01JZZZZZZZ000000000000000A";
@@ -553,6 +554,14 @@ fn child() {
                 let text = format!("{}{}", ids.next().unwrap(), results::long());
                 println!("\n{}", results::save(&mut writer, &text).unwrap());
             }
+        }
+        "message" => {
+            let mut writer = Writer::open(&root, SystemSource).unwrap();
+            turns::send_once(&mut writer).unwrap();
+        }
+        "restart" => {
+            let mut writer = Writer::open(&root, SystemSource).unwrap();
+            turns::restart(&mut writer);
         }
         // 開けたら持ち続け、開けなければ、断られた記号を出す
         "hold-new" => hold(Writer::create(&root, SystemSource)),

@@ -151,6 +151,7 @@ dependencies = [
  "acz-rules",
  "flate2",
  "getrandom 0.4.4",
+ "proptest",
  "rusqlite",
  "serde",
  "serde_json",

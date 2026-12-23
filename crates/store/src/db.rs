@@ -28,6 +28,8 @@ pub(crate) const FORMS: &[&str] = &[concat!(
 pub(crate) const APPLICATION: i64 = 0x4143_5A31;
 /// SQLiteの鍵を待つ上限。書き手は一つなので、待つのは控えや後始末と重なったときだけ
 const SQLITE_WAIT: Duration = Duration::from_secs(5);
+/// 使い回す文の数。あふれると、書くたびに、表のトリガーごと作り直す
+const STATEMENTS: usize = 128;
 /// 3.51.3。前の版には、複数の接続が同時に書くとDBが壊れることがある
 const OLDEST_SQLITE: i32 = 3_051_003;
 
@@ -205,6 +207,7 @@ pub(crate) fn connect(db: &Path, flags: OpenFlags) -> Result<Connection, StoreEr
     check_sqlite(rusqlite::version_number(), rusqlite::version())?;
     let conn = Connection::open_with_flags(db, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     conn.busy_timeout(SQLITE_WAIT)?;
+    conn.set_prepared_statement_cache_capacity(STATEMENTS);
     Ok(conn)
 }
 

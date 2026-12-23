@@ -11,6 +11,17 @@ const RANDOM_BITS: u32 = 80;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ulid(u128);
 
+impl Ulid {
+    /// 規則の使う数との行き来
+    pub(crate) fn number(self) -> u128 {
+        self.0
+    }
+
+    pub(crate) fn from_number(number: u128) -> Self {
+        Self(number)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum IdError {
     #[error("IDは、26文字の大文字のULIDで書く")]
