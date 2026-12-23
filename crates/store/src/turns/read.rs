@@ -167,6 +167,12 @@ pub(super) fn waiting(conn: &Connection) -> Result<Vec<ThreadId>, TurnError> {
     threads_of(conn, sql)
 }
 
+/// 利用上限で止まっているThread
+pub(super) fn limited(conn: &Connection) -> Result<Vec<ThreadId>, TurnError> {
+    let sql = "SELECT thread_id FROM thread_holds WHERE reason = 'usage_limit' ORDER BY thread_id";
+    threads_of(conn, sql)
+}
+
 /// 番を持つThread
 pub(super) fn holders(conn: &Connection) -> Result<Vec<ThreadId>, TurnError> {
     let sql = "SELECT DISTINCT holder FROM messages WHERE stage <> 'closed' ORDER BY holder";

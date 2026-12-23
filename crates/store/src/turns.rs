@@ -4,10 +4,14 @@
 //! 読むのも書くのも、書く権利を取った [`WriteTx`] の中で行う。先に読むと、古い状態で判断し得る。
 //! 確定した後に行うこと（`Act`）は、確定した後にだけ、呼ぶ側へ渡す。サーバーが使う口は [`port`] にある。
 
+mod limit;
 mod names;
+mod permit;
 mod port;
 mod read;
+mod restart;
 mod save;
+mod session;
 mod time;
 mod with;
 
@@ -20,7 +24,11 @@ use acz_rules::{
 use crate::StoreError;
 use crate::db::WriteTx;
 
+pub use limit::Limited;
+pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
 pub use port::{Answer, Fresh, Once, Startable};
+pub use restart::Started;
+pub use session::Session;
 pub use with::{
     Checked, Content, Event, GivenItem, How, Letter, NewSession, Notice, Records, Removal,
     SendWith, SessionChange, Usage, With,

@@ -429,13 +429,26 @@ impl With {
     }
 }
 
-/// 起動し直したときに終わったTurnの知らせ。一つのTurnで一度だけ
-pub(super) fn turn_ended(who: ThreadId, turn: u64, state: &str) -> Notice {
+impl Notice {
+    /// Turnが途中で終わった知らせ。一つのTurnで一度だけ。`state` は、中断か不明
+    pub fn turn_ended(who: ThreadId, turn: TurnNo, state: &str) -> Self {
+        let turn = turn.0;
+        Self {
+            kind: "turn_ended".into(),
+            thread: Some(who),
+            body: json!({ "turn": turn, "state": state }),
+            once: Some(format!("turn_ended:{}/{turn}", id(who.0))),
+        }
+    }
+}
+
+/// 残ったプロセスを止められなかった知らせ。同じプロセスでは一度だけ
+pub(super) fn process_remains(who: ThreadId, session: &str, pid: i64, started: i64) -> Notice {
     Notice {
-        kind: "turn_ended".into(),
+        kind: "process_remains".into(),
         thread: Some(who),
-        body: json!({ "turn": turn, "state": state }),
-        once: Some(format!("turn_ended:{}/{turn}", id(who.0))),
+        body: json!({ "session": session, "pid": pid }),
+        once: Some(format!("process_remains:{session}:{pid}:{started}")),
     }
 }
 

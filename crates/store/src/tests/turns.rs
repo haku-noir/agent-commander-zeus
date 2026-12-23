@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod restored;
+mod running;
 mod same;
 
 const A: ThreadId = ThreadId(1);
