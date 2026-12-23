@@ -65,8 +65,8 @@ pub use keep::Day;
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
 pub use reapply::Reapplied;
 pub use redact::{
-    Effect, Erased, Erasing, Guard, Left, Look, OtherAttachment, Pending, Place, Prepared,
-    RedactError, Redactor, Secrets, TooPlain, Unusable, Wish, pending_erasures,
+    Effect, Erased, Erasing, Guard, Left, Look, OtherAttachment, Past, Pending, Place, Prepared,
+    Ready, RedactError, Redacted, Redactor, Secrets, TooPlain, Unusable, Wish, pending_erasures,
 };
 pub use requests::{Applied, Item, Operation};
 pub use restore::{

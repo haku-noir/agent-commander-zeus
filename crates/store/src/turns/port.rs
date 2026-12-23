@@ -216,10 +216,7 @@ impl Writer {
             )?;
             conn.execute("DELETE FROM erase_gate", [])?;
             redact::mark_attachments(&root, &files)?;
-            let (mut items, then) = match made {
-                Some(Answer::Changed { items, then }) => (items, then),
-                _ => (vec![], vec![]),
-            };
+            let (mut items, then) = made.map_or(Ok((vec![], vec![])), closed)?;
             items.retain(|item| item.reference != format!("acz:thread/{me}"));
             items.extend(self::items(tx, &[], &[], &[who])?);
             answer = Some(Answer::Changed {
@@ -360,6 +357,19 @@ impl Writer {
     }
 }
 
+/// 変わったものと、確定した後に行うこと
+type Closed = (Vec<Item>, Vec<(ThreadId, Act)>);
+
+/// 片付けた答え。片付けていないのに、中身だけを消さない
+fn closed(made: Answer) -> Result<Closed, TurnError> {
+    match made {
+        Answer::Changed { items, then } => Ok((items, then)),
+        Answer::Recorded(rule) => {
+            Err(Mismatch::Row(format!("会話を片付けるはずが、何も変わらない: {rule:?}")).into())
+        }
+    }
+}
+
 /// 変わったものを、参照と今の状態で示す
 pub(super) fn items(
     tx: &WriteTx<'_>,
@@ -409,4 +419,16 @@ pub(super) fn items(
         add(format!("acz:thread/{me}"), found, false);
     }
     Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_talk_that_was_not_closed_is_not_erased() {
+        assert!(closed(Answer::Recorded(Rule::M8)).is_err());
+        let (items, then) = (vec![], vec![]);
+        assert!(closed(Answer::Changed { items, then }).is_ok());
+    }
 }

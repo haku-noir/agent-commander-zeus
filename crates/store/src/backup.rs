@@ -22,9 +22,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::DataRoot;
-use crate::db::{APPLICATION, Writer, connect, connect_to_read, generation};
+use crate::db::{APPLICATION, Writer, bring_up, connect, connect_to_read, forms, generation};
 use crate::digest;
-use crate::id::Ids;
+use crate::id::{Ids, SystemSource};
 use crate::keep::{Aged, Day, to_remove};
 use crate::ledger::{Ceilings, Outside, Saved, forget_old};
 use crate::results::{ResultStore, Working};
@@ -221,12 +221,7 @@ impl Files {
         let id = info.id.clone();
         let plain = Plain(self.of(&id, &format!("erase.{UNFINISHED}")));
         self.unpack(&info, &plain.0)?;
-        let mut conn = connect(&plain.0, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        // 落ちたら捨てる写しなので、ディスクを待たず、戻すための写しも書かない
-        conn.execute_batch(
-            "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF; PRAGMA foreign_keys = ON;
-             PRAGMA temp_store = MEMORY; PRAGMA secure_delete = ON;",
-        )?;
+        let mut conn = open_plain(&plain.0)?;
         let tx = conn.transaction()?;
         tx.execute("INSERT INTO erase_gate DEFAULT VALUES", [])?;
         let done = change(&tx)?;
@@ -236,6 +231,7 @@ impl Files {
         if conn.prepare("PRAGMA foreign_key_check")?.exists([])? || !whole(&conn) {
             return Err(BackupFault::NotOpen.into());
         }
+        info.form = form(&conn)?;
         info.counts = counts(&conn)?;
         info.results = used_results(&conn)?;
         conn.close().map_err(|(_, error)| error)?;
@@ -498,6 +494,21 @@ impl<W: Write> Write for Hashing<W> {
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
     }
+}
+
+/// 広げた控えを、直すために開く。前の版で取ったものは、戻すときと同じように、今の形に上げる。
+/// 今の列の一覧で探して消せるようにするため
+pub(crate) fn open_plain(plain: &Path) -> Result<Connection, StoreError> {
+    let mut conn = connect(plain, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // 落ちたら捨てる写しなので、ディスクを待たず、戻すための写しも書かない
+    conn.execute_batch(
+        "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF; PRAGMA foreign_keys = ON;
+         PRAGMA temp_store = MEMORY; PRAGMA secure_delete = ON;",
+    )?;
+    // 番号を使うのは、空のDBに初めの形を作るときだけ
+    let mut ids = Ids::new(SystemSource);
+    bring_up(&mut conn, forms(), &mut ids, |_, _| Ok(()))?;
+    Ok(conn)
 }
 
 /// 捨てると、広げたDBを消す

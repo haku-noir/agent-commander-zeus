@@ -294,7 +294,7 @@ fn an_erasure_tells_where_it_was_exported() {
     assert_eq!(done.notice, EXPORT_NOTICE);
     let secrets = Secrets::new(["key-1234".to_owned()]).unwrap();
     let look = writer.redactor().look(&secrets).unwrap();
-    let done = writer.redact(wish("key-1234")).unwrap().unwrap();
+    let done = writer.redact(wish("key-1234")).unwrap().done();
     assert!(!done.pending && done.left.is_empty(), "{done:?}");
     for exports in [&look.exports, &done.exports] {
         assert_eq!(exports.len(), 1);

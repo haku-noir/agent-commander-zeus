@@ -7,12 +7,32 @@ use super::results::{THREAD, files, save, talk};
 use super::*;
 use crate::table_tests::{erasing, fill};
 use crate::{
-    Backups, Effect, Erased, Guard, RedactError, RestoreFrom, Secrets, Wish, backups,
+    Backups, Effect, Erased, Guard, RedactError, Redacted, RestoreFrom, Secrets, Wish, backups,
     pending_erasures, redact, restore,
 };
 
 /// 引用符、逆斜線、日本語が入り、JSONの中では別の書き方になる
 const SECRET: &str = "sk-\"秘密\\9f";
+impl crate::Ready {
+    #[track_caller]
+    fn go(self) -> crate::Prepared {
+        match self {
+            Self::Go(prepared) => *prepared,
+            _ => panic!("消すものがあるはず"),
+        }
+    }
+}
+
+impl Redacted {
+    #[track_caller]
+    pub(super) fn done(self) -> Erased {
+        match self {
+            Self::Done(done) => *done,
+            other => panic!("消すはず: {other:?}"),
+        }
+    }
+}
+
 const PERSON: &str = "wmh:actor/1";
 
 fn secrets(all: &[&str]) -> Secrets {
@@ -150,7 +170,7 @@ fn every_column_is_erased_from_every_file() {
     assert!(!format!("{look:?}").contains("秘密"));
     assert_eq!(holding(&place.root, SECRET), before, "探すだけでは変えない");
 
-    let done = writer.redact(wish(SECRET)).unwrap().unwrap();
+    let done = writer.redact(wish(SECRET)).unwrap().done();
     clean(&done, &place.root);
     assert_eq!((done.backups, done.places.len()), (1, look.places.len()));
     // 全文が初めからない結果が、一つある
@@ -165,7 +185,7 @@ fn every_column_is_erased_from_every_file() {
         writer.redactor().look(&secrets(&[SECRET])).unwrap().total,
         0
     );
-    assert!(writer.redact(wish(SECRET)).unwrap().is_none());
+    assert_eq!(writer.redact(wish(SECRET)).unwrap(), Redacted::Nothing);
 }
 
 fn one<T: rusqlite::types::FromSql>(place: &Place, sql: &str) -> T {
@@ -192,7 +212,7 @@ fn a_forgotten_column_is_told() {
                 for (table, column) in part {
                     let (place, mut writer) = full();
                     redact::skip(Some((table, column)));
-                    let done = writer.redact(wish(SECRET)).unwrap().unwrap();
+                    let done = writer.redact(wish(SECRET)).unwrap().done();
                     redact::skip(None);
                     let name = format!("{table}.{column}:");
                     let told = done.left.iter().any(|left| left.place.starts_with(&name));
@@ -257,7 +277,7 @@ fn a_large_result_is_placed_again_without_it() {
             .iter()
             .all(|place| place.reference.as_ref() == Some(&wanted))
     );
-    let done = writer.redact(wish(SECRET)).unwrap().unwrap();
+    let done = writer.redact(wish(SECRET)).unwrap().done();
     clean(&done, &place.root);
     assert_eq!((files(&place).len(), done.backups), (2, 2));
 
@@ -277,23 +297,8 @@ fn a_large_result_is_placed_again_without_it() {
 /// ACZ-46：どの段で落ちても、間に何が起きても、もう一度行えば終わる
 #[test]
 fn a_kill_at_any_step_is_finished_by_doing_it_again() {
-    let points = [
-        "redact:noted",
-        "redact:placed",
-        "redact:changed",
-        "commit:appended",
-        "redact:committed",
-        "redact:stored",
-        "redact:compacted",
-        "rewrite:changed",
-        "rewrite:ready",
-        "rewrite:body",
-        "redact:backup",
-        "redact:discarded",
-        "redact:checked",
-    ];
     let between = ["nothing", "talk", "backup", "restore"];
-    let all: Vec<_> = points
+    let all: Vec<_> = POINTS
         .iter()
         .flat_map(|point| between.iter().map(move |what| (*point, *what)))
         .collect();
@@ -302,6 +307,152 @@ fn a_kill_at_any_step_is_finished_by_doing_it_again() {
             scope.spawn(|| part.iter().for_each(|(point, what)| cut_off(point, what)));
         }
     });
+}
+
+/// ACZ-46：続きが、また落ちても、もう一度行えば終わる。`first` と `second` で落とす
+fn cut_off_twice(place: &Place, first: &str, second: &str) {
+    let name = format!("{first} {second}");
+    drop(stopped(place, "redact", first));
+    drop(stopped(place, "redact", second));
+    let writer = place.open().unwrap();
+    usable(&place.root, &writer.backups());
+    drop(writer);
+    let stored = ["redact:committed", "redact:stored"];
+    if stored.contains(&second) {
+        // DBに確定してあれば、開いたときに詰め直しまで終わる
+        let marker = fs::read_to_string(place.root.erasing()).unwrap();
+        assert!(
+            marker.contains(r#""stage":"compacted""#),
+            "{name}: {marker}"
+        );
+    }
+    again(&place.root, false);
+    assert_eq!(holding(&place.root, SECRET), [""; 0], "{name}");
+    assert_eq!(pending_erasures(&place.root).unwrap(), [], "{name}");
+}
+
+const POINTS: [&str; 13] = [
+    "redact:noted",
+    "redact:placed",
+    "redact:changed",
+    "commit:appended",
+    "redact:committed",
+    "redact:stored",
+    "redact:compacted",
+    "rewrite:changed",
+    "rewrite:ready",
+    "rewrite:body",
+    "redact:backup",
+    "redact:discarded",
+    "redact:checked",
+];
+
+/// 続きも、同じ所で落ちる。控えのある場合
+#[test]
+fn a_kill_at_the_same_step_twice_is_finished() {
+    std::thread::scope(|scope| {
+        for points in POINTS.chunks(2) {
+            scope.spawn(move || {
+                for point in points {
+                    cut_off_twice(&story(), point, point);
+                }
+            });
+        }
+    });
+}
+
+/// 控えがなく、文字列がDBだけにある場合。確定の前に落ち、続きが確定のすぐ後に落ちると、もうどこにもない
+#[test]
+fn a_kill_after_a_kill_is_finished_without_a_backup() {
+    let firsts = [
+        "redact:noted",
+        "redact:placed",
+        "redact:changed",
+        "redact:committed",
+    ];
+    let seconds = [
+        "redact:noted",
+        "redact:changed",
+        "redact:committed",
+        "redact:stored",
+        "redact:compacted",
+        "redact:checked",
+    ];
+    std::thread::scope(|scope| {
+        for first in firsts {
+            scope.spawn(move || {
+                for second in seconds {
+                    let place = talk();
+                    save(&mut place.open().unwrap(), &format!("a {SECRET}")).unwrap();
+                    cut_off_twice(&place, first, second);
+                }
+            });
+        }
+    });
+}
+
+/// 前の版で取った控えからも消せる。今の版で足した列が、控えにはない
+#[test]
+fn a_backup_of_a_former_form_is_erased_too() {
+    use crate::db::use_forms;
+
+    const COLUMN: &str = "    model         TEXT,\n    input_tokens";
+    let old = FORMS[0].replace(COLUMN, "    input_tokens");
+    assert_ne!(old, FORMS[0]);
+    let old: &'static str = old.leak();
+    let both: &'static [&'static str] =
+        vec![old, "ALTER TABLE usage_records ADD COLUMN model TEXT"].leak();
+    use_forms(Some(&both[..1]));
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    save(&mut writer, &format!("a {SECRET}")).unwrap();
+    save(&mut writer, &large(SECRET)).unwrap();
+    take(&mut writer);
+    drop(writer);
+
+    use_forms(Some(both));
+    let mut writer = place.open().unwrap();
+    assert_eq!(
+        backups(&place.root).unwrap().len(),
+        2,
+        "形を変える前の控えも取る"
+    );
+    let done = writer.redact(wish(SECRET)).unwrap().done();
+    clean(&done, &place.root);
+    assert_eq!(done.backups, 2);
+    usable(&place.root, &writer.backups());
+    drop(writer);
+    let from = RestoreFrom::Here(backups(&place.root).unwrap()[0].id);
+    restore(&place.root, SystemSource, &from, None, false).unwrap();
+    assert_eq!(holding(&place.root, SECRET), [""; 0]);
+    use_forms(None);
+}
+
+/// ACZ-56：消し終えた操作を送り直したら、前に消したことを返す。「なかった」とも、もう一度消したとも答えない
+#[test]
+fn a_finished_operation_sent_again_is_told_as_finished() {
+    let place = story();
+    let mut writer = place.open().unwrap();
+    let first = wish(SECRET);
+    let op = first.op;
+    clean(&writer.redact(first).unwrap().done(), &place.root);
+    // その後に書かれていても、送り直しでは変えない
+    save(&mut writer, &format!("また {SECRET}")).unwrap();
+    let same = |secret| Wish { op, ..wish(secret) };
+    let again = writer.redact(same(SECRET)).unwrap();
+    let Redacted::Before(past) = &again else {
+        panic!("前に消したと答えるはず: {again:?}")
+    };
+    assert_eq!(past.op, op.to_string());
+    assert_eq!((past.items.len(), past.places.len()), (1, 4), "{past:?}");
+    assert_eq!(one::<i64>(&place, "SELECT count(*) FROM erasures"), 1);
+    // 理由の違う操作と、別の種類の操作の番号は、断る
+    let mut other = same(SECRET);
+    other.reason = None;
+    assert_eq!(writer.redact(other).unwrap_err().code(), "op_mismatch");
+    writer.redact(wish(SECRET)).unwrap().done();
+    // 後の消去で、照合値がなくなっても、同じに答える
+    assert_eq!(writer.redact(same(SECRET)).unwrap(), again);
 }
 
 fn cut_off(point: &str, what: &str) {
@@ -360,7 +511,7 @@ fn cut_off(point: &str, what: &str) {
 fn a_restore_does_not_bring_it_back() {
     let place = story();
     let mut writer = place.open().unwrap();
-    clean(&writer.redact(wish(SECRET)).unwrap().unwrap(), &place.root);
+    clean(&writer.redact(wish(SECRET)).unwrap().done(), &place.root);
     drop(writer);
     for one in backups(&place.root).unwrap() {
         let from = RestoreFrom::Here(one.id);
@@ -375,7 +526,7 @@ fn a_restore_does_not_bring_it_back() {
 fn what_is_written_again_is_told_apart() {
     let place = story();
     let mut writer = place.open().unwrap();
-    let prepared = writer.redactor().prepare(wish(SECRET)).unwrap().unwrap();
+    let prepared = writer.redactor().prepare(wish(SECRET)).unwrap().go();
     // 探した後に届いたものは、一緒に消える
     save(&mut writer, &format!("{SECRET} 探した後")).unwrap();
     save(&mut writer, &format!("探した後{}", large(SECRET))).unwrap();
@@ -404,7 +555,7 @@ fn what_is_written_again_is_told_apart() {
         continues,
         ..wish(SECRET)
     };
-    clean(&writer.redact(next).unwrap().unwrap(), &place.root);
+    clean(&writer.redact(next).unwrap().done(), &place.root);
 }
 
 /// 前からあった一時ファイルは、消さずに、残っていると示す
@@ -421,7 +572,7 @@ fn an_old_scratch_file_is_left_and_shown() {
     drop(opened);
     let mut writer = place.open().unwrap();
     save(&mut writer, "a sk-old").unwrap();
-    let done = writer.redact(wish("sk-old")).unwrap().unwrap();
+    let done = writer.redact(wish("sk-old")).unwrap().done();
     let left: Vec<_> = done
         .left
         .iter()
@@ -461,7 +612,7 @@ fn an_unusable_backup_is_shown_first_and_waited_for() {
         accept_unreachable: true,
         ..wish(SECRET)
     };
-    let done = writer.redact(accepted).unwrap().unwrap();
+    let done = writer.redact(accepted).unwrap().done();
     assert!(
         done.left.is_empty() && done.pending && done.backups == 1,
         "{done:?}"
@@ -508,7 +659,7 @@ fn another_string_does_not_finish_the_former_one() {
         matches!(refused, Err(RedactError::NotTheSame)),
         "{refused:?}"
     );
-    let done = writer.redact(other()).unwrap().unwrap();
+    let done = writer.redact(other()).unwrap().done();
     assert!(!done.pending && holding(&place.root, "other-key").is_empty());
     assert_eq!(
         pending_erasures(&place.root).unwrap()[0].op,
@@ -535,7 +686,7 @@ fn a_short_string_needs_its_count() {
         let refused = writer.redact(short(shown));
         assert!(matches!(refused, Err(RedactError::Many(2))), "{refused:?}");
     }
-    let done = writer.redact(short(Some(2))).unwrap().unwrap();
+    let done = writer.redact(short(Some(2))).unwrap().done();
     assert!(!done.pending && done.left.is_empty());
     let text = "SELECT text FROM events";
     assert_eq!(one::<String>(&place, text), "［消去］さんと［消去］さん");
@@ -548,7 +699,7 @@ fn a_string_like_a_number_is_checked_by_columns_only() {
     let mut writer = place.open().unwrap();
     for secret in ["00000", "thread_id"] {
         save(&mut writer, &format!("x {secret} y")).unwrap();
-        let done = writer.redact(wish(secret)).unwrap().unwrap();
+        let done = writer.redact(wish(secret)).unwrap().done();
         assert!(
             !done.raw_checked && done.left.is_empty() && !done.pending,
             "{done:?}"
@@ -594,7 +745,7 @@ fn each_talk_is_told_once_with_its_first_turn() {
     run(&mut writer, &sql);
     let request = wish("key-1234");
     let op = request.op.to_string();
-    writer.redact(request).unwrap().unwrap();
+    writer.redact(request).unwrap().done();
     let sql = "SELECT group_concat(substr(thread_id, 26) || ifnull(first_turn, '-') || type || actor, ' ')
                FROM (SELECT * FROM changes ORDER BY thread_id)";
     let told = |thread, turn| format!("{thread}{turn}redacted{PERSON}");
@@ -622,7 +773,7 @@ fn a_string_over_two_rows_of_a_saying_is_found() {
                  ('#3', '{THREAD}', 1, 'agent', '@3', '-22, ok hun'), ('#4', '{THREAD}', 2, 'agent', '@4', 'ter-22')"
         ),
     );
-    let done = writer.redact(wish("hunter-22")).unwrap().unwrap();
+    let done = writer.redact(wish("hunter-22")).unwrap().done();
     assert!(!done.pending && done.places.len() == 3, "{done:?}");
     let sql = "SELECT group_concat(text, '|') FROM (SELECT text FROM events ORDER BY seq)";
     let wanted = "key is ［消去］|［消去］|［消去］, ok hun|ter-22";
@@ -648,7 +799,7 @@ fn names_that_became_the_same_are_kept_apart_or_joined() {
         secrets: secrets(&["key-aaaa", "key-bbbb"]),
         ..wish("key-aaaa")
     };
-    let done = writer.redact(both).unwrap().unwrap();
+    let done = writer.redact(both).unwrap().done();
     assert!(!done.pending && done.left.is_empty(), "{done:?}");
     let count = |sql: &str| one::<i64>(&place, sql);
     assert_eq!(
@@ -712,7 +863,7 @@ fn a_path_rule_is_widened_and_never_loosened() {
         .look(&secrets(&["key-1234"]))
         .unwrap()
         .guards;
-    let done = writer.redact(wish("key-1234")).unwrap().unwrap();
+    let done = writer.redact(wish("key-1234")).unwrap().done();
     assert_eq!(done.guards, guards, "消す前にも、同じものを示す");
     let guard = |table: &str, row: &str, effect, loosens| Guard {
         table: table.into(),
@@ -783,7 +934,7 @@ fn a_widened_path_stops_before_the_string() {
     let sql =
         format!("INSERT INTO path_rules VALUES ('{key}', '{path}', '{{\"all\":\"deny\"}}', '@1')");
     run(&mut writer, &sql);
-    let done = writer.redact(wish("half/rest-1")).unwrap().unwrap();
+    let done = writer.redact(wish("half/rest-1")).unwrap().done();
     let to = base.to_owned();
     assert_eq!(done.guards[0].effect, Effect::Widened { to });
     let left = "SELECT path || path_key FROM path_rules";
@@ -831,7 +982,7 @@ fn attachments_are_erased_or_shown() {
         ),
     );
     take(&mut writer);
-    let done = writer.redact(wish("key-1234")).unwrap().unwrap();
+    let done = writer.redact(wish("key-1234")).unwrap().done();
     let others: Vec<_> = done
         .other_attachments
         .iter()
@@ -851,7 +1002,7 @@ fn attachments_are_erased_or_shown() {
         attachments: vec![id("3").parse().unwrap()],
         ..wish("key-1234")
     };
-    let done = writer.redact(next).unwrap().unwrap();
+    let done = writer.redact(next).unwrap().done();
     assert!(!done.pending && done.left.is_empty(), "{done:?}");
     assert_eq!(fs::read(folder.join(id("3"))).unwrap(), b"");
     // 控えの中の、大きさと照合値も合う
@@ -890,7 +1041,7 @@ fn an_open_reader_leaves_it_pending() {
         reader
     };
     let reader = read();
-    let done = writer.redact(wish(SECRET)).unwrap().unwrap();
+    let done = writer.redact(wish(SECRET)).unwrap().done();
     assert!(done.pending && done.backups == 2, "{done:?}");
     drop(reader);
 
@@ -900,7 +1051,7 @@ fn an_open_reader_leaves_it_pending() {
         ..wish(SECRET)
     };
     let reader = read();
-    let prepared = writer.redactor().prepare(next).unwrap().unwrap();
+    let prepared = writer.redactor().prepare(next).unwrap().go();
     let erasing = writer.erase(prepared).unwrap();
     // 読み終わっていれば、控えの後でもう一度試して、終わる
     drop(reader);
@@ -914,11 +1065,11 @@ fn the_same_operation_goes_on_from_where_it_stopped() {
     let mut writer = place.open().unwrap();
     let first = wish(SECRET);
     let op = first.op;
-    let prepared = writer.redactor().prepare(first).unwrap().unwrap();
+    let prepared = writer.redactor().prepare(first).unwrap().go();
     drop(writer.erase(prepared).unwrap());
     save(&mut writer, &format!("また {SECRET}")).unwrap();
     let same = Wish { op, ..wish(SECRET) };
-    clean(&writer.redact(same).unwrap().unwrap(), &place.root);
+    clean(&writer.redact(same).unwrap().done(), &place.root);
     let count = |sql: &str| one::<i64>(&place, sql);
     assert_eq!(count("SELECT count(*) FROM erasures"), 2);
     assert_eq!(count("SELECT count(DISTINCT op_id) FROM changes"), 2);
@@ -931,7 +1082,7 @@ fn talks_go_on_while_the_backups_are_rewritten() {
     let place = story();
     let mut writer = place.open().unwrap();
     (0..3).for_each(|_| _ = take(&mut writer));
-    let prepared = writer.redactor().prepare(wish(SECRET)).unwrap().unwrap();
+    let prepared = writer.redactor().prepare(wish(SECRET)).unwrap().go();
     let erasing = writer.erase(prepared).unwrap();
     // 読んでいるものがあって、WALを空にするのを待つときも、止めない
     let reader = place.direct();
@@ -988,7 +1139,7 @@ fn how_long_it_takes() {
     (0..10).for_each(|_| _ = take(&mut writer));
     let size = fs::metadata(place.root.db()).unwrap().len() >> 20;
     let start = std::time::Instant::now();
-    let prepared = writer.redactor().prepare(wish(SECRET)).unwrap().unwrap();
+    let prepared = writer.redactor().prepare(wish(SECRET)).unwrap().go();
     let looked = start.elapsed();
     let erasing = writer.erase(prepared).unwrap();
     let stopped = start.elapsed() - looked;

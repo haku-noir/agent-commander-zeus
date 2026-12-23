@@ -35,8 +35,10 @@ pub(super) enum Stage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Entry {
-    /// 読めない印なら空
+    /// 初めに消そうとした操作。読めない印なら空
     pub(super) op: String,
+    /// DBを確定するのに使う操作。続きを別の操作で行うと、`op` とは違う
+    pub(super) by: String,
     pub(super) at: String,
     pub(super) stage: Stage,
     /// DBの中で見つかった
@@ -66,6 +68,7 @@ pub(super) fn read(root: &DataRoot) -> Result<Vec<Entry>, StoreError> {
         Found::Missing => vec![],
         Found::Broken => vec![Entry {
             op: String::new(),
+            by: String::new(),
             at: String::new(),
             stage: Stage::Compacted,
             in_data: false,
@@ -153,7 +156,7 @@ pub(crate) fn finish_on_open(root: &DataRoot, conn: &Connection) -> Result<(), S
             continue;
         }
         let stored = entry.stage == Stage::Stored
-            || (entry.stage == Stage::Noted && stored(conn, &entry.op)?);
+            || (entry.stage == Stage::Noted && stored(conn, &entry.by)?);
         // できなくても、開くのは止めない。続きを行うときに、もう一度試す
         if stored && compact(conn) == Packed::Done {
             entry.stage = Stage::Compacted;

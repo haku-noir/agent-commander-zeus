@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 use crate::ai::AiValue;
 use crate::backup::position;
 use crate::config::DataRoot;
-use crate::db::{FORMS, Writer, connect_to_read, generation};
+use crate::db::{Writer, connect_to_read, forms, generation};
 use crate::digest;
 use crate::results::{ResultStore, Working};
 use crate::sealed::{self, Found, unfinished};
@@ -679,7 +679,7 @@ impl Exporting {
         let conn = &self.source;
         let head = json!({
             "format": FORMAT,
-            "form": FORMS.len(),
+            "form": forms().len(),
             "generation": generation(conn)?.to_string(),
             "position": position(conn)?,
             "at": self.at,

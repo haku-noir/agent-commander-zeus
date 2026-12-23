@@ -26,8 +26,8 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::backup::{BackupFault, BackupInfo, BrokenDb, Files, Plain, broken_dbs};
-use crate::db::{FORMS, Writer, connect_to_read};
+use crate::backup::{BackupFault, BackupInfo, BrokenDb, Files, Plain, broken_dbs, open_plain};
+use crate::db::{Writer, connect_to_read, forms};
 use crate::export::{self, ExportPlace};
 use crate::requests::{record, recorded};
 use crate::results::{ResultStore, Sweeping};
@@ -132,6 +132,8 @@ pub struct Look {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Erased {
     pub op: String,
+    /// 同じ操作IDで、前の回にDBから消してあった分。`places` には、その後に見つかったものだけが入る
+    pub before: Option<Past>,
     pub places: Vec<Place>,
     /// 変わった守り
     pub guards: Vec<Guard>,
@@ -263,7 +265,7 @@ impl Redactor {
         info: BackupInfo,
         finder: &Finder<'_>,
     ) -> Result<Result<InBackup, BackupFault>, StoreError> {
-        if info.form > FORMS.len() as u32 {
+        if info.form > forms().len() as u32 {
             return Ok(Err(BackupFault::NotOpen));
         }
         let folder = self.0.root().backup();
@@ -273,7 +275,7 @@ impl Redactor {
             Err(StoreError::BackupUnusable(fault)) => return Ok(Err(fault)),
             done => done?,
         }
-        let conn = connect_to_read(&plain.0)?;
+        let conn = open_plain(&plain.0)?;
         let found = finder.scan(&conn)?;
         let sql = "SELECT 1 FROM requests WHERE digest IS NOT NULL";
         let needs = !found.is_empty() || conn.prepare(sql)?.exists([])?;
@@ -281,11 +283,18 @@ impl Redactor {
         Ok(Ok(InBackup { info, count, needs }))
     }
 
-    /// 探し直して、消す用意をする。`None` なら、消すものがない。
+    /// 探し直して、消す用意をする。
     /// ここから [`Erasing::finish`] が終わるまで、新しい控えは作れない。会話は続けられる
-    pub fn prepare(&self, wish: Wish) -> Result<Option<Prepared>, RedactError> {
+    pub fn prepare(&self, wish: Wish) -> Result<Ready, RedactError> {
         let sweeping = self.0.start_sweeping()?;
         let root = self.0.root();
+        let known = pending::read(root)?;
+        let op = wish.op.to_string();
+        if !known.iter().any(|entry| entry.op == op || entry.by == op)
+            && let Some(past) = past(&connect_to_read(&root.db())?, &wish)?
+        {
+            return Ok(Ready::Before(past));
+        }
         let mut survey = self.survey(&wish.secrets, &wish.attachments)?;
         let look = &survey.look;
         let unreachable = !look.unusable.is_empty() || !look.broken.is_empty();
@@ -295,9 +304,10 @@ impl Redactor {
                 broken: look.broken.clone(),
             });
         }
-        let known = pending::read(root)?;
         let before = wish.continues.unwrap_or(wish.op).to_string();
-        let before = known.into_iter().find(|entry| entry.op == before);
+        let before = known
+            .into_iter()
+            .find(|entry| entry.op == before || entry.by == before);
         if let Some(before) = &before
             && !self.the_same(before, &survey)?
         {
@@ -306,7 +316,7 @@ impl Redactor {
         // 中を調べられない添付を消すと選んだだけのときも、続ける
         let nothing = look.total == 0 && survey.papers.values().all(|paper| paper.count == 0);
         if before.is_none() && nothing && survey.swaps.hits.is_empty() {
-            return Ok(None);
+            return Ok(Ready::Nothing);
         }
         if look.short && wish.shown.is_none_or(|shown| look.total > shown) {
             return Err(RedactError::Many(look.total));
@@ -314,10 +324,19 @@ impl Redactor {
 
         let conn = connect_to_read(&root.db())?;
         let with_it = survey.backups.iter().filter(|one| one.count > 0);
+        // 前の回でDBを確定してあり、詰め直しがまだなら、落ちてもそれを忘れない
+        let committed = before
+            .as_ref()
+            .is_some_and(|before| before.stage >= Stage::Stored);
         let mut entry = Entry {
             op: before.map_or_else(|| wish.op.to_string(), |before| before.op),
+            by: wish.op.to_string(),
             at: String::new(),
-            stage: Stage::Noted,
+            stage: if committed {
+                Stage::Stored
+            } else {
+                Stage::Noted
+            },
             in_data: look.places.iter().any(|one| one.table != "exports"),
             backups: with_it
                 .map(|one| (one.info.id.clone(), one.info.digest.clone()))
@@ -349,13 +368,13 @@ impl Redactor {
         survey.papers = look_at_attachments(root, &conn, &wish.secrets, &wish.attachments, true)?.0;
         #[cfg(test)]
         crate::stop::at("redact:placed");
-        Ok(Some(Prepared {
+        Ok(Ready::Go(Box::new(Prepared {
             store: self.0.clone(),
             wish,
             survey,
             entry,
             _sweeping: sweeping,
-        }))
+        })))
     }
 
     /// 前に消し始めた文字列と同じか。まだ直していない所には、必ずあるはず
@@ -373,9 +392,75 @@ impl Redactor {
         let nowhere = survey.look.total == 0
             && before.in_data
             && before.stage == Stage::Noted
-            && !stored(&conn, &before.op)?;
+            && !stored(&conn, &before.by)?;
         Ok(backups && results && !nowhere)
     }
+}
+
+/// [`Redactor::prepare`] の答え
+pub enum Ready {
+    /// どこにもない
+    Nothing,
+    /// この操作IDでは、前に消し終えている。文字列は探していない
+    Before(Past),
+    Go(Box<Prepared>),
+}
+
+/// [`Writer::redact`] の答え
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Redacted {
+    /// どこにもない
+    Nothing,
+    /// この操作IDでは、前に消し終えている。返事が届かなかったときの送り直しに返す
+    Before(Past),
+    Done(Box<Erased>),
+}
+
+/// 前に受けた、同じ操作IDの消去。見つかった数は残していない
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Past {
+    pub op: String,
+    pub at: String,
+    /// 消した場所。`events:<番号>` のように、表と番号だけ
+    pub places: Vec<String>,
+    /// 変わった会話
+    pub items: Vec<Item>,
+}
+
+/// 操作の内容。文字列そのものは入れない。照合値から当てられるため。送り直しの文字列が違っても、分からない
+fn with_operation<T>(wish: &Wish, run: impl FnOnce(&Operation<'_>, Option<&str>) -> T) -> T {
+    let reason = wish.reason.as_ref().map(|one| wish.secrets.masked(one));
+    let input = json!({ "reason": reason });
+    let operation = Operation {
+        id: wish.op,
+        name: "redact",
+        caller: &wish.by,
+        input: &input,
+    };
+    run(&operation, reason.as_deref())
+}
+
+fn past(conn: &Connection, wish: &Wish) -> Result<Option<Past>, StoreError> {
+    let sql = "SELECT operation, digest, result, r.at, places FROM requests AS r
+               LEFT JOIN erasures USING (op_id) WHERE op_id = ?1";
+    let mut read = conn.prepare(sql)?;
+    let mut rows = read.query([wish.op.to_string()])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let digest: Option<[u8; 32]> = row.get(1)?;
+    let wanted = with_operation(wish, |operation, _| operation.digest());
+    if row.get::<_, String>(0)? != "redact" || digest.is_some_and(|digest| digest != wanted) {
+        return Err(StoreError::OpMismatch);
+    }
+    let places: Option<String> = row.get(4)?;
+    Ok(Some(Past {
+        op: wish.op.to_string(),
+        at: row.get(3)?,
+        places: places.map_or(Ok(vec![]), |places| serde_json::from_str(&places))?,
+        items: serde_json::from_str(&row.get::<_, String>(2)?)?,
+    }))
 }
 
 /// 消す用意ができたもの。捨てると、途中の印は残る
@@ -391,6 +476,7 @@ pub struct Prepared {
 #[must_use = "finish を呼ぶまで、控えには残っている"]
 pub struct Erasing {
     prepared: Prepared,
+    before: Option<Past>,
     packed: Packed,
     /// 消した時刻
     at: String,
@@ -405,12 +491,13 @@ impl Writer {
         Redactor(self.result_store())
     }
 
-    /// 探すところから確かめるところまでを、続けて行う。`None` なら、消すものがない
-    pub fn redact(&mut self, wish: Wish) -> Result<Option<Erased>, RedactError> {
-        match self.redactor().prepare(wish)? {
-            Some(prepared) => Ok(Some(self.erase(prepared)?.finish()?)),
-            None => Ok(None),
-        }
+    /// 探すところから確かめるところまでを、続けて行う
+    pub fn redact(&mut self, wish: Wish) -> Result<Redacted, RedactError> {
+        Ok(match self.redactor().prepare(wish)? {
+            Ready::Go(prepared) => Redacted::Done(Box::new(self.erase(*prepared)?.finish()?)),
+            Ready::Before(past) => Redacted::Before(past),
+            Ready::Nothing => Redacted::Nothing,
+        })
     }
 
     /// 途中の印を外す。文字列が分からなくなったか、残ってもよいと利用者が決めたとき
@@ -430,17 +517,12 @@ impl Writer {
             entry,
             ..
         } = &mut prepared;
-        let reason = wish.reason.as_ref().map(|one| wish.secrets.masked(one));
-        let input = json!({ "reason": reason });
-        let operation = Operation {
-            id: wish.op,
-            name: "redact",
-            caller: &wish.by,
-            input: &input,
-        };
-        let digest = operation.digest();
+        let (digest, reason) = with_operation(wish, |operation, reason| {
+            (operation.digest(), reason.map(str::to_owned))
+        });
         let mut tx = self.begin()?;
         let again = recorded(&tx, wish.op, &digest)?.is_some();
+        let before = if again { past(tx.conn(), wish)? } else { None };
         // 探した後に置かれた、大きな結果
         let new = not_known(tx.conn(), &survey.swaps)?;
         look_at_results(store, &wish.secrets, &mut survey.swaps, new, true)?;
@@ -490,7 +572,9 @@ impl Writer {
         }
         tx.conn().execute("DELETE FROM erase_gate", [])?;
         if !again {
-            record(&mut tx, &operation, &digest, &items)?;
+            with_operation(wish, |operation, _| {
+                record(&mut tx, operation, &digest, &items)
+            })?;
         }
         #[cfg(test)]
         crate::stop::at("redact:changed");
@@ -513,6 +597,7 @@ impl Writer {
         #[cfg(test)]
         crate::stop::at("redact:compacted");
         Ok(Erasing {
+            before,
             packed,
             prepared,
             at,
@@ -527,6 +612,7 @@ impl Erasing {
     /// 控えを直し、古い結果のファイルを消し、残っていないことを確かめる。会話は続けられる
     pub fn finish(self) -> Result<Erased, RedactError> {
         let Self {
+            before,
             packed,
             prepared,
             at,
@@ -628,6 +714,7 @@ impl Erasing {
         set(root, &op, pending.then_some(entry))?;
         Ok(Erased {
             op,
+            before,
             places,
             guards,
             backups: done,
