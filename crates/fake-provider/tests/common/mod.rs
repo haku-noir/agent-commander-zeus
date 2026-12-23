@@ -9,6 +9,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+use acz_fake_provider::harness::{Records, Script};
 use serde_json::{Value, json};
 
 pub const CLAUDE: &str = env!("CARGO_BIN_EXE_fake-claude");
@@ -17,14 +18,7 @@ pub const ACP: &str = env!("CARGO_BIN_EXE_fake-acp");
 
 /// 台本を置き、そのための環境変数を返す。
 pub fn script_env(dir: &Path, lines: &[Value]) -> Vec<(String, String)> {
-    let script = dir.join("script.jsonl");
-    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
-    std::fs::write(&script, text.join("\n")).unwrap();
-    let path = |p: &Path| p.to_str().unwrap().to_string();
-    vec![
-        ("ACZ_FAKE_SCRIPT".into(), path(&script)),
-        ("ACZ_FAKE_RECORD_DIR".into(), path(&dir.join("records"))),
-    ]
+    Script::from(lines).write(dir).0
 }
 
 pub struct Fake {
@@ -35,15 +29,17 @@ pub struct Fake {
 
 impl Fake {
     pub fn start(program: &str, dir: &Path, script: &[Value], args: &[&str]) -> Self {
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .current_dir(dir)
             .envs(script_env(dir, script))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        // 実物と同じく、子孫ごと止められるようにする。
+        acz_os_platform::configure_agent_process(&mut command);
+        let mut child = command.spawn().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let (sender, lines) = channel();
         std::thread::spawn(move || {
@@ -84,23 +80,14 @@ impl Fake {
         let rest = self.lines.iter().collect();
         let output = self.child.wait_with_output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        (rest, output.status.code().unwrap(), stderr)
+        (rest, output.status.code().unwrap_or(-1), stderr)
     }
 }
 
 /// 起動ごとの記録を、順に読む。
 pub fn records(dir: &Path, launch: u32) -> Vec<Value> {
-    let launch = dir.join("records").join(format!("launch-{launch:03}"));
-    let mut files: Vec<_> = std::fs::read_dir(launch)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "json"))
-        .collect();
-    files.sort();
-    files
-        .iter()
-        .map(|path| serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
-        .collect()
+    let all = Records::new(dir.join("records")).launch(launch).read();
+    all.into_iter().map(|(_, record)| record).collect()
 }
 
 pub fn of_kind(records: &[Value], kind: &str) -> Vec<Value> {

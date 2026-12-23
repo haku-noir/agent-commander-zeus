@@ -30,6 +30,7 @@ dependencies = [
 name = "acz-fake-provider"
 version = "0.1.0"
 dependencies = [
+ "acz-os-platform",
  "acz-provider-acp",
  "acz-provider-claude",
  "acz-provider-codex",
