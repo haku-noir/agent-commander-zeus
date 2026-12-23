@@ -22,6 +22,7 @@ use crate::{QuotaBook, Totals, context_of, text_of};
 const PAST_KEPT: usize = 32;
 /// 打ち切りなどの、わけの文の長さの上限（バイト）。
 const REASON_LIMIT: usize = 2 * 1024;
+const STOPPED: &str = "中断しました";
 
 /// 入力と関係なく届く知らせ。何か出したことに数えない。
 const NOISE: [&str; 11] = [
@@ -164,6 +165,10 @@ pub(super) struct CodexReader {
     /// 応答を終わらせた誤り。
     error: Value,
     interrupted: Option<Instant>,
+    /// 中断を求めてから、その応答が終わるまで。その間に届いた問い合わせは、渡さずに拒否する。
+    stopping: bool,
+    /// 中断を求めたときに、待っていた問い合わせ。
+    given_up: Vec<Dropped<Door>>,
     /// 応答の番号が分かったら、すぐ中断する。
     interrupt_next: bool,
     until: Option<i64>,
@@ -183,6 +188,12 @@ fn door_reply(rpc: &Rpc<Call>, door: Door, allow: bool) -> String {
                 false => json!({ "action": "decline", "content": null }),
             },
         ),
+    }
+}
+
+fn no(reason: &str) -> Verdict {
+    Verdict::Deny {
+        reason: reason.into(),
     }
 }
 
@@ -256,6 +267,8 @@ impl CodexReader {
             totals: HashMap::new(),
             error: Value::Null,
             interrupted: None,
+            stopping: false,
+            given_up: Vec::new(),
             interrupt_next: false,
             until: None,
             limited: None,
@@ -363,8 +376,19 @@ impl CodexReader {
             return Err(Unwritten::NotAnswering);
         }
         self.interrupted = Some(now + self.setup.interrupt_limit);
+        self.stopping = true;
+        let gone = self.asks.refuse_where(|q| !q.background, &no(STOPPED));
+        self.given_up.extend(gone);
         self.interrupt_next = self.turn.is_none();
         Ok(self.interrupt_line())
+    }
+
+    /// 中断を書いた後に、待っていた問い合わせを片付ける。先に答えると、応答が進んでしまう。
+    pub(super) fn give_up_asks(&mut self) -> Out {
+        let mut out = Out::default();
+        let gone = std::mem::take(&mut self.given_up);
+        self.drop_asks(&mut out, gone, STOPPED);
+        out
     }
 
     fn interrupt_line(&mut self) -> Option<String> {
@@ -584,11 +608,11 @@ impl CodexReader {
         let extra = self.left.len().saturating_sub(PAST_KEPT);
         self.left.drain(..extra);
 
-        let stopped = broken.is_err();
-        let gone = self
-            .asks
-            .drop_where(|q| q.of == Some(token) && (stopped || !q.background));
-        self.drop_asks(out, gone, "応答が終わりました");
+        // 別のエージェントからの問い合わせは、応答が終わっても続く。
+        const ENDED: &str = "応答が終わりました";
+        let ended = |q: &Question<Door>| q.of == Some(token) && !q.background;
+        let gone = self.asks.refuse_where(ended, &no(ENDED));
+        self.drop_asks(out, gone, ENDED);
         match broken {
             Ok(doubt) => out.tell(Signal::Completed {
                 read,
@@ -612,6 +636,7 @@ impl CodexReader {
         let extra = self.past.len().saturating_sub(PAST_KEPT);
         self.past.drain(..extra);
         self.interrupted = None;
+        self.stopping = out.close;
         self.streamed.clear();
         self.error = Value::Null;
     }
@@ -699,6 +724,7 @@ impl CodexReader {
                 self.starting = None;
                 self.interrupt_next = false;
                 self.interrupted = None;
+                self.stopping = false;
                 self.inputs.retain(|i| i.token != token);
                 let mut body = error.data;
                 if body["message"].is_null() {
@@ -998,6 +1024,10 @@ impl CodexReader {
             background: self.elsewhere(&params),
             door,
         };
+        if self.stopping && !question.background {
+            let door = self.asks.refuse(question, &no(STOPPED));
+            return out.replies.push(door_reply(&self.rpc, door, false));
+        }
         match self.asks.ask(question, now) {
             Asked::New => out.tell(Signal::Ask(ask)),
             Asked::Joined => {}
@@ -1079,10 +1109,7 @@ impl Reader for CodexReader {
     fn tick(&mut self, now: Instant) -> Out {
         const LATE: &str = "長く答えがなかったので、拒否しました";
         let mut out = Out::default();
-        let deny = Verdict::Deny {
-            reason: LATE.into(),
-        };
-        let gone = self.asks.expire(now, &deny);
+        let gone = self.asks.expire(now, &no(LATE));
         self.drop_asks(&mut out, gone, LATE);
         for input in &mut self.inputs {
             if let Some((taken @ Taken::Waiting, until)) = &mut input.steer

@@ -22,7 +22,7 @@ impl Out {
         self.signals.push(signal);
     }
 
-    /// 答えないまま要らなくなった問い合わせを片付ける。CLI がまだ待っていてもよいように、拒否を返す。
+    /// 尋ねた相手に、もう要らないと伝える。CLI がまだ待っていてもよいように、拒否を返す。
     pub fn drop_asks<D>(&mut self, gone: Vec<Dropped<D>>, why: &str, deny: impl Fn(D) -> String) {
         for dropped in gone {
             self.replies.extend(dropped.doors.into_iter().map(&deny));

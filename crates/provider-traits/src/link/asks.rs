@@ -56,8 +56,8 @@ pub struct Asks<D> {
     /// 答えを待つ上限。
     limit: Duration,
     waiting: Vec<Waiting<D>>,
-    /// 答えた呼び出しの、道具、中身、答え。
-    said: HashMap<String, (String, Value, Verdict)>,
+    /// 答えた呼び出しの、道具、中身、答え。答えないまま取り消されたものは、答えが `None`。
+    said: HashMap<String, (String, Value, Option<Verdict>)>,
 }
 
 impl<D> Asks<D> {
@@ -74,7 +74,7 @@ impl<D> Asks<D> {
         if !question.call_id.is_empty() {
             let same =
                 |tool: &str, input: &Value| *tool == question.tool && *input == question.input;
-            if let Some((tool, input, verdict)) = self.said.get(&question.call_id)
+            if let Some((tool, input, Some(verdict))) = self.said.get(&question.call_id)
                 && same(tool, input)
             {
                 return Asked::Same(question.door, verdict.clone());
@@ -99,19 +99,47 @@ impl<D> Asks<D> {
     pub fn answer(&mut self, id: &AskId, verdict: &Verdict) -> Option<Vec<D>> {
         let at = self.waiting.iter().position(|w| w.question.id == *id)?;
         let waiting = self.waiting.remove(at);
-        let question = &waiting.question;
-        if !question.call_id.is_empty() {
-            let what = (question.tool.clone(), question.input.clone());
-            self.said
-                .insert(question.call_id.clone(), (what.0, what.1, verdict.clone()));
-        }
+        self.remember(&waiting.question, Some(verdict.clone()));
         Some(Dropped::from(waiting).doors)
     }
 
-    /// 条件に合うものを、答えないまま外す。
+    fn remember(&mut self, question: &Question<D>, verdict: Option<Verdict>) {
+        if !question.call_id.is_empty() {
+            let said = (question.tool.clone(), question.input.clone(), verdict);
+            self.said.insert(question.call_id.clone(), said);
+        }
+    }
+
+    /// 尋ねずに拒否する。同じ呼び出しに前に許可していても、拒否として覚え直す。
+    pub fn refuse(&mut self, question: Question<D>, verdict: &Verdict) -> D {
+        self.remember(&question, Some(verdict.clone()));
+        question.door
+    }
+
+    /// 条件に合うものに、拒否で答える。
+    pub fn refuse_where(
+        &mut self,
+        gone: impl Fn(&Question<D>) -> bool,
+        verdict: &Verdict,
+    ) -> Vec<Dropped<D>> {
+        self.take_where(gone, Some(verdict))
+    }
+
+    /// 条件に合うものを、答えないまま外す。プロバイダが取り消したときに使う。
     pub fn drop_where(&mut self, gone: impl Fn(&Question<D>) -> bool) -> Vec<Dropped<D>> {
-        let out = self.waiting.extract_if(.., |w| gone(&w.question));
-        out.map(Dropped::from).collect()
+        self.take_where(gone, None)
+    }
+
+    fn take_where(
+        &mut self,
+        gone: impl Fn(&Question<D>) -> bool,
+        verdict: Option<&Verdict>,
+    ) -> Vec<Dropped<D>> {
+        let taken: Vec<Waiting<D>> = self.waiting.extract_if(.., |w| gone(&w.question)).collect();
+        for waiting in &taken {
+            self.remember(&waiting.question, verdict.cloned());
+        }
+        taken.into_iter().map(Dropped::from).collect()
     }
 
     /// 待つ上限を過ぎたもの。拒否として覚える。
@@ -137,8 +165,9 @@ impl<D> Asks<D> {
     /// 結果が届いた道具に、許可を出していたか。結果は一度だけ来るので、覚えたことを消す。
     pub fn settle(&mut self, call_id: &str) -> Permission {
         match self.said.remove(call_id) {
-            Some((_, _, Verdict::Allow)) => Permission::Allowed,
-            Some((_, _, Verdict::Deny { .. })) => Permission::Denied,
+            Some((_, _, Some(Verdict::Allow))) => Permission::Allowed,
+            Some((_, _, Some(Verdict::Deny { .. }))) => Permission::Denied,
+            Some((_, _, None)) => Permission::Unanswered,
             None if self.waiting.iter().any(|w| w.question.call_id == call_id) => {
                 Permission::Unanswered
             }
@@ -218,6 +247,32 @@ mod tests {
             asks.ask(question("b", "t1", "ls"), now + LIMIT),
             Asked::Same(_, Verdict::Deny { .. })
         ));
+    }
+
+    #[test]
+    fn a_refusal_replaces_an_earlier_yes_and_a_withdrawal_is_not_an_answer() {
+        let now = Instant::now();
+        let mut asks = Asks::new(LIMIT);
+        let deny = Verdict::Deny { reason: "x".into() };
+        asks.ask(question("a", "t1", "ls"), now);
+        asks.answer(&AskId("a".into()), &Verdict::Allow);
+        // 前に許可した呼び出しでも、許可では返さない。
+        assert_eq!(asks.refuse(question("b", "t1", "ls"), &deny), "b");
+        assert_eq!(asks.settle("t1"), Permission::Denied);
+
+        for call in ["t2", "t3"] {
+            asks.ask(question(call, call, "ls"), now);
+        }
+        assert_eq!(asks.refuse_where(|q| q.call_id == "t2", &deny).len(), 1);
+        assert_eq!(asks.drop_where(|_| true).len(), 1);
+        assert_eq!(asks.settle("t2"), Permission::Denied);
+        // 取り消された後の、同じ呼び出しの問い合わせは、改めて尋ねる。
+        assert!(matches!(
+            asks.ask(question("c", "t3", "ls"), now),
+            Asked::New
+        ));
+        asks.drop_where(|_| true);
+        assert_eq!(asks.settle("t3"), Permission::Unanswered);
     }
 
     #[test]

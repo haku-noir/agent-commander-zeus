@@ -337,6 +337,10 @@ fn a_background_question_outlives_a_finished_answer() {
     let mut talk = Talk::started();
     let mut background = can_use("c1", "t1", "ls");
     background["request"]["agent_id"] = json!("a1");
+    let mut from = tool_use("t1");
+    from["agent_id"] = json!("a1");
+    from["parent_tool_use_id"] = json!("ended");
+    talk.hear(&[from]);
     assert_eq!(
         talk.steps(&[background, can_use("c2", "t2", "ls"), result(&[1])]),
         ["U1: ask Bash", "U1: ask Bash", "ask-gone", "completed U1"]
@@ -480,8 +484,15 @@ fn an_interrupt_drops_the_open_questions() {
     let mut talk = Talk::started();
     talk.hear(&[tool_use("t1"), hook("h1", "t1", "ls")]);
     talk.reader.interrupt(talk.now).unwrap();
-    let out = talk.hear(&[aborted(&[1])]);
-    assert_eq!(steps(&out.signals), ["ask-gone", "broken U1 Interrupted"]);
+    // 求めた時点で、もう答えられない。
+    let yes = talk.reader.answer_ask(&AskId("h1".into()), &Verdict::Allow);
+    assert!(yes.is_none());
+    let out = talk.reader.give_up_asks();
+    assert_eq!(steps(&out.signals), ["ask-gone"]);
+    assert_eq!(
+        talk.steps(&[tool_result("t1"), aborted(&[1])]),
+        ["U1: result Denied", "broken U1 Interrupted"]
+    );
     // CLI がまだ待っていても困らないように、拒否を返しておく。
     let output = &reply_of(&out.replies[0])["response"]["hookSpecificOutput"];
     assert_eq!(output["permissionDecision"], "deny");
@@ -492,6 +503,95 @@ fn an_interrupt_drops_the_open_questions() {
     let out = talk.hear(&[cancel]);
     assert_eq!(steps(&out.signals), ["ask-gone"]);
     assert!(out.replies.is_empty());
+}
+
+/// 中断を求めた後に届いた問い合わせは、渡さない。渡すと、規則が自動で許可し、止めたはずの道具が動く。
+#[test]
+fn a_question_after_the_interrupt_is_refused_on_the_spot() {
+    let refused = |out: &Out| {
+        assert!(out.signals.is_empty(), "{:?}", out.signals);
+        assert_eq!(out.replies.len(), 1);
+        let body = &reply_of(&out.replies[0])["response"];
+        body["hookSpecificOutput"]["permissionDecision"] == "deny" || body["behavior"] == "deny"
+    };
+    let mut talk = Talk::started();
+    talk.hear(&[tool_use("t1"), hook("h1", "t1", "ls")]);
+    let id = AskId("h1".into());
+    talk.reader.answer_ask(&id, &Verdict::Allow).unwrap();
+    talk.reader.interrupt(talk.now).unwrap();
+    // 前に許可した同じ呼び出しでも、許可で返さない。
+    assert!(refused(&talk.hear(&[can_use("c1", "t1", "ls")])));
+    talk.hear(&[tool_use("t2")]);
+    assert!(refused(&talk.hear(&[hook("h2", "t2", "ls")])));
+    assert_eq!(
+        talk.steps(&[tool_result("t1"), tool_result("t2"), aborted(&[1])]),
+        [
+            "U1: result Denied",
+            "U1: result Denied",
+            "broken U1 Interrupted"
+        ]
+    );
+    // 次の応答では、また尋ねる。
+    talk.send(2);
+    assert_eq!(
+        talk.steps(&[life(2, "started"), tool_use("t3"), hook("h3", "t3", "ls")]),
+        ["began U2", "U2: call Bash", "U2: ask Bash"]
+    );
+    // 差し込みが残って止めるときは、止まるまでに動き出した応答の分も断る。
+    talk.steer(3);
+    talk.reader.interrupt(talk.now).unwrap();
+    assert!(talk.hear(&[aborted(&[2])]).close);
+    let out = talk.hear(&[life(3, "started"), tool_use("t4"), hook("h4", "t4", "ls")]);
+    assert!(!steps(&out.signals).iter().any(|s| s.contains("ask")));
+    assert_eq!(out.replies.len(), 1);
+}
+
+/// 応答の中で待っているエージェントは、中断で一緒に止まる。裏で動くものは、止まらない。
+#[test]
+fn only_an_agent_in_the_background_keeps_asking_after_an_interrupt() {
+    let agent = |mut line: Value, agent: &str, call: &str| {
+        line["parent_tool_use_id"] = json!(call);
+        line["agent_id"] = json!(agent);
+        line
+    };
+    let ask = |id: &str, call: &str, agent: &str| {
+        let mut line = can_use(id, call, "ls");
+        line["request"]["agent_id"] = json!(agent);
+        line
+    };
+    let mut talk = Talk::started();
+    talk.hear(&[
+        // `b1` は裏で始まり、道具の結果はもう返っている。`f1` は、終わるのを待っている。
+        tool_use("bg"),
+        tool_result("bg"),
+        tool_use("fg"),
+        agent(tool_use("x1"), "b1", "bg"),
+        agent(tool_use("y1"), "f1", "fg"),
+        // `f1` が、さらに別のエージェントを呼んで待っている。
+        agent(tool_use("z1"), "f2", "y1"),
+        ask("c1", "x1", "b1"),
+        ask("c2", "y1", "f1"),
+        ask("c3", "z1", "f2"),
+    ]);
+    talk.reader.interrupt(talk.now).unwrap();
+    let out = talk.reader.give_up_asks();
+    assert_eq!(steps(&out.signals), ["ask-gone", "ask-gone"]);
+    let out = talk.hear(&[
+        ask("c4", "x2", "b1"),
+        ask("c5", "y2", "f1"),
+        // 誰が動かしているか分からないものは、止めた応答の続きとみなす。
+        ask("c6", "q1", "who"),
+        aborted(&[1]),
+    ]);
+    assert_eq!(
+        steps(&out.signals),
+        ["U1: ask Bash", "broken U1 Interrupted"]
+    );
+    assert_eq!(out.replies.len(), 2);
+    for id in ["c1", "c4"] {
+        let id = AskId(id.into());
+        assert!(talk.reader.answer_ask(&id, &Verdict::Allow).is_some());
+    }
 }
 
 #[test]

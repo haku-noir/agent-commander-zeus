@@ -142,11 +142,13 @@ impl Link for CodexLink {
 
     fn interrupt(&self) -> Wrote {
         let line = self.talk.lock().interrupt(Instant::now());
-        match line {
+        let wrote = match line {
             Ok(Some(line)) => self.talk.write(&line),
             Ok(None) => Wrote::Written,
-            Err(why) => Wrote::NotWritten(why),
-        }
+            Err(why) => return Wrote::NotWritten(why),
+        };
+        self.talk.act(CodexReader::give_up_asks);
+        wrote
     }
 
     fn close(&self) {

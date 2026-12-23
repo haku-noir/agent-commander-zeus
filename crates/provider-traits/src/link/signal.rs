@@ -193,7 +193,7 @@ pub enum Item {
 pub enum Permission {
     Allowed,
     Denied,
-    /// 問い合わせに、まだ答えていない。
+    /// 問い合わせに答えていないか、答える前に取り消された。
     Unanswered,
     /// 問い合わせが来なかった。許していない道具が動いたことになるので、利用者に示す。
     NeverAsked,

@@ -18,6 +18,7 @@ use crate::{ConfigOptions, ToolCalls, choose_option, intent_in, is_limit_text, t
 
 /// 尋ねるモード。ほかのモードでは、道具が問い合わせずに動く。
 pub(super) const ASKING: &str = "default";
+const STOPPED: &str = "中断しました";
 
 /// 入力と関係なく届く知らせ。何か出したことに数えない。
 const NOISE: [&str; 4] = [
@@ -77,6 +78,10 @@ pub(super) struct AcpReader {
     /// 今の応答の、最後の発言の番号。
     point: Option<String>,
     interrupted: Option<Instant>,
+    /// 中断を求めてから、その応答が終わるまで。その間に届いた問い合わせは、渡さずに拒否する。
+    stopping: bool,
+    /// 中断を求めたときに、待っていた問い合わせ。
+    given_up: Vec<Dropped<Door>>,
 }
 
 fn reply(rpc: &Rpc<Call>, door: Door, allow: Option<bool>) -> String {
@@ -98,6 +103,12 @@ fn choose_once(options: &Value, allow: bool) -> Option<String> {
     text_of(options.find(|o| o["kind"] == "allow_once")?, "optionId")
 }
 
+fn no(reason: &str) -> Verdict {
+    Verdict::Deny {
+        reason: reason.into(),
+    }
+}
+
 impl AcpReader {
     pub(super) fn new(setup: Setup) -> Self {
         Self {
@@ -115,6 +126,8 @@ impl AcpReader {
             calls: ToolCalls::default(),
             point: None,
             interrupted: None,
+            stopping: false,
+            given_up: Vec::new(),
         }
     }
 
@@ -180,6 +193,9 @@ impl AcpReader {
             return Err(Unwritten::NotAnswering);
         }
         self.interrupted = Some(now + self.setup.interrupt_limit);
+        self.stopping = true;
+        let gone = self.asks.refuse_where(|q| !q.background, &no(STOPPED));
+        self.given_up.extend(gone);
         let params = json!({ "sessionId": self.session });
         Ok(self.rpc.notify("session/cancel", params))
     }
@@ -187,8 +203,8 @@ impl AcpReader {
     /// 中断を求めた後は、待っている問い合わせに、取り消しを返す決まり。
     pub(super) fn give_up_asks(&mut self) -> Out {
         let mut out = Out::default();
-        let gone = self.asks.drop_where(|_| true);
-        self.drop_asks(&mut out, gone, "中断しました");
+        let gone = std::mem::take(&mut self.given_up);
+        self.drop_asks(&mut out, gone, STOPPED);
         out
     }
 
@@ -256,8 +272,10 @@ impl AcpReader {
         self.count(&usage, out);
         self.answer = None;
 
-        let gone = self.asks.drop_where(|q| q.of == Some(token));
-        self.drop_asks(out, gone, "応答が終わりました");
+        const ENDED: &str = "応答が終わりました";
+        let ended = |q: &Question<Door>| q.of == Some(token) && !q.background;
+        let gone = self.asks.refuse_where(ended, &no(ENDED));
+        self.drop_asks(out, gone, ENDED);
         let why = match reply {
             Err(error) => failure(&error),
             Ok(value) => match value["stopReason"].as_str() {
@@ -287,6 +305,7 @@ impl AcpReader {
         self.last = Some(token);
         self.point = None;
         self.interrupted = None;
+        self.stopping = false;
     }
 
     // ---- CLI から ----
@@ -443,7 +462,11 @@ impl AcpReader {
             out.replies.push(refusal);
             return self.unknown(method, &params, out);
         }
-        self.began(out);
+        // 別のエージェントの会話からのもの。
+        let background = params["sessionId"] != self.session.as_str();
+        if !background {
+            self.began(out);
+        }
         let mut call = params["toolCall"].clone();
         let intent = self.calls.permission(Some(&self.setup.cwd), &mut call);
         let ask = Ask {
@@ -462,12 +485,16 @@ impl AcpReader {
             tool: ask.tool.clone(),
             // 同じ呼び出しでも、もう一度尋ねられたら、改めて確かめる。
             input: json!([id, call]),
-            background: false,
+            background,
             door: Door {
                 id,
                 options: params["options"].clone(),
             },
         };
+        if self.stopping && !background {
+            let door = self.asks.refuse(question, &no(STOPPED));
+            return out.replies.push(reply(&self.rpc, door, None));
+        }
         match self.asks.ask(question, now) {
             Asked::New => out.tell(Signal::Ask(ask)),
             Asked::Joined => {}
@@ -523,10 +550,7 @@ impl Reader for AcpReader {
     fn tick(&mut self, now: Instant) -> Out {
         const LATE: &str = "長く答えがなかったので、拒否しました";
         let mut out = Out::default();
-        let deny = Verdict::Deny {
-            reason: LATE.into(),
-        };
-        let gone = self.asks.expire(now, &deny);
+        let gone = self.asks.expire(now, &no(LATE));
         out.drop_asks(gone, LATE, |door| reply(&self.rpc, door, Some(false)));
         if self.interrupted.is_some_and(|until| until <= now) {
             self.interrupted = None;

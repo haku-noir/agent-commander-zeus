@@ -323,13 +323,37 @@ fn an_interrupt_takes_back_the_questions() {
     talk.hear(&[ask("1", "c1", once())]);
     let line = talk.reader.interrupt(talk.now).unwrap();
     assert!(line.contains("session/cancel") && line.contains(SESSION));
+    // 求めた時点で、もう答えられない。
+    assert!(talk.reader.answer(&ask_id("1"), &Verdict::Allow).is_none());
     let out = talk.reader.give_up_asks();
     assert_eq!(steps(&out.signals), ["ask-gone"]);
     assert!(out.replies[0].contains("cancelled"));
+    // その後に届いた問い合わせは、渡さずに取り消す。渡すと、止めたはずの道具が動く。
+    let out = talk.hear(&[ask("2", "c1", once()), ask("3", "c2", once())]);
+    assert!(out.signals.is_empty(), "{:?}", out.signals);
+    assert!(out.replies.iter().all(|line| line.contains("cancelled")));
+    // 別のエージェントの会話からの分は、渡し続ける。
+    let mut other = ask("4", "k1", once());
+    other["params"]["sessionId"] = json!("s2");
+    assert_eq!(talk.steps(&[other]), ["U1: ask run_command"]);
     assert_eq!(
-        talk.steps(&[end(id, "cancelled", None)]),
-        ["broken U1 Interrupted"]
+        talk.steps(&[
+            tool("tool_call_update", "c1", "failed"),
+            tool("tool_call_update", "c2", "failed"),
+            end(id, "cancelled", None)
+        ]),
+        [
+            "U1: result Denied",
+            "U1: result Denied",
+            "broken U1 Interrupted"
+        ]
     );
+    assert!(talk.reader.answer(&ask_id("4"), &Verdict::Allow).is_some());
+    // 次の応答では、また尋ねる。
+    let id = talk.send(2);
+    let asked = talk.steps(&[ask("5", "c3", once())]);
+    assert_eq!(asked, ["began U2", "U2: ask run_command"]);
+    talk.hear(&[end(id, "end_turn", None)]);
     assert_eq!(talk.reader.next_deadline(), None);
     assert_eq!(
         talk.reader.interrupt(talk.now),

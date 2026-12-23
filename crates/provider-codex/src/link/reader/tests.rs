@@ -544,6 +544,65 @@ fn running_again_outside_is_a_new_question() {
     assert_eq!(ask.outside.as_deref(), Some("外で動かす"));
 }
 
+/// 中断を求めた後に届いた問い合わせは、渡さない。渡すと、規則が自動で許可し、止めたはずの道具が動く。
+#[test]
+fn a_question_after_the_interrupt_is_refused_on_the_spot() {
+    let mut talk = Talk::started();
+    talk.hear(&[ask(1, "t1", "c1"), ask(2, "t1", "c2")]);
+    talk.allow(1);
+    assert!(talk.reader.interrupt(talk.now).unwrap().is_some());
+    // 求めた時点で、もう答えられない。
+    let id = AskId("2".into());
+    assert!(talk.reader.answer(&id, &Verdict::Allow).is_none());
+    let out = talk.reader.give_up_asks();
+    assert_eq!(steps(&out.signals), ["ask-gone"]);
+    assert!(out.replies[0].contains("decline"));
+    // 前に許可した同じ呼び出しでも、許可で返さない。MCP も同じ。
+    for line in [
+        ask(3, "t1", "c1"),
+        ask(4, "t1", "c3"),
+        elicit(5, json!({}), json!({})),
+    ] {
+        let out = talk.hear(&[line]);
+        assert!(out.signals.is_empty(), "{:?}", out.signals);
+        assert!(out.replies[0].contains("decline"));
+    }
+    // 別のエージェントの分は、渡し続ける。応答が終わっても残る。
+    assert_eq!(
+        talk.steps(&[ask_in("child", 6, "k1", "k")]),
+        ["U1: ask shell"]
+    );
+    let ended = |id: &str| item_in("main", "completed", "t1", command(id, "declined"));
+    assert_eq!(
+        talk.steps(&[
+            ended("c1"),
+            ended("c2"),
+            ended("c3"),
+            turn("completed", "t1", "interrupted")
+        ]),
+        [
+            "U1: result Denied",
+            "U1: result Denied",
+            "U1: result Denied",
+            "broken U1 Interrupted"
+        ]
+    );
+    assert!(talk.allow(6)[0].contains("accept"));
+    // 次の応答では、また尋ねる。
+    let id = talk.send(2);
+    assert_eq!(
+        talk.steps(&[started(id, "t2"), ask(7, "t2", "c4")]),
+        ["U2: ask shell"]
+    );
+    // 応答の番号が分かる前に求めた中断でも同じ。
+    let mut talk = Talk::new();
+    let id = talk.send(1);
+    talk.reader.interrupt(talk.now).unwrap();
+    let out = talk.hear(&[started(id, "t1"), ask(8, "t1", "c1")]);
+    assert!(out.signals.is_empty());
+    assert!(out.replies.iter().any(|line| line.contains("decline")));
+}
+
 #[test]
 fn a_permission_that_gives_more_than_it_shows_is_unknown() {
     let act = |fields: Value| {

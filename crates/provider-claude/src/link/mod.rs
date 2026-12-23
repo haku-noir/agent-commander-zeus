@@ -213,7 +213,9 @@ impl Link for ClaudeLink {
         }
         let request = json!({ "type": "control_request", "request_id": "acz-interrupt",
                               "request": { "subtype": "interrupt" } });
-        self.0.write(&request.to_string())
+        let wrote = self.0.write(&request.to_string());
+        self.0.act(ClaudeReader::give_up_asks);
+        wrote
     }
 
     fn close(&self) {

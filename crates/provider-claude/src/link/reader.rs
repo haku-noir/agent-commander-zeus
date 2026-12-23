@@ -21,6 +21,7 @@ use crate::{
 
 /// 終えた入力の番号を覚えておく数。後から同じ番号が来ても、もう一度始めたことにしない。
 const DONE_KEPT: usize = 64;
+const STOPPED: &str = "中断しました";
 
 /// 知っていて、会話の進み方に関わらない `system` の知らせ。
 const QUIET: [&str; 6] = [
@@ -92,9 +93,17 @@ impl Door {
 }
 
 /// 答えないまま要らなくなった問い合わせに、拒否を返して片付ける。
-fn drop_asks(out: &mut Out, gone: Vec<Dropped<Door>>, why: &str) {
-    let deny = Verdict::Deny { reason: why.into() };
-    out.drop_asks(gone, why, |door| door.reply(&deny));
+fn drop_asks(out: &mut Out, gone: Vec<Dropped<Door>>, deny: &Verdict) {
+    let Verdict::Deny { reason } = deny else {
+        return;
+    };
+    out.drop_asks(gone, reason, |door| door.reply(deny));
+}
+
+fn no(reason: &str) -> Verdict {
+    Verdict::Deny {
+        reason: reason.into(),
+    }
 }
 
 /// こちらからの要求への返事。
@@ -131,6 +140,14 @@ pub(super) struct ClaudeReader {
     point: Option<String>,
     /// 中断の結果を待つ期限。
     interrupted: Option<Instant>,
+    /// 中断を求めてから、その応答が終わるまで。その間に届いた問い合わせは、渡さずに拒否する。
+    stopping: bool,
+    /// 中断を求めたときに、待っていた問い合わせ。
+    given_up: Vec<Dropped<Door>>,
+    /// 結果がまだの道具と、それを呼んだエージェント（主のものなら `None`）。
+    running: HashMap<String, Option<String>>,
+    /// 別のエージェントと、それを動かしている道具。
+    agents: HashMap<String, String>,
     /// 使い切った枠の、解除の時刻。
     until: Option<i64>,
     /// 上限で終わったときに伝えた、解除の時刻。
@@ -153,6 +170,10 @@ impl ClaudeReader {
             context: LastInput::default(),
             point: None,
             interrupted: None,
+            stopping: false,
+            given_up: Vec::new(),
+            running: HashMap::new(),
+            agents: HashMap::new(),
             until: None,
             limited: None,
         }
@@ -211,7 +232,32 @@ impl ClaudeReader {
             return Err(Unwritten::NotAnswering);
         }
         self.interrupted = Some(now + self.setup.interrupt_limit);
+        self.stopping = true;
+        let gone = self.asks.refuse_where(|q| !q.background, &no(STOPPED));
+        self.given_up.extend(gone);
         Ok(())
+    }
+
+    /// 中断を書いた後に、待っていた問い合わせを片付ける。先に答えると、応答が進んでしまう。
+    pub(super) fn give_up_asks(&mut self) -> Out {
+        let mut out = Out::default();
+        let gone = std::mem::take(&mut self.given_up);
+        drop_asks(&mut out, gone, &no(STOPPED));
+        out
+    }
+
+    /// 応答の中で待っているエージェントか。中断すると一緒に止まる。分からなければ `None`。
+    fn inside(&self, agent: &str) -> Option<bool> {
+        let mut agent = agent.to_string();
+        // 入れ子は浅い。輪になっていても終わるように、回数を限る。
+        for _ in 0..16 {
+            match self.running.get(self.agents.get(&agent)?) {
+                None => return Some(false),
+                Some(None) => return Some(true),
+                Some(Some(caller)) => agent.clone_from(caller),
+            }
+        }
+        None
     }
 
     fn unknown(&self, kind: &str, body: &str, out: &mut Out) {
@@ -222,6 +268,12 @@ impl ClaudeReader {
         let kind = line["type"].as_str().unwrap_or_default();
         let sub = line["subtype"].as_str().unwrap_or_default();
         observe_message(line, &mut self.point);
+        if let (Some(agent), Some(call)) = (
+            text_of(line, "agent_id"),
+            text_of(line, "parent_tool_use_id"),
+        ) {
+            self.agents.insert(agent, call);
+        }
         if let Some(Event::ContextUpdate { context }) = self.context.observe(line) {
             self.output(Item::Context(context), out);
         }
@@ -436,6 +488,8 @@ impl ClaudeReader {
                 (Some("tool_use"), _) => {
                     let name = text_of(block, "name").unwrap_or_default();
                     let call_id = text_of(block, "id").unwrap_or_default();
+                    self.running
+                        .insert(call_id.clone(), text_of(line, "agent_id"));
                     Item::ToolCall {
                         act: act_of(&name, &block["input"], &call_id),
                         input: block["input"].clone(),
@@ -463,6 +517,7 @@ impl ClaudeReader {
                 continue;
             }
             let call_id = text_of(block, "tool_use_id").unwrap_or_default();
+            self.running.remove(&call_id);
             let item = Item::ToolResult {
                 permission: self.asks.settle(&call_id),
                 call_id,
@@ -554,15 +609,23 @@ impl ClaudeReader {
             tool: tool.clone(),
             raw: input.clone(),
         };
+        let agent = text_of(request, "agent_id").or_else(|| text_of(from, "agent_id"));
+        let inside = agent.as_deref().map_or(Some(true), |a| self.inside(a));
         let question = Question {
             id: AskId(id),
             of: ask.of,
             call_id,
             tool,
             input,
-            background: !request["agent_id"].is_null() || !from["agent_id"].is_null(),
+            background: inside != Some(true),
             door,
         };
+        // 裏で動いていると分かっているもの以外は、止めた応答の続きとみなす。
+        if self.stopping && inside != Some(false) {
+            let deny = no(STOPPED);
+            let door = self.asks.refuse(question, &deny);
+            return out.replies.push(door.reply(&deny));
+        }
         match self.asks.ask(question, now) {
             Asked::New => out.tell(Signal::Ask(ask)),
             Asked::Joined => {}
@@ -628,12 +691,13 @@ impl ClaudeReader {
                 .iter()
                 .any(|i| !i.begun && !read.contains(&i.token));
 
-        // 背景の作業からの問い合わせは、応答が最後まで終わっても続く。
+        // 裏で動くエージェントからの問い合わせは、応答が終わっても続く。
         let stopped = broken.is_some();
-        let gone = self
-            .asks
-            .drop_where(|q| q.of.is_some() && q.of == name && (stopped || !q.background));
-        drop_asks(out, gone, "応答が終わりました");
+        let deny = no("応答が終わりました");
+        let ended = |q: &Question<Door>| q.of.is_some() && q.of == name && !q.background;
+        let gone = self.asks.refuse_where(ended, &deny);
+        drop_asks(out, gone, &deny);
+        self.running.clear();
 
         match broken {
             None => {
@@ -673,6 +737,8 @@ impl ClaudeReader {
         // 終わりと行き違った中断は、次の応答に効き得るので、待ち続ける。
         if stopped || self.inputs.is_empty() {
             self.interrupted = None;
+            // 止めるまでの間に、残った入力の応答が道具を使おうとするかもしれない。
+            self.stopping = out.close;
         }
     }
 
@@ -715,10 +781,8 @@ impl Reader for ClaudeReader {
     fn tick(&mut self, now: Instant) -> Out {
         const LATE: &str = "長く答えがなかったので、拒否しました";
         let mut out = Out::default();
-        let deny = Verdict::Deny {
-            reason: LATE.into(),
-        };
-        drop_asks(&mut out, self.asks.expire(now, &deny), LATE);
+        let deny = no(LATE);
+        drop_asks(&mut out, self.asks.expire(now, &deny), &deny);
         if self.interrupted.is_some_and(|until| until <= now) {
             self.interrupted = None;
             out.tell(Signal::Warning {

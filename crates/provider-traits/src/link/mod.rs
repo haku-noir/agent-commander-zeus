@@ -213,6 +213,9 @@ pub trait Link: Send + Sync {
     fn answer(&self, ask: &AskId, verdict: Verdict) -> Wrote;
 
     /// 今の応答をやめるよう伝える。やめたことは [`Signal::Broken`] で伝える。
+    ///
+    /// その応答の問い合わせは、待っているものも、終わるまでに届くものも、拒否で答える。
+    /// 止めたはずの道具が動かないようにするため。裏で動く別のエージェントの分は、渡し続ける。
     fn interrupt(&self) -> Wrote;
 
     /// CLI を、子孫ごと止める。最後に [`Signal::Exited`] が出る。
