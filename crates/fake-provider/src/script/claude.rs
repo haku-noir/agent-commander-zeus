@@ -426,6 +426,7 @@ impl Wire for Claude {
                 model["contextWindow"] = json!(window);
             }
             line["modelUsage"] = json!({ "fake-claude": model });
+            line["model_usage_since_last_result"] = line["modelUsage"].clone();
         }
         emit(state, line);
         if let Some(index) = opener {

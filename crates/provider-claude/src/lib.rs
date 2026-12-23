@@ -4,6 +4,8 @@
 //! やり取りする。ツールの許可は、`claude` からの `control_request`（`can_use_tool`）に
 //! `control_response` で答える。
 
+pub mod link;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

@@ -65,8 +65,10 @@ name = "acz-provider-claude"
 version = "0.1.0"
 dependencies = [
  "acz-core-domain",
+ "acz-fake-provider",
  "acz-provider-traits",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
