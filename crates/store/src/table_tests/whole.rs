@@ -324,11 +324,64 @@ fn an_actor_goes_on_in_a_new_thread() {
     let done =
         "UPDATE messages SET stage = 'closed', ending = 'result', closed_at = '@7' WHERE id = '#m'";
     db.accept(done);
-    // 終わった依頼の宛先は、変えられない
-    db.refuse(
-        "ACZ-9",
-        "UPDATE messages SET to_thread = '#b' WHERE id = '#m'",
-    );
+    // 終わった依頼の宛先と返信先は、変えられない
+    for column in ["to_thread", "reply_thread"] {
+        db.refuse(
+            "ACZ-9",
+            &format!("UPDATE messages SET {column} = '#b' WHERE id = '#m'"),
+        );
+    }
+}
+
+/// 送った側の担当が移ったら、返信先と、答えを待つ対象を移す（7章）。書いた人の記録は変わらない
+#[test]
+fn a_sender_goes_on_in_a_new_thread() {
+    let db = Db::new();
+    ["a", "b"].iter().for_each(|thread| db.completed(thread, 1));
+    db.accept(&once(&[
+        &open("b", 2),
+        &message("m", "request", "a", "b", "", ""),
+        &mail("i", "b", 2, "request", "a", "m"),
+    ]));
+    db.accept("INSERT INTO awaited VALUES ('#w1', '#a', 'wmh:question/1', '@5', NULL)");
+    let set = |set: &str| format!("UPDATE messages SET {set} WHERE id = '#m'");
+    db.accept(&set("reminded_at = '@6'"));
+    db.accept(&once(&[
+        &set("reply_thread = '#c'"),
+        "UPDATE awaited SET thread_id = '#c' WHERE id = '#w1'",
+    ]));
+    // 番を持つのは受け手のままなので、催促の印は戻らない
+    db.refuse("ACZ-13", &set("reply_thread = '#a', reminded_at = NULL"));
+
+    // 質問が返ると、番は移った先に来る
+    db.accept(&open("c", 1));
+    let columns = ", reply_to, reply_as";
+    db.accept(&once(&[
+        &set("stage = 'asked', reminded_at = NULL"),
+        &message("q", "reply", "b", "c", columns, ", '#m', 'question'"),
+        &mail("iq", "c", 1, "reply", "b", "q"),
+    ]));
+    let read = |column: &str| -> String {
+        let sql = super::fill(&format!("SELECT {column} FROM messages WHERE id = '#m'"));
+        db.0.query_row(&sql, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(read("holder"), super::fill("#c"));
+    assert_eq!(read("from_thread"), super::fill("#a"));
+    // 移った先が、続けて答えられる
+    db.completed_as_is("c", 1);
+    db.accept(&message(
+        "n",
+        "reply",
+        "c",
+        "b",
+        columns,
+        ", '#m', 'answer'",
+    ));
+    db.accept(&set("stage = 'open'"));
+    // もう一度移っても同じ。番を持つ側が替わったときは、印も戻る
+    db.accept(&set("stage = 'asked'"));
+    db.accept(&set("reminded_at = '@8'"));
+    db.accept(&set("reply_thread = '#a', reminded_at = NULL"));
 }
 
 /// 分岐（4章）。終わったTurnを、同じ番号と、同じ応答した順で写す。待ちのTurnを番号の順に作ってから、

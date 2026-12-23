@@ -94,3 +94,79 @@ fn changes_for_other_products_only_grow() {
     db.refuse("追記だけ", "UPDATE changes SET first_turn = 1");
     db.refuse("追記だけ", "DELETE FROM changes");
 }
+
+/// ACZ-50の土台。待っている対象が消えると、待つ間に催促し、控えから戻った相手も読み直さない
+#[test]
+fn an_awaited_target_is_kept_until_it_ends() {
+    let db = Db::new();
+    let wait = |id: &str, thread: &str, target: &str| {
+        format!(
+            "INSERT OR REPLACE INTO awaited VALUES ('#{id}', '#{thread}', '{target}', '@1', NULL)"
+        )
+    };
+    let question = "wmh:question/1";
+    db.accept(&wait("w1", "a", question));
+    db.accept(&wait("w2", "b", question));
+    for (id, target) in [
+        ("w3", "wmh:report/1"),
+        ("w4", "wmh:goal/1"),
+        ("w5", "wmh:task/1"),
+        ("w6", "kbp:proposal/1"),
+    ] {
+        db.accept(&wait(id, "a", target));
+    }
+    db.refuse("もう待っている", &wait("w9", "a", question));
+    db.refuse("もう待っている", &wait("w1", "c", "wmh:question/2"));
+    db.refuse(
+        "もう待っている",
+        "UPDATE OR REPLACE awaited SET thread_id = '#a' WHERE id = '#w2'",
+    );
+    // 版や箇所を付けると、同じ対象を二つに数える
+    for mark in ["64", "35"] {
+        // 64は「@」、35は「#」
+        let marked = wait("w9", "a", &format!("wmh:question/1' || char({mark}) || '2"));
+        db.refuse("CHECK", &marked);
+    }
+    for bad in [
+        "wmh:question/",
+        "wmh:report/",
+        "wmh:goal/",
+        "wmh:task/",
+        "kbp:proposal/",
+        "wmh:proposal/1",
+        "kbp:question/1",
+        "acz:thread/1",
+        "",
+    ] {
+        db.refuse("CHECK", &wait("w9", "a", bad));
+    }
+    for set in [
+        "target_ref = 'wmh:question/2'",
+        "asked_at = '@0'",
+        "id = '#w9'",
+    ] {
+        db.refuse(
+            "変えられず",
+            &format!("UPDATE awaited SET {set} WHERE id = '#w1'"),
+        );
+    }
+    db.refuse("消せない", "DELETE FROM awaited");
+
+    // 担当が移れば移せる。終わったら動かせず、もう一度尋ねるときは新しい行にする
+    db.accept("UPDATE awaited SET thread_id = '#c' WHERE id = '#w1'");
+    db.accept("UPDATE awaited SET ended_at = '@2' WHERE id = '#w1'");
+    for set in ["ended_at = NULL", "ended_at = '@3'", "thread_id = '#a'"] {
+        db.refuse(
+            "変えられず",
+            &format!("UPDATE awaited SET {set} WHERE id = '#w1'"),
+        );
+    }
+    db.accept(&wait("w7", "c", question));
+
+    // トリガーがなくても、一意の索引が守る
+    db.accept("DROP TRIGGER awaited_insert");
+    db.refuse(
+        "UNIQUE",
+        &wait("w8", "c", question).replace("OR REPLACE", ""),
+    );
+}

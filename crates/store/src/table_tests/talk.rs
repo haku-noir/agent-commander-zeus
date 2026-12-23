@@ -666,6 +666,23 @@ fn a_note_beside_a_task_is_short() {
     db.accept(&sized(4097, "", "").replace("'#x'", "'#y'"));
 }
 
+/// 返信を受けるThreadは、初めは書いたThreadで、宛先とは別になる
+#[test]
+fn an_answer_goes_first_to_the_writer() {
+    let db = Db::with_request();
+    let other = message("x", "request", "a", "b", "", "").replace("1, '#a', '#b'", "1, '#c', '#b'");
+    db.refuse("初めの返信先", &other);
+    let missing =
+        message("x", "request", "a", "b", "", "").replace("1, '#a', '#b'", "1, NULL, '#b'");
+    db.refuse("初めの返信先", &missing);
+    db.refuse(
+        "to_another_thread",
+        "UPDATE messages SET reply_thread = '#b'",
+    );
+    db.refuse("to_another_thread", "UPDATE messages SET to_thread = '#a'");
+    db.refuse("FOREIGN KEY", "UPDATE messages SET reply_thread = '#none'");
+}
+
 /// ACZ-9。約束でも、メッセージは書き換わらない
 #[test]
 fn a_sent_message_never_changes() {

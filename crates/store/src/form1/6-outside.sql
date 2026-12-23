@@ -69,6 +69,40 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-30: 届けた記録は変えられない'); END;
 CREATE TRIGGER delivered_no_delete BEFORE DELETE ON delivered
 BEGIN SELECT RAISE(ABORT, 'ACZ-30: 届けた記録は消せない'); END;
 
+-- Threadが、利用者の答えや判断を待っている対象。使い道は二つ：
+-- 1. 問いの答えを待つ間は、催促しない（ACZ-50）。問いかどうかは、参照の種類から分かる。
+-- 2. 相手が控えから戻ったら（resync）、終わっていない行の対象を読み直す。
+-- 対象は、版と箇所を付けずに書く。担当が新しいThreadへ移ったら、終わっていない行の thread_id を移す
+CREATE TABLE awaited (
+    id         TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    thread_id  TEXT NOT NULL REFERENCES threads (id),
+    target_ref TEXT NOT NULL CHECK ((target_ref GLOB 'wmh:question/?*' OR target_ref GLOB 'wmh:report/?*'
+                   OR target_ref GLOB 'wmh:goal/?*' OR target_ref GLOB 'wmh:task/?*'
+                   OR target_ref GLOB 'kbp:proposal/?*') AND target_ref NOT GLOB '*[@#]*'),
+    asked_at   TEXT NOT NULL,
+    ended_at   TEXT
+) STRICT, WITHOUT ROWID;
+
+CREATE UNIQUE INDEX awaited_once ON awaited (thread_id, target_ref) WHERE ended_at IS NULL;
+
+CREATE TRIGGER awaited_insert BEFORE INSERT ON awaited
+WHEN EXISTS (SELECT 1 FROM awaited WHERE id = NEW.id OR (ended_at IS NULL AND NEW.ended_at IS NULL
+        AND (thread_id, target_ref) = (NEW.thread_id, NEW.target_ref)))
+BEGIN SELECT RAISE(ABORT, 'awaited: もう待っている対象'); END;
+
+CREATE TRIGGER awaited_move BEFORE UPDATE ON awaited
+WHEN EXISTS (SELECT 1 FROM awaited WHERE id <> OLD.id AND ended_at IS NULL AND NEW.ended_at IS NULL
+        AND (thread_id, target_ref) = (NEW.thread_id, NEW.target_ref))
+BEGIN SELECT RAISE(ABORT, 'awaited: もう待っている対象'); END;
+
+CREATE TRIGGER awaited_keep BEFORE UPDATE ON awaited
+WHEN OLD.ended_at IS NOT NULL
+     OR (NEW.id, NEW.target_ref, NEW.asked_at) IS NOT (OLD.id, OLD.target_ref, OLD.asked_at)
+BEGIN SELECT RAISE(ABORT, 'awaited: 待っている対象は変えられず、終わったら戻せない'); END;
+
+CREATE TRIGGER awaited_no_delete BEFORE DELETE ON awaited
+BEGIN SELECT RAISE(ABORT, 'awaited: 待っている対象は消せない'); END;
+
 -- acz changes が返す変化。seq と meta の世代が、位置になる。places は消した場所の一覧で、
 -- 消した文字列は入れない。first_turn は、変わったか、消した、最初のTurn
 CREATE TABLE changes (

@@ -338,11 +338,15 @@ CREATE UNIQUE INDEX thread_holds_once ON thread_holds (thread_id, reason, ifnull
 -- 依頼、質問、連絡と、その返信。from_turn は書いたTurn、written_reads はそれまでに読んだものの数。
 -- 約束の状態の accepted は、stage が open で、accepted_at があるもの。
 -- holder は番を持つ側。段階から決まるので、別には持たない
+-- from_thread と from_turn は、書いた人の記録で、変わらない。値をたどるときに使う。
+-- reply_thread は、返信を受ける今のThread。初めは from_thread と同じで、送った側の担当が新しいThreadへ
+-- 移ったら変わる。acz-rules の「送り手」には、こちらを渡す。受けた側が移ったら、to_thread が変わる
 CREATE TABLE messages (
     id              TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
     kind            TEXT NOT NULL CHECK (kind IN ('request', 'question', 'notice', 'reply')),
     from_thread     TEXT NOT NULL,
     from_turn       INTEGER NOT NULL,
+    reply_thread    TEXT NOT NULL REFERENCES threads (id),
     to_thread       TEXT NOT NULL REFERENCES threads (id),
     reply_to        TEXT REFERENCES messages (id),
     reply_as        TEXT CHECK (reply_as IN ('accept', 'question', 'answer', 'decline', 'result')),
@@ -361,7 +365,7 @@ CREATE TABLE messages (
     written_reads   INTEGER NOT NULL CHECK (written_reads >= 0),
     stage           TEXT NOT NULL CHECK (stage IN ('open', 'asked', 'closed')),
     holder          TEXT GENERATED ALWAYS AS (
-                        CASE stage WHEN 'open' THEN to_thread WHEN 'asked' THEN from_thread END),
+                        CASE stage WHEN 'open' THEN to_thread WHEN 'asked' THEN reply_thread END),
     ending          TEXT CHECK (ending IN ('notice', 'result', 'answer', 'declined', 'withdrawn',
                         'user_dropped', 'thread_gone')),
     confirm         INTEGER NOT NULL DEFAULT 0 CHECK (confirm IN (0, 1)),
@@ -375,7 +379,7 @@ CREATE TABLE messages (
     created_at      TEXT NOT NULL,
     closed_at       TEXT,
     FOREIGN KEY (from_thread, from_turn) REFERENCES turns (thread_id, number),
-    CONSTRAINT to_another_thread CHECK (from_thread <> to_thread),
+    CONSTRAINT to_another_thread CHECK (reply_thread <> to_thread),
     CONSTRAINT reply_is_whole CHECK ((kind = 'reply') = (reply_to IS NOT NULL)
                                      AND (kind = 'reply') = (reply_as IS NOT NULL)),
     CONSTRAINT source_value_has_time CHECK ((source_ai IS NULL) = (source_checked_at IS NULL)),
@@ -404,25 +408,31 @@ CREATE TRIGGER messages_no_replace BEFORE INSERT ON messages
 WHEN EXISTS (SELECT 1 FROM messages WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'messages: 置き換えられない'); END;
 
+CREATE TRIGGER messages_first_reply_thread BEFORE INSERT ON messages
+WHEN NEW.reply_thread IS NOT NEW.from_thread
+BEGIN SELECT RAISE(ABORT, 'messages: 初めの返信先は、書いたThread'); END;
+
 -- 返信できる人は、担当が移ることもあるので、acz-rules が決める
 CREATE TRIGGER messages_reply_target BEFORE INSERT ON messages
 WHEN NEW.kind = 'reply' AND NOT EXISTS (
         SELECT 1 FROM messages WHERE id = NEW.reply_to AND kind IN ('request', 'question'))
 BEGIN SELECT RAISE(ABORT, 'messages: 返信の先は、依頼か質問だけ'); END;
 
--- 宛先だけは、担当を新しいThreadへ移すとき、終わる前なら変えられる（7章）
+-- 宛先と返信先だけは、担当を新しいThreadへ移すとき、終わる前なら変えられる（7章）
 CREATE TRIGGER messages_keep_content BEFORE UPDATE ON messages
 WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.from_turn, NEW.reply_to, NEW.reply_as,
       NEW.task_ref, NEW.task_version, NEW.written_reads, NEW.confirm, NEW.created_at)
      IS NOT (OLD.id, OLD.kind, OLD.from_thread, OLD.from_turn, OLD.reply_to,
       OLD.reply_as, OLD.task_ref, OLD.task_version, OLD.written_reads, OLD.confirm, OLD.created_at)
-     OR (NEW.to_thread <> OLD.to_thread AND OLD.stage = 'closed')
+     OR (OLD.stage = 'closed'
+         AND (NEW.to_thread, NEW.reply_thread) IS NOT (OLD.to_thread, OLD.reply_thread))
      OR (NEW.body <> OLD.body AND NOT EXISTS (SELECT 1 FROM erase_gate))
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 送ったメッセージは変えられない'); END;
 
 -- 催促と「返信なし」の印（M3、M4）は、番が替わったときだけ戻る
 CREATE TRIGGER messages_keep_marks BEFORE UPDATE ON messages
-WHEN (NEW.stage, NEW.to_thread) IS (OLD.stage, OLD.to_thread)
+WHEN CASE NEW.stage WHEN 'open' THEN NEW.to_thread WHEN 'asked' THEN NEW.reply_thread END
+     IS CASE OLD.stage WHEN 'open' THEN OLD.to_thread WHEN 'asked' THEN OLD.reply_thread END
      AND ((OLD.reminded_at IS NOT NULL AND NEW.reminded_at IS NOT OLD.reminded_at)
           OR (OLD.silence_told_at IS NOT NULL AND NEW.silence_told_at IS NOT OLD.silence_told_at))
 BEGIN SELECT RAISE(ABORT, 'ACZ-13: 番が替わるまで、催促の印は消せない'); END;
