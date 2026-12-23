@@ -46,6 +46,30 @@ fn tool(call: &Call, event: &str, status: &str) -> Value {
     value
 }
 
+/// 利用者の設定の代わり。記録のフォルダに置く。`mode` は始めのモード、`stuck` は、変えられないこと。
+const USER_CONFIG: &str = "user-config.json";
+
+fn user_config(state: &State) -> Value {
+    let text = std::fs::read_to_string(state.dir.join(USER_CONFIG)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or(Value::Null)
+}
+
+/// 設定の一覧。実物と同じく、モードも並ぶ。
+fn options(state: &State) -> Value {
+    let (model, effort, mode) = &state.choices;
+    let mut options = config_options(model, effort);
+    if let Some(list) = options.as_array_mut() {
+        let names = ["default", "accept-edits", "auto", "plan"];
+        let choices: Vec<Value> = names
+            .iter()
+            .map(|name| json!({ "value": name, "name": name }))
+            .collect();
+        list.push(json!({ "id": "mode", "name": "Mode", "category": "mode",
+                          "type": "select", "currentValue": mode, "options": choices }));
+    }
+    options
+}
+
 fn instructions(params: &Value) -> Option<String> {
     let text = &params["_meta"]["antigravity"]["systemPrompt"]["append"];
     text.as_str().map(str::to_string)
@@ -74,11 +98,24 @@ fn open(state: &mut State, id: &Value, method: &str, params: &Value) {
             );
         }
     }
-    let mut result = json!({ "configOptions": config_options("fake-acp", "medium") });
+    let mode = user_config(state)["mode"]
+        .as_str()
+        .unwrap_or("default")
+        .to_string();
+    state.choices = ("fake-acp".into(), "medium".into(), mode);
+    let mut result = json!({ "configOptions": options(state),
+                             "modes": { "currentModeId": state.choices.2 } });
     if method == "session/new" {
         result["sessionId"] = json!(session.id);
     }
     reply(id, result);
+}
+
+/// その応答の、ここまでの累計。
+fn turn_usage(usage: super::Usage) -> Value {
+    json!({ "inputTokens": usage.input, "outputTokens": usage.output,
+            "cachedReadTokens": usage.cached, "cachedWriteTokens": 0,
+            "totalTokens": usage.input + usage.cached + usage.output })
 }
 
 impl Wire for Acp {
@@ -103,8 +140,9 @@ impl Wire for Acp {
                     "agentCapabilities": { "loadSession": true,
                         "sessionCapabilities": { "fork": {} },
                         "promptCapabilities": { "image": true, "audio": true,
-                                                "embeddedContext": true } },
-                    "_meta": { "antigravity": { "systemPrompt": { "append": true } } } }),
+                                                "embeddedContext": true },
+                        "_meta": { "antigravity": {
+                            "systemPrompt": { "append": user_config(state)["no_prompt"] != true } } } } }),
             ),
             "session/new" | "session/load" => open(state, &id, method, params),
             "session/fork" => {
@@ -121,11 +159,18 @@ impl Wire for Acp {
             }
             "session/set_config_option" => {
                 let value = params["value"].as_str().unwrap_or_default();
-                let options = match params["configId"].as_str() {
-                    Some("model") => config_options(value, "medium"),
-                    _ => config_options("fake-acp", value),
-                };
-                reply(&id, json!({ "configOptions": options }));
+                let stuck = user_config(state)["stuck"] == true;
+                match params["configId"].as_str() {
+                    Some("model") => state.choices.0 = value.into(),
+                    Some("mode") if stuck => {}
+                    Some("mode") => state.choices.2 = value.into(),
+                    _ => state.choices.1 = value.into(),
+                }
+                reply(&id, json!({ "configOptions": options(state) }));
+                // 実物は、返事の後に、同じ内容を知らせる。
+                let told = json!({ "sessionUpdate": "config_option_update",
+                                   "configOptions": options(state) });
+                update(&state.session.id, told);
             }
             "session/prompt" => state.inputs.push(Input {
                 rpc: id,
@@ -191,7 +236,8 @@ impl Wire for Acp {
             &state.session.id,
             json!({ "sessionUpdate": "usage_update",
                     "used": usage.input + usage.cached + usage.output,
-                    "size": usage.window.unwrap_or(1_048_576) }),
+                    "size": usage.window.unwrap_or(1_048_576),
+                    "_meta": { "antigravity": { "turnUsage": turn_usage(usage) } } }),
         );
     }
 
@@ -215,7 +261,13 @@ impl Wire for Acp {
                     "data": { "resetsAt": failure.resets_at } } })),
                 (None, Status::Failed) => refuse(&id, -32603, "Internal error"),
                 (None, Status::Interrupted) => reply(&id, json!({ "stopReason": "cancelled" })),
-                (None, Status::Completed) => reply(&id, json!({ "stopReason": "end_turn" })),
+                (None, Status::Completed) => {
+                    let mut end = json!({ "stopReason": "end_turn" });
+                    if let Some(usage) = state.usage.take() {
+                        end["usage"] = turn_usage(usage);
+                    }
+                    reply(&id, end);
+                }
             }
         }
     }

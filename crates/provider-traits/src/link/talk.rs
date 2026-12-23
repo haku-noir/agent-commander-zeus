@@ -108,6 +108,13 @@ impl<R: Reader> Talk<R> {
         let _ = self.lock().signals.send(signal);
     }
 
+    /// 読み方の側で片付けたことを、合図と CLI への返事にする。
+    pub fn act(&self, work: impl FnOnce(&mut R) -> Out) {
+        let mut inner = self.lock();
+        let out = work(&mut inner);
+        self.perform(inner, out);
+    }
+
     pub fn write(&self, line: &str) -> Wrote {
         // 期限が増えているかもしれない。
         self.changed.notify_all();

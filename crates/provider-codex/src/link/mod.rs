@@ -129,9 +129,15 @@ impl Link for CodexLink {
         let Some(lines) = lines else {
             return Wrote::NotWritten(Unwritten::NotAsked);
         };
-        let results = lines.iter().map(|line| self.talk.write(line));
-        let bad = results.filter(|wrote| *wrote != Wrote::Written).last();
-        bad.unwrap_or(Wrote::Written)
+        // 途中で失敗しても、残りの問い合わせにも答える。
+        let mut wrote = Wrote::Written;
+        for line in lines {
+            let one = self.talk.write(&line);
+            if wrote == Wrote::Written {
+                wrote = one;
+            }
+        }
+        wrote
     }
 
     fn interrupt(&self) -> Wrote {

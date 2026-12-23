@@ -56,9 +56,11 @@ name = "acz-provider-acp"
 version = "0.1.0"
 dependencies = [
  "acz-core-domain",
+ "acz-fake-provider",
  "acz-os-platform",
  "acz-provider-traits",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

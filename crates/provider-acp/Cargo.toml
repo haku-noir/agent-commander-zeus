@@ -11,3 +11,7 @@ acz-core-domain.workspace = true
 acz-os-platform.workspace = true
 acz-provider-traits.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+acz-fake-provider.workspace = true
+tempfile.workspace = true

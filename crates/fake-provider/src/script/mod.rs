@@ -139,6 +139,8 @@ struct State {
     steer: (SteerMode, Option<String>),
     usage: Option<Usage>,
     total_usage: (i64, i64, i64),
+    /// 選んだモデル、努力度、モード（agy）。
+    choices: (String, String, String),
     /// 再開の後に、もう一度知らせる使用量（Codex）。
     usage_again: Option<Value>,
     /// Codex の、進んでいる圧縮の項目の番号。
@@ -803,6 +805,7 @@ pub fn run(provider: Provider, script: &Path) {
         lifecycle: true,
         steer: (SteerMode::Accept, None),
         usage: None,
+        choices: Default::default(),
         usage_again: None,
         total_usage: (0, 0, 0),
         compact_item: String::new(),

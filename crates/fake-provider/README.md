@@ -57,6 +57,8 @@ JSON Lines。1 行に 1 つの動きを `{"do": "<名前>", …}` で書く。�
 
 Codex の設定：記録のフォルダに `user-config.json` を置くと、利用者の設定の代わりになる。`config/read` は、それに `-c` の引数を重ねた値を返す。`fixed` に書いた設定は、引数より強い。`forced` に書いた値（`approvalPolicy` など）は、会話を開くときに渡した値に代わって効く。`plugin_mcp` に並べた名前は、設定に出ないのに動く MCP になる。再開すると、前の応答の使用量を、その番号のまま届け直す。`usage_after_start` が `true` なら、会話を開いた直後ではなく、`turn/start` の返事の前に届ける。
 
+agy の設定：同じ場所の `user-config.json` に、`mode`（始めのモード）、`stuck`（`true` なら、モードを変えられない）、`no_prompt`（`true` なら、指示欄に対応しない版）を書ける。
+
 ## 例
 
 ふつうの 1 往復：
