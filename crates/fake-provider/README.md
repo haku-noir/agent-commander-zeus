@@ -55,7 +55,7 @@ JSON Lines。1 行に 1 つの動きを `{"do": "<名前>", …}` で書く。�
 - `ask` の直後（`on_allow` を挟んでもよい）の `run` は、許可を求めたコマンドの実行になる。拒否されたら実行しない。その他の `run` と `tool` は、許可を求めずに動いた形になる。
 - Claude に `initialize` で `PreToolUse` を登録すると、`tool`、`ask`、`run` の前に `hook_callback` を出して待つ。拒否なら道具を動かさない。許可なら `can_use_tool` を出さない。`ask` か判断なしなら、`ask` だけが `can_use_tool` に進む。
 
-Codex の設定：記録のフォルダに `user-config.json` を置くと、利用者の設定の代わりになる。`config/read` は、それに `-c` の引数を重ねた値を返す。`forced` に書いた値（`approvalPolicy` など）は、渡した値に代わって効く。`plugin_mcp` に並べた名前は、設定に出ないのに動く MCP になる。再開すると、前の応答の使用量を、その番号のまま届け直す。`usage_after_start` が `true` なら、会話を開いた直後ではなく、`turn/start` の返事の前に届ける。
+Codex の設定：記録のフォルダに `user-config.json` を置くと、利用者の設定の代わりになる。`config/read` は、それに `-c` の引数を重ねた値を返す。`fixed` に書いた設定は、引数より強い。`forced` に書いた値（`approvalPolicy` など）は、会話を開くときに渡した値に代わって効く。`plugin_mcp` に並べた名前は、設定に出ないのに動く MCP になる。再開すると、前の応答の使用量を、その番号のまま届け直す。`usage_after_start` が `true` なら、会話を開いた直後ではなく、`turn/start` の返事の前に届ける。
 
 ## 例
 

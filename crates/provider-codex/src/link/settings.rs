@@ -19,14 +19,59 @@ fn plain(name: &str) -> Result<&str, String> {
     }
 }
 
-/// MCP の名前から、設定の場所を決める。
-fn place(name: &str) -> Result<String, String> {
-    Ok(match name.split_once("::") {
-        Some((plugin, server)) => {
-            format!("plugins.{}.mcp_servers.{}", plain(plugin)?, plain(server)?)
+/// 利用者の設定にある MCP のうち、動くもの。許可の設定を上書きするために、名前だけを覚える。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Server {
+    name: String,
+    /// 審査役を決めている。
+    reviewer: bool,
+    /// 道具ごとの上書き。名前、許可の決め方があるか、審査役があるか。
+    tools: Vec<(String, bool, bool)>,
+}
+
+/// 効いている設定から、動く MCP を選ぶ。中身は、誤りの文にも入れない。
+pub(super) fn servers(config: &Value) -> Result<Vec<Server>, String> {
+    let mut found = Vec::new();
+    for (name, server) in config["mcp_servers"].as_object().into_iter().flatten() {
+        if server["enabled"] == false {
+            continue;
         }
-        None => format!("mcp_servers.{}", plain(name)?),
-    })
+        let tools = server["tools"].as_object().into_iter().flatten();
+        let mut own = Vec::new();
+        for (tool, body) in tools {
+            let mode = !body["approval_mode"].is_null();
+            let reviewer = !body["approvals_reviewer"].is_null();
+            if mode || reviewer {
+                own.push((plain(tool)?.to_string(), mode, reviewer));
+            }
+        }
+        found.push(Server {
+            name: plain(name)?.to_string(),
+            reviewer: !server["approvals_reviewer"].is_null(),
+            tools: own,
+        });
+    }
+    Ok(found)
+}
+
+impl Server {
+    /// 必ず利用者に尋ねる設定。ない欄は、版によって知らないと言われるので、あるときだけ渡す。
+    fn settings(&self) -> Vec<String> {
+        let place = format!("mcp_servers.{}", self.name);
+        let mut settings = vec![format!("{place}.default_tools_approval_mode=\"prompt\"")];
+        if self.reviewer {
+            settings.push(format!("{place}.approvals_reviewer=\"user\""));
+        }
+        for (tool, mode, reviewer) in &self.tools {
+            if *mode {
+                settings.push(format!("{place}.tools.{tool}.approval_mode=\"prompt\""));
+            }
+            if *reviewer {
+                settings.push(format!("{place}.tools.{tool}.approvals_reviewer=\"user\""));
+            }
+        }
+        settings
+    }
 }
 
 fn search(spec: &OpenSpec) -> &'static str {
@@ -37,7 +82,9 @@ fn search(spec: &OpenSpec) -> &'static str {
 }
 
 /// 起動の引数。環境変数は名前だけを書き、値は書かない。
-pub(super) fn args(spec: &OpenSpec) -> Result<Vec<String>, String> {
+///
+/// `servers` は、先に調べた MCP。調べるときは空。
+pub(super) fn args(spec: &OpenSpec, servers: &[Server]) -> Vec<String> {
     // JSON の文字列と配列は、TOML でも同じ意味になる。
     let text = |value: &str| json!(value).to_string();
     let filters: Vec<String> = spec
@@ -53,6 +100,8 @@ pub(super) fn args(spec: &OpenSpec) -> Result<Vec<String>, String> {
     let mut settings = vec![
         format!("web_search={}", text(search(spec))),
         "features.view_image=false".into(),
+        // プラグインの MCP は、動き出すまで名前が分からず、尋ねる設定にできない。
+        "features.plugins=false".into(),
         "shell_environment_policy.inherit=\"all\"".into(),
         "shell_environment_policy.ignore_default_excludes=true".into(),
         format!("shell_environment_policy.filters={{{}}}", filters.join(",")),
@@ -65,15 +114,12 @@ pub(super) fn args(spec: &OpenSpec) -> Result<Vec<String>, String> {
         "apps._default.default_tools_approval_mode=\"prompt\"".into(),
         "apps._default.approvals_reviewer=\"user\"".into(),
     ];
-    for name in &spec.mcp_servers {
-        let place = place(name)?;
-        settings.push(format!("{place}.default_tools_approval_mode=\"prompt\""));
-    }
+    settings.extend(servers.iter().flat_map(Server::settings));
     let mut args = vec!["app-server".to_string(), "--stdio".into()];
     for setting in settings {
         args.extend(["-c".into(), setting]);
     }
-    Ok(args)
+    args
 }
 
 /// 会話を開くときに渡す値。
@@ -117,11 +163,10 @@ pub(super) fn check_config(config: &Value, spec: &OpenSpec) -> Result<HashSet<St
         false => Err(format!("{place} が {want} になっていません（{found}）")),
     };
     same("web_search", &config["web_search"], json!(search(spec)))?;
-    same(
-        "features.view_image",
-        &config["features"]["view_image"],
-        json!(false),
-    )?;
+    for name in ["view_image", "plugins"] {
+        let found = &config["features"][name];
+        same(&format!("features.{name}"), found, json!(false))?;
+    }
     let policy = &config["shell_environment_policy"];
     same("環境変数の inherit", &policy["inherit"], json!("all"))?;
     same(
@@ -149,37 +194,14 @@ pub(super) fn check_config(config: &Value, spec: &OpenSpec) -> Result<HashSet<St
             ));
         }
     }
-    let plugins = config["plugins"].as_object().into_iter().flatten();
-    let own = [(None, &config["mcp_servers"])];
-    let groups = plugins
-        .filter(|(_, plugin)| !off(plugin))
-        .map(|(plugin, body)| (Some(plugin), &body["mcp_servers"]));
-    for (plugin, servers) in own.into_iter().chain(groups) {
-        for (name, server) in servers.as_object().into_iter().flatten() {
-            if off(server) {
-                continue;
-            }
-            if !asks_always(server, false) {
-                let plugin = plugin.map_or(String::new(), |p| format!("{p}::"));
-                return Err(format!(
-                    "MCP {plugin}{name} が、問い合わせる設定になっていません"
-                ));
-            }
-            covered.insert(name.clone());
+    for (name, server) in config["mcp_servers"].as_object().into_iter().flatten() {
+        if off(server) {
+            continue;
         }
-    }
-    for name in &spec.mcp_servers {
-        // 引数で渡した許可の設定だけでも、名前は現れる。動かし方があるかを見る。
-        let there = match name.split_once("::") {
-            Some((_, server)) => covered.contains(server),
-            None => {
-                let server = &config["mcp_servers"][name];
-                !(server["command"].is_null() && server["url"].is_null())
-            }
-        };
-        if !there {
-            return Err(format!("MCP {name} が、Codex の設定にありません"));
+        if !asks_always(server, false) {
+            return Err(format!("MCP {name} が、問い合わせる設定になっていません"));
         }
+        covered.insert(name.clone());
     }
     Ok(covered)
 }

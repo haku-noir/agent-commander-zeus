@@ -35,7 +35,6 @@ fn spec(cwd: &Path, env: Vec<(String, String)>) -> OpenSpec {
         instructions: Some("守ること".into()),
         env: EnvVars::new(env),
         writable: Vec::new(),
-        mcp_servers: Vec::new(),
         web_search: false,
         new_token: Arc::new(move || Token(u128::from(next.fetch_add(1, Ordering::SeqCst) + 1))),
     }

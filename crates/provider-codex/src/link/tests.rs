@@ -40,7 +40,6 @@ impl Trial {
             instructions: Some("守ること".into()),
             env: EnvVars::new(env),
             writable: vec![dir.path().join("scratch")],
-            mcp_servers: Vec::new(),
             web_search: false,
             new_token: Arc::new(move || Token(u128::from(next.fetch_add(1, Ordering::SeqCst) + 1))),
         };
@@ -62,11 +61,6 @@ impl Trial {
 
     fn quick(mut self) -> Self {
         self.limits = QUICK;
-        self
-    }
-
-    fn mcp(mut self, names: &[&str]) -> Self {
-        self.spec.mcp_servers = names.iter().map(ToString::to_string).collect();
         self
     }
 
@@ -190,7 +184,7 @@ fn a_plain_round_trip_and_what_codex_is_given() {
             "exited - closed",
         ]
     );
-    let start = &trial.records.of("start")[0];
+    let start = &trial.records.of("start")[1];
     let args = start["args"].to_string();
     assert!(!args.contains(SECRET));
     assert_eq!(
@@ -248,37 +242,110 @@ fn a_setting_that_does_not_hold_stops_the_start() {
     let loose = json!({ "sandbox_workspace_write": { "network_access": true, "writable_roots": ["other"] } });
     assert!(trial(loose).open().is_ok());
 
-    // 渡していない MCP、道具ごとの上書き、自動の審査役、アプリ、プラグイン。
-    let prompt = json!("prompt");
-    for user in [
-        json!({ "mcp_servers": { "stock": { "command": "x" } } }),
-        json!({ "mcp_servers": { "stock": { "default_tools_approval_mode": "approve" } } }),
-        json!({ "mcp_servers": { "stock": { "default_tools_approval_mode": prompt,
-                "tools": { "read": { "approval_mode": "approve" } } } } }),
-        json!({ "apps": { "mail": { "default_tools_approval_mode": "auto" } } }),
+    // 渡しても効かない、尋ねる設定。`fixed` は、引数より強い設定（会社の管理など）の代わり。
+    let approve = json!({ "default_tools_approval_mode": "approve" });
+    for fixed in [
+        json!({ "mcp_servers": { "stock": approve } }),
+        json!({ "apps": { "mail": approve } }),
         json!({ "apps": { "mail": { "approvals_reviewer": "auto_review" } } }),
-        json!({ "plugins": { "p1": { "mcp_servers": { "stock": {} } } } }),
+        json!({ "apps": { "_default": approve } }),
     ] {
-        let why = trial(user.clone()).refused();
-        assert!(why.contains("問い合わせる設定"), "{user}: {why}");
+        let why = trial(json!({ "fixed": fixed })).refused();
+        assert!(why.contains("問い合わせる設定"), "{fixed}: {why}");
     }
-    let why = trial(json!({})).mcp(&["stock"]).refused();
-    assert!(why.contains("stock"), "{why}");
-    let why = trial(json!({})).mcp(&["a.b"]).refused();
-    assert!(why.contains("a.b"), "{why}");
-
-    // 切ってあるもの、名前を渡したものは、始められる。
-    let user = json!({ "mcp_servers": { "off": { "enabled": false }, "stock": { "command": "x" } },
-                       "plugins": { "p1": { "mcp_servers": { "more": {} } } } });
-    let mut talk = trial(user).mcp(&["stock", "p1::more"]).open().unwrap();
-    assert!(!talk.next_is_warning());
+    for (fixed, word) in [
+        (
+            json!({ "features": { "plugins": true } }),
+            "features.plugins",
+        ),
+        (
+            json!({ "features": { "view_image": true } }),
+            "features.view_image",
+        ),
+        (json!({ "web_search": "live" }), "web_search"),
+    ] {
+        let why = trial(json!({ "fixed": fixed })).refused();
+        assert!(why.contains(word), "{word}: {why}");
+    }
 }
 
-impl Talking {
-    fn next_is_warning(&mut self) -> bool {
-        let signal = self.signals.recv_timeout(Duration::from_millis(300));
-        matches!(signal, Ok(Signal::Warning { .. }))
+/// 利用者が設定した MCP は、止めずに、尋ねる設定にして使う。
+#[test]
+fn servers_the_user_set_up_are_made_to_ask() {
+    let user = json!({ "mcp_servers": {
+        "stock": { "command": "x", "default_tools_approval_mode": "approve",
+                   "approvals_reviewer": "auto_review",
+                   "env": { "SOME_SETTING": SECRET },
+                   "tools": { "read": { "approval_mode": "approve" },
+                              "write": { "approval_mode": "auto", "approvals_reviewer": "auto_review" },
+                              "list": { "enabled": true } } },
+        "plain": { "url": "http://127.0.0.1:1" },
+        "off": { "command": "x", "enabled": false },
+    } });
+    let script = begin()
+        .with(json!({ "do": "ask", "mcp": "stock/read" }))
+        .then("complete");
+    let trial = Trial::new(&script).user(user);
+    let mut talk = trial.open().unwrap();
+    talk.send(1);
+    let ask = talk.asked();
+    talk.allow(&ask);
+    talk.until("completed U1");
+    let steps = talk.finish();
+    assert!(!steps.contains(&"warning".to_string()), "{steps:?}");
+
+    // 一度目は調べるだけで、会話は開かない。二度目の引数で、全部を打ち消す。
+    let starts = trial.records.of("start");
+    assert_eq!(starts.len(), 2);
+    let sent = |n: u32| json!(trial.records.launch(n).of("stdin")).to_string();
+    assert!(sent(1).contains("config/read") && !sent(1).contains("thread/"));
+    let args = starts[1]["args"].to_string();
+    for part in [
+        "mcp_servers.stock.default_tools_approval_mode",
+        "mcp_servers.stock.approvals_reviewer",
+        "mcp_servers.stock.tools.read.approval_mode",
+        "mcp_servers.stock.tools.write.approval_mode",
+        "mcp_servers.stock.tools.write.approvals_reviewer",
+        "mcp_servers.plain.default_tools_approval_mode",
+    ] {
+        assert!(args.contains(part), "{part}: {args}");
     }
+    for part in [
+        "tools.read.approvals_reviewer",
+        "tools.list",
+        "mcp_servers.off",
+        SECRET,
+    ] {
+        assert!(!args.contains(part), "{part}: {args}");
+    }
+}
+
+#[test]
+fn a_name_that_cannot_be_written_is_shown_and_nothing_starts() {
+    for (servers, name) in [
+        (json!({ "a.b": { "command": "x" } }), "a.b"),
+        (
+            json!({ "stock": { "command": "x", "tools": { "c d": { "approval_mode": "auto" } } } }),
+            "c d",
+        ),
+    ] {
+        let mut servers = servers;
+        for (_, server) in servers.as_object_mut().unwrap() {
+            server["env"] = json!({ "SOME_SETTING": SECRET });
+        }
+        let trial = Trial::new(&Script::new().then("hold")).user(json!({ "mcp_servers": servers }));
+        let why = trial.refused();
+        assert!(why.contains(name) && !why.contains(SECRET), "{why}");
+        assert_eq!(trial.records.of("start").len(), 1);
+    }
+    // 動かさないものの名前なら、困らない。
+    let user = json!({ "mcp_servers": { "a.b": { "command": "x", "enabled": false } } });
+    assert!(
+        Trial::new(&Script::new().then("hold"))
+            .user(user)
+            .open()
+            .is_ok()
+    );
 }
 
 /// 再開すると、前の応答の使用量が、その番号のまま届き直す。どちらの順番でも、数えるのは一度だけ。
@@ -346,9 +413,7 @@ fn every_kind_of_question_arrives_with_what_it_does() {
         .with(json!({ "do": "ask", "mcp": "stock/write" }))
         .with(json!({ "do": "tool", "command": "ls" }))
         .then("complete");
-    let trial = Trial::new(&script)
-        .user(json!({ "mcp_servers": { "stock": { "command": "x" } } }))
-        .mcp(&["stock"]);
+    let trial = Trial::new(&script).user(json!({ "mcp_servers": { "stock": { "command": "x" } } }));
     let mut talk = trial.open().unwrap();
     talk.send(1);
 
@@ -663,6 +728,6 @@ fn writable_places_are_passed_as_given() {
     let trial = Trial::new(&Script::new().then("hold"));
     assert!(Path::is_absolute(&trial.spec.writable[0]));
     drop(trial.open().unwrap());
-    let args = trial.records.of("start")[0]["args"].to_string();
+    let args = trial.records.of("start")[1]["args"].to_string();
     assert!(args.contains("writable_roots") && args.contains("scratch"));
 }

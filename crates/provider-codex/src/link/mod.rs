@@ -28,6 +28,7 @@ use crate::{
     CodexConfig, Launch as Start, QuotaBook, RATE_LIMITS_READ, on_path, resolve_program, user_items,
 };
 use reader::{Call, CodexReader, Setup};
+use settings::Server;
 
 /// 会話を開くまでの、返事 1 つを待つ上限。
 const OPEN_LIMIT: Duration = Duration::from_secs(60);
@@ -162,8 +163,10 @@ fn call(talk: &Talk<CodexReader>, method: &str, params: Value) -> Result<Value, 
     }
 }
 
-/// 挨拶から、会話が開いて設定が効いていると確かめるまで。返すのは、最初の合図。
-fn greet(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Signal, String> {
+/// 挨拶をして、効いている設定を読む。返すのは、利用者の設定、作業フォルダの設定、引数を重ねた後の値。
+///
+/// 鍵が入っていることがあるので、記録にも誤りの文にも残さない。
+fn read_config(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Value, String> {
     call(
         talk,
         "initialize",
@@ -174,10 +177,14 @@ fn greet(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Signal, String> {
     if talk.write(&greeted) != Wrote::Written {
         return Err("initialized を書けません".into());
     }
-    // 利用者の設定、作業フォルダの設定、引数を重ねた後の値を見る。
     let read = json!({ "cwd": spec.cwd, "includeLayers": false });
-    let config = call(talk, "config/read", read)?;
-    let covered = settings::check_config(&config["config"], spec)?;
+    let mut reply = call(talk, "config/read", read)?;
+    Ok(reply["config"].take())
+}
+
+/// 設定が効いていると確かめ、会話を開く。返すのは、最初の合図。
+fn greet(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Signal, String> {
+    let covered = settings::check_config(&read_config(talk, spec)?, spec)?;
     talk.lock().cover(covered)?;
 
     let start = match &spec.how {
@@ -202,20 +209,18 @@ fn greet(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Signal, String> {
     Ok(talk.lock().opened(&started, resumed))
 }
 
-impl Connector for CodexConnector {
-    fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError> {
-        let args = settings::args(&spec).map_err(ProviderError::Protocol)?;
-        let program = resolve_program(
-            &CodexConfig {
-                program: self.program.clone(),
-                ..CodexConfig::default()
-            },
-            on_path("codex"),
-            acz_os_platform::find_app_package_location,
-        )?;
+type Opened = (Arc<Talk<CodexReader>>, Receiver<Signal>);
+
+impl CodexConnector {
+    fn launch(
+        &self,
+        program: &str,
+        spec: &OpenSpec,
+        args: &[String],
+    ) -> Result<Opened, ProviderError> {
         let (process, lines) = LinkProcess::spawn(&Launch {
-            program: &program,
-            args: &args,
+            program,
+            args,
             cwd: &spec.cwd,
             env: &spec.env,
             write_limit: self.limits.write,
@@ -233,7 +238,31 @@ impl Connector for CodexConnector {
                 rollout::look(path, thread, from, turn, wait)
             }),
         });
-        let (talk, signals) = Talk::start(process, lines, reader);
+        Ok(Talk::start(process, lines, reader))
+    }
+
+    /// 会話を開く前に、同じ引数で一度起動し、利用者の設定にある MCP の名前を調べる。
+    fn servers(&self, program: &str, spec: &OpenSpec) -> Result<Vec<Server>, ProviderError> {
+        let (talk, signals) = self.launch(program, spec, &settings::args(spec, &[]))?;
+        let found = read_config(&talk, spec).and_then(|config| settings::servers(&config));
+        talk.close();
+        found.map_err(|why| ProviderError::Spawn(why_not_opened(&why, &signals)))
+    }
+}
+
+impl Connector for CodexConnector {
+    fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError> {
+        let program = resolve_program(
+            &CodexConfig {
+                program: self.program.clone(),
+                ..CodexConfig::default()
+            },
+            on_path("codex"),
+            acz_os_platform::find_app_package_location,
+        )?;
+        // 使い回すと、後から足された MCP を見落とす。毎回調べる。
+        let servers = self.servers(&program, &spec)?;
+        let (talk, signals) = self.launch(&program, &spec, &settings::args(&spec, &servers))?;
         let link = CodexLink {
             talk: talk.clone(),
             sending: Mutex::default(),

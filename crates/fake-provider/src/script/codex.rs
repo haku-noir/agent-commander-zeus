@@ -65,7 +65,22 @@ fn config(state: &State) -> Value {
         let slot = place.split('.').fold(&mut config, |at, part| &mut at[part]);
         *slot = json!(value.get("v"));
     }
+    let fixed = config["fixed"].take();
+    lay(&mut config, fixed);
     config
+}
+
+/// 上に重ねる。表は中まで重ね、ほかの値は置き換える。
+fn lay(under: &mut Value, over: Value) {
+    match over {
+        Value::Null => {}
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                lay(&mut under[name], value);
+            }
+        }
+        value => *under = value,
+    }
 }
 
 /// 効いている値を返す。`user-config.json` の `forced` は、引数でも変えられない値。
