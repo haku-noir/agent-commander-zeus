@@ -1,3 +1,6 @@
+mod agent;
+pub(crate) use agent::*;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
