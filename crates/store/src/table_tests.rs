@@ -7,7 +7,8 @@ use rusqlite::Connection;
 use crate::db::FORMS;
 
 mod ai;
-mod erasing;
+pub(crate) mod erasing;
+mod exporting;
 mod given;
 mod holes;
 mod marking;

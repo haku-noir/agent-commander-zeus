@@ -8,13 +8,37 @@ use super::{Db, message};
 pub(super) const SECRET: &str = "秘密";
 const ERASED: &str = "［消去］";
 
+/// すべての列に `secret` を入れたDBを、ACZのデータとして `to` に置く
+pub(crate) fn full_of(secret: &str, to: &std::path::Path) {
+    let db = filled();
+    let quoted = serde_json::Value::from(secret).to_string();
+    let quoted = &quoted[1..quoted.len() - 1];
+    for (table, column, value) in ERASABLE {
+        let json = value.starts_with(['{', '[', '"']);
+        let value = value.replace(SECRET, if json { quoted } else { secret });
+        let sql = format!(
+            "UPDATE {table} SET {column} = ?1 WHERE {}",
+            rows(table, column)
+        );
+        db.0.execute(&super::fill(&sql), [value]).unwrap();
+    }
+    put_triggers_back(&db);
+    db.accept(&format!(
+        "INSERT INTO meta (id, generation) VALUES (1, '#1');
+         PRAGMA application_id = {}; PRAGMA user_version = 1",
+        crate::db::APPLICATION
+    ));
+    db.0.execute("VACUUM INTO ?1", [to.to_str().unwrap()])
+        .unwrap();
+}
+
 /// 口を開けて行う
 pub(super) fn through(sql: &str) -> String {
     format!("BEGIN; INSERT INTO erase_gate DEFAULT VALUES; {sql}; DELETE FROM erase_gate; COMMIT")
 }
 
 /// 秘密が入り得るので、置き換えられなければならない列と、秘密の入った値の例
-pub(super) const ERASABLE: &[(&str, &str, &str)] = &[
+pub(crate) const ERASABLE: &[(&str, &str, &str)] = &[
     ("repositories", "push_refs", "[\"秘密\"]"),
     ("workspaces", "name", "秘密"),
     ("workspaces", "path", "秘密"),
@@ -199,7 +223,7 @@ pub(super) fn filled() -> Db {
          INSERT INTO awaited VALUES ('#aw', '#a', 'wmh:question/1', '@5', NULL);
          INSERT INTO browsers VALUES ('#br', '机', zeroblob(32), '@1', '@1');
          INSERT INTO delivered VALUES ('op', 'wmh:question/1', '#a', 'ruling', '@1');
-         INSERT INTO erasures VALUES ('#er', '[\"events:1\"]', 'x', 'wmh:actor/1', '@1')",
+         INSERT INTO erasures VALUES ('#er', '[\"events:1\"]', 'x', 'wmh:actor/1', '@1', NULL)",
     );
     db
 }
@@ -253,7 +277,23 @@ fn takes_no_words(db: &Db, table: &str, column: &str) -> bool {
 /// 列を足して、どちらにも書かなければ、ここで落ちる
 #[test]
 fn every_column_is_erasable_or_has_no_secret() {
+    let missing = undecided(&filled());
+    assert!(
+        missing.is_empty(),
+        "消し方か、秘密が入らない訳を決めていない: {missing:?}"
+    );
+}
+
+/// 列を足すと、気づく
+#[test]
+fn an_added_column_is_noticed() {
     let db = filled();
+    db.accept("ALTER TABLE turns ADD COLUMN unsure TEXT");
+    assert_eq!(undecided(&db), ["turns.unsure"]);
+}
+
+/// 消し方も、秘密が入らない訳も決めていない列
+fn undecided(db: &Db) -> Vec<String> {
     let mut listed: Vec<String> = vec![];
     listed.extend(
         ERASABLE
@@ -275,23 +315,20 @@ fn every_column_is_erasable_or_has_no_secret() {
 
     let mut missing = vec![];
     let mut known = BTreeSet::new();
-    for (table, column) in columns(&db) {
+    for (table, column) in columns(db) {
         let name = format!("{table}.{column}");
         let sql =
             format!("SELECT count(*) FROM pragma_foreign_key_list('{table}') WHERE \"from\" = ?1");
         let points: i64 = db.0.query_row(&sql, [&column], |row| row.get(0)).unwrap();
         let time = column == "at" || column == "until" || column.ends_with("_at");
-        if !set.contains(&name) && points == 0 && !time && !takes_no_words(&db, &table, &column) {
+        if !set.contains(&name) && points == 0 && !time && !takes_no_words(db, &table, &column) {
             missing.push(name.clone());
         }
         known.insert(name);
     }
-    assert!(
-        missing.is_empty(),
-        "消し方か、秘密が入らない訳を決めていない: {missing:?}"
-    );
     let gone: Vec<_> = set.iter().filter(|name| !known.contains(**name)).collect();
     assert!(gone.is_empty(), "もうない列: {gone:?}");
+    missing
 }
 
 /// すべての列に秘密を入れ、口を開けて置き換えると、DBのどこにも残らない
@@ -508,15 +545,19 @@ fn an_erasure_is_recorded_apart_from_changes() {
     db.completed("a", 1);
     let record = |op: &str, places: &str| {
         format!(
-            "INSERT OR REPLACE INTO erasures VALUES ('#{op}', '{places}', NULL, 'wmh:actor/1', '@6')"
+            "INSERT OR REPLACE INTO erasures VALUES ('#{op}', '{places}', NULL, 'wmh:actor/1', '@6', NULL)"
         )
     };
     db.accept(&record("e1", "[\"settings:x\"]"));
     db.refuse("erasures", &record("e1", "[\"other\"]"));
-    for bad in ["[]", "{}", "x"] {
+    for bad in ["{}", "x"] {
         assert!(db.run(&record("e2", bad)).is_err(), "{bad}");
     }
+    db.accept(&record("e3", "[]"));
     db.refuse("erasures", "UPDATE erasures SET at = '@9'");
+    db.accept("UPDATE erasures SET finished_at = '@7'");
+    db.refuse("erasures", "UPDATE erasures SET finished_at = '@8'");
+    db.refuse("erasures", "UPDATE erasures SET finished_at = NULL");
     db.refuse("erasures", "DELETE FROM erasures");
     let change = |kind: &str, turn: &str| {
         format!(

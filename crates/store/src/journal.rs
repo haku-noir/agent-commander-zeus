@@ -4,7 +4,7 @@
 //! 番号を比べてよいのは、同じ世代の中だけ。別の世代の番号と比べると、入っていない印を、控えに入っていると
 //! 取り違える。番号そのものは、ファイルの中で増え続ける。
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
@@ -126,6 +126,20 @@ impl Lines {
         })
     }
 
+    /// 印の中身を直した並び。`change` は、直したら真。どれも直さないか、欠けがあれば `None`
+    pub(crate) fn changed(&self, mut change: impl FnMut(&mut Mark) -> bool) -> Option<Vec<Line>> {
+        let mut all = self.all.clone();
+        let mut changed = false;
+        for line in &mut all {
+            if let Kind::Marks(marks) = &mut line.kind {
+                for mark in marks {
+                    changed |= change(mark);
+                }
+            }
+        }
+        (changed && self.state == State::Whole).then_some(all)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.all.len()
     }
@@ -134,8 +148,10 @@ impl Lines {
         self.all.iter().map(|line| line.n).max().unwrap_or(0)
     }
 
-    /// 控えに入っていない印。控えの世代がここになければ、どれが入っているか分からないので、すべて
-    pub(crate) fn after(&self, backup: Option<(&str, u64)>) -> Vec<Mark> {
+    /// 控えに入っていない印。控えの世代がここになければ、どれが入っているか分からないので、すべて。
+    /// `done` は、控えの中まで直し終えた、秘密を消した操作。その行は、もう済んでいる
+    pub(crate) fn after(&self, backup: Option<(&str, u64)>, done: &BTreeSet<String>) -> Vec<Mark> {
+        let is_done = |mark: &Mark| matches!(mark, Mark::Erasure { op } if done.contains(op));
         let found = backup.and_then(|(series, mark)| {
             let mut all = self.series().into_iter();
             Some((all.rfind(|(_, name)| *name == series)?.0, mark))
@@ -153,7 +169,7 @@ impl Lines {
             !inside && !void.contains(&line.n)
         });
         let marks = lines.filter_map(|(_, line)| match &line.kind {
-            Kind::Marks(marks) => Some(marks.clone()),
+            Kind::Marks(marks) if !marks.iter().any(is_done) => Some(marks.clone()),
             _ => None,
         });
         marks.flatten().collect()
@@ -280,12 +296,41 @@ mod tests {
             mark(5),
             mark(6),
         ]);
-        let after = |series, mark| numbers(all.after(Some((series, mark))));
+        let after = |series, mark| numbers(all.after(Some((series, mark)), &BTreeSet::new()));
         assert_eq!(after("a", 1), [3, 5, 6]);
         assert_eq!(after("a", 9), [5, 6]);
         assert_eq!(after("b", 5), [6]);
         assert_eq!(after("other", 9), [1, 3, 5, 6]);
-        assert_eq!(numbers(all.after(None)), [1, 3, 5, 6]);
+        assert_eq!(numbers(all.after(None, &BTreeSet::new())), [1, 3, 5, 6]);
+    }
+
+    /// 控えの中まで直した消去の行だけを外す。ほかの行は、後のものも前のものも当てる
+    #[test]
+    fn a_finished_erasure_is_left_out() {
+        let erasure = |n: u64, op: &str| {
+            let (_, kind) = mark(n);
+            let Kind::Marks(mut marks) = kind else {
+                unreachable!()
+            };
+            marks.push(Mark::Erasure { op: op.into() });
+            (n, Kind::Marks(marks))
+        };
+        let all = lines(vec![
+            start(0, "a"),
+            mark(1),
+            erasure(2, "x"),
+            mark(3),
+            erasure(4, "y"),
+        ]);
+        let after = |done: &[&str]| {
+            let done = done.iter().map(|op| (*op).to_owned()).collect();
+            let mut found = all.after(Some(("a", 0)), &done);
+            found.retain(|mark| matches!(mark, Mark::Gone { .. }));
+            numbers(found)
+        };
+        assert_eq!(after(&[]), [1, 2, 3, 4]);
+        assert_eq!(after(&["x"]), [1, 3, 4]);
+        assert_eq!(after(&["x", "y", "z"]), [1, 3]);
     }
 
     #[test]

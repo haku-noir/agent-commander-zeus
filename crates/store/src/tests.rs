@@ -22,11 +22,14 @@ use crate::{
 
 mod backup;
 mod broken;
+mod export;
 mod keep;
 mod ledger;
+mod redact;
 mod restore;
 mod results;
 mod turns;
+mod warded;
 
 const OP: &str = "01JZZZZZZZ0000000000000001";
 const THREAD: &str = "acz:thread/01JZZZZZZZ000000000000000A";
@@ -550,6 +553,9 @@ fn child() {
         "restore" => {
             restore::again(&root, false).unwrap();
         }
+        "redact" => redact::again(&root, false),
+        "erase-talk" => turns::erase_b(&root),
+        "export" => export::to_side(&root),
         "tidy" => {
             let writer = Writer::open(&root, SystemSource).unwrap();
             backup::tidy(&writer, "2040-01-01");

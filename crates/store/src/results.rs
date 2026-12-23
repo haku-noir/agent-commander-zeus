@@ -46,6 +46,35 @@ enum Body {
     },
 }
 
+/// `events` の `text`、`result_head`、`result_tail`、`result_size`、`result_digest`
+pub(crate) type Columns<'a> = (
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<i64>,
+    Option<&'a [u8; 32]>,
+);
+
+impl Kept {
+    pub(crate) fn columns(&self) -> Columns<'_> {
+        match &self.0 {
+            Body::Small(text) => (Some(text), None, None, None, None),
+            Body::Large {
+                head,
+                tail,
+                size,
+                digest,
+            } => (
+                None,
+                Some(head),
+                Some(tail),
+                Some(*size as i64),
+                Some(digest),
+            ),
+        }
+    }
+}
+
 /// 大きなツールの結果を置く口。写して、別のスレッドで使える。
 ///
 /// `sky/lock` を一緒に持つ。書きかけのファイルを片付けるのは、鍵を取って開くときだけなので、
@@ -145,6 +174,36 @@ impl ResultStore {
         }
         doing.sweeping = true;
         Ok(Sweeping(self.clone()))
+    }
+
+    /// 秘密の入った結果を消す。置いたばかりでも消す
+    pub(crate) fn discard(&self, digest: &[u8; 32]) -> Result<bool, StoreError> {
+        let mut placed = locked(&self.0.placed);
+        placed.remove(digest);
+        match fs::remove_file(self.0.files.path(digest)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            removed => {
+                removed?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// `results/` にある結果の照合値
+    pub(crate) fn all(&self) -> Result<Vec<[u8; 32]>, StoreError> {
+        let mut found = vec![];
+        for folder in fs::read_dir(&self.0.files.0)? {
+            let folder = folder?;
+            if !folder.file_type()?.is_dir() {
+                continue;
+            }
+            for file in fs::read_dir(folder.path())? {
+                let name = file?.file_name();
+                let name = name.to_str().and_then(|name| name.strip_suffix(".gz"));
+                found.extend(name.and_then(digest::from_hex));
+            }
+        }
+        Ok(found)
     }
 
     /// `used` にも、この口で置いたものにもない結果を消し、数を返す
@@ -247,21 +306,13 @@ impl WriteTx<'_> {
         data: &Value,
         result: &Kept,
     ) -> Result<Ulid, StoreError> {
-        let (text, head, tail, size, digest) = match &result.0 {
-            Body::Small(text) => (Some(text), None, None, None, None),
-            Body::Large {
-                head,
-                tail,
-                size,
-                digest,
-            } => {
-                // 別のデータに置いたものや、もう無いものを指さない
-                if !self.results.path(digest).try_exists()? {
-                    return Err(StoreError::ResultLost);
-                }
-                (None, Some(head), Some(tail), Some(size), Some(digest))
-            }
-        };
+        let (text, head, tail, size, digest) = result.columns();
+        // 別のデータに置いたものや、もう無いものを指さない
+        if let Some(digest) = digest
+            && !self.results.path(digest).try_exists()?
+        {
+            return Err(StoreError::ResultLost);
+        }
         let (id, at) = (self.new_id()?, self.now());
         self.conn().execute(
             "INSERT INTO events (id, thread_id, turn, kind, at, data, text, result_head, result_tail,
@@ -276,7 +327,7 @@ impl WriteTx<'_> {
                 text,
                 head,
                 tail,
-                size.map(|size| *size as i64),
+                size,
                 digest
             ],
         )?;

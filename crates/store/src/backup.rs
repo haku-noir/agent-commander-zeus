@@ -5,6 +5,8 @@
 //!
 //! 書く順番は、本体を書きかけの名前で書き終え、読み直して確かめ、記録を書きかけの名前で書き終え、
 //! 本体、記録の順に名前を変える。本体の名前を変えた後に落ちたら、次に開いたときに、記録の名前も変える。
+//! 秘密を消すときは、同じ番号のまま置き直す。書きかけの記録が、今の本体のものか、書きかけの本体のものかは、
+//! 照合値で見分ける。
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
@@ -20,9 +22,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::DataRoot;
-use crate::db::{APPLICATION, Writer, connect, connect_to_read, generation};
+use crate::db::{APPLICATION, Writer, bring_up, connect, connect_to_read, forms, generation};
 use crate::digest;
-use crate::id::Ids;
+use crate::id::{Ids, SystemSource};
 use crate::keep::{Aged, Day, to_remove};
 use crate::ledger::{Ceilings, Outside, Saved, forget_old};
 use crate::results::{ResultStore, Working};
@@ -75,6 +77,9 @@ pub struct BackupInfo {
     /// 印の世代。この世代の、`mark` までの印は、控えの中に入っている
     pub(crate) series: Option<String>,
     pub(crate) mark: u64,
+    /// 秘密を消した操作のうち、この控えの中まで直し終えたもの。後の印のうち、これらの分は当てない
+    #[serde(default)]
+    pub(crate) erased: BTreeSet<String>,
 }
 
 /// 使えない控えの、わけ
@@ -206,10 +211,78 @@ impl Files {
             Ok(info) => info,
             fault => return Ok(fault),
         };
-        let mut hash = Sha256::new();
-        io::copy(&mut File::open(self.of(id, BODY))?, &mut hash)?;
-        let same = digest::hex(&hash.finalize()) == info.digest;
+        let same = digest_of(&self.of(id, BODY))? == info.digest;
         Ok(same.then_some(info).ok_or(BackupFault::Changed))
+    }
+
+    /// 控えの中には文字列がなかったので、直し終えたことだけを、記録に足す
+    pub(crate) fn note_erased(
+        &self,
+        mut info: BackupInfo,
+        ops: &[String],
+    ) -> Result<BackupInfo, StoreError> {
+        info.erased.extend(ops.iter().cloned());
+        let record = self.of(&info.id, RECORD);
+        fs::rename(sealed::prepare(&record, &info)?, &record)?;
+        self.sync()?;
+        Ok(info)
+    }
+
+    /// 控えを広げて、秘密を消す操作 `ops` を中にも行い、同じ番号のまま置き直す。途中で落ちても、前のものか
+    /// 新しいもののどちらかが残る。`change` は、消し切れたら真
+    pub(crate) fn rewrite(
+        &self,
+        mut info: BackupInfo,
+        ops: &[String],
+        change: impl FnOnce(&Connection) -> Result<bool, StoreError>,
+    ) -> Result<(BackupInfo, bool), StoreError> {
+        let id = info.id.clone();
+        let plain = Plain(self.of(&id, &format!("erase.{UNFINISHED}")));
+        self.unpack(&info, &plain.0)?;
+        let mut conn = open_plain(&plain.0)?;
+        let tx = conn.transaction()?;
+        tx.execute("INSERT INTO erase_gate DEFAULT VALUES", [])?;
+        let done = change(&tx)?;
+        tx.execute("DELETE FROM erase_gate", [])?;
+        tx.commit()?;
+        conn.execute_batch("VACUUM")?;
+        if conn.prepare("PRAGMA foreign_key_check")?.exists([])? || !whole(&conn) {
+            return Err(BackupFault::NotOpen.into());
+        }
+        // 残りがあれば、済みとしない。戻すときに、印でもう一度消す
+        if done {
+            info.erased.extend(ops.iter().cloned());
+        }
+        info.form = form(&conn)?;
+        info.counts = counts(&conn)?;
+        info.results = used_results(&conn)?;
+        conn.close().map_err(|(_, error)| error)?;
+        #[cfg(test)]
+        crate::stop::at("rewrite:changed");
+
+        let (body, record) = (self.of(&id, BODY), self.of(&id, RECORD));
+        let unfinished = sealed::unfinished(&body);
+        info.digest = pack(&plain.0, &unfinished)?;
+        info.bytes = fs::metadata(&unfinished)?.len();
+        let ready = sealed::prepare(&record, &info)?;
+        self.sync()?;
+        #[cfg(test)]
+        crate::stop::at("rewrite:ready");
+        fs::rename(&unfinished, &body)?;
+        self.sync()?;
+        #[cfg(test)]
+        crate::stop::at("rewrite:body");
+        fs::rename(ready, &record)?;
+        self.sync()?;
+        Ok((info, done))
+    }
+
+    /// 使えない控えの記録。記録だけは読めることがある
+    pub(crate) fn record(&self, id: Ulid) -> Result<Option<BackupInfo>, StoreError> {
+        Ok(match sealed::read::<BackupInfo>(&self.of(id, RECORD))? {
+            Found::Good(info) => Some(info),
+            _ => None,
+        })
     }
 
     /// 控えがあれば、確かめた記録
@@ -226,7 +299,7 @@ impl Files {
         Ok(all.filter_map(|one| one.info.ok()).collect())
     }
 
-    fn list(&self) -> Result<Vec<Listed>, StoreError> {
+    pub(crate) fn list(&self) -> Result<Vec<Listed>, StoreError> {
         let all = self.all()?.into_iter();
         let ids: BTreeSet<Ulid> = all
             .filter(|(_, kind)| kind == BODY || kind == RECORD)
@@ -262,6 +335,13 @@ pub(crate) fn newest(root: &DataRoot) -> Result<Option<Ulid>, StoreError> {
     Ok(all.into_iter().map(|(id, _)| id).max())
 }
 
+/// ファイルの照合値
+fn digest_of(path: &Path) -> Result<String, StoreError> {
+    let mut hash = Sha256::new();
+    io::copy(&mut File::open(path)?, &mut hash)?;
+    Ok(digest::hex(&hash.finalize()))
+}
+
 /// 途中で止まって残ったものを片付ける。鍵を取った後、控えを作り始める前に呼ぶ
 pub(crate) fn clear_unfinished(root: &DataRoot) -> Result<(), StoreError> {
     let files = Files::new(root);
@@ -270,12 +350,25 @@ pub(crate) fn clear_unfinished(root: &DataRoot) -> Result<(), StoreError> {
     for (id, kind) in &all {
         if *kind == unfinished {
             let (from, to) = (files.of(id, kind), files.of(id, RECORD));
-            let good = matches!(sealed::read::<BackupInfo>(&from)?, Found::Good(_));
-            // 本体は、記録を書き終えてから名前を変えるので、あれば書き終わっている
-            if good && files.of(id, BODY).try_exists()? {
-                fs::rename(from, to)?;
+            let Found::Good(info) = sealed::read::<BackupInfo>(&from)? else {
+                continue;
+            };
+            let body = files.of(id, BODY);
+            let mine = |body: &Path| -> Result<bool, StoreError> {
+                Ok(body.try_exists()? && digest_of(body)? == info.digest)
+            };
+            // 記録を書き終えてから、本体の名前を変える。合う本体がなければ、この記録は捨て、前の組を残す
+            let ready = sealed::unfinished(&body);
+            if !mine(&body)? {
+                // 新しい控えが、本体の名前を変える前に落ちたものは、控えとして数えない
+                if !to.try_exists()? || !mine(&ready)? {
+                    continue;
+                }
+                fs::rename(ready, body)?;
                 files.sync()?;
             }
+            fs::rename(from, to)?;
+            files.sync()?;
         } else if kind == REMOVED {
             files.finish_removing(*id)?;
         }
@@ -354,6 +447,7 @@ pub(crate) fn begin(
         ceilings,
         series: saved.series,
         mark: saved.mark,
+        erased: BTreeSet::new(),
     };
     Ok(Backup {
         source,
@@ -423,6 +517,21 @@ impl<W: Write> Write for Hashing<W> {
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
     }
+}
+
+/// 広げた控えを、直すために開く。前の版で取ったものは、戻すときと同じように、今の形に上げる。
+/// 今の列の一覧で探して消せるようにするため
+pub(crate) fn open_plain(plain: &Path) -> Result<Connection, StoreError> {
+    let mut conn = connect(plain, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // 落ちたら捨てる写しなので、ディスクを待たず、戻すための写しも書かない
+    conn.execute_batch(
+        "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF; PRAGMA foreign_keys = ON;
+         PRAGMA temp_store = MEMORY; PRAGMA secure_delete = ON;",
+    )?;
+    // 番号を使うのは、空のDBに初めの形を作るときだけ
+    let mut ids = Ids::new(SystemSource);
+    bring_up(&mut conn, forms(), &mut ids, |_, _| Ok(()))?;
+    Ok(conn)
 }
 
 /// 捨てると、広げたDBを消す

@@ -24,6 +24,28 @@ pub(crate) const FORMS: &[&str] = &[concat!(
     include_str!("form1/6-outside.sql"),
     include_str!("form1/7-records.sql"),
 )];
+
+/// この版の形
+#[cfg(not(test))]
+pub(crate) fn forms() -> &'static [&'static str] {
+    FORMS
+}
+
+#[cfg(test)]
+thread_local!(static OTHER_FORMS: std::cell::Cell<Option<&'static [&'static str]>> =
+    const { std::cell::Cell::new(None) });
+
+#[cfg(test)]
+pub(crate) fn forms() -> &'static [&'static str] {
+    OTHER_FORMS.get().unwrap_or(FORMS)
+}
+
+/// 試験のために、このスレッドの形を替える。前の版と、後の版の代わりにする
+#[cfg(test)]
+pub(crate) fn use_forms(forms: Option<&'static [&'static str]>) {
+    OTHER_FORMS.set(forms);
+}
+
 /// ACZのDBであることを示す印（`ACZ1`）
 pub(crate) const APPLICATION: i64 = 0x4143_5A31;
 /// SQLiteの鍵を待つ上限。書き手は一つなので、待つのは控えや後始末と重なったときだけ
@@ -99,7 +121,7 @@ impl Writer {
         prepare_to_write(&conn)?;
         let results = ResultStore::open(root, lock)?;
         crate::backup::clear_unfinished(root)?;
-        bring_up(&mut conn, FORMS, &mut ids, |_, ids| {
+        bring_up(&mut conn, forms(), &mut ids, |_, ids| {
             crate::backup::before_form(&results, ids).map(|_| ())
         })?;
         // 外部キーを切った別の道具が開けたままにしていても、ここで閉める
@@ -108,6 +130,7 @@ impl Writer {
         // 同じ番号の控えを上書きしない
         ids.start_after(crate::backup::newest(root)?);
         let ledger = Ledger::open(root, results.marks_lock().clone(), &mut conn, &mut ids)?;
+        crate::redact::finish_on_open(root, &conn)?;
         Ok(Self {
             conn,
             ids,
@@ -156,7 +179,7 @@ impl Writer {
 impl Reader {
     pub fn open(root: &DataRoot) -> Result<Self, StoreError> {
         let form = examine(root)?;
-        if (form as usize) < FORMS.len() {
+        if (form as usize) < forms().len() {
             return Err(StoreError::OldForm);
         }
         let conn = connect_to_read(&root.db())?;
@@ -241,7 +264,7 @@ fn build(db: &Path, ids: &mut Ids) -> Result<(), StoreError> {
     let create = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
     let mut conn = connect(&unfinished, create)?;
     prepare_to_write(&conn)?;
-    bring_up(&mut conn, FORMS, ids, |_, _| Ok(()))?;
+    bring_up(&mut conn, forms(), ids, |_, _| Ok(()))?;
     // 名前を変えるのは本体だけなので、先にWALの中身をすべて移す
     let left: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
     if left != 0 {
@@ -269,7 +292,10 @@ pub(crate) fn prepare_to_write(conn: &Connection) -> Result<(), StoreError> {
     #[cfg(test)]
     crate::stop::at("create:wal");
     // FULLは、確定のたびにディスクまで届ける。電源が落ちても、返事をした操作は残る
-    conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
+    // secure_deleteは、消した所を0で埋める。なければ、消した文字列が、空いた所に残る
+    conn.execute_batch(
+        "PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;",
+    )?;
     Ok(())
 }
 
@@ -323,7 +349,7 @@ pub(crate) fn examine(root: &DataRoot) -> Result<u32, StoreError> {
         }
         found => found?,
     };
-    let known = FORMS.len() as u32;
+    let known = forms().len() as u32;
     match (application, form) {
         (APPLICATION, 1..) if form > known => Err(StoreError::TooNew { found: form, known }),
         (APPLICATION, 1..) => Ok(form),

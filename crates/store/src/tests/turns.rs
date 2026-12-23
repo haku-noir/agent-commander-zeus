@@ -11,9 +11,12 @@ use crate::{
     Writer,
 };
 
+mod erased;
 mod restored;
 mod running;
 mod same;
+
+pub(super) use erased::erase_b;
 
 const A: ThreadId = ThreadId(1);
 const B: ThreadId = ThreadId(2);

@@ -26,6 +26,7 @@ mod config;
 mod db;
 mod digest;
 mod error;
+mod export;
 mod id;
 mod journal;
 mod keep;
@@ -33,6 +34,7 @@ mod ledger;
 mod marks;
 mod note;
 mod reapply;
+mod redact;
 mod requests;
 mod restore;
 mod results;
@@ -41,9 +43,11 @@ mod sealed;
 mod stop;
 #[cfg(test)]
 pub(crate) mod table_tests;
+mod talk;
 #[cfg(test)]
 mod tests;
 mod turns;
+mod values;
 
 pub use ai::{Access, AiValue, AiValueError};
 pub use backup::{
@@ -56,15 +60,22 @@ pub use config::{
 };
 pub use db::{Reader, WriteTx, Writer};
 pub use error::StoreError;
+pub use export::{EXPORT_NOTICE, ExportError, ExportPlace, Exported, Exporting};
 pub use id::{IdError, Source, SystemSource, Ulid};
 pub use keep::Day;
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
 pub use reapply::Reapplied;
+pub use redact::{
+    Effect, Erased, Erasing, Guard, Left, Look, OtherAttachment, Past, Pending, Place, Prepared,
+    Ready, RedactError, Redacted, Redactor, Searched, Secrets, TooPlain, Unusable, Wish,
+    pending_erasures,
+};
 pub use requests::{Applied, Item, Operation};
 pub use restore::{
     DataLack, LostResult, LostTurns, MarksLack, Previous, RestoreFrom, Restored, Unsure, restore,
 };
 pub use results::{Kept, ResultStore};
+pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
     Answer, Approval, ApprovalKind, Checked, Content, Event, Fresh, GivenItem, Handed, How,
     InputText, Letter, Limited, Mismatch, NewApproval, NewSession, Notice, Once, Records, Removal,

@@ -27,7 +27,7 @@ use crate::backup::{
 };
 use crate::config::DataRoot;
 use crate::db::{
-    FORMS, beside, bring_up, connect, connect_to_read, examine, generation, lock, newest_id,
+    beside, bring_up, connect, connect_to_read, examine, forms, generation, lock, newest_id,
     prepare_to_write,
 };
 use crate::id::{Ids, Source, Ulid};
@@ -186,7 +186,7 @@ pub fn restore(
         RestoreFrom::Folder(folder, id) => (Files::at(folder.clone()), *id),
     };
     let info = files.find(id)??;
-    let known = FORMS.len() as u32;
+    let known = forms().len() as u32;
     if info.form > known {
         let found = info.form;
         return Err(StoreError::TooNew { found, known });
@@ -205,9 +205,10 @@ pub fn restore(
     let mut copy = connect(&plain.0, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     // 落ちたら捨てる写しなので、ディスクを待たない。直し終えてから、まとめて届ける
     copy.execute_batch(
-        "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF; PRAGMA foreign_keys = ON;",
+        "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF; PRAGMA foreign_keys = ON;
+         PRAGMA secure_delete = ON;",
     )?;
-    bring_up(&mut copy, FORMS, &mut ids, |_, _| Ok(()))?;
+    bring_up(&mut copy, forms(), &mut ids, |_, _| Ok(()))?;
     ids.start_after(newest_id(&copy)?);
     ids.start_after(newest(root)?);
     let mut processes = vec![];
@@ -371,7 +372,7 @@ fn open_current(
     results: &ResultStore,
     ids: &mut Ids,
 ) -> Result<Current, StoreError> {
-    let known = FORMS.len();
+    let known = forms().len();
     match examine(root) {
         // 形を変える前の控えは、開くときに取る。先に一度開いてもらう
         Ok(form) if (form as usize) < known => return Err(StoreError::OldForm),

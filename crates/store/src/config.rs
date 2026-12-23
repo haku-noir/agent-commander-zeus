@@ -80,6 +80,20 @@ impl DataRoot {
         self.sky().join("results")
     }
 
+    pub(crate) fn attachments(&self) -> PathBuf {
+        self.sky().join("attachments")
+    }
+
+    /// 秘密を消している途中の印
+    pub(crate) fn erasing(&self) -> PathBuf {
+        self.sky().join("erasing.json")
+    }
+
+    /// 書き出した場所の一覧
+    pub(crate) fn exports(&self) -> PathBuf {
+        self.sky().join("exports.json")
+    }
+
     /// 控え、使ってよい番号の上限、印
     pub(crate) fn backup(&self) -> PathBuf {
         self.sky().join("backup")

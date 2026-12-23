@@ -44,6 +44,8 @@ impl Db {
             TurnError::Refused(rule, why) => Fault::Refused(rule, why),
             TurnError::Mismatch(found) => Fault::End(End::Broken(found)),
             TurnError::Store(error) => Fault::End(End::Fatal(error.to_string())),
+            // 会話の消去だけが返す。消去は `Runner::save` で行い、誤りは呼んだ側に返る
+            error @ TurnError::Unsettled(_) => Fault::End(End::Fatal(error.to_string())),
         })
     }
 

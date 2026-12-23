@@ -17,6 +17,11 @@ impl Ulid {
         self.0
     }
 
+    /// 作った時刻。1970年からのミリ秒
+    pub(crate) fn time_ms(self) -> u64 {
+        (self.0 >> RANDOM_BITS) as u64
+    }
+
     pub fn from_number(number: u128) -> Self {
         Self(number)
     }

@@ -1,7 +1,8 @@
 -- WMHとKBPとのやり取りと、ほかの製品に知らせる変化（docs/DETAIL.md 11章）。
 
 -- 画面での操作。送る前に保存し、結果が分かるまで同じ操作IDで送り直す（ACZ-29）。
--- missing は、相手を控えから戻して、履歴から無くなったもの
+-- missing は、相手を控えから戻して、履歴から無くなったもの。abandoned は、結果が分からないまま、会話と一緒に
+-- 中身を消したもの。もう送らない。待ちのものは、空の中身にできない
 CREATE TABLE outbox (
     op_id       TEXT NOT NULL PRIMARY KEY CHECK (length(op_id) = 26),
     product     TEXT NOT NULL CHECK (product IN ('wmh', 'kbp')),
@@ -9,11 +10,13 @@ CREATE TABLE outbox (
     input       TEXT NOT NULL CHECK (json_type(input) = 'object'),
     actor       TEXT NOT NULL,
     thread_id   TEXT REFERENCES threads (id),
-    state       TEXT NOT NULL CHECK (state IN ('pending', 'done', 'conflict', 'refused', 'missing')),
+    state       TEXT NOT NULL CHECK (state IN ('pending', 'done', 'conflict', 'refused', 'missing',
+                    'abandoned')),
     result      TEXT CHECK (json_valid(result)),
     created_at  TEXT NOT NULL,
     finished_at TEXT,
     CONSTRAINT pending_is_unfinished CHECK (state <> 'pending' OR finished_at IS NULL),
+    CONSTRAINT pending_has_input CHECK (state <> 'pending' OR input <> '{}'),
     CONSTRAINT finished_has_result CHECK (state = 'pending'
         OR (finished_at IS NOT NULL AND result IS NOT NULL))
 ) STRICT, WITHOUT ROWID;
@@ -34,6 +37,10 @@ WHEN OLD.state = 'done' AND (NEW.state NOT IN ('done', 'missing')
         OR NEW.finished_at IS NOT OLD.finished_at
         OR (NEW.result IS NOT OLD.result AND NOT EXISTS (SELECT 1 FROM erase_gate)))
 BEGIN SELECT RAISE(ABORT, 'ACZ-29: 済んだ操作は、待ちに戻せない'); END;
+
+CREATE TRIGGER outbox_stay_abandoned BEFORE UPDATE ON outbox
+WHEN OLD.state = 'abandoned' AND NEW.state <> OLD.state
+BEGIN SELECT RAISE(ABORT, 'ACZ-29: 中身を消した操作は、送り直せない'); END;
 
 CREATE TRIGGER outbox_no_delete BEFORE DELETE ON outbox
 BEGIN SELECT RAISE(ABORT, 'ACZ-29: 送る操作は消せない'); END;

@@ -15,9 +15,10 @@ use rusqlite::params;
 use super::names::id;
 use super::read::{self, Depth};
 use super::with::{self, NewSession, Records, SessionChange};
-use super::{Ask, TurnError, Want, With, step, time};
+use super::{Ask, Mismatch, Removal, TurnError, Want, With, step, time};
 use crate::db::{WriteTx, Writer};
-use crate::{Applied, Item, Operation, StoreError, Ulid};
+use crate::talk::unsettled;
+use crate::{Applied, Item, Operation, StoreError, Ulid, reapply, redact};
 
 #[derive(Debug)]
 pub enum Answer {
@@ -164,6 +165,79 @@ impl Writer {
         })
     }
 
+    /// 会話を消す。番号と日時だけを残し、`acz changes` に `lost` を出す（docs/DETAIL.md 11章「会話を消すとき」）。
+    ///
+    /// 終わっていない依頼と質問は、規則（M8）を通して終わりにし、相手に知らせる。保管した会話は、保管のときに
+    /// 片付けてあるので、中身だけを消す。どちらも、同じ確定で保存する。
+    /// 応答中なら断る。先に止める。ほかの製品へ送って、結果の分からない操作が残っているときも断る。
+    /// `accept_unsettled` は、結果が分からないまま終わりにすることを、利用者が承知したか
+    pub fn erase_talk(
+        &mut self,
+        operation: &Operation<'_>,
+        who: ThreadId,
+        by: Option<&str>,
+        accept_unsettled: bool,
+    ) -> Result<Once, TurnError> {
+        let me = id(who.0);
+        let mut answer = None;
+        let root = self.results.root().clone();
+        let applied = self.apply(operation, |tx| -> Result<_, TurnError> {
+            let sql = "SELECT 1 FROM threads WHERE id = ?1 AND archived_at IS NOT NULL AND deleted_at IS NULL";
+            let archived = tx.conn().prepare(sql)?.exists([&me])?;
+            let left = unsettled(tx.conn(), &me)?;
+            if !left.is_empty() && !accept_unsettled {
+                return Err(TurnError::Unsettled(left));
+            }
+            // 題は、口を開ける前に空ける。消した会話の印は、一つで足りる
+            let sql = "UPDATE threads SET title = NULL, model = NULL, effort = NULL WHERE id = ?1";
+            tx.conn().execute(sql, [&me])?;
+            let made = if archived {
+                let sql = "UPDATE threads SET rev = rev + 1 WHERE id = ?1";
+                tx.conn().execute(sql, [&me])?;
+                None
+            } else {
+                let with = With {
+                    removal: Removal::Delete,
+                    ..With::default()
+                };
+                Some(run(
+                    tx,
+                    |_| Ask::Message(MessageOp::Remove { thread: who }),
+                    &with,
+                )?)
+            };
+            let files = reapply::lone_attachments(tx.conn(), &me)?;
+            let at = tx.now();
+            let conn = tx.conn();
+            conn.execute("INSERT INTO erase_gate DEFAULT VALUES", [])?;
+            reapply::erase_talk(conn, &me, &at)?;
+            conn.execute(
+                "INSERT INTO changes (type, thread_id, actor, op_id, at) VALUES ('lost', ?1, ?2, ?3, ?4)",
+                params![me, by, operation.id.to_string(), at],
+            )?;
+            conn.execute("DELETE FROM erase_gate", [])?;
+            redact::mark_attachments(&root, &files)?;
+            let (mut items, then) = made.map_or(Ok((vec![], vec![])), closed)?;
+            items.retain(|item| item.reference != format!("acz:thread/{me}"));
+            items.extend(self::items(tx, &[], &[], &[who])?);
+            answer = Some(Answer::Changed {
+                items: items.clone(),
+                then,
+            });
+            Ok(items)
+        })?;
+        Ok(match (applied, answer) {
+            (Applied::First(_), Some(answer)) => {
+                #[cfg(test)]
+                crate::stop::at("talk:erased");
+                redact::settle_attachments(&root, &self.conn)?;
+                redact::try_to_empty_wal(&self.conn)?;
+                Once::First(answer)
+            }
+            (Applied::First(items) | Applied::Again(items), _) => Once::Again(items),
+        })
+    }
+
     /// 催促、返信なしの知らせ、待ちの輪（M3、M4、M7）。実行係が、DBを見るたびに呼ぶ。変えたら真
     pub fn tend(&mut self) -> Result<bool, TurnError> {
         self.change(|tx| {
@@ -243,6 +317,19 @@ impl Writer {
     }
 }
 
+/// 変わったものと、確定した後に行うこと
+type Closed = (Vec<Item>, Vec<(ThreadId, Act)>);
+
+/// 片付けた答え。片付けていないのに、中身だけを消さない
+fn closed(made: Answer) -> Result<Closed, TurnError> {
+    match made {
+        Answer::Changed { items, then } => Ok((items, then)),
+        Answer::Recorded(rule) => {
+            Err(Mismatch::Row(format!("会話を片付けるはずが、何も変わらない: {rule:?}")).into())
+        }
+    }
+}
+
 /// 変わったものを、参照と今の状態で示す
 pub(super) fn items(
     tx: &WriteTx<'_>,
@@ -292,4 +379,16 @@ pub(super) fn items(
         add(format!("acz:thread/{me}"), found, false);
     }
     Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_talk_that_was_not_closed_is_not_erased() {
+        assert!(closed(Answer::Recorded(Rule::M8)).is_err());
+        let (items, then) = (vec![], vec![]);
+        assert!(closed(Answer::Changed { items, then }).is_ok());
+    }
 }

@@ -11,13 +11,13 @@ use serde_json::Value;
 
 use crate::StoreError;
 use crate::ai::AiValue;
-use crate::id::Ids;
+use crate::id::{Ids, ms_of, rfc3339};
 use crate::marks::{ERASED, Guarded, Mark, VALUES};
 
 /// 消した文の代わりに置く文字
-const SIGN: &str = "［消去］";
+pub(crate) const SIGN: &str = "［消去］";
 /// 長さの上限を超えるときに置く文字
-const SHORT_SIGN: &str = "■";
+pub(crate) const SHORT_SIGN: &str = "■";
 
 /// 当て直したこと。後で緩めたものも、厳しいまま戻っていることがあるので、利用者に示す
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -86,7 +86,7 @@ pub(crate) struct Fix<'a> {
 }
 
 /// `alias` の表の、行を指す条件。`?1` に、行を指す列の値の配列を渡す
-fn at(alias: &str, keys: &[&str]) -> String {
+pub(crate) fn at(alias: &str, keys: &[&str]) -> String {
     let each = keys
         .iter()
         .enumerate()
@@ -94,7 +94,7 @@ fn at(alias: &str, keys: &[&str]) -> String {
     each.collect::<Vec<_>>().join(" AND ")
 }
 
-fn key(alias: &str, keys: &[&str]) -> String {
+pub(crate) fn key(alias: &str, keys: &[&str]) -> String {
     let keys: Vec<_> = keys.iter().map(|key| format!("{alias}.{key}")).collect();
     format!("json_array({})", keys.join(", "))
 }
@@ -145,7 +145,7 @@ const DELETED: &[&str] = &[
 const INHERITED: &[&str] = &["scan_words", "path_rules", "tool_classes"];
 
 /// 消した所に置く値。列の制約に合う形にする。値のない列は、ないままにする
-fn blank(table: &str, column: &str) -> String {
+pub(crate) fn blank(table: &str, column: &str) -> String {
     let value = match (table, column) {
         ("threads", "title") => {
             return format!("iif(deleted_at IS NULL AND title IS NOT NULL, '{SIGN}', NULL)");
@@ -500,6 +500,15 @@ impl Fix<'_> {
         if large {
             set.push("result_size = NULL".into());
         }
+        if table == "outbox" && columns.contains(&"input") {
+            // 中身を消したものを、空のまま送らない
+            set.retain(|one| !one.starts_with("result = "));
+            set.push(format!(
+                "state = iif(state = 'pending', 'abandoned', state),
+                 finished_at = ifnull(finished_at, '{}'), result = '{{}}'",
+                self.at
+            ));
+        }
         let sql = format!("UPDATE {table} SET {} WHERE {here}", set.join(", "));
         Ok(self.copy.execute(&sql, [row])? > 0)
     }
@@ -620,7 +629,7 @@ impl Fix<'_> {
             }
         }
         if !self.now {
-            return Ok(());
+            return self.widened(marks);
         }
         let mut inherit = |table: &str, count: usize| {
             if count > 0 {
@@ -681,6 +690,40 @@ impl Fix<'_> {
             if self.copy.prepare(sql)?.exists([])? {
                 self.fixed.changed.insert(table.to_owned());
             }
+        }
+        Ok(())
+    }
+
+    /// 秘密を消すときに広げた「送らない場所」。元の規則は、消した印で消してある。今のDBが読めれば、そこから
+    /// 引き継ぐので、読めないときだけ使う
+    fn widened(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
+        let first = ms_of(self.at).unwrap_or(0);
+        let mut count = 0;
+        for mark in marks {
+            let Mark::Path { key, path, ai } = mark else {
+                continue;
+            };
+            let sql = "SELECT ai FROM path_rules WHERE path_key = ?1";
+            let known: Option<String> = self
+                .copy
+                .query_row(sql, [key], |row| row.get(0))
+                .optional()?;
+            let known = known.map(|ai| ai.parse().unwrap_or_else(|_| AiValue::closed()));
+            let ai = known.map_or_else(|| ai.clone(), |known: AiValue| known.strictest(ai));
+            // 消した印は、足した時刻で行を指すので、同じ時刻にしない
+            let at = rfc3339(first + count);
+            self.copy.execute(
+                "INSERT INTO path_rules (path_key, path, ai, added_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (path_key) DO UPDATE SET ai = excluded.ai",
+                params![key, path, ai, at],
+            )?;
+            count += 1;
+        }
+        if count > 0 {
+            let table = "path_rules".to_owned();
+            self.fixed
+                .reapplied
+                .insert(Reapplied::Settings { table, count });
         }
         Ok(())
     }
@@ -830,10 +873,12 @@ pub(crate) fn erase_talk(
         "clearances",
         "approvals",
         "notifications",
-        "attachments",
         "thread_holds",
     ] {
         run(&format!("DELETE FROM {table} WHERE thread_id = ?1"))?;
+    }
+    for file in lone_attachments(conn, thread)? {
+        conn.execute("DELETE FROM attachments WHERE id = ?1", [file])?;
     }
     for text in texts {
         conn.execute(
@@ -855,8 +900,11 @@ pub(crate) fn erase_talk(
     )?;
     run("UPDATE usage_records SET model = NULL WHERE thread_id = ?1")?;
     run("UPDATE changes SET source = NULL WHERE thread_id = ?1")?;
+    // 結果の分からないものは、分からないまま終わりにする。空の中身では送らない
+    done("UPDATE outbox SET state = 'abandoned', finished_at = ?2, result = '{\"ended\":\"talk_erased\"}', input = '{}'
+          WHERE thread_id = ?1 AND state = 'pending'")?;
     run(
-        "UPDATE outbox SET input = '{}', result = iif(result IS NULL, NULL, '{}') WHERE thread_id = ?1",
+        "UPDATE outbox SET input = '{}', result = '{}' WHERE thread_id = ?1 AND state <> 'abandoned'",
     )?;
     done("UPDATE push_grants SET revoked_at = ?2 WHERE thread_id = ?1 AND revoked_at IS NULL")?;
     done("UPDATE awaited SET ended_at = ?2 WHERE thread_id = ?1 AND ended_at IS NULL")?;
@@ -868,7 +916,27 @@ pub(crate) fn erase_talk(
     done(
         "UPDATE threads SET deleted_at = ?2, title = NULL, model = NULL, effort = NULL WHERE id = ?1",
     )?;
+    // やり取りの本文は、相手の会話に残す。どちらも消えて、ほかの会話の入力も指していなければ、残す理由がない
+    run(
+        "UPDATE messages SET body = '' WHERE ?1 IN (from_thread, reply_thread, to_thread) AND body <> ''
+         AND NOT EXISTS (SELECT 1 FROM threads WHERE deleted_at IS NULL
+                         AND id IN (from_thread, reply_thread, to_thread))
+         AND NOT EXISTS (SELECT 1 FROM turn_inputs WHERE message_id = messages.id)",
+    )?;
     Ok(notices)
+}
+
+/// 会話 `thread` を消すと、どの会話からも使われなくなる添付。分岐などで、別の会話の入力が指しているものは残す。
+/// それが消えるときに、一緒に消す
+pub(crate) fn lone_attachments(conn: &Connection, thread: &str) -> Result<Vec<String>, StoreError> {
+    let mut read = conn.prepare(
+        "SELECT id FROM attachments
+         WHERE (thread_id = ?1 OR thread_id IN (SELECT id FROM threads WHERE deleted_at IS NOT NULL))
+         AND id NOT IN (SELECT a.value FROM turn_inputs AS i, json_each(i.attachments) AS a
+                        WHERE i.thread_id <> ?1 AND a.type = 'text')",
+    )?;
+    let all = read.query_map([thread], |row| row.get(0))?;
+    Ok(all.collect::<Result<_, _>>()?)
 }
 
 /// 終わっていない依頼と質問を終わりにする（5章のM8）。相手がまだ受け取っていなければ、待ちから外す
