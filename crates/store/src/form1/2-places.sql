@@ -73,6 +73,8 @@ WHEN NEW.version <= (SELECT max(version) FROM profile_versions WHERE profile_id 
 BEGIN SELECT RAISE(ABORT, 'profile_versions: 版は増えるだけ'); END;
 
 CREATE TRIGGER profile_versions_no_update BEFORE UPDATE ON profile_versions
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+     OR (NEW.profile_id, NEW.version, NEW.at) IS NOT (OLD.profile_id, OLD.version, OLD.at)
 BEGIN SELECT RAISE(ABORT, 'profile_versions: 保存した版は変えられない'); END;
 
 CREATE TRIGGER profile_versions_no_delete BEFORE DELETE ON profile_versions
@@ -95,6 +97,8 @@ WHEN NEW.version <= (SELECT max(version) FROM shared_instructions
 BEGIN SELECT RAISE(ABORT, 'shared_instructions: 版は増えるだけ'); END;
 
 CREATE TRIGGER shared_instructions_no_update BEFORE UPDATE ON shared_instructions
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+     OR (NEW.workspace_id, NEW.version, NEW.at) IS NOT (OLD.workspace_id, OLD.version, OLD.at)
 BEGIN SELECT RAISE(ABORT, 'shared_instructions: 保存した版は変えられない'); END;
 
 CREATE TRIGGER shared_instructions_no_delete BEFORE DELETE ON shared_instructions

@@ -154,6 +154,43 @@ fn ids_increase_within_a_millisecond_and_when_the_clock_goes_back() {
     assert!(made.is_sorted_by(|a, b| a < b), "{made:?}");
 }
 
+/// 起動し直した後に時計が戻っていても、前に作ったIDより大きい
+#[test]
+fn ids_go_on_after_a_restart() {
+    let place = made();
+    let insert = "INSERT INTO usage_records (id, thread_id, turn, provider, at)
+                  VALUES (?1, 'x', 1, 'x', 'x')";
+    let mut before = None;
+    for ms in [1_900_000_000_000, 1_899_999_999_000, 1_800_000_000_000] {
+        let mut writer = Writer::open(&place.root, Fixed([ms].into(), 7)).unwrap();
+        let id = writer
+            .change(|tx| Ok::<_, StoreError>(tx.new_id()?))
+            .unwrap();
+        assert!(before < Some(id), "{before:?} {id}");
+        before = Some(id);
+        drop(writer);
+        let conn = place.direct();
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        conn.execute(insert, [id.to_string()]).unwrap();
+    }
+}
+
+/// IDの列を持つ表を足したら、開くときに見る一覧にも足す
+#[test]
+fn every_table_with_ids_is_looked_at() {
+    let place = made();
+    let sql = "SELECT s.name FROM sqlite_schema AS s, pragma_table_info(s.name) AS c
+               WHERE s.type = 'table' AND c.name = 'id' AND c.type = 'TEXT'
+               AND s.name <> 'repositories' ORDER BY s.name";
+    let conn = place.direct();
+    let mut found = conn.prepare(sql).unwrap();
+    let found = found.query_map([], |row| row.get(0)).unwrap();
+    let found: Vec<String> = found.map(Result::unwrap).collect();
+    let mut listed = crate::db::ID_TABLES.to_vec();
+    listed.sort_unstable();
+    assert_eq!(found, listed);
+}
+
 #[test]
 fn times_are_written_in_utc() {
     for (ms, text) in [
@@ -379,6 +416,20 @@ fn a_different_content_under_the_same_id_is_refused() {
         let result = writer.apply(operation, |tx| two_rows(tx, OP));
         assert_eq!(code(result), "op_mismatch");
     }
+    assert_eq!((place.count("sample"), place.count("requests")), (2, 1));
+}
+
+/// ACZ-46、ACZ-56：秘密を消して照合値がなくなっても、もう一度は行わず、最初の結果を返す
+#[test]
+fn an_operation_without_its_digest_is_still_done_once() {
+    let place = made();
+    let mut writer = place.open().unwrap();
+    send(&mut writer, &json!({"text": "秘密"})).unwrap();
+    let erase = "BEGIN; INSERT INTO erase_gate DEFAULT VALUES; UPDATE requests SET digest = NULL;
+                 DELETE FROM erase_gate; COMMIT";
+    place.raw(erase);
+    let again = send(&mut writer, &json!({"text": "別の内容"})).unwrap();
+    assert_eq!(again, Applied::Again(item(true)));
     assert_eq!((place.count("sample"), place.count("requests")), (2, 1));
 }
 

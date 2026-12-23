@@ -1,5 +1,27 @@
 -- 記録と設定。
 
+-- 秘密を消した記録。places は消した場所で、`events:12` のように表と番号だけを書き、中身は書かない
+CREATE TABLE erasures (
+    op_id  TEXT NOT NULL PRIMARY KEY CHECK (length(op_id) = 26),
+    places TEXT NOT NULL CHECK (json_valid(places) AND json_type(places) = 'array'
+               AND json_array_length(places) >= 1),
+    reason TEXT,
+    actor  TEXT NOT NULL,
+    at     TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER erasures_no_replace BEFORE INSERT ON erasures
+WHEN EXISTS (SELECT 1 FROM erasures WHERE op_id = NEW.op_id)
+BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は変えられない'); END;
+
+CREATE TRIGGER erasures_no_update BEFORE UPDATE ON erasures
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+     OR (NEW.op_id, NEW.places, NEW.actor, NEW.at) IS NOT (OLD.op_id, OLD.places, OLD.actor, OLD.at)
+BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は変えられない'); END;
+
+CREATE TRIGGER erasures_no_delete BEFORE DELETE ON erasures
+BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は消せない'); END;
+
 -- 覚えたブラウザ。鍵そのものは置かず、照合値だけを持つ。外すと行を消す
 CREATE TABLE browsers (
     id           TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),

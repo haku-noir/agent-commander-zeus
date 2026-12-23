@@ -65,6 +65,9 @@ CREATE TABLE given_items (
     CONSTRAINT read_value_is_enforced CHECK (source_ai IS NULL OR enforced_ai IS NOT NULL)
 ) STRICT, WITHOUT ROWID;
 
+CREATE INDEX given_items_ref ON given_items (ref) WHERE ref IS NOT NULL;
+CREATE INDEX given_items_text ON given_items (text_id) WHERE text_id IS NOT NULL;
+
 CREATE TRIGGER given_items_no_replace BEFORE INSERT ON given_items
 WHEN EXISTS (SELECT 1 FROM given_items
              WHERE (thread_id, turn, position) = (NEW.thread_id, NEW.turn, NEW.position))
@@ -72,8 +75,9 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-24: 渡したものの一覧は置き換えられ
 
 -- 値と題は、確かめ直すたびに変わる。何を渡したかは変わらない
 CREATE TRIGGER given_items_keep BEFORE UPDATE ON given_items
-WHEN (NEW.thread_id, NEW.turn, NEW.position, NEW.how, NEW.ref, NEW.text_id, NEW.count)
-     IS NOT (OLD.thread_id, OLD.turn, OLD.position, OLD.how, OLD.ref, OLD.text_id, OLD.count)
+WHEN (NEW.thread_id, NEW.turn, NEW.position, NEW.how, NEW.count)
+     IS NOT (OLD.thread_id, OLD.turn, OLD.position, OLD.how, OLD.count)
+     OR ((NEW.ref, NEW.text_id) IS NOT (OLD.ref, OLD.text_id) AND NOT EXISTS (SELECT 1 FROM erase_gate))
      OR (OLD.source_ai IS NOT NULL AND NEW.source_ai IS NULL)
      OR (OLD.enforced_ai IS NOT NULL AND NEW.enforced_ai IS NULL)
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 何を渡したかと、確かめた値は消せない'); END;
@@ -128,9 +132,9 @@ WHEN EXISTS (
 BEGIN SELECT RAISE(ABORT, 'clearances: turns は、送ったことのあるTurnの番号の範囲だけ'); END;
 
 CREATE TRIGGER clearances_only_end BEFORE UPDATE ON clearances
-WHEN OLD.ended_at IS NOT NULL
-     OR (NEW.id, NEW.thread_id, NEW.provider, NEW.turns, NEW.actor, NEW.at)
+WHEN (NEW.id, NEW.thread_id, NEW.provider, NEW.turns, NEW.actor, NEW.at)
         IS NOT (OLD.id, OLD.thread_id, OLD.provider, OLD.turns, OLD.actor, OLD.at)
+     OR (OLD.ended_at IS NOT NULL AND (NEW.ended_at IS NOT OLD.ended_at OR NOT EXISTS (SELECT 1 FROM erase_gate)))
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 許した範囲は変えられず、外したら戻せない'); END;
 
 CREATE TRIGGER clearances_no_delete BEFORE DELETE ON clearances

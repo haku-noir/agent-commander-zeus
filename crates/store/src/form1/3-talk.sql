@@ -9,7 +9,7 @@
 -- 会話や秘密を消す間だけ、追記だけの決まりを外す口。使い方：
 --   BEGIN IMMEDIATE;
 --   INSERT INTO erase_gate DEFAULT VALUES;   -- 開ける
---   （記録を「［消去］」に置き換えるか、消す。changes に1行足す）
+--   （文字列を「［消去］」に置き換えるか、消す。erasures に記録する）
 --   DELETE FROM erase_gate;                  -- 閉める
 --   COMMIT;
 -- blocker は id が2の行を指すが、id は1しか入らないので、行がある間は外部キーに反したままになる。
@@ -140,9 +140,13 @@ WHEN (NEW.id, NEW.thread_id, NEW.provider) IS NOT (OLD.id, OLD.thread_id, OLD.pr
 BEGIN SELECT RAISE(ABORT, 'sessions: 同じ会話か、プロセスのあるSessionが、もうある'); END;
 
 -- 終わったSessionへは戻らない。控えから戻した後に、前の会話を続けないため。プロバイダ側のIDを空けると、
--- 同じ会話を新しいSessionで続けられるので、行のどこも変えられない
+-- 同じ会話を新しいSessionで続けられるので、行のどこも変えられない。例外は、秘密を消すときの理由だけ
 CREATE TRIGGER sessions_stay_ended BEFORE UPDATE ON sessions
-WHEN OLD.ended_at IS NOT NULL
+WHEN OLD.ended_at IS NOT NULL AND (NOT EXISTS (SELECT 1 FROM erase_gate)
+     OR (NEW.id, NEW.thread_id, NEW.provider, NEW.provider_session_id, NEW.workspace_id, NEW.profile_id, NEW.profile_version,
+         NEW.shared_version, NEW.workspace_version, NEW.pid, NEW.pid_started, NEW.needs_context, NEW.created_at, NEW.ended_at)
+     IS NOT (OLD.id, OLD.thread_id, OLD.provider, OLD.provider_session_id, OLD.workspace_id, OLD.profile_id, OLD.profile_version,
+         OLD.shared_version, OLD.workspace_version, OLD.pid, OLD.pid_started, OLD.needs_context, OLD.created_at, OLD.ended_at))
 BEGIN SELECT RAISE(ABORT, 'ACZ-43: 終わったSessionは続けられない'); END;
 
 CREATE TRIGGER sessions_no_delete BEFORE DELETE ON sessions
@@ -233,6 +237,9 @@ CREATE TABLE turns (
 -- 送信済みか準備中のTurnは、合わせて一つまで（ACZ-4、T2）
 CREATE UNIQUE INDEX turns_one_active ON turns (thread_id)
     WHERE state = 'sent' OR prep_id IS NOT NULL;
+
+-- 実行係が、始めてよいThreadを、見るたびに探す
+CREATE INDEX turns_waiting ON turns (thread_id, number) WHERE state = 'waiting';
 
 CREATE TRIGGER turns_new_number BEFORE INSERT ON turns
 WHEN NEW.number <= max(
@@ -460,6 +467,10 @@ CREATE TABLE messages (
     CONSTRAINT remind_before_silence CHECK (silence_told_at IS NULL OR reminded_at IS NOT NULL)
 ) STRICT, WITHOUT ROWID;
 
+-- 実行係が、見るたびに全部読む（M3、M4、M7）
+CREATE INDEX messages_open ON messages (to_thread, reply_thread, kind, stage, confirm, confirmed_at,
+    accepted_at, reminded_at, silence_told_at, halted_turn) WHERE stage <> 'closed';
+
 CREATE TRIGGER messages_no_replace BEFORE INSERT ON messages
 WHEN EXISTS (SELECT 1 FROM messages WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'messages: 置き換えられない'); END;
@@ -477,12 +488,13 @@ BEGIN SELECT RAISE(ABORT, 'messages: 返信の先は、依頼か質問だけ'); 
 -- 宛先と返信先だけは、担当を新しいThreadへ移すとき、終わる前なら変えられる（7章）
 CREATE TRIGGER messages_keep_content BEFORE UPDATE ON messages
 WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.from_turn, NEW.reply_to, NEW.reply_as,
-      NEW.task_ref, NEW.task_version, NEW.written_reads, NEW.confirm, NEW.created_at)
+      NEW.task_version, NEW.written_reads, NEW.confirm, NEW.created_at)
      IS NOT (OLD.id, OLD.kind, OLD.from_thread, OLD.from_turn, OLD.reply_to,
-      OLD.reply_as, OLD.task_ref, OLD.task_version, OLD.written_reads, OLD.confirm, OLD.created_at)
+      OLD.reply_as, OLD.task_version, OLD.written_reads, OLD.confirm, OLD.created_at)
      OR (OLD.stage = 'closed'
          AND (NEW.to_thread, NEW.reply_thread) IS NOT (OLD.to_thread, OLD.reply_thread))
-     OR (NEW.body <> OLD.body AND NOT EXISTS (SELECT 1 FROM erase_gate))
+     OR ((NEW.body, NEW.task_ref) IS NOT (OLD.body, OLD.task_ref)
+         AND NOT EXISTS (SELECT 1 FROM erase_gate))
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 送ったメッセージは変えられない'); END;
 
 -- 催促と「返信なし」の印（M3、M4）は、番が替わったときだけ戻る
@@ -524,6 +536,8 @@ CREATE TABLE thread_pairs (
 -- 読まれずに終わったら、番号を残したまま with_turn にして、送信済みの新しいTurnへ移す（T6）。
 -- まとめたTurnの一部だけが受領されたら、残りを、そのTurnへの「差し込み中」に変える（T5）。先に入力を
 -- 変えてから、Turnに受領の時刻を付け、tokens を受領した番号だけにする。
+-- まとめたTurnが、受領の前に中断したら（T7）、どれも「差し込み中」を経て不明にする。読まれたかが
+-- 分からないため。Turnごと不明にするとき（T10、T11）は、with_turn のまま残す。
 -- まとめたTurnが待ちに戻ったら（T8）、番号を空ける。
 -- 送り直し（T11）は、新しい行を作り、resent_from で元を指す。元は、読まれたかもしれない。
 -- 担当を新しいThreadへ移すときは、元を取り下げ、移した先の新しい行が moved_from で元を指す。元はまだ
@@ -579,7 +593,11 @@ CREATE TABLE turn_inputs (
     CONSTRAINT steer_is_not_withdrawn CHECK (withdrawn_at IS NULL OR delivery = 'with_turn')
 ) STRICT, WITHOUT ROWID;
 
-CREATE INDEX turn_inputs_turn ON turn_inputs (thread_id, turn);
+-- Threadの判断には、本文のほかを全部読む。本文は大きいので、索引だけで足りるようにする
+CREATE INDEX turn_inputs_turn ON turn_inputs (thread_id, turn, kind, from_thread, message_id, about_turn,
+    delivery, token, steer_state, resent_from, withdrawn_at);
+CREATE INDEX turn_inputs_message ON turn_inputs (message_id) WHERE message_id IS NOT NULL;
+CREATE INDEX turn_inputs_resent ON turn_inputs (resent_from) WHERE resent_from IS NOT NULL;
 
 -- 依頼は、一つのTurnに一件まで
 CREATE UNIQUE INDEX turn_inputs_one_request ON turn_inputs (thread_id, turn)
@@ -627,10 +645,11 @@ WHEN (NEW.delivery, NEW.token, NEW.steer_state) IS NOT (OLD.delivery, OLD.token,
         WHEN OLD.delivery = 'with_turn' AND NEW.delivery = 'with_turn' THEN NEW.token IS NULL
             AND EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
                 AND state = 'waiting')
-        -- まとめたTurnの、受領されなかった残り（T5）
+        -- まとめたTurnの、受領されなかった残り（T5）と、受領の前に中断した分（T7）。番号があるのは、
+        -- まとめたTurnへ移した入力だけ
         WHEN OLD.delivery = 'with_turn' THEN NEW.steer_state = 'saving' AND NEW.token IS OLD.token
             AND EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
-                AND state = 'sent' AND json_array_length(tokens) >= 2) -- 受領の前だけ、二つ以上になる
+                AND state = 'sent' AND received_at IS NULL)
         -- 断られて待ちへ（T13）、または、番号を残してまとめたTurnへ（T6）
         WHEN NEW.delivery = 'with_turn' THEN OLD.steer_state = 'saving'
             AND EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
@@ -650,12 +669,16 @@ WHEN NEW.withdrawn_at IS NOT OLD.withdrawn_at AND (OLD.withdrawn_at IS NOT NULL 
 BEGIN SELECT RAISE(ABORT, 'ACZ-2: 取り下げは、待ちの間に一度だけ。取り消せない'); END;
 
 CREATE TRIGGER turn_inputs_keep_content BEFORE UPDATE ON turn_inputs
-WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.message_id, NEW.about_turn, NEW.origin_ref,
-      NEW.written_turn, NEW.written_reads, NEW.resent_from, NEW.moved_from, NEW.created_at)
-     IS NOT (OLD.id, OLD.kind, OLD.from_thread, OLD.message_id, OLD.about_turn, OLD.origin_ref,
-      OLD.written_turn, OLD.written_reads, OLD.resent_from, OLD.moved_from, OLD.created_at)
-     OR ((NEW.body, NEW.attachments) IS NOT (OLD.body, OLD.attachments)
+WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.message_id, NEW.about_turn, NEW.written_turn,
+      NEW.written_reads, NEW.created_at)
+     IS NOT (OLD.id, OLD.kind, OLD.from_thread, OLD.message_id, OLD.about_turn, OLD.written_turn,
+      OLD.written_reads, OLD.created_at)
+     OR ((NEW.body, NEW.attachments, NEW.origin_ref, NEW.resent_from, NEW.moved_from)
+         IS NOT (OLD.body, OLD.attachments, OLD.origin_ref, OLD.resent_from, OLD.moved_from)
          AND NOT EXISTS (SELECT 1 FROM erase_gate))
+     -- 元の入力を消すときに、指すのをやめることだけができる
+     OR ifnull(NEW.resent_from <> OLD.resent_from OR (OLD.resent_from IS NULL AND NEW.resent_from IS NOT NULL), 0)
+     OR ifnull(NEW.moved_from <> OLD.moved_from OR (OLD.moved_from IS NULL AND NEW.moved_from IS NOT NULL), 0)
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 受け付けた入力は変えられない'); END;
 
 CREATE TRIGGER turn_inputs_keep_value BEFORE UPDATE ON turn_inputs
@@ -694,6 +717,7 @@ CREATE TABLE events (
 ) STRICT;
 
 CREATE INDEX events_turn ON events (thread_id, turn);
+CREATE INDEX events_result ON events (result_digest) WHERE result_digest IS NOT NULL;
 
 CREATE TRIGGER events_no_replace BEFORE INSERT ON events
 WHEN EXISTS (SELECT 1 FROM events WHERE id = NEW.id OR seq = NEW.seq)

@@ -24,14 +24,16 @@ BEGIN SELECT RAISE(ABORT, 'push_grants: 置き換えられない'); END;
 
 -- 延ばすときと、範囲を変えるときは、選び直して新しい行にする
 CREATE TRIGGER push_grants_only_revoke BEFORE UPDATE ON push_grants
-WHEN (NEW.id, NEW.repository_id, NEW.remote, NEW.branch, NEW.thread_id, NEW.granted_at, NEW.expires_at)
-     IS NOT (OLD.id, OLD.repository_id, OLD.remote, OLD.branch, OLD.thread_id, OLD.granted_at,
-             OLD.expires_at)
+WHEN (NEW.id, NEW.repository_id, NEW.thread_id, NEW.granted_at, NEW.expires_at)
+     IS NOT (OLD.id, OLD.repository_id, OLD.thread_id, OLD.granted_at, OLD.expires_at)
+     OR ((NEW.remote, NEW.branch) IS NOT (OLD.remote, OLD.branch) AND NOT EXISTS (SELECT 1 FROM erase_gate))
      OR (OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS NOT OLD.revoked_at)
 BEGIN SELECT RAISE(ABORT, 'ACZ-41: 許した範囲と時間は変えられず、取り消しは戻せない'); END;
 
 -- run は実行の許可、tool は道具の分類、external は公開と課金、ask は会話の中だけの確認（acz ask）。
 -- subject は尋ねた内容。まとめての許しで送ったpushも、grant_id を付けて残す。
+-- deletes_ref は、ブランチかタグの削除を含むpush。削除だけなら、送るコミットはない。まとめての許しは
+-- 効かず、必ず1回ずつ確かめる。
 -- findings は、見つけたものの種類（kind）、場所（place）、確かめた印（seen）だけ。値は入れない
 CREATE TABLE approvals (
     id            TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
@@ -44,6 +46,7 @@ CREATE TABLE approvals (
     repository_id TEXT REFERENCES repositories (id),
     remote        TEXT,
     commits       TEXT CHECK (json_type(commits) = 'array' AND json_array_length(commits) >= 1),
+    deletes_ref   INTEGER NOT NULL DEFAULT 0 CHECK (deletes_ref IN (0, 1)),
     findings      TEXT CHECK (json_type(findings) = 'array'),
     grant_id      TEXT REFERENCES push_grants (id),
     send_state    TEXT CHECK (send_state IN ('sending', 'sent', 'failed', 'unknown')),
@@ -52,10 +55,11 @@ CREATE TABLE approvals (
     FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number),
     CONSTRAINT decided_has_time CHECK ((state = 'waiting') = (decided_at IS NULL)),
     CONSTRAINT push_is_whole CHECK (CASE kind
-        WHEN 'push' THEN repository_id IS NOT NULL AND remote IS NOT NULL AND commits IS NOT NULL
-                         AND findings IS NOT NULL
+        WHEN 'push' THEN repository_id IS NOT NULL AND remote IS NOT NULL AND findings IS NOT NULL
+                         AND (commits IS NOT NULL OR deletes_ref = 1)
         ELSE repository_id IS NULL AND remote IS NULL AND commits IS NULL AND findings IS NULL
-             AND grant_id IS NULL END),
+             AND grant_id IS NULL AND deletes_ref = 0 END),
+    CONSTRAINT deletion_is_asked_each_time CHECK (deletes_ref = 0 OR grant_id IS NULL),
     CONSTRAINT only_allowed_push_is_sent CHECK (send_state IS NULL
         OR (kind = 'push' AND state = 'allowed'))
 ) STRICT, WITHOUT ROWID;
@@ -66,19 +70,27 @@ BEGIN SELECT RAISE(ABORT, 'approvals: 置き換えられない'); END;
 
 CREATE TRIGGER approvals_findings_insert BEFORE INSERT ON approvals
 WHEN EXISTS (SELECT 1 FROM json_each(NEW.findings) AS found, json_each(found.value) AS field
-             WHERE found.type <> 'object' OR field.key NOT IN ('kind', 'place', 'seen'))
+             WHERE CASE field.key
+                 WHEN 'kind' THEN field.type <> 'text'
+                 WHEN 'place' THEN field.type <> 'text'
+                 WHEN 'seen' THEN field.type NOT IN ('true', 'false')
+                 ELSE 1 END)
 BEGIN SELECT RAISE(ABORT, 'ACZ-33: 見つけた値は残せない'); END;
 
 CREATE TRIGGER approvals_findings_update BEFORE UPDATE ON approvals
 WHEN EXISTS (SELECT 1 FROM json_each(NEW.findings) AS found, json_each(found.value) AS field
-             WHERE found.type <> 'object' OR field.key NOT IN ('kind', 'place', 'seen'))
+             WHERE CASE field.key
+                 WHEN 'kind' THEN field.type <> 'text'
+                 WHEN 'place' THEN field.type <> 'text'
+                 WHEN 'seen' THEN field.type NOT IN ('true', 'false')
+                 ELSE 1 END)
 BEGIN SELECT RAISE(ABORT, 'ACZ-33: 見つけた値は残せない'); END;
 
 CREATE TRIGGER approvals_keep BEFORE UPDATE ON approvals
 WHEN (NEW.id, NEW.thread_id, NEW.turn, NEW.kind, NEW.repository_id, NEW.commits, NEW.grant_id,
-      NEW.created_at)
+      NEW.deletes_ref, NEW.created_at)
      IS NOT (OLD.id, OLD.thread_id, OLD.turn, OLD.kind, OLD.repository_id, OLD.commits, OLD.grant_id,
-      OLD.created_at)
+      OLD.deletes_ref, OLD.created_at)
      OR ((NEW.subject, NEW.remote) IS NOT (OLD.subject, OLD.remote)
          AND NOT EXISTS (SELECT 1 FROM erase_gate))
 BEGIN SELECT RAISE(ABORT, 'ACZ-31: 尋ねた内容と、送るコミットは変えられない'); END;

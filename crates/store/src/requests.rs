@@ -78,13 +78,14 @@ impl Operation<'_> {
     }
 }
 
-/// 前に受けていれば、その結果。内容が違えば断る
+/// 前に受けていれば、その結果。内容が違えば断る。
+/// 秘密を消して照合値がなくなっていれば、比べられないので、最初の結果を返す
 fn recorded(
     tx: &WriteTx<'_>,
     id: Ulid,
     digest: &[u8; 32],
 ) -> Result<Option<Vec<Item>>, StoreError> {
-    let found: Option<([u8; 32], String)> = tx
+    let found: Option<(Option<[u8; 32]>, String)> = tx
         .conn()
         .query_row(
             "SELECT digest, result FROM requests WHERE op_id = ?1",
@@ -94,7 +95,7 @@ fn recorded(
         .optional()?;
     match found {
         None => Ok(None),
-        Some((first, _)) if first != *digest => Err(StoreError::OpMismatch),
+        Some((Some(first), _)) if first != *digest => Err(StoreError::OpMismatch),
         Some((_, result)) => Ok(Some(serde_json::from_str(&result)?)),
     }
 }

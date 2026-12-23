@@ -3,7 +3,7 @@
 use super::{Db, message};
 
 /// すべての表に行があり、トリガーのないDB
-fn bare() -> Db {
+pub(super) fn bare() -> Db {
     let db = Db::with_request();
     db.waiting("b", 2);
     db.answering("c", 2);
@@ -44,8 +44,8 @@ fn bare() -> Db {
          INSERT INTO path_rules VALUES ('k', 'x', '{\"all\":\"deny\"}', '@1');
          INSERT INTO outbox VALUES ('#o', 'wmh', 'x', '{}', 'x', NULL, 'done', '{}', '@1', '@2');
          INSERT INTO feed_positions VALUES ('wmh', 'inputs', 'x', '@1');
-         INSERT INTO changes (type, thread_id, first_turn, op_id, places, at)
-             VALUES ('redacted', '#a', 1, 'op', '[]', '@6');
+         INSERT INTO changes (type, thread_id, first_turn, op_id, at)
+             VALUES ('redacted', '#a', 1, 'op', '@6');
          INSERT INTO usage_records VALUES ('#u', '#a', 1, 'claude', NULL, 1, 1, 1, '@5');
          INSERT INTO notifications VALUES ('#n', 'x', NULL, '', NULL, '@1', NULL);
          INSERT INTO settings VALUES ('k', '1', '@1');",
@@ -115,6 +115,7 @@ fn values_stay_in_their_range() {
         ("approvals", "state", word),
         ("approvals", "commits", list),
         ("approvals", "findings", object),
+        ("approvals", "deletes_ref", two),
         ("approvals", "send_state", word),
         ("scan_words", "kind", word),
         ("tool_classes", "tool", empty),
@@ -125,7 +126,6 @@ fn values_stay_in_their_range() {
         ("outbox", "result", "'壊れた'"),
         ("feed_positions", "product", "'acz'"),
         ("changes", "type", word),
-        ("changes", "places", object),
         ("usage_records", "cached_tokens", below),
         ("usage_records", "output_tokens", below),
         ("notifications", "kind", empty),

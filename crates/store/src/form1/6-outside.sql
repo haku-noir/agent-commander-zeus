@@ -49,10 +49,12 @@ CREATE TABLE feed_positions (
 ) STRICT, WITHOUT ROWID;
 
 -- 届けた知らせの鍵。about は、決まったこと（ruling）か、それが履歴から消えたこと（vanished）か。
--- thread_id がNULLなら、届ける相手のThreadがなく、利用者にだけ示した
+-- thread_id がNULLなら、届ける相手のThreadがなく、利用者にだけ示した。対象は、版と箇所を付けずに書く
 CREATE TABLE delivered (
     op_id      TEXT NOT NULL,
-    target_ref TEXT NOT NULL,
+    target_ref TEXT NOT NULL CHECK ((target_ref GLOB 'wmh:question/?*' OR target_ref GLOB 'wmh:report/?*'
+                   OR target_ref GLOB 'wmh:goal/?*' OR target_ref GLOB 'wmh:task/?*'
+                   OR target_ref GLOB 'kbp:proposal/?*') AND target_ref NOT GLOB '*[@#]*'),
     thread_id  TEXT REFERENCES threads (id),
     about      TEXT NOT NULL CHECK (about IN ('ruling', 'vanished')),
     at         TEXT NOT NULL
@@ -105,8 +107,9 @@ BEGIN SELECT RAISE(ABORT, 'awaited: 待っている対象は変えられず、�
 CREATE TRIGGER awaited_no_delete BEFORE DELETE ON awaited
 BEGIN SELECT RAISE(ABORT, 'awaited: 待っている対象は消せない'); END;
 
--- acz changes が返す変化。seq と meta の世代が、位置になる。places は消した場所の一覧で、
--- 消した文字列は入れない。first_turn は、変わったか、消した、最初のTurn
+-- acz changes が返す変化。seq と meta の世代が、位置になる。redacted は、消した所がThreadに関わるときだけ
+-- 出す。消した記録そのものは erasures に置く。first_turn は、変わったか、消した、最初のTurn。題だけを
+-- 消したときのように、Turnに関わらなければNULL
 CREATE TABLE changes (
     seq        INTEGER PRIMARY KEY AUTOINCREMENT CHECK (seq >= 1),
     type       TEXT NOT NULL CHECK (type IN ('visibility', 'redacted', 'lost')),
@@ -115,12 +118,10 @@ CREATE TABLE changes (
     source     TEXT,
     actor      TEXT,
     op_id      TEXT NOT NULL,
-    reason     TEXT,
-    places     TEXT CHECK (json_type(places) = 'array'),
     at         TEXT NOT NULL,
     FOREIGN KEY (thread_id, first_turn) REFERENCES turns (thread_id, number),
-    CONSTRAINT change_has_turn CHECK ((type = 'lost') = (first_turn IS NULL)),
-    CONSTRAINT redacted_has_places CHECK ((type = 'redacted') = (places IS NOT NULL))
+    CONSTRAINT change_has_turn CHECK (CASE type WHEN 'visibility' THEN first_turn IS NOT NULL
+                                      WHEN 'lost' THEN first_turn IS NULL ELSE 1 END)
 ) STRICT;
 
 CREATE TRIGGER changes_no_replace BEFORE INSERT ON changes
@@ -132,6 +133,9 @@ WHEN NEW.seq < (SELECT max(seq) FROM changes)
 BEGIN SELECT RAISE(ABORT, 'changes: 知らせる変化は追記だけ'); END;
 
 CREATE TRIGGER changes_no_update BEFORE UPDATE ON changes
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+     OR (NEW.seq, NEW.type, NEW.thread_id, NEW.first_turn, NEW.actor, NEW.op_id, NEW.at)
+        IS NOT (OLD.seq, OLD.type, OLD.thread_id, OLD.first_turn, OLD.actor, OLD.op_id, OLD.at)
 BEGIN SELECT RAISE(ABORT, 'changes: 知らせる変化は追記だけ'); END;
 
 CREATE TRIGGER changes_no_delete BEFORE DELETE ON changes

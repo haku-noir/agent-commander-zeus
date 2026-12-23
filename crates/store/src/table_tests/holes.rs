@@ -221,7 +221,7 @@ fn a_carried_input_does_not_go_back_after_the_turn_moved_on() {
     }
 }
 
-/// ACZ-2：一つだけのまとめは、一部の受領がない。待ちに戻ったら、番号を空ける（T8）
+/// ACZ-2：まとめたTurnが待ちに戻ったら、番号を空ける（T8）
 #[test]
 fn a_carried_turn_can_return_to_waiting() {
     let db = Db::new();
@@ -233,10 +233,6 @@ fn a_carried_turn_can_return_to_waiting() {
         "s",
         "turn = 2, delivery = 'with_turn', steer_state = NULL",
     ));
-    db.refuse(
-        "ACZ-2",
-        &change("s", "delivery = 'steer', steer_state = 'saving'"),
-    );
     db.refuse("ACZ-2", &change("s", "token = NULL"));
     db.accept(&on(RETURN, 2));
     // 前の番号を残したまま送り直すと、前に送ったプロセスの知らせと取り違える
@@ -710,6 +706,13 @@ fn a_ruling_and_its_loss_are_told_once_each() {
         db.refuse("ACZ-30", &add(about));
     }
     db.refuse("CHECK", &add("other"));
+    // 版や箇所を付けると、同じ知らせを二つに数える。64は「@」
+    let marked = add("ruling").replace("question/1'", "question/1' || char(64) || '2'");
+    db.refuse("CHECK", &marked);
+    db.refuse(
+        "CHECK",
+        &add("ruling").replace("wmh:question/1", "wmh:doc/1"),
+    );
 }
 
 /// ACZ-30：届ける相手のThreadがなく、利用者にだけ示した知らせも、一度だけ

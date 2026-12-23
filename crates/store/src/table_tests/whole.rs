@@ -222,6 +222,52 @@ fn a_part_of_a_carried_turn_is_received() {
     db.accept(&of(&stopped("decided"), "a", 2));
 }
 
+/// T7。まとめたTurnが、一つも受領しないうちに中断したら、どれも不明の差し込みとして残す。一つだけでも同じ
+#[test]
+fn a_carried_turn_is_cut_before_it_is_received() {
+    for ids in [&["s1", "s2"][..], &["s1"]] {
+        let db = Db::new();
+        db.answering("a", 1);
+        let set = |id: &str, set: &str| format!("UPDATE turn_inputs SET {set} WHERE id = '#{id}'");
+        for id in ids {
+            let columns = ", body, delivery, token, steer_state";
+            let values = format!(", 'x', 'steer', '{id}', 'saving'");
+            db.accept(&input(id, "a", 1, "user", columns, &values));
+        }
+        let tokens: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
+        let carried = format!(
+            "INSERT INTO turns (thread_id, number, state, created_at, sent_at, tokens, answer_order, included)
+             VALUES ('#a', 2, 'sent', '@6', '@6', '[{}]', 2, '[[1,1]]')",
+            tokens.join(",")
+        );
+        let mut save = vec![of(COMPLETE, "a", 1), carried];
+        save.extend(
+            ids.iter()
+                .map(|id| set(id, "turn = 2, delivery = 'with_turn', steer_state = NULL")),
+        );
+        db.accept(&once(&save.iter().map(String::as_str).collect::<Vec<_>>()));
+
+        let mut save = vec![];
+        for id in ids {
+            save.push(set(id, "delivery = 'steer', steer_state = 'saving'"));
+            save.push(set(id, "steer_state = 'unknown'"));
+        }
+        save.push(of(&stopped("failed"), "a", 2));
+        db.accept(&once(&save.iter().map(String::as_str).collect::<Vec<_>>()));
+
+        // 後から番号が来れば読まれたとし、来なければ送り直せる
+        let again = input("r", "a", 3, "user", ", body, resent_from", ", 'x', '#s1'");
+        db.accept(&once(&[
+            &set("s1", "steer_state = 'resent'"),
+            &open("a", 3),
+            &again,
+        ]));
+        if ids.len() > 1 {
+            db.accept(&set("s2", "steer_state = 'read'"));
+        }
+    }
+}
+
 /// T7、T10、T12、T14、T15と、計画した停止の「再開」
 #[test]
 fn a_thread_stops_starts_and_drops_its_inputs() {

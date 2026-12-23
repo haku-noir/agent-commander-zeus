@@ -71,26 +71,22 @@ fn positions_are_kept_for_each_way_of_reading() {
 #[test]
 fn changes_for_other_products_only_grow() {
     let db = Db::with_request();
-    let add = |seq: &str, kind: &str, turn: &str, places: &str| {
+    let add = |seq: &str, kind: &str, turn: &str| {
         format!(
-            "INSERT OR REPLACE INTO changes (seq, type, thread_id, first_turn, op_id, places, at)
-             VALUES ({seq}, '{kind}', '#a', {turn}, 'op', {places}, '@6')"
+            "INSERT OR REPLACE INTO changes (seq, type, thread_id, first_turn, op_id, at)
+             VALUES ({seq}, '{kind}', '#a', {turn}, 'op', '@6')"
         )
     };
-    db.accept(&add("NULL", "visibility", "1", "NULL"));
-    db.accept(&add("NULL", "redacted", "1", "'[\"events:1\"]'"));
-    db.accept(&add("NULL", "lost", "NULL", "NULL"));
+    db.accept(&add("NULL", "visibility", "1"));
+    db.accept(&add("NULL", "redacted", "1"));
+    db.accept(&add("NULL", "lost", "NULL"));
     // 最後の1行も、置き換えられない
-    db.refuse("追記だけ", &add("3", "visibility", "1", "NULL"));
-    db.refuse("追記だけ", &add("2", "visibility", "1", "NULL"));
-    db.accept(&add("9", "visibility", "1", "NULL"));
-    db.refuse("追記だけ", &add("8", "visibility", "1", "NULL"));
-    db.refuse(
-        "change_has_turn",
-        &add("NULL", "visibility", "NULL", "NULL"),
-    );
-    db.refuse("change_has_turn", &add("NULL", "lost", "1", "NULL"));
-    db.refuse("redacted_has_places", &add("NULL", "redacted", "1", "NULL"));
+    db.refuse("追記だけ", &add("3", "visibility", "1"));
+    db.refuse("追記だけ", &add("2", "visibility", "1"));
+    db.accept(&add("9", "visibility", "1"));
+    db.refuse("追記だけ", &add("8", "visibility", "1"));
+    db.refuse("change_has_turn", &add("NULL", "visibility", "NULL"));
+    db.refuse("change_has_turn", &add("NULL", "lost", "1"));
     db.refuse("追記だけ", "UPDATE changes SET first_turn = 1");
     db.refuse("追記だけ", "DELETE FROM changes");
 }

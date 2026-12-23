@@ -116,10 +116,53 @@ fn findings_hold_no_found_value() {
     );
     db.refuse("ACZ-33", &push("k2", "[12]"));
     db.refuse("malformed", &push("k2", "[\"x\"]"));
+    // 入れ子にしても、残せない
+    for bad in [
+        "{\"kind\":\"key\",\"place\":{\"value\":\"x\"}}",
+        "{\"kind\":\"key\",\"place\":[\"x\"]}",
+        "{\"kind\":{\"x\":1},\"place\":\"a\"}",
+        "{\"kind\":\"key\",\"place\":\"a\",\"seen\":\"x\"}",
+    ] {
+        db.refuse("ACZ-33", &push("k2", &format!("[{bad}]")));
+        db.refuse(
+            "ACZ-33",
+            &format!("UPDATE approvals SET findings = '[{bad}]'"),
+        );
+    }
     db.refuse(
         "ACZ-33",
         "UPDATE approvals SET findings = '[{\"value\":\"x\"}]'",
     );
+}
+
+/// ブランチの削除。送るコミットはないが、確かめるのは1回ずつ（ACZ-26、ACZ-41）
+#[test]
+fn a_deletion_is_asked_without_commits() {
+    let db = db();
+    let columns = ", repository_id, remote, findings, deletes_ref, commits";
+    let delete = |id: &str, values: &str| {
+        ask(
+            id,
+            "push",
+            columns,
+            &format!(", 'r1', 'origin', '[]', {values}"),
+        )
+    };
+    db.accept(&delete("d1", "1, NULL"));
+    // 送るものと消すものが、一度に来ることもある
+    db.accept(&delete("d2", "1, '[\"c1\"]'"));
+    db.refuse("push_is_whole", &delete("d3", "0, NULL"));
+    db.refuse("CHECK", &delete("d3", "1, '[]'"));
+    db.refuse(
+        "ACZ-31",
+        "UPDATE approvals SET deletes_ref = 0 WHERE id = '#d2'",
+    );
+    db.refuse("push_is_whole", &ask("d3", "run", ", deletes_ref", ", 1"));
+    db.accept(&grant("g", "r1", "2030-01-01T08:00:00.000Z"));
+    let granted =
+        delete("d4", "1, NULL").replace("deletes_ref, commits", "deletes_ref, commits, grant_id");
+    let granted = granted.replace("1, NULL)", "1, NULL, '#g')");
+    db.refuse("deletion_is_asked_each_time", &granted);
 }
 
 #[test]
