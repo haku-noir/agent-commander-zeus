@@ -108,7 +108,7 @@ fn holding(root: &DataRoot, secret: &str) -> Vec<String> {
 fn clean(done: &Erased, root: &DataRoot) {
     assert_eq!(done.left, [], "{done:?}");
     assert!(
-        done.raw_checked && !done.pending && done.unread.is_empty(),
+        done.searched.raw_checked && !done.pending && done.unread.is_empty(),
         "{done:?}"
     );
     assert_eq!(holding(root, SECRET), [""; 0]);
@@ -185,7 +185,8 @@ fn every_column_is_erased_from_every_file() {
         writer.redactor().look(&secrets(&[SECRET])).unwrap().total,
         0
     );
-    assert_eq!(writer.redact(wish(SECRET)).unwrap(), Redacted::Nothing);
+    let again = writer.redact(wish(SECRET)).unwrap();
+    assert!(matches!(again, Redacted::Nothing(how) if how.raw_checked && !how.trimmed));
 }
 
 fn one<T: rusqlite::types::FromSql>(place: &Place, sql: &str) -> T {
@@ -426,6 +427,117 @@ fn a_backup_of_a_former_form_is_erased_too() {
     restore(&place.root, SystemSource, &from, None, false).unwrap();
     assert_eq!(holding(&place.root, SECRET), [""; 0]);
     use_forms(None);
+}
+
+/// 発言を一つ足す
+fn saying(writer: &mut Writer, kind: &str, text: Option<&str>) {
+    writer
+        .change(|tx| {
+            let (id, at) = (tx.new_id()?.to_string(), tx.now());
+            let sql = "INSERT INTO events (id, thread_id, turn, kind, at, text) VALUES (?1, ?2, 1, ?3, ?4, ?5)";
+            tx.conn().execute(sql, (id, THREAD, kind, at, text))?;
+            Ok::<_, StoreError>(())
+        })
+        .unwrap();
+}
+
+/// 渡し方と、書かれ方が少し違っても見つける。残っているのに「どこにもない」と答えない
+#[test]
+fn nothing_is_said_only_when_nothing_is_left() {
+    const KEY: &str = "-----BEGIN TEST-----\nAAAABBBB\nCCCCDDDD\n-----END TEST-----";
+    let title = |writer: &mut Writer, title: &str| {
+        let sql = format!("UPDATE threads SET title = '{title}'");
+        writer
+            .change(|tx| Ok::<_, StoreError>(tx.conn().execute_batch(&sql)?))
+            .unwrap();
+    };
+    type Put<'a> = &'a dyn Fn(&Place, &mut Writer);
+    let cases: [(&str, &str, &str, Put<'_>); 8] = [
+        (
+            "終わりに改行の付いた文字列",
+            "hunter-22\r\n",
+            "hunter-22",
+            &|_, w| {
+                saying(w, "agent", Some("鍵は hunter-22 です"));
+            },
+        ),
+        (
+            "保存はCRLF、渡したのはLF",
+            KEY,
+            "CCCCDDDD",
+            &|_, w| {
+                saying(w, "agent", Some(&KEY.replace('\n', "\r\n")));
+            },
+        ),
+        (
+            "保存はLF、渡したのはCRLF",
+            "a-1\r\nCCCCDDDD",
+            "CCCCDDDD",
+            &|_, w| {
+                saying(w, "agent", Some("a-1\nCCCCDDDD"));
+            },
+        ),
+        ("JSONの中のCRLF", KEY, "CCCCDDDD", &|_, w| {
+            save(w, &json!({ "key": KEY.replace('\n', "\r\n") }).to_string()).unwrap();
+        }),
+        (
+            "自分で書き換えた題",
+            "hunter-22",
+            "hunter-22",
+            &|_, w| {
+                title(w, "hunter-22");
+                title(w, "別の題");
+            },
+        ),
+        (
+            "文のない記録が間に入る",
+            "hunter-22",
+            "-22",
+            &|_, w| {
+                saying(w, "agent", Some("鍵は hunter"));
+                saying(w, "usage", None);
+                saying(w, "agent", Some("-22 です"));
+            },
+        ),
+        (
+            "別の種類の発言が間に入る",
+            "hunter-22",
+            "-22",
+            &|_, w| {
+                saying(w, "agent", Some("鍵は hunter"));
+                saying(w, "reasoning", Some("考え中"));
+                saying(w, "agent", Some("-22 です"));
+            },
+        ),
+        ("scratchだけにある", "hunter-22", "", &|place, _| {
+            let folder = place.root.sky().join("scratch").join(THREAD);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("x.txt"), "a hunter-22").unwrap();
+        }),
+    ];
+    for (name, given, left, put) in cases {
+        let place = talk();
+        let mut writer = place.open().unwrap();
+        put(&place, &mut writer);
+        let done = match writer.redact(wish(given)).unwrap() {
+            Redacted::Done(done) => done,
+            Redacted::Nothing(_) if name == "自分で書き換えた題" => {
+                // 残っていたWALを空にしたので、もうない
+                assert_eq!(holding(&place.root, left), [""; 0], "{name}");
+                continue;
+            }
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_eq!(done.searched.trimmed, given.ends_with('\n'), "{name}");
+        if left.is_empty() {
+            let shown: Vec<_> = done.left.iter().map(|left| left.place.clone()).collect();
+            assert_eq!(shown, [format!("scratch/{THREAD}/x.txt")], "{name}");
+            assert!(done.pending, "{name}");
+        } else {
+            assert_eq!(holding(&place.root, left), [""; 0], "{name}");
+            assert!(!done.pending && done.left.is_empty(), "{name}: {done:?}");
+        }
+    }
 }
 
 /// ACZ-56：消し終えた操作を送り直したら、前に消したことを返す。「なかった」とも、もう一度消したとも答えない
@@ -701,7 +813,7 @@ fn a_string_like_a_number_is_checked_by_columns_only() {
         save(&mut writer, &format!("x {secret} y")).unwrap();
         let done = writer.redact(wish(secret)).unwrap().done();
         assert!(
-            !done.raw_checked && done.left.is_empty() && !done.pending,
+            !done.searched.raw_checked && done.left.is_empty() && !done.pending,
             "{done:?}"
         );
         let sql = format!("SELECT count(*) FROM events WHERE text LIKE '%{secret}%'");

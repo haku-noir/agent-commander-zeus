@@ -40,7 +40,10 @@ pub use pending::{Pending, pending_erasures};
 pub(crate) use pending::{finish_on_open, mark_attachments, settle_attachments, try_to_empty_wal};
 pub use table::{Effect, Guard, Place};
 
-use files::{Check, in_use, look_at_attachments, look_at_results, lost, not_known};
+use files::{
+    Check, Walk, can_look_at_bytes, in_file, in_use, is_db, look_at_attachments, look_at_results,
+    lost, not_known,
+};
 use pending::{Entry, Packed, Stage, compact, set, stored, wait_to_empty_wal};
 use table::{Finder, Paper, Swaps};
 
@@ -118,14 +121,26 @@ pub struct Look {
     pub unusable: Vec<Unusable>,
     pub broken: Vec<BrokenDb>,
     pub other_attachments: Vec<OtherAttachment>,
-    /// 壊れていて、終わりまで読めない結果のファイル
+    /// DBと控えの列のほかで見つかった所。エージェントの一時ファイルや、書き込みの記録（WAL）など
+    pub elsewhere: Vec<Left>,
+    /// 終わりまで読めないファイル
     pub unread: Vec<String>,
+    pub searched: Searched,
     /// ACZの決めた言葉や番号と偶然に重なる列。消せない
     pub fixed: Vec<(String, u64)>,
     /// 短いので、件数を見てから選んでもらう
     pub short: bool,
     /// 前に書き出した場所。ACZの外にあるので、ここからは消えない
     pub exports: Vec<ExportPlace>,
+}
+
+/// どう探したか
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Searched {
+    /// ファイルのバイト列でも確かめたか。番号や決まった言葉と重なる文字列では、列ごとにだけ確かめる
+    pub raw_checked: bool,
+    /// 渡された文字列の、終わりの改行を取り除いた
+    pub trimmed: bool,
 }
 
 /// 消した結果
@@ -145,8 +160,7 @@ pub struct Erased {
     pub left: Vec<Left>,
     /// 確かめられなかったファイル
     pub unread: Vec<String>,
-    /// ファイルのバイト列でも確かめたか。番号や決まった言葉と重なる文字列では、列ごとにだけ確かめる
-    pub raw_checked: bool,
+    pub searched: Searched,
     pub other_attachments: Vec<OtherAttachment>,
     /// 前に書き出した場所。ACZの外にあるので、ここからは消えていない。利用者が自分で消す
     pub exports: Vec<ExportPlace>,
@@ -165,6 +179,8 @@ fn masked(mut all: Vec<ExportPlace>, secrets: &Secrets) -> Vec<ExportPlace> {
 struct InBackup {
     info: BackupInfo,
     count: u64,
+    /// 列にはないが、ファイルのバイト列に残っている
+    raw: bool,
     /// 文字列か、消す照合値がある
     needs: bool,
 }
@@ -192,7 +208,7 @@ impl Redactor {
     fn survey(&self, secrets: &Secrets, chosen: &[Ulid]) -> Result<Survey, StoreError> {
         let root = self.0.root();
         let mut swaps = Swaps::default();
-        let unread = look_at_results(&self.0, secrets, &mut swaps, self.0.all()?, false)?;
+        let mut unread = look_at_results(&self.0, secrets, &mut swaps, self.0.all()?, false)?;
         let conn = connect_to_read(&root.db())?;
         conn.execute_batch("BEGIN")?;
         let (papers, other_attachments) = look_at_attachments(root, &conn, secrets, chosen, false)?;
@@ -213,11 +229,31 @@ impl Redactor {
             });
         }
 
+        let raw = can_look_at_bytes(&conn, &finder)?;
+        let walk = Walk {
+            store: &self.0,
+            secrets,
+            at: "",
+            raw,
+        };
+        let (in_db, named) = (!found.is_empty(), named > 0);
+        let (elsewhere, more) = walk.run(|inside| {
+            let paper = inside.strip_prefix("attachments/");
+            let paper = paper.and_then(|id| papers.get(id));
+            // 列で見つかったもの、別に広げて見るもの、使えないと示すもの
+            (in_db && is_db(inside))
+                || (named && inside == "exports.json")
+                || paper.is_some_and(|paper| paper.count > 0)
+                || (inside.starts_with("backup/") && inside.ends_with(".gz"))
+                || inside.starts_with("broken-")
+        })?;
+        unread.extend(more);
+
         let files = Files::new(root);
         let (mut backups, mut unusable) = (vec![], vec![]);
         for one in files.list()? {
             let fault = match files.check(one.id)? {
-                Ok(info) => match self.in_backup(&files, info, &finder)? {
+                Ok(info) => match self.in_backup(&files, info, &finder, raw)? {
                     Ok(inside) => {
                         backups.push(inside);
                         continue;
@@ -247,7 +283,12 @@ impl Redactor {
             unusable,
             broken: broken_dbs(root)?,
             other_attachments,
+            elsewhere,
             unread,
+            searched: Searched {
+                raw_checked: raw,
+                trimmed: secrets.trimmed(),
+            },
             short: secrets.short(),
             exports: masked(exports, secrets),
         };
@@ -264,6 +305,7 @@ impl Redactor {
         files: &Files,
         info: BackupInfo,
         finder: &Finder<'_>,
+        raw: bool,
     ) -> Result<Result<InBackup, BackupFault>, StoreError> {
         if info.form > forms().len() as u32 {
             return Ok(Err(BackupFault::NotOpen));
@@ -278,9 +320,15 @@ impl Redactor {
         let conn = open_plain(&plain.0)?;
         let found = finder.scan(&conn)?;
         let sql = "SELECT 1 FROM requests WHERE digest IS NOT NULL";
-        let needs = !found.is_empty() || conn.prepare(sql)?.exists([])?;
-        let count = found.places().iter().map(|place| place.count).sum();
-        Ok(Ok(InBackup { info, count, needs }))
+        let digests = conn.prepare(sql)?.exists([])?;
+        drop(conn);
+        let raw = raw && in_file(&plain.0, &finder.secrets.raw_forms(), false)?;
+        Ok(Ok(InBackup {
+            info,
+            count: found.places().iter().map(|place| place.count).sum(),
+            raw,
+            needs: !found.is_empty() || digests || raw,
+        }))
     }
 
     /// 探し直して、消す用意をする。
@@ -295,6 +343,8 @@ impl Redactor {
         {
             return Ok(Ready::Before(past));
         }
+        // 前に書き換えた文字列が、WALだけに残っていることがある
+        let emptied = wait_to_empty_wal(root)?;
         let mut survey = self.survey(&wish.secrets, &wish.attachments)?;
         let look = &survey.look;
         let unreachable = !look.unusable.is_empty() || !look.broken.is_empty();
@@ -313,10 +363,17 @@ impl Redactor {
         {
             return Err(RedactError::NotTheSame);
         }
-        // 中を調べられない添付を消すと選んだだけのときも、続ける
-        let nothing = look.total == 0 && survey.papers.values().all(|paper| paper.count == 0);
-        if before.is_none() && nothing && survey.swaps.hits.is_empty() {
-            return Ok(Ready::Nothing);
+        // 全部のファイルを確かめて、何もないときだけ、ないと答える。中を調べられない添付を消すと
+        // 選んだだけのときも続ける
+        let nothing = look.total == 0
+            && emptied
+            && survey.papers.values().all(|paper| paper.count == 0)
+            && survey.swaps.hits.is_empty()
+            && !survey.backups.iter().any(|one| one.raw)
+            && look.elsewhere.is_empty()
+            && look.unread.is_empty();
+        if before.is_none() && nothing {
+            return Ok(Ready::Nothing(look.searched));
         }
         if look.short && wish.shown.is_none_or(|shown| look.total > shown) {
             return Err(RedactError::Many(look.total));
@@ -399,8 +456,8 @@ impl Redactor {
 
 /// [`Redactor::prepare`] の答え
 pub enum Ready {
-    /// どこにもない
-    Nothing,
+    /// どこにもない。WALを空にし、`sky/` の全ファイルを確かめた
+    Nothing(Searched),
     /// この操作IDでは、前に消し終えている。文字列は探していない
     Before(Past),
     Go(Box<Prepared>),
@@ -410,8 +467,8 @@ pub enum Ready {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Redacted {
-    /// どこにもない
-    Nothing,
+    /// どこにもない。WALを空にし、`sky/` の全ファイルを確かめた
+    Nothing(Searched),
     /// この操作IDでは、前に消し終えている。返事が届かなかったときの送り直しに返す
     Before(Past),
     Done(Box<Erased>),
@@ -496,7 +553,7 @@ impl Writer {
         Ok(match self.redactor().prepare(wish)? {
             Ready::Go(prepared) => Redacted::Done(Box::new(self.erase(*prepared)?.finish()?)),
             Ready::Before(past) => Redacted::Before(past),
-            Ready::Nothing => Redacted::Nothing,
+            Ready::Nothing(searched) => Redacted::Nothing(searched),
         })
     }
 
@@ -722,7 +779,10 @@ impl Erasing {
             broken: look.broken,
             left: checked.left,
             unread: checked.unread,
-            raw_checked: checked.raw,
+            searched: Searched {
+                raw_checked: checked.raw,
+                trimmed: secrets.trimmed(),
+            },
             other_attachments: look.other_attachments,
             exports: look.exports,
             pending,

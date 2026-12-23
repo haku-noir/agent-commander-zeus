@@ -419,8 +419,8 @@ impl<'a> Finder<'a> {
                 if *table == "events" {
                     let kind: String = row.get("kind")?;
                     let text: Option<String> = row.get("text").unwrap_or_default();
-                    let here = (row.get(1)?, row.get(2)?, kind);
-                    run.next(self.secrets, &mut found, here, row.get("id")?, text);
+                    let here = (row.get(1)?, row.get(2)?);
+                    run.next(self.secrets, &mut found, here, kind, row.get("id")?, text);
                 }
             }
             run.end(self.secrets, &mut found);
@@ -548,12 +548,14 @@ fn text_at<'r>(row: &'r rusqlite::Row<'_>, at: usize) -> Result<Option<&'r str>,
     read.map_err(|error| rusqlite::Error::from(error).into())
 }
 
-/// 続いた発言。プロバイダが、一つの発言を分けて知らせることがある
+/// 同じTurnの、同じ種類の発言。プロバイダが、一つの発言を分けて知らせることがある。間に、使用量や考えたこと
+/// など、ほかの記録が入っていてもつなぐ
 #[derive(Default)]
 struct Run {
-    /// Thread、Turn、種類
-    here: Option<(String, i64, String)>,
-    all: Vec<(String, String)>,
+    /// ThreadとTurn
+    here: Option<(String, i64)>,
+    /// 種類ごとの、番号と文
+    all: BTreeMap<String, Vec<(String, String)>>,
 }
 
 impl Run {
@@ -561,43 +563,44 @@ impl Run {
         &mut self,
         secrets: &Secrets,
         found: &mut Found,
-        here: (String, i64, String),
+        here: (String, i64),
+        kind: String,
         id: String,
         text: Option<String>,
     ) {
-        let text = text.filter(|_| here.2 != "tool_result");
-        if text.is_none() || self.here.as_ref() != Some(&here) {
+        if self.here.as_ref() != Some(&here) {
             self.end(secrets, found);
-        }
-        if let Some(text) = text {
             self.here = Some(here);
-            self.all.push((id, text));
+        }
+        if let Some(text) = text.filter(|_| kind != "tool_result") {
+            self.all.entry(kind).or_default().push((id, text));
         }
     }
 
     fn end(&mut self, secrets: &Secrets, found: &mut Found) {
-        let all = std::mem::take(&mut self.all);
-        let Some((thread, turn, _)) = self.here.take().filter(|_| all.len() > 1) else {
+        let Some((thread, turn)) = self.here.take() else {
             return;
         };
-        let texts: Vec<&str> = all.iter().map(|(_, text)| text.as_str()).collect();
-        let parts = secrets.across(&texts);
-        if parts.iter().all(Vec::is_empty) {
-            return;
-        }
-        for ((id, _), parts) in all.iter().zip(&parts) {
-            if !parts.is_empty() {
-                found.hits.push(Hit {
-                    table: "events",
-                    column: "text",
-                    row: serde_json::json!([id]).to_string(),
-                    thread: Some(thread.clone()),
-                    turn: Some(turn),
-                    count: parts.len() as u64,
-                });
+        for all in std::mem::take(&mut self.all).into_values() {
+            let texts: Vec<&str> = all.iter().map(|(_, text)| text.as_str()).collect();
+            let parts = secrets.across(&texts);
+            if parts.iter().all(Vec::is_empty) {
+                continue;
             }
+            for ((id, _), parts) in all.iter().zip(&parts) {
+                if !parts.is_empty() {
+                    found.hits.push(Hit {
+                        table: "events",
+                        column: "text",
+                        row: serde_json::json!([id]).to_string(),
+                        thread: Some(thread.clone()),
+                        turn: Some(turn),
+                        count: parts.len() as u64,
+                    });
+                }
+            }
+            found.runs.push(all.into_iter().map(|(id, _)| id).collect());
         }
-        found.runs.push(all.into_iter().map(|(id, _)| id).collect());
     }
 }
 

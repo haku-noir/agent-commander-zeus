@@ -13,7 +13,6 @@ use serde::Serialize;
 use super::needle::Secrets;
 use super::table::{Finder, Paper, Place, Swap, Swaps};
 use crate::config::DataRoot;
-use crate::db::beside;
 use crate::id::{ms_of, rfc3339};
 use crate::results::ResultStore;
 use crate::sealed::unfinished;
@@ -192,7 +191,7 @@ fn as_bytes(text: &str, wide: Option<bool>) -> Vec<u8> {
 }
 
 /// 続きを読みながら、バイト列を探す。圧縮したものは広げる。壊れていれば、読める所まで
-fn in_file(path: &Path, forms: &Secrets, packed: bool) -> Result<bool, StoreError> {
+pub(super) fn in_file(path: &Path, forms: &Secrets, packed: bool) -> Result<bool, StoreError> {
     let mut file = File::open(path)?;
     if packed {
         return Ok(in_stream(&mut GzDecoder::new(file), forms, true)?);
@@ -228,6 +227,117 @@ fn in_stream(from: &mut impl Read, forms: &Secrets, broken: bool) -> std::io::Re
         part.copy_within(rest..have, 0);
         have -= rest;
     }
+}
+
+/// 番号やACZの決めた言葉と重なる文字列は、ファイルのバイト列では見分けられない。見分けられるか
+pub(super) fn can_look_at_bytes(
+    conn: &Connection,
+    finder: &Finder<'_>,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT group_concat(sql, ' ') FROM sqlite_schema";
+    let schema: String = conn.query_row(sql, [], |row| row.get(0))?;
+    Ok(!finder.secrets.like_a_number()
+        && finder.secrets.count(&schema, false) == 0
+        && finder.fixed(conn)?.is_empty())
+}
+
+/// `sky/` のファイルを、一つずつ見る
+pub(super) struct Walk<'a> {
+    pub(super) store: &'a ResultStore,
+    pub(super) secrets: &'a Secrets,
+    /// これより後に書かれたものは、消した後に、また書かれたもの。まだ消していなければ空
+    pub(super) at: &'a str,
+    /// ACZの書いた番号の並びも、バイト列で見る
+    pub(super) raw: bool,
+}
+
+impl Walk<'_> {
+    /// `passes` が真のものは見ない。見つかった所と、読めなかったファイル
+    pub(super) fn run(
+        &self,
+        passes: impl Fn(&str) -> bool,
+    ) -> Result<(Vec<Left>, Vec<String>), StoreError> {
+        let (mut left, mut unread) = (vec![], vec![]);
+        let root = self.store.root();
+        let forms = self.secrets.raw_forms();
+        let sky = root.sky();
+        let mut folders = vec![sky.clone()];
+        while let Some(folder) = folders.pop() {
+            let files = match fs::read_dir(&folder) {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                files => files?,
+            };
+            for file in files {
+                let file = file?;
+                let path = file.path();
+                let inside = path.strip_prefix(&sky).unwrap_or(&path);
+                let inside = inside.to_string_lossy().replace('\\', "/");
+                // 鍵のファイルと、SQLiteが動いている間だけ使うページの番号の表には、中身がない。
+                // 結果のファイルは、別に読む
+                let made = inside.starts_with("results/") && inside.ends_with(".gz");
+                if made || ["lock", "acz.sqlite3-shm"].contains(&&*inside) || passes(&inside) {
+                    continue;
+                }
+                let shown = self.secrets.masked(&inside);
+                let named = self.raw && shown != inside;
+                if file.file_type()?.is_dir() {
+                    if named {
+                        left.push(self.file(shown, &path, false));
+                    }
+                    folders.push(path);
+                    continue;
+                }
+                let db = is_db(&inside);
+                // ACZの書いた、番号と照合値の並び
+                let numbers = db || inside.starts_with("backup/") || !inside.contains('/');
+                if numbers && !self.raw {
+                    continue;
+                }
+                // 控えは、消した後に置き直しているので、書いた時刻では見分けられない
+                let timed = !db && !inside.starts_with("backup/");
+                match self.in_one(&path, &inside, &forms) {
+                    Ok(found) if found || named => left.push(self.file(shown, &path, timed)),
+                    Ok(_) => {}
+                    // 調べている間に消えた
+                    Err(StoreError::Io(error)) if error.kind() == ErrorKind::NotFound => {}
+                    Err(_) => unread.push(shown),
+                }
+            }
+        }
+        Ok((left, unread))
+    }
+
+    fn in_one(&self, path: &Path, inside: &str, forms: &Secrets) -> Result<bool, StoreError> {
+        let packed = inside.starts_with("backup/") && inside.ends_with(".gz");
+        if !packed && !is_db(inside) && fs::metadata(path)?.len() <= WHOLE {
+            let bytes = fs::read(path)?;
+            if let Some((text, _)) = as_text(&bytes) {
+                return Ok(self.secrets.count(&text, false) > 0);
+            }
+            return Ok(forms.in_bytes(&bytes));
+        }
+        in_file(path, forms, packed)
+    }
+
+    /// ファイルとして見つかった所。DBのほかは、書いた時刻で、後から書かれたかを決める
+    fn file(&self, place: String, path: &Path, timed: bool) -> Left {
+        let written = fs::metadata(path).and_then(|found| found.modified()).ok();
+        let written = written
+            .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+            .map(|since| since.as_millis() as u64);
+        let written = written.filter(|at| timed && ms_of(self.at).is_some_and(|then| *at > then));
+        Left {
+            place,
+            reference: None,
+            again: written.is_some(),
+            at: written.map(rfc3339),
+        }
+    }
+}
+
+/// DBの本体と、書き込みの記録。`sky/` からの場所で見分ける
+pub(super) fn is_db(inside: &str) -> bool {
+    ["acz.sqlite3", "acz.sqlite3-wal"].contains(&inside)
 }
 
 /// 消した後の確かめの結果
@@ -277,107 +387,30 @@ impl Check<'_> {
             });
         }
 
-        let root = self.store.root();
+        checked.raw = can_look_at_bytes(self.conn, &finder)?;
+        let walk = Walk {
+            store: self.store,
+            secrets: self.secrets,
+            at: self.at,
+            raw: checked.raw,
+        };
         for digest in swaps.hits.keys() {
             let path = self.store.files().path(digest);
             if path.try_exists()? {
                 let name = format!("results/{}.gz", digest::hex(digest));
-                checked.left.push(self.file(name, &path, true));
+                checked.left.push(walk.file(name, &path, true));
             }
         }
-
-        // 番号やACZの決めた言葉と重なる文字列は、ファイルのバイト列では見分けられない
-        let sql = "SELECT group_concat(sql, ' ') FROM sqlite_schema";
-        let schema: String = self.conn.query_row(sql, [], |row| row.get(0))?;
-        checked.raw = !self.secrets.like_a_number()
-            && self.secrets.count(&schema, false) == 0
-            && finder.fixed(self.conn)?.is_empty();
         let in_db = !found.is_empty();
-        let forms = self.secrets.raw_forms();
-        let sky = root.sky();
-        let mut folders = vec![sky.clone()];
-        while let Some(folder) = folders.pop() {
-            let files = match fs::read_dir(&folder) {
-                Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                files => files?,
-            };
-            for file in files {
-                let file = file?;
-                let path = file.path();
-                let inside = path.strip_prefix(&sky).unwrap_or(&path);
-                let inside = inside.to_string_lossy().replace('\\', "/");
-                if self.passes(&inside) {
-                    continue;
-                }
-                let shown = self.secrets.masked(&inside);
-                let named = checked.raw && shown != inside;
-                if file.file_type()?.is_dir() {
-                    if named {
-                        checked.left.push(self.file(shown, &path, false));
-                    }
-                    folders.push(path);
-                    continue;
-                }
-                let db = [root.db(), beside(&root.db(), "-wal")].contains(&path);
-                // ACZの書いた、番号と照合値の並び
-                let numbers = db || inside.starts_with("backup/") || !inside.contains('/');
-                if numbers && !checked.raw {
-                    continue;
-                }
-                // 控えは、消した後に置き直しているので、書いた時刻では見分けられない
-                let timed = !db && !inside.starts_with("backup/");
-                match self.in_one(&path, &inside, &forms) {
-                    Ok(true) if db && in_db => {}
-                    Ok(true) => checked.left.push(self.file(shown, &path, timed)),
-                    Ok(false) if named => checked.left.push(self.file(shown, &path, timed)),
-                    Ok(false) => {}
-                    // 調べている間に消えた
-                    Err(StoreError::Io(error)) if error.kind() == ErrorKind::NotFound => {}
-                    Err(_) => checked.unread.push(shown),
-                }
-            }
-        }
+        let (left, unread) = walk.run(|inside| {
+            let name = inside.strip_prefix("backup/").unwrap_or(inside);
+            let name = name.strip_prefix("broken-").unwrap_or(name);
+            let id = name.split(['.', '/']).next().unwrap_or_default();
+            (in_db && is_db(inside)) || self.accepted.iter().any(|one| one == id)
+        })?;
+        checked.left.extend(left);
+        checked.unread.extend(unread);
         Ok(checked)
-    }
-
-    /// 見なくてよいもの。鍵のファイルと、SQLiteが動いている間だけ使うページの番号の表には、中身がない。
-    /// 結果のファイルは、もう読んである
-    fn passes(&self, inside: &str) -> bool {
-        let name = inside.strip_prefix("backup/").unwrap_or(inside);
-        let name = name.strip_prefix("broken-").unwrap_or(name);
-        let id = name.split(['.', '/']).next().unwrap_or_default();
-        let made = inside.starts_with("results/") && inside.ends_with(".gz");
-        ["lock", "acz.sqlite3-shm"].contains(&inside)
-            || made
-            || self.accepted.iter().any(|one| one == id)
-    }
-
-    fn in_one(&self, path: &Path, inside: &str, forms: &Secrets) -> Result<bool, StoreError> {
-        let packed = inside.starts_with("backup/") && inside.ends_with(".gz");
-        let db = inside.starts_with("acz.sqlite3");
-        if !packed && !db && fs::metadata(path)?.len() <= WHOLE {
-            let bytes = fs::read(path)?;
-            if let Some((text, _)) = as_text(&bytes) {
-                return Ok(self.secrets.count(&text, false) > 0);
-            }
-            return Ok(forms.in_bytes(&bytes));
-        }
-        in_file(path, forms, packed)
-    }
-
-    /// ファイルとして見つかった所。DBのほかは、書いた時刻で、後から書かれたかを決める
-    fn file(&self, place: String, path: &Path, timed: bool) -> Left {
-        let written = fs::metadata(path).and_then(|found| found.modified()).ok();
-        let written = written
-            .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
-            .map(|since| since.as_millis() as u64);
-        let written = written.filter(|at| timed && ms_of(self.at).is_some_and(|then| *at > then));
-        Left {
-            place,
-            reference: None,
-            again: written.is_some(),
-            at: written.map(rfc3339),
-        }
     }
 }
 

@@ -17,7 +17,14 @@ const DEPTH: usize = 3;
 const SHORT: usize = 4;
 
 /// 消す文字列。書き出せず、捨てると中身を上書きする
-pub struct Secrets(Vec<Vec<u8>>);
+pub struct Secrets(Vec<Vec<u8>>, Given);
+
+/// 渡された形について、覚えておくこと
+#[derive(Clone, Copy, Default)]
+struct Given {
+    /// 終わりの改行を取り除いた
+    trimmed: bool,
+}
 
 /// 使えない文字列
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -44,7 +51,33 @@ impl fmt::Debug for Secrets {
 
 impl Secrets {
     pub fn new(all: impl IntoIterator<Item = String>) -> Result<Self, TooPlain> {
-        let made = Self::of(all.into_iter().map(String::into_bytes));
+        // 標準入力から渡すと、終わりに改行が付く。複数行の鍵は、保存した所によって改行が違う
+        let mut given = Given::default();
+        let mut forms = vec![];
+        for one in all {
+            let mut one = one.into_bytes();
+            while one.last().is_some_and(|last| b"\r\n".contains(last)) {
+                one.pop();
+                given.trimmed = true;
+            }
+            if one.contains(&b'\n') {
+                let plain: Vec<u8> = one
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, byte)| **byte != b'\r' || one.get(at + 1) != Some(&b'\n'))
+                    .map(|(_, byte)| *byte)
+                    .collect();
+                let returned = plain.iter().flat_map(|byte| match byte {
+                    b'\n' => vec![b'\r', b'\n'],
+                    byte => vec![*byte],
+                });
+                forms.push(returned.collect());
+                forms.push(plain);
+            }
+            forms.push(one);
+        }
+        let mut made = Self::of(forms.into_iter());
+        made.1 = given;
         let plain = |one: &Vec<u8>| {
             let text = std::str::from_utf8(one).expect("元は文字列");
             text.trim().is_empty() || text.chars().nth(1).is_none()
@@ -60,7 +93,12 @@ impl Secrets {
         let mut all: Vec<Vec<u8>> = all.collect();
         all.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         all.dedup();
-        Self(all)
+        Self(all, Given::default())
+    }
+
+    /// 終わりの改行を取り除いた。渡した人に知らせる
+    pub fn trimmed(&self) -> bool {
+        self.1.trimmed
     }
 
     fn texts(&self) -> impl Iterator<Item = &str> {
@@ -611,6 +649,24 @@ mod tests {
             ),
         ] {
             assert_eq!(first(&[secret], text, true), wanted);
+        }
+    }
+
+    /// 終わりの改行は取り除く。中の改行は、CRLFとLFのどちらで書かれていても見つける
+    #[test]
+    fn line_ends_do_not_hide_it() {
+        let all = secrets(&["key-1\r\n"]);
+        assert!(all.trimmed() && all.count("a key-1 b", false) == 1);
+        assert!(!secrets(&["key-1"]).trimmed());
+        assert!(Secrets::new(["a\n".to_owned()]).is_err());
+        for given in ["ab\ncd\nef", "ab\r\ncd\r\nef", "ab\r\ncd\nef\n"] {
+            let all = secrets(&[given]);
+            for text in ["ab\ncd\nef", "ab\r\ncd\r\nef"] {
+                assert_eq!(all.count(text, false), 1, "{given:?} {text:?}");
+                assert_eq!(all.count(&json!([text]).to_string(), true), 1);
+                let packed = json!(text).to_string();
+                assert!(all.raw_forms().in_bytes(packed.as_bytes()));
+            }
         }
     }
 
