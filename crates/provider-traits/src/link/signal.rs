@@ -210,6 +210,8 @@ pub struct Ask {
     pub call_id: String,
     pub tool: String,
     pub act: ToolAct,
+    /// 囲いの外で動かす許可を求めているとき、そのわけ（Codex）。
+    pub outside: Option<String>,
     /// 届いたままの中身。画面に出す。
     pub raw: Value,
 }

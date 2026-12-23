@@ -11,7 +11,7 @@ use crate::unknown_quota;
 const HOUR: Duration = Duration::from_secs(3_600);
 
 struct Talk {
-    reader: Reader,
+    reader: ClaudeReader,
     now: Instant,
 }
 
@@ -22,7 +22,7 @@ impl Talk {
 
     fn forked_from(parent: Option<&str>) -> Self {
         let next = AtomicU64::new(100);
-        let reader = Reader::new(Setup {
+        let reader = ClaudeReader::new(Setup {
             new_token: Arc::new(move || Token(u128::from(next.fetch_add(1, Ordering::SeqCst) + 1))),
             env: EnvVars::default(),
             effort: None,

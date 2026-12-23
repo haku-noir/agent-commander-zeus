@@ -7,7 +7,9 @@
 
 mod asks;
 mod process;
+mod rpc;
 mod signal;
+mod talk;
 mod unwrap;
 
 use std::path::PathBuf;
@@ -19,9 +21,11 @@ pub use acz_rules::Token;
 
 pub use asks::{Asked, Asks, Dropped, Question};
 pub use process::{Exit, Heard, Launch, LineReader, LinkProcess};
+pub use rpc::{Got, Rpc, RpcError};
 pub use signal::{
     Ask, AskId, BODY_LIMIT, Break, Item, Permission, Signal, SteerAnswer, SteerRefusal, clip,
 };
+pub use talk::{Inner, Out, Reader, Talk, why_not_opened};
 pub use unwrap::{Outer, Unwrapped, unwrap_shell};
 
 use crate::{ProviderError, ShellOrigin, TurnInput};
@@ -102,7 +106,8 @@ pub struct OpenSpec {
     pub env: EnvVars,
     /// 作業フォルダのほかに、囲いの中から書いてよい場所（Codex）。
     pub writable: Vec<PathBuf>,
-    /// 使う MCP の名前。利用者の設定にある分も含める（Codex）。
+    /// 使う MCP の名前。利用者の設定にある分も含める（Codex）。書いていないものが
+    /// 動くと、始めないか、止める。プラグインのものは `<プラグイン>::<名前>`。
     pub mcp_servers: Vec<String>,
     /// Web の検索を渡すか。問い合わせは来ない（Codex）。
     pub web_search: bool,

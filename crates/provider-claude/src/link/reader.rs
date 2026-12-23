@@ -1,12 +1,13 @@
 //! `claude` の知らせを、合図に変える。プロセスにも時計にも触れない。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    Ask, AskId, Asked, Asks, Break, Dropped, EnvVars, Exit, Item, NewToken, Question, Shell,
-    Signal, SteerAnswer, Token, ToolAct, Unwritten, Verdict, token_of,
+    Ask, AskId, Asked, Asks, Break, Dropped, EnvVars, Exit, Item, NewToken, Out, Question, Reader,
+    Shell, Signal, SteerAnswer, Token, ToolAct, Unwritten, Verdict, token_of,
 };
 use acz_provider_traits::{
     CompactionPhase, NormalizedStreamEvent as Event, ProviderQuotaSnapshot, ShellOrigin, ToolIntent,
@@ -90,34 +91,14 @@ impl Door {
     }
 }
 
-/// 1 行を読んだ結果。
-#[derive(Default)]
-pub(super) struct Out {
-    pub signals: Vec<Signal>,
-    /// CLI に返す行。
-    pub replies: Vec<String>,
-    /// この会話のプロセスを、もう使わない。
-    pub close: bool,
+/// 答えないまま要らなくなった問い合わせに、拒否を返して片付ける。
+fn drop_asks(out: &mut Out, gone: Vec<Dropped<Door>>, why: &str) {
+    let deny = Verdict::Deny { reason: why.into() };
+    out.drop_asks(gone, why, |door| door.reply(&deny));
 }
 
-impl Out {
-    fn tell(&mut self, signal: Signal) {
-        self.signals.push(signal);
-    }
-
-    /// 答えないまま要らなくなった問い合わせを片付ける。CLI がまだ待っていてもよいように、拒否を返す。
-    fn drop_asks(&mut self, gone: Vec<Dropped<Door>>, why: &str) {
-        for dropped in gone {
-            let verdict = Verdict::Deny { reason: why.into() };
-            let doors = dropped.doors.into_iter();
-            self.replies.extend(doors.map(|door| door.reply(&verdict)));
-            self.tell(Signal::AskGone {
-                id: dropped.id,
-                why: why.into(),
-            });
-        }
-    }
-}
+/// こちらからの要求への返事。
+pub(super) type Reply = Result<(), String>;
 
 /// 起動の時に決まること。
 pub(super) struct Setup {
@@ -131,8 +112,10 @@ pub(super) struct Setup {
     pub interrupt_limit: Duration,
 }
 
-pub(super) struct Reader {
+pub(super) struct ClaudeReader {
     setup: Setup,
+    /// 返事を待っている、こちらからの要求。
+    waiting: HashMap<String, Sender<Reply>>,
     opened: Option<(String, Option<String>)>,
     inputs: Vec<Input>,
     done: VecDeque<Token>,
@@ -154,11 +137,12 @@ pub(super) struct Reader {
     limited: Option<Option<i64>>,
 }
 
-impl Reader {
+impl ClaudeReader {
     pub(super) fn new(setup: Setup) -> Self {
         Self {
             asks: Asks::new(setup.ask_limit),
             setup,
+            waiting: HashMap::new(),
             opened: None,
             inputs: Vec::new(),
             done: VecDeque::new(),
@@ -175,6 +159,10 @@ impl Reader {
     }
 
     // ---- 呼ぶ側から ----
+
+    pub(super) fn wait_for(&mut self, request: &str, reply: Sender<Reply>) {
+        self.waiting.insert(request.into(), reply);
+    }
 
     /// 新しい入力を書く前に覚える。返すのは、今の応答が終わるまで待たせるか。
     pub(super) fn admit(&mut self, token: Token) -> Result<bool, Unwritten> {
@@ -226,45 +214,6 @@ impl Reader {
         Ok(())
     }
 
-    // ---- 時間 ----
-
-    pub(super) fn next_deadline(&self) -> Option<Instant> {
-        self.asks
-            .next_deadline()
-            .into_iter()
-            .chain(self.interrupted)
-            .min()
-    }
-
-    pub(super) fn tick(&mut self, now: Instant) -> Out {
-        const LATE: &str = "長く答えがなかったので、拒否しました";
-        let mut out = Out::default();
-        let deny = Verdict::Deny {
-            reason: LATE.into(),
-        };
-        out.drop_asks(self.asks.expire(now, &deny), LATE);
-        if self.interrupted.is_some_and(|until| until <= now) {
-            self.interrupted = None;
-            out.tell(Signal::Warning {
-                message: "中断の結果が届かないので、プロセスを止めます".into(),
-            });
-            out.close = true;
-        }
-        out
-    }
-
-    // ---- CLI から ----
-
-    pub(super) fn line(&mut self, text: &str, now: Instant) -> Out {
-        let mut out = Out::default();
-        self.spoke = true;
-        match serde_json::from_str::<Value>(text) {
-            Ok(line) if line.is_object() => self.read(&line, now, &mut out),
-            _ => self.unknown("text", text, &mut out),
-        }
-        out
-    }
-
     fn unknown(&self, kind: &str, body: &str, out: &mut Out) {
         out.tell(Signal::unknown(kind, &self.setup.env.redact(body)));
     }
@@ -299,9 +248,20 @@ impl Reader {
                 }
             }
             ("result", _) => self.result(line, out),
-            // `initialize` の返事は、口の側が読む。ほかは、こちらが返した答えの折り返し。
-            ("control_response" | "keep_alive", _) => {}
+            ("control_response", _) => self.answered(&line["response"]),
+            ("keep_alive", _) => {}
             _ => self.unknown(&format!("{kind}/{sub}"), &line.to_string(), out),
+        }
+    }
+
+    fn answered(&mut self, response: &Value) {
+        let id = response["request_id"].as_str().unwrap_or_default();
+        // 待っていないものは、こちらが返した答えの折り返し。
+        if let Some(waiting) = self.waiting.remove(id) {
+            let _ = waiting.send(match response["subtype"] == "success" {
+                true => Ok(()),
+                false => Err(format!("起動の要求を断られました: {}", response["error"])),
+            });
         }
     }
 
@@ -589,6 +549,7 @@ impl Reader {
             // どの応答のものか分からなくても、届ける。答えないと、CLI が待ち続ける。
             of: self.answer.as_ref().and_then(Answer::name),
             act: act_of(&tool, &input, &call_id),
+            outside: None,
             call_id: call_id.clone(),
             tool: tool.clone(),
             raw: input.clone(),
@@ -672,7 +633,7 @@ impl Reader {
         let gone = self
             .asks
             .drop_where(|q| q.of.is_some() && q.of == name && (stopped || !q.background));
-        out.drop_asks(gone, "応答が終わりました");
+        drop_asks(out, gone, "応答が終わりました");
 
         match broken {
             None => {
@@ -740,9 +701,47 @@ impl Reader {
             _ => Break::Failed { message },
         })
     }
+}
 
-    pub(super) fn exit(&mut self, exit: Exit) -> Out {
+impl Reader for ClaudeReader {
+    fn next_deadline(&self) -> Option<Instant> {
+        self.asks
+            .next_deadline()
+            .into_iter()
+            .chain(self.interrupted)
+            .min()
+    }
+
+    fn tick(&mut self, now: Instant) -> Out {
+        const LATE: &str = "長く答えがなかったので、拒否しました";
         let mut out = Out::default();
+        let deny = Verdict::Deny {
+            reason: LATE.into(),
+        };
+        drop_asks(&mut out, self.asks.expire(now, &deny), LATE);
+        if self.interrupted.is_some_and(|until| until <= now) {
+            self.interrupted = None;
+            out.tell(Signal::Warning {
+                message: "中断の結果が届かないので、プロセスを止めます".into(),
+            });
+            out.close = true;
+        }
+        out
+    }
+
+    fn line(&mut self, text: &str, now: Instant) -> Out {
+        let mut out = Out::default();
+        self.spoke = true;
+        match serde_json::from_str::<Value>(text) {
+            Ok(line) if line.is_object() => self.read(&line, now, &mut out),
+            _ => self.unknown("text", text, &mut out),
+        }
+        out
+    }
+
+    fn exit(&mut self, exit: Exit) -> Out {
+        let mut out = Out::default();
+        self.waiting.clear();
         for gone in self.asks.drop_where(|_| true) {
             out.tell(Signal::AskGone {
                 id: gone.id,
