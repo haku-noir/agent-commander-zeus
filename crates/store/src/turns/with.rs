@@ -17,6 +17,8 @@ pub struct With {
     pub letter: Option<Letter>,
     /// 送るとき（T3）と、自分から始まったとき（T14）の、SessionとモデルとProfileの版
     pub sending: Option<SendWith>,
+    /// 完了か中断にするTurnに添えるわけ（打ち切りと失敗の文、完了と言い切れないわけ）。長ければ切る
+    pub end_note: Option<String>,
     /// 会話の記録と、渡したもの。操作したThreadの、このTurnに付ける
     pub records: Option<(TurnNo, Records)>,
     pub sessions: Vec<(Ulid, SessionChange)>,
@@ -427,13 +429,26 @@ impl With {
     }
 }
 
-/// 起動し直したときに終わったTurnの知らせ。一つのTurnで一度だけ
-pub(super) fn turn_ended(who: ThreadId, turn: u64, state: &str) -> Notice {
+impl Notice {
+    /// Turnが途中で終わった知らせ。一つのTurnで一度だけ。`state` は、中断か不明
+    pub fn turn_ended(who: ThreadId, turn: TurnNo, state: &str) -> Self {
+        let turn = turn.0;
+        Self {
+            kind: "turn_ended".into(),
+            thread: Some(who),
+            body: json!({ "turn": turn, "state": state }),
+            once: Some(format!("turn_ended:{}/{turn}", id(who.0))),
+        }
+    }
+}
+
+/// 残ったプロセスを止められなかった知らせ。同じプロセスでは一度だけ
+pub(super) fn process_remains(who: ThreadId, session: &str, pid: i64, started: i64) -> Notice {
     Notice {
-        kind: "turn_ended".into(),
+        kind: "process_remains".into(),
         thread: Some(who),
-        body: json!({ "turn": turn, "state": state }),
-        once: Some(format!("turn_ended:{}/{turn}", id(who.0))),
+        body: json!({ "session": session, "pid": pid }),
+        once: Some(format!("process_remains:{session}:{pid}:{started}")),
     }
 }
 

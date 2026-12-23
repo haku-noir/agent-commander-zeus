@@ -112,7 +112,7 @@ const REWRITTEN: &[(&str, &[&str])] = &[
     ("profiles", &["name"]),
     ("threads", &["title", "model", "effort"]),
     ("sessions", &["end_reason"]),
-    ("turns", &["model", "actual_model", "effort"]),
+    ("turns", &["model", "actual_model", "effort", "end_note"]),
     ("given_items", &["title"]),
     ("clearances", &["end_reason"]),
     ("approvals", &["answer", "findings"]),
@@ -894,7 +894,10 @@ pub(crate) fn erase_talk(
              WHEN 'waiting' THEN 'withdrawn' WHEN 'sent' THEN 'stopped' ELSE 'decided' END
          WHERE thread_id = ?1 AND state IN ('waiting', 'sent', 'unknown')",
     )?;
-    run("UPDATE turns SET model = NULL, actual_model = NULL, effort = NULL WHERE thread_id = ?1")?;
+    run(
+        "UPDATE turns SET model = NULL, actual_model = NULL, effort = NULL, end_note = NULL
+         WHERE thread_id = ?1",
+    )?;
     run("UPDATE usage_records SET model = NULL WHERE thread_id = ?1")?;
     run("UPDATE changes SET source = NULL WHERE thread_id = ?1")?;
     // 結果の分からないものは、分からないまま終わりにする。空の中身では送らない

@@ -629,12 +629,33 @@ fn a_planned_stop_is_resumed_once() {
     db.answering("a", 1);
     db.answering("b", 1);
     db.refuse(
-        "resumed_after_planned_stop",
+        "resumed_after_a_stop",
         &on("UPDATE turns SET resumed = 1", 1),
     );
     db.accept(&INTERRUPT.replace("failed", "planned_stop"));
     db.accept(&on("UPDATE turns SET resumed = 1", 1));
     db.refuse("ACZ-2", &on("UPDATE turns SET resumed = 0", 1));
+    // 利用上限の続きも同じ
+    let db = Db::new();
+    db.answering("a", 1);
+    db.accept(&INTERRUPT.replace("failed", "usage_limit"));
+    db.accept(&on("UPDATE turns SET resumed = 1", 1));
+    db.refuse("ACZ-2", &on("UPDATE turns SET resumed = 0", 1));
+}
+
+/// わけは、終わらせるのと同じ保存でだけ書ける
+#[test]
+fn an_end_note_is_written_with_the_end_and_stays() {
+    let db = Db::new();
+    db.answering("a", 1);
+    let note = |note: &str| on(&format!("UPDATE turns SET end_note = '{note}'"), 1);
+    db.refuse("note_after_the_end", &note("まだ"));
+    let end = |note: &str| format!("{INTERRUPT}, end_note = {note}");
+    db.refuse("note_after_the_end", &end("''"));
+    db.refuse("note_after_the_end", &end("printf('%2049d', 1)"));
+    db.accept(&end("printf('%2048d', 1)"));
+    db.refuse("ACZ-6", &note("別のわけ"));
+    db.refuse("ACZ-6", &on("UPDATE turns SET end_note = NULL", 1));
 }
 
 /// ACZ-13：催促と「返信なし」の印は、番が替わったときだけ戻る

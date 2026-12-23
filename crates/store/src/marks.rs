@@ -79,7 +79,7 @@ pub(crate) const ERASED: &[(&str, &[&str], &[&str])] = &[
     (
         "turns",
         &["thread_id", "number"],
-        &["model", "actual_model", "effort"],
+        &["model", "actual_model", "effort", "end_note"],
     ),
     (
         "turn_inputs",

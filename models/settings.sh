@@ -14,9 +14,11 @@ CONSTANTS
   MaxResend = $6
   MaxDrop = ${11:-0}
   MaxCarry = ${12:-0}
+  MaxFail = ${13:-0}
+  MaxLimit = ${14:-0}
   Bug = "$8"
 INVARIANTS ACZ1 ACZ2 ACZ3 ACZ4 Done ReadOnly
-PROPERTIES ACZ6 ACZ7 ACZ8 NoSteerHeld Dropped ${10}
+PROPERTIES ACZ6 ACZ7 ACZ8 NoSteerHeld Dropped NoResumeHeld ${10}
 E
 }
 #   名前              落 停 差 自 再  利用者の入力      誤り 仕様     いつか起きる性質
@@ -50,6 +52,22 @@ cfg e5_two_stop_resend  0 1 2 0 1 '{"u1"}'       none Spec     "" 0 1
 cfg b13_ack_all        0 0 2 0 0 '{"u1"}'       ack_all Spec  "" 0 1
 cfg b12_steer_when_held 1 0 1 1 0 '{"u1"}'     steer_when_held Spec ""
 cfg b11_carry_requeue  0 0 1 0 0 '{"u1"}'       carry_requeue Spec "" 0 1
+
+#   書けなかったか、書けたか分からないもの                                  取り下げ、引き継ぎの後が、その回数
+cfg f1_fail            1 1 0 0 1 '{"u1"}'       none Spec     "" 0 0 2
+cfg f2_fail_steer      1 1 1 0 1 '{"u1"}'       none Spec     "" 0 0 1
+cfg f3_fail_carry_self 1 0 1 1 0 '{"u1"}'       none Spec     "" 0 1 1
+cfg f4_fail_live       1 0 1 0 1 '{"u1"}'       none SpecUser "ACZ5 ACZ12" 0 0 1
+#   利用上限で終わり、続きを作るもの                                         最後が、上限の回数
+cfg g1_limit           1 1 0 0 1 '{"u1", "u2"}' none Spec     "" 0 0 0 1
+cfg g2_limit_steer_self 1 1 1 1 0 '{"u1"}'      none Spec     "" 0 0 0 1
+cfg g3_limit_fail      1 1 0 0 1 '{"u1"}'       none Spec     "" 1 0 1 1
+cfg g4_limit_live      1 1 0 0 0 '{"u1"}'       none SpecUser "ACZ5 ACZ12" 0 0 0 1
+cfg b14_unclear_returns 0 0 0 0 0 '{"u1"}'      unclear_returns Spec "" 0 0 1
+cfg b15_unclear_steer  0 0 1 0 0 '{"u1"}'       unclear_returns Spec "" 0 0 1
+cfg b16_unsure_requeue 0 0 0 0 0 '{"u1"}'       unsure_requeue Spec "" 0 0 1
+cfg b17_resume_twice   0 0 0 0 0 '{"u1"}'       resume_twice Spec "" 0 0 0 1
+cfg b18_resume_when_held 0 1 0 0 0 '{"u1"}'     resume_when_held Spec "" 0 0 0 1
 
 #   わざと決まりを外したもの
 cfg b1_write_first         1 0 0 0 0 '{"u1"}' write_first Spec ""

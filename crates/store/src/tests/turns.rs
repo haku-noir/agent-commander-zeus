@@ -13,6 +13,7 @@ use crate::{
 
 mod erased;
 mod restored;
+mod running;
 mod same;
 
 pub(super) use erased::erase_b;
@@ -568,9 +569,10 @@ fn what_the_rules_do_not_know_is_saved_with_the_change() {
         panic!("書く権利が出ない")
     };
     let token = permit.token();
+    let spent = writer.spend(permit).unwrap().unwrap();
     assert_eq!(
-        writer.spend(permit).unwrap(),
-        Ok((WriteTo::Turn(TurnNo(1)), token))
+        (spent.to(), spent.token()),
+        (WriteTo::Turn(TurnNo(1)), token)
     );
 
     // 応答の途中の記録

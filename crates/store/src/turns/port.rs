@@ -7,15 +7,15 @@
 //! 確定した後に行うこと（`Act`）は、この口の返事でだけ渡る。返事が誤りなら、何も行わない。
 
 use acz_rules::{
-    Act, Hold, Input, InputId, MessageId, MessageOp, NextStep, Op, PrepId, RestartKind, Rule,
-    Source, Thread, ThreadId, Time, Token, TurnNo, WritePermit, WriteTo, next_step,
+    Act, Hold, Input, InputId, MessageId, MessageOp, NextStep, Op, PrepId, Rule, Source, Spent,
+    Thread, ThreadId, Time, Token, TurnNo, WritePermit, next_step,
 };
 use rusqlite::params;
 
 use super::names::id;
 use super::read::{self, Depth};
 use super::with::{self, NewSession, Records, SessionChange};
-use super::{Ask, Mismatch, Removal, TurnError, Want, With, save, step, time};
+use super::{Ask, Mismatch, Removal, TurnError, Want, With, step, time};
 use crate::db::{WriteTx, Writer};
 use crate::talk::unsettled;
 use crate::{Applied, Item, Operation, StoreError, Ulid, reapply, redact};
@@ -238,44 +238,6 @@ impl Writer {
         })
     }
 
-    /// 起動し直したときの後始末（T10）。全部のThreadを、一つの確定で行う。途中で落ちても、もう一度行える。
-    ///
-    /// ここでだけ、全部を読んで確かめる。食い違ったThreadは「起動できない」で止めて利用者に知らせ、返す。
-    /// ほかのThreadは続けられる。同じ食い違いで止めるのは一度だけなので、利用者が確かめて外せば、次に
-    /// 起動し直しても止めない。判断に要る所が食い違ったものは、外しても、操作のたびに誤りになる。
-    pub fn restart(&mut self, kind: RestartKind) -> Result<Vec<(ThreadId, Mismatch)>, TurnError> {
-        self.change(|tx| {
-            let sent = read::sent(tx.conn())?;
-            let threads = read::threads(tx.conn())?;
-            let mut broken = read::check(tx.conn(), &threads)?;
-            for who in threads {
-                let ask = Ask::Op(who, Op::Restart(kind));
-                // 途中まで書いてから食い違いが分かったときも、そのThreadの分だけを戻す
-                tx.conn().execute_batch("SAVEPOINT one_thread")?;
-                match step(tx, ask, &With::default()) {
-                    Ok(_) => {}
-                    Err(TurnError::Mismatch(found)) => {
-                        tx.conn().execute_batch("ROLLBACK TO one_thread")?;
-                        broken.entry(who).or_insert(found);
-                    }
-                    Err(error) => return Err(error),
-                }
-                tx.conn().execute_batch("RELEASE one_thread")?;
-            }
-            for (who, turn) in sent {
-                if let Some(state) = read::ended_state(tx.conn(), who, turn)? {
-                    with::notify(tx, &with::turn_ended(who, turn, &state))?;
-                }
-            }
-            for (who, found) in &broken {
-                if with::notify(tx, &with::mismatch(*who, found))? {
-                    save::stop(tx, *who, Hold::CannotStart)?;
-                }
-            }
-            Ok(broken.into_iter().collect())
-        })
-    }
-
     /// 催促、返信なしの知らせ、待ちの輪（M3、M4、M7）。実行係が、DBを見るたびに呼ぶ。変えたら真
     pub fn tend(&mut self) -> Result<bool, TurnError> {
         self.change(|tx| {
@@ -319,10 +281,7 @@ impl Writer {
     }
 
     /// プロバイダへ書く直前に、権利を使い切る（T4）。`Err` で返った権利は、まだ書いていない証拠になる
-    pub fn spend(
-        &mut self,
-        permit: WritePermit,
-    ) -> Result<Result<(WriteTo, Token), WritePermit>, TurnError> {
+    pub fn spend(&mut self, permit: WritePermit) -> Result<Result<Spent, WritePermit>, TurnError> {
         Ok(match self.thread(permit.thread())? {
             Some(thread) => permit.spend(&thread),
             None => Err(permit),

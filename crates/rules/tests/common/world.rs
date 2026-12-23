@@ -89,6 +89,8 @@ struct World {
     planned: BTreeSet<ThreadId>,
     /// その後に送ると決めたが、まだ待ちに戻るかもしれないThread。
     paused: BTreeSet<ThreadId>,
+    /// 利用上限で終わった後、続きを作っていないThread。偽なら、送ると決めたが、まだ待ちに戻るかもしれない。
+    limited: BTreeMap<ThreadId, bool>,
     /// 受領したか、読まれた入力。
     received: BTreeSet<InputId>,
     /// Threadごとの、応答したTurn。応答した順。規則の記録とは別に数える。
@@ -165,6 +167,7 @@ impl World {
             counts: BTreeMap::new(),
             planned: BTreeSet::new(),
             paused: BTreeSet::new(),
+            limited: BTreeMap::new(),
             received: BTreeSet::new(),
             answered: BTreeMap::new(),
             seen: Seen::new(),
@@ -312,12 +315,14 @@ impl World {
                 if self.planned.remove(&who) {
                     self.paused.insert(who);
                 }
+                self.limited.entry(who).and_modify(|last| *last = false);
             }
             Save::OpenTurn { turn, opening, .. } => match opening {
                 Opening::Waiting(_) => {}
                 Opening::Carried { sending, .. } | Opening::SelfStarted { sending, .. } => {
                     self.answer(who, *turn, sending);
                     self.planned.remove(&who);
+                    self.limited.remove(&who);
                 }
             },
             // 送ったことにならないので、応答した順からも消える
@@ -326,9 +331,18 @@ impl World {
                 if self.paused.remove(&who) {
                     self.planned.insert(who);
                 }
+                self.limited.entry(who).and_modify(|last| *last = true);
             }
             Save::Complete { .. } | Save::Interrupt { .. } | Save::MarkUnknown { .. } => {
                 self.paused.remove(&who);
+                if self.limited.get(&who) == Some(&false) {
+                    self.limited.remove(&who);
+                }
+                if let Save::Interrupt { why, .. } = save
+                    && matches!(why, Why::UsageLimit { .. })
+                {
+                    self.limited.insert(who, true);
+                }
             }
             Save::SettleSteer {
                 input,
@@ -815,8 +829,8 @@ impl World {
         if let Some(ok) = self.beside.spend(&permit) {
             assert_eq!(ok, permit.is_valid(&thread), "書いてよいかの答えが違う");
         }
-        let (_, token) = match permit.spend(&thread) {
-            Ok(write) => write,
+        let token = match permit.spend(&thread) {
+            Ok(spent) => spent.token(),
             Err(permit) => {
                 // 使えない権利は、書いていない証拠として持っておく
                 self.saw("stale-permit");
@@ -837,6 +851,65 @@ impl World {
         let mut permits = self.permits.iter();
         let at = permits.position(|p| p.thread() == who && p.is_valid(&thread));
         at.is_some_and(|at| self.write(at))
+    }
+
+    /// 書こうとして、1バイトも書けなかった。使い切った印で、待ちに戻す。
+    fn write_fails(&mut self, who: ThreadId) -> bool {
+        let thread = self.thread(who);
+        let mut permits = self.permits.iter();
+        let at = permits.position(|p| p.thread() == who && p.is_valid(&thread));
+        let Some(at) = at else { return false };
+        let permit = self.permits.remove(at);
+        if let Some(ok) = self.beside.spend(&permit) {
+            assert!(ok, "書いてよいかの答えが違う");
+        }
+        let spent = permit.spend(&thread).unwrap();
+        match spent.to() {
+            WriteTo::Turn(turn) => {
+                assert!(self.op(who, Op::Return(ReturnProof::NotWritten(spent))));
+                let state = self.s.thread(who).state(turn.0).clone();
+                let back = matches!(state, TurnState::Waiting { .. } | TurnState::Withdrawn);
+                assert!(back, "書けなかったのに、待ちに戻らない: {state:?}");
+            }
+            WriteTo::Steer(_, input) => {
+                self.moved.insert(input);
+                let result = SteerResult::NotWritten(spent);
+                assert!(self.op(who, Op::SteerResult { input, result }));
+                self.saw("steer-write-fails");
+            }
+        }
+        true
+    }
+
+    /// 上限が解けたか、プロバイダを替えた。続きは、ほかに止める理由がないときに一度だけ作る。
+    fn resume(&mut self, who: ThreadId, switched: bool) -> bool {
+        let count = |w: &Self| {
+            let inputs = w.inputs(who).into_iter();
+            inputs
+                .filter(|i| i.source == Source::Acz(Own::Resume))
+                .count()
+        };
+        let turns = |w: &Self| w.thread(who).waiting().count();
+        let limit = |h: &Hold| matches!(h, Hold::UsageLimit { .. });
+        let holds = self.s.thread(who).holds.clone();
+        let mut holds = holds.as_slice().iter();
+        let free = !holds.any(|h| h.blocks(self.now) && !(switched && limit(h)));
+        let limited = self.limited.get(&who) == Some(&true);
+        let still = self.sent(who).is_none() && !undecided_turn(self.s.thread(who));
+        let expected = limited && free && still && !self.gone(who);
+        let (before, waiting) = (count(self), turns(self));
+        // 準備中だったなら、入力が増えるので、準備はやり直しになる
+        let ok = self.op(who, Op::Resume { switched });
+        assert_eq!(ok, expected, "上限の続きを作るかが違う");
+        if ok {
+            self.limited.remove(&who);
+            assert_eq!(count(self), before + 1);
+            assert_eq!(turns(self), waiting.max(1), "続きが、別のTurnに分かれた");
+            let mut holds = self.s.thread(who).holds.as_slice().iter();
+            assert!(!holds.any(limit));
+            assert!(!self.op(who, Op::Resume { switched }), "続きを二度作った");
+        }
+        ok
     }
 
     /// 今の送信か差し込みを書く権利。まだ書いていないことの証拠になる。止まっていても見つける。
@@ -1061,6 +1134,10 @@ impl World {
                     _ => "chat",
                 }
             }
+            // 上限で止まった。時刻が来るか、延びるか、続きを作る
+            None if self.limited.get(&who) == Some(&true) && more.is_multiple_of(2) => {
+                ["limit-over", "time", "limit-moved", "limit-over"][more / 2 % 4]
+            }
             None if self.prepared(who).is_some() => "commit",
             None => match next_step(&self.thread(who), self.now) {
                 NextStep::Prepare(_) => "prepare",
@@ -1134,7 +1211,12 @@ impl World {
                 let tokens = vec![token];
                 let unread = vec![];
                 let cause = Cause::UsageLimit { until: None };
+                let unsure = Cause::Unsure;
                 let late = [
+                    Op::Interrupt {
+                        token,
+                        cause: unsure,
+                    },
                     Op::Ack { token },
                     Op::Complete { tokens, unread },
                     Op::Interrupt { token, cause },
@@ -1149,8 +1231,47 @@ impl World {
                 let Some(token) = started else { return false };
                 let until = flag.then_some(Time(self.now.0 + 50_000));
                 let limit = Cause::UsageLimit { until };
-                let cause = [Cause::Failed, Cause::ProcessExit, limit][more % 3];
+                let cause = [Cause::Failed, Cause::ProcessExit, limit, Cause::Safety][more % 4];
                 self.op(who, Op::Interrupt { token, cause })
+            }
+            "limit" => {
+                let Some(token) = started else { return false };
+                let until = (!more.is_multiple_of(4)).then_some(Time(self.now.0 + 30_000));
+                let cause = Cause::UsageLimit { until };
+                self.op(who, Op::Interrupt { token, cause })
+            }
+            "write-fails" => self.write_fails(who),
+            "unsure" => {
+                let (Some(token), Some((no, sent))) = (started, sent) else {
+                    return false;
+                };
+                let cause = Cause::Unsure;
+                assert!(self.op(who, Op::Interrupt { token, cause }));
+                let state = self.s.thread(who).state(no.0);
+                let carried = matches!(sent, Sent::Unreceived { carried: true, .. });
+                match (&sent, state) {
+                    (Sent::Unreceived { .. }, TurnState::Unknown { .. }) => assert!(!carried),
+                    (_, TurnState::Interrupted { why, .. }) => {
+                        assert!(carried || matches!(sent, Sent::Received { .. }));
+                        assert_eq!(*why, Why::ProcessExit);
+                    }
+                    _ => panic!("書けたか分からないのに、決まらない: {state:?}"),
+                }
+                true
+            }
+            "limit-over" => self.resume(who, flag),
+            "limit-moved" => {
+                let until = flag.then_some(Time(self.now.0 + 10_000 * more as i64));
+                let new = Hold::UsageLimit { until };
+                let mut holds = self.s.thread(who).holds.as_slice().iter();
+                let old = holds
+                    .find(|h| matches!(h, Hold::UsageLimit { .. }))
+                    .copied();
+                let ok = self.op(who, Op::MoveLimit { until });
+                let expected = old.is_some_and(|h| h != new) && !self.gone(who);
+                assert_eq!(ok, expected, "止めていないのに、上限で止めた");
+                assert!(!ok || self.s.thread(who).holds.contains(new));
+                ok
             }
             "planned-stop" => {
                 let Some(token) = started else { return false };
@@ -1167,7 +1288,10 @@ impl World {
                 if unwritten.is_some() {
                     self.saw("stop-unwritten");
                 }
-                self.op(who, Op::Stop { by, unwritten })
+                let ok = self.op(who, Op::Stop { by, unwritten });
+                // 止めた仕事は、上限が解けても続けない
+                self.limited.remove(&who);
+                ok
             }
             "return" => match self.unwritten(who, None) {
                 Some(permit) => self.op(who, Op::Return(ReturnProof::Unwritten(permit))),
@@ -1525,6 +1649,10 @@ const NAMES: &[&str] = &[
     "prepare",       // Prepare（T2）
     "commit",        // Commit（T3）
     "write",         // Write、SteerWrite（T4）
+    "write-fails",   // WriteFails、SteerFails（T8、T13）
+    "unsure",        // Unsure（T7）
+    "limit",         // LimitHit（T7）
+    "limit-over",    // LimitResume（T12）
     "ack",           // Ack（T5）
     "complete",      // Complete、CompleteCarry（T6）
     "foreign",       // ForeignDone
@@ -1550,7 +1678,7 @@ const NAMES: &[&str] = &[
     "remove",        // Remove（M8）
     // モデルにない動き
     "return", "hold", "time", "abandon", "stale-commit", "write-any", "late-proof",
-    "planned-stop", "withhold", "progress", "move-reply", "take-back",
+    "planned-stop", "withhold", "progress", "move-reply", "take-back", "limit-moved",
     // その場に合わせて、上のどれかを選ぶ。FindCycle（M7）は、止まったときに見る
     "drive", "find-cycle",
 ];
@@ -1579,6 +1707,7 @@ const INSIDE: &[&str] = &[
     "ack-part",
     "complete-by-steer",
     "steer-unwritten",
+    "steer-write-fails",
     "cancel-resend",
     "steer-resend",
     "steer-read-by-completion",

@@ -5,14 +5,19 @@
 -- 1行だけ。generation はDBの世代で、控えから戻すと変わる。
 -- mark_series と mark は最後の印の世代と番号、turn_ceiling と number_ceiling は使ってよい番号の上限
 -- （Turnと、更新番号）。mark_series は、初めて開くまではNULL。
--- どれも backup/ に先に書き、同じ確定でここにも残す。合えば、手で古いものに替えられたDBではない
+-- どれも backup/ に先に書き、同じ確定でここにも残す。合えば、手で古いものに替えられたDBではない。
+-- run_started_at と run_ended_at は、実行係を始めた時刻と、落ちずに終えた時刻。始めたまま終わりがなければ、
+-- 落ちている。crashed_at は、前に始めたときに落ちていたと分かった時刻。落ちた時刻そのものは分からない
 CREATE TABLE meta (
     id             INTEGER PRIMARY KEY CHECK (id = 1),
     generation     TEXT NOT NULL CHECK (length(generation) = 26),
     mark_series    TEXT CHECK (length(mark_series) = 26),
     mark           INTEGER NOT NULL DEFAULT 0 CHECK (mark >= 0),
     turn_ceiling   INTEGER NOT NULL DEFAULT 0 CHECK (turn_ceiling >= 0),
-    number_ceiling INTEGER NOT NULL DEFAULT 0 CHECK (number_ceiling >= 0)
+    number_ceiling INTEGER NOT NULL DEFAULT 0 CHECK (number_ceiling >= 0),
+    run_started_at TEXT,
+    run_ended_at   TEXT CHECK (run_ended_at IS NULL OR run_started_at IS NOT NULL),
+    crashed_at     TEXT CHECK (crashed_at IS NULL OR run_started_at IS NOT NULL)
 ) STRICT;
 
 -- 秘密を消す間（erase_gate を開けている間）だけ、文字列の列を置き換えられる。文字列の列を足したら、

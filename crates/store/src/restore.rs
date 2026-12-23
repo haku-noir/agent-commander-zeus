@@ -283,7 +283,11 @@ pub fn restore(
     let missing = if now && !covered { fixed.marks } else { vec![] };
     let planned = ledger.plan(&outside, !missing.is_empty(), &mut ids)?;
     let generation = ids.next()?.to_string();
-    tx.execute("UPDATE meta SET generation = ?1", [&generation])?;
+    tx.execute(
+        // 控えを取ったときの実行係は、もう動いていない
+        "UPDATE meta SET generation = ?1, run_started_at = NULL, run_ended_at = NULL, crashed_at = NULL",
+        [&generation],
+    )?;
     let saved = Saved {
         series: Some(planned.series.clone()),
         mark: planned.mark,

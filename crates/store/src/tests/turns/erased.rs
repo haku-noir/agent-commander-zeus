@@ -45,6 +45,9 @@ fn b_has_words() -> (Place, Writer) {
     complete(&mut writer, B, token);
     place.raw(&format!(
         "UPDATE threads SET title = 'ひみつの題' WHERE id = printf('%026d', 2);
+         BEGIN; INSERT INTO erase_gate DEFAULT VALUES;
+         UPDATE turns SET end_note = 'ひみつのわけ' WHERE thread_id = printf('%026d', 2);
+         DELETE FROM erase_gate; COMMIT;
          INSERT INTO events (id, thread_id, turn, kind, at, text)
              VALUES (printf('%026d', 8), printf('%026d', 2), 1, 'agent', 'x', 'ひみつの発言');
          INSERT INTO notes VALUES (printf('%026d', 2), 1, '{{\"x\":\"ひみつの現在地\"}}', 'agent', 1, 0, 0, 'x');

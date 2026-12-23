@@ -180,7 +180,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         Belongs::Turn("thread_id", "number"),
         "thread_id number state why stopped_by returned created_at sent_at received_at ended_at \
          session_id model actual_model effort profile_id profile_version resumed answer_order \
-         included undone",
+         included undone end_note",
         "thread_id, number",
     ),
     kind(
@@ -264,7 +264,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "approval",
         Belongs::Turn("thread_id", "turn"),
         "id thread_id turn kind subject state answer repository_id remote commits deletes_ref \
-         findings grant_id send_state created_at decided_at",
+         findings grant_id send_state handed created_at decided_at",
         "id",
     ),
     kind(
@@ -294,9 +294,9 @@ pub(crate) const EXPORTED: &[Kind] = &[
 #[cfg(test)]
 pub(crate) const LEFT_OUT: &[(&str, &str, &str)] = &[
     (
-        "DBの仕組み。世代は、初めの行に出す",
+        "DBの仕組みと、実行係の始まりと終わり。世代は、初めの行に出す",
         "meta",
-        "id generation mark_series mark turn_ceiling number_ceiling",
+        "id generation mark_series mark turn_ceiling number_ceiling run_started_at run_ended_at crashed_at",
     ),
     ("DBの仕組み", "erase_gate", "id blocker"),
     (

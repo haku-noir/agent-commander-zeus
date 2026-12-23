@@ -181,20 +181,22 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-42: 失われた番号の記録は消せない');
 
 -- prep_id は準備中の印で、その準備のID。tokens は入力の番号で、読まれなかった差し込みを
 -- まとめたTurn（T6）では二つ以上になる。returned は、何も出さずに終わって戻した回数（T8）。
--- resumed は、計画した停止で止めたTurnの続きを始めたか。
+-- resumed は、計画した停止か利用上限で止めたTurnの続きを始めたか、もう始めないと決まったか。
 -- answer_order は応答した順で、Threadごとに増える。番号の順とは違うことがある（T6、T14）。
 -- included は、送ったときに会話に入っていた、前のTurnの番号の範囲。`[[1,12],[15,15]]` のように、両端を
 -- 含めて、小さい順に、続いた番号は一つにまとめて書く（acz-rules の TurnSet）。NULLなら記録がなく、
 -- 先に応答したTurnはすべて入っていたとする。自分から始まる応答（T14）では、必ず書く。
 -- 値の引き継ぎと巻き戻しは、番号ではなく、answer_order と included による。
 -- 二つとも、送信済みにするときに付け、後から変えない。待ちに戻したら（T8）空け、送り直すときに付け直す
--- why の withdrawn は、一度も送らないまま、入力をすべて取り下げたもの（T15）
+-- why の withdrawn は、一度も送らないまま、入力をすべて取り下げたもの（T15）。safety は、プロバイダの
+-- 安全の仕組みによる打ち切り。end_note は、終わったTurnに添えるわけ。打ち切りと失敗の文か、完了と言い切れない
+-- わけで、終わらせるのと同じ保存で書く
 CREATE TABLE turns (
     thread_id       TEXT NOT NULL REFERENCES threads (id),
     number          INTEGER NOT NULL CHECK (number >= 1),
     state           TEXT NOT NULL
                     CHECK (state IN ('waiting', 'sent', 'completed', 'interrupted', 'unknown')),
-    why             TEXT CHECK (why IN ('stopped', 'usage_limit', 'failed', 'process_exit',
+    why             TEXT CHECK (why IN ('stopped', 'usage_limit', 'safety', 'failed', 'process_exit',
                         'planned_stop', 'silent_twice', 'server_crash', 'decided', 'withdrawn')),
     stopped_by      TEXT REFERENCES threads (id),
     prep_id         TEXT CHECK (length(prep_id) = 26),
@@ -214,6 +216,7 @@ CREATE TABLE turns (
     answer_order    INTEGER CHECK (answer_order >= 1),
     included        TEXT CHECK (json_valid(included) AND json_type(included) = 'array'),
     undone          INTEGER NOT NULL DEFAULT 0 CHECK (undone IN (0, 1)),
+    end_note        TEXT,
     ai              TEXT CHECK (ai IS NULL
                         OR (json_valid(ai)
                         AND ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)
@@ -236,7 +239,9 @@ CREATE TABLE turns (
     CONSTRAINT received_one_token CHECK (received_at IS NULL OR json_array_length(tokens) = 1),
     CONSTRAINT interrupted_has_why CHECK ((state = 'interrupted') = (why IS NOT NULL)),
     CONSTRAINT stopper_only_when_stopped CHECK (stopped_by IS NULL OR why IS 'stopped'),
-    CONSTRAINT resumed_after_planned_stop CHECK (resumed = 0 OR why IS 'planned_stop'),
+    CONSTRAINT resumed_after_a_stop CHECK (resumed = 0 OR ifnull(why IN ('planned_stop', 'usage_limit'), 0)),
+    CONSTRAINT note_after_the_end CHECK (end_note IS NULL
+        OR (state IN ('completed', 'interrupted') AND octet_length(end_note) BETWEEN 1 AND 2048)),
     CONSTRAINT only_ended_is_undone CHECK (undone = 0 OR state IN ('completed', 'interrupted'))
 ) STRICT, WITHOUT ROWID;
 
@@ -281,6 +286,11 @@ WHEN (NEW.state <> OLD.state AND NOT CASE OLD.state
         AND (NEW.why, NEW.stopped_by, NEW.tokens, NEW.sent_at, NEW.received_at, NEW.ended_at)
             IS NOT (OLD.why, OLD.stopped_by, OLD.tokens, OLD.sent_at, OLD.received_at, OLD.ended_at))
 BEGIN SELECT RAISE(ABORT, 'ACZ-6: この状態の変え方はない'); END;
+
+CREATE TRIGGER turns_keep_note BEFORE UPDATE ON turns
+WHEN OLD.state IN ('completed', 'interrupted') AND NEW.end_note IS NOT OLD.end_note
+     AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, 'ACZ-6: 終わったTurnのわけは変えられない'); END;
 
 CREATE TRIGGER turns_unknown_first BEFORE UPDATE ON turns
 WHEN OLD.state = 'waiting' AND NEW.state = 'sent' AND EXISTS (

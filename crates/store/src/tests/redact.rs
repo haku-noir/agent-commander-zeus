@@ -1022,6 +1022,32 @@ fn a_string_over_two_rows_of_a_saying_is_found() {
     assert_eq!(one::<String>(&place, sql), wanted);
 }
 
+/// 終わったTurnのわけからも消える。長さの上限いっぱいでも、わけが文字列だけでも
+#[test]
+fn the_note_of_an_ended_turn_is_erased() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let full = format!("{}key-12", "x".repeat(2042));
+    let mut sql = String::new();
+    for (turn, note) in [(2, "止まった key-12 です"), (3, &full), (4, "key-12")] {
+        sql += &format!(
+            "INSERT INTO turns (thread_id, number, state, why, created_at, sent_at, ended_at, tokens, answer_order, end_note)
+                 VALUES ('{THREAD}', {turn}, 'interrupted', 'safety', '@1', '@2', '@3', '[\"t\"]', {turn}, '{note}');"
+        );
+    }
+    run(&mut writer, &sql);
+    let done = writer.redact(wish("key-12")).unwrap().done();
+    assert!(!done.pending && done.places.len() == 3, "{done:?}");
+    let notes = "SELECT group_concat(substr(end_note, -7), '|') FROM turns WHERE number IN (2, 4)";
+    assert_eq!(one::<String>(&place, notes), "［消去］ です|［消去］");
+    let full = "SELECT end_note FROM turns WHERE number = 3";
+    assert_eq!(
+        one::<String>(&place, full),
+        format!("{}■", "x".repeat(2042))
+    );
+    assert_eq!(holding(&place.root, "key-12"), [""; 0]);
+}
+
 /// 一意の列は、同じになったら分け、引き継ぎ文とファイルの名前は、一つにまとめる
 #[test]
 fn names_that_became_the_same_are_kept_apart_or_joined() {

@@ -2,8 +2,10 @@
 
 use alloc::vec::Vec;
 
-use crate::change::{Act, Change, Decision, Opening, Refusal, Rule, Save, WritePermit, WriteTo};
-use crate::input::{Input, InputId, Inputs, Mail, Source, ThreadId};
+use crate::change::{
+    Act, Change, Decision, Opening, Refusal, Rule, Save, Spent, WritePermit, WriteTo,
+};
+use crate::input::{Input, InputId, Inputs, Mail, Own, Source, ThreadId};
 use crate::next::{NextStep, Reason, blockers, next_step};
 use crate::place::{Slot, place};
 use crate::turn::{
@@ -63,6 +65,12 @@ pub enum Op {
     Hold(Hold),
     /// T12
     Release { hold: Hold, by: ReleasedBy },
+    /// T12。上限の解除の時刻が変わった。もう止めていなければ、何もしない。
+    MoveLimit { until: Option<Time> },
+    /// T12。利用上限で中断したTurnの続きとして、「再開」の入力を作る。一つのTurnで一度だけ。
+    ///
+    /// `switched` は、プロバイダを替えたか。真なら、前のプロバイダの上限が解けていなくても続ける。
+    Resume { switched: bool },
     /// T13。`supported` は、プロバイダが今の差し込みに対応しているか。
     Steer {
         input: Input,
@@ -85,8 +93,14 @@ pub enum Cause {
     UsageLimit {
         until: Option<Time>,
     },
+    /// プロバイダの安全の仕組みによる打ち切り。
+    Safety,
     Failed,
     ProcessExit,
+    /// 書けたか分からないまま、プロセスが終わった。受領していなければ、中断ではなく不明にする。
+    ///
+    /// プロセスが終わり、残った知らせをすべて規則に渡した後に使う。
+    Unsure,
     PlannedStop,
 }
 
@@ -95,6 +109,8 @@ pub enum Cause {
 pub enum ReturnProof {
     /// まだ書いていない。
     Unwritten(WritePermit),
+    /// 書こうとしたが、1バイトも書けなかった。
+    NotWritten(Spent),
     /// プロセスが何も出さずに終わったと確かめた。一つのTurnで一度まで。
     SilentExit(Token),
 }
@@ -128,6 +144,8 @@ pub enum SteerResult {
     Rejected,
     /// まだ書いていない。待ちに移すが、「停止した」は外さない。止めたので書かなかったこともあるため。
     Unwritten(WritePermit),
+    /// 書こうとしたが、1バイトも書けなかった。`Unwritten` と同じに扱う。
+    NotWritten(Spent),
     /// 返事がなく、受け取ったか分からない。
     NoAnswer,
 }
@@ -142,7 +160,7 @@ type Outcome = Result<Decision, (Rule, Refusal)>;
 
 /// 今の状態と操作から、変更か、断る理由と決まりの番号を返す。
 ///
-/// `ids` は、作る入力のIDを一つずつ返す。使うのは、送り直しだけ。
+/// `ids` は、作る入力のIDを一つずつ返す。使うのは、送り直しと、利用上限の続きだけ。
 pub fn decide(thread: &Thread, op: Op, now: Time, ids: &mut dyn FnMut() -> InputId) -> Decision {
     if thread.gone()
         && let Some(answer) = after_gone(&op)
@@ -170,6 +188,8 @@ pub fn decide(thread: &Thread, op: Op, now: Time, ids: &mut dyn FnMut() -> Input
         Op::Stop { by, unwritten } => stop(thread, by, unwritten, now),
         Op::Hold(hold) => add_hold(thread, hold),
         Op::Release { hold, by } => release(thread, hold, by),
+        Op::MoveLimit { until } => move_limit(thread, until),
+        Op::Resume { switched } => resume(thread, switched, ids, now),
         Op::Steer {
             input,
             token,
@@ -196,6 +216,8 @@ fn after_gone(op: &Op) -> Option<Decision> {
         Op::Resolve { resend: true, .. } => refuse(Rule::T11),
         Op::Steer { .. } => refuse(Rule::T13),
         Op::SelfStart { .. } => refuse(Rule::T14),
+        Op::Resume { .. } => refuse(Rule::T12),
+        Op::MoveLimit { .. } => record(Rule::T12),
         Op::Ack { .. } => record(Rule::T5),
         Op::Complete { .. } => record(Rule::T6),
         Op::Interrupt { .. } => record(Rule::T7),
@@ -499,10 +521,18 @@ fn interrupt(thread: &Thread, token: Token, cause: Cause, now: Time) -> Outcome 
         Some((turn, sent)) if sent.answers_to(token) => (turn, sent),
         _ => return Ok(Decision::RecordOnly(Rule::T7)),
     };
-    let why = match cause {
-        Cause::UsageLimit { .. } => Why::UsageLimit,
+    let why = match (cause, sent) {
+        // 引き継いだ入力は、もう届いている。こちらが書いた結果ではない
+        (Cause::Unsure, Sent::Unreceived { carried: false, .. }) => {
+            return changed([Save::MarkUnknown { turn, at: now }], []);
+        }
+        (cause, _) => cause,
+    };
+    let why = match why {
+        Cause::UsageLimit { .. } => Why::UsageLimit { resumed: false },
+        Cause::Safety => Why::Safety,
         Cause::Failed => Why::Failed,
-        Cause::ProcessExit => Why::ProcessExit,
+        Cause::ProcessExit | Cause::Unsure => Why::ProcessExit,
         Cause::PlannedStop => Why::PlannedStop { resumed: false },
     };
     let mut save = cut(turn, sent, why, now);
@@ -522,7 +552,7 @@ fn unwritten_turn(thread: &Thread, permit: &WritePermit) -> Result<TurnNo, (Rule
 
 fn give_back(thread: &Thread, proof: ReturnProof, now: Time) -> Outcome {
     let token = match proof {
-        ReturnProof::Unwritten(permit) => {
+        ReturnProof::Unwritten(permit) | ReturnProof::NotWritten(Spent(permit)) => {
             let turn = unwritten_turn(thread, &permit)?;
             return changed(
                 [Save::ReturnToWaiting {
@@ -641,6 +671,10 @@ fn stop(thread: &Thread, by: Stopper, unwritten: Option<WritePermit>, now: Time)
         save.extend(cleared);
         then.extend(dropped);
     }
+    // 止めた仕事を、上限が解けたときに勝手に続けない。待ちに戻した後の形で見る
+    let mut after = thread.clone();
+    save.iter().for_each(|s| after.note(s));
+    save.extend(after_limit(&after).map(|turn| Save::MarkResumed { turn }));
     save.push(Save::AddHold(Hold::Stopped(by)));
     changed(save, then)
 }
@@ -664,6 +698,45 @@ fn release(thread: &Thread, hold: Hold, by: ReleasedBy) -> Outcome {
     } else {
         Err((Rule::T12, Refusal::CannotRelease))
     }
+}
+
+fn move_limit(thread: &Thread, until: Option<Time>) -> Outcome {
+    let limited = |h: &Hold| matches!(h, Hold::UsageLimit { .. });
+    match thread.holds().as_slice().iter().find(|h| limited(h)) {
+        Some(now) if *now != (Hold::UsageLimit { until }) => {
+            add_hold(thread, Hold::UsageLimit { until })
+        }
+        _ => Ok(Decision::RecordOnly(Rule::T12)),
+    }
+}
+
+/// 利用上限で中断したまま、続きを作っていないTurn。[`unresumed`] と同じく、最後に送ったTurnだけを見る。
+pub fn after_limit(thread: &Thread) -> Option<TurnNo> {
+    let limited = Why::UsageLimit { resumed: false };
+    let last = thread.last_sent().filter(|t| !t.undone)?;
+    matches!(last.state, TurnState::Interrupted { why, .. } if why == limited).then_some(last.no)
+}
+
+/// ほかに止める理由があれば続けない。上限が外れるのも、続きの入力が入るのも、同じ保存にする。
+fn resume(thread: &Thread, switched: bool, ids: &mut dyn FnMut() -> InputId, now: Time) -> Outcome {
+    let turn = after_limit(thread).ok_or((Rule::T12, Refusal::NothingToResume))?;
+    let limit = |hold: &Hold| matches!(hold, Hold::UsageLimit { .. });
+    let mut reasons = blockers(thread, now);
+    reasons.retain(|r| !(switched && matches!(r, Reason::Held(hold) if limit(hold))));
+    if !reasons.is_empty() {
+        return Err((Rule::T12, Refusal::CannotStart(reasons)));
+    }
+    let holds = thread.holds().as_slice().iter().copied();
+    let mut save: Vec<Save> = holds.filter(limit).map(Save::RemoveHold).collect();
+    save.push(Save::MarkResumed { turn });
+    // 準備中のTurnがあっても、二つのTurnに分けず、同じTurnに入れる
+    let (cleared, dropped) = redo_prep(thread);
+    let mut thread = thread.clone();
+    cleared.iter().for_each(|s| thread.note(s));
+    save.extend(cleared);
+    let input = Input::new(ids(), Source::Acz(Own::Resume));
+    save.push(put(&thread, input, now));
+    changed(save, dropped)
 }
 
 fn steer(thread: &Thread, input: Input, token: Token, supported: bool, now: Time) -> Outcome {
@@ -710,7 +783,9 @@ fn steer_result(thread: &Thread, id: InputId, result: SteerResult, now: Time) ->
     let Some((turn, saving)) = found else {
         // 先にTurnが終わり、もう結果が決まっている。書く権利が残っていれば、書いていないと分かる
         return match result {
-            SteerResult::Unwritten(permit) => Ok(take_back(thread, id, &permit, now)),
+            SteerResult::Unwritten(permit) | SteerResult::NotWritten(Spent(permit)) => {
+                Ok(take_back(thread, id, &permit, now))
+            }
             _ => Ok(Decision::RecordOnly(Rule::T13)),
         };
     };
@@ -720,7 +795,7 @@ fn steer_result(thread: &Thread, id: InputId, result: SteerResult, now: Time) ->
             let waits = take_in(thread, saving.input, now);
             changed([taken].into_iter().chain(waits), [])
         }
-        SteerResult::Unwritten(permit) => {
+        SteerResult::Unwritten(permit) | SteerResult::NotWritten(Spent(permit)) => {
             if permit.to != WriteTo::Steer(turn, id) || !permit.is_current(thread) {
                 return Err((Rule::T13, Refusal::WrongPermit));
             }
@@ -744,7 +819,7 @@ fn unwritten(thread: &Thread, turn: TurnNo, input: Input, now: Time) -> Vec<Save
     save
 }
 
-/// 不明にした差し込みに、使っていない書く権利があれば、書いていないので待ちに戻す。
+/// 不明にした差し込みに、書いていないと分かる権利があれば、書いていないので待ちに戻す。
 fn take_back(thread: &Thread, id: InputId, permit: &WritePermit, now: Time) -> Decision {
     let nothing = Decision::RecordOnly(Rule::T13);
     let WriteTo::Steer(no, input) = permit.to else {

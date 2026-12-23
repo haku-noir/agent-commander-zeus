@@ -65,7 +65,8 @@ pub(super) fn why(why: Why) -> (&'static str, Option<String>) {
     let name = match why {
         Why::Stopped(Stopper::User) => "stopped",
         Why::Stopped(Stopper::Thread(who)) => return ("stopped", Some(id(who.0))),
-        Why::UsageLimit => "usage_limit",
+        Why::UsageLimit { .. } => "usage_limit",
+        Why::Safety => "safety",
         Why::Failed => "failed",
         Why::ProcessExit => "process_exit",
         Why::PlannedStop { .. } => "planned_stop",
@@ -79,7 +80,8 @@ pub(super) fn why(why: Why) -> (&'static str, Option<String>) {
 pub(super) fn read_why(name: &str, by: Option<&str>, resumed: bool) -> Result<Why, TurnError> {
     Ok(match name {
         "stopped" => Why::Stopped(stopper(by)?),
-        "usage_limit" => Why::UsageLimit,
+        "usage_limit" => Why::UsageLimit { resumed },
+        "safety" => Why::Safety,
         "failed" => Why::Failed,
         "process_exit" => Why::ProcessExit,
         "planned_stop" => Why::PlannedStop { resumed },

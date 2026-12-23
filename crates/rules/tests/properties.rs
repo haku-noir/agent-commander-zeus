@@ -56,6 +56,19 @@ fn acz_36_51_and_the_rest_hold_with_many_interruptions() {
     explore(5, &["planned-stop", "interrupt", "crash"]);
 }
 
+/// 書けないこと、書けたか分からないこと、利用上限と続きを多めにする。
+#[test]
+fn acz_1_2_8_and_the_rest_hold_when_writes_fail_and_limits_come() {
+    let often = [
+        "write-fails",
+        "unsure",
+        "limit",
+        "limit-over",
+        "limit-moved",
+    ];
+    explore(7, &often);
+}
+
 #[test]
 fn acz_1_to_51_hold_in_other_orders() {
     explore(6, &["self-start", "abandon", "hold", "time"]);

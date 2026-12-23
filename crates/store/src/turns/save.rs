@@ -20,6 +20,9 @@ use super::{Checked, Mismatch, Notice, Removal, Reply, TurnError, With, port, ti
 use crate::db::WriteTx;
 use crate::{Item, StoreError};
 
+/// 終わったTurnに添えるわけの、長さの上限（バイト）。表の制約と同じ
+const END_NOTE: usize = 2048;
+
 /// `saves` を全部書く。`now` は、規則に渡した時刻
 pub(super) fn change(
     tx: &mut WriteTx<'_>,
@@ -200,19 +203,30 @@ impl Saver<'_, '_> {
             }
             Save::Complete { turn, at } => self.one(
                 "完了したTurn",
-                "UPDATE turns SET state = 'completed', ended_at = ?3
+                "UPDATE turns SET state = 'completed', ended_at = ?3, end_note = ?4
                  WHERE thread_id = ?1 AND number = ?2 AND state = 'sent'",
-                params![me, no(turn), time::write(*at)?],
+                params![me, no(turn), time::write(*at)?, self.end_note()],
             ),
             Save::Interrupt { turn, why, at } => {
                 let (name, by) = names::why(*why);
-                let resumed = matches!(why, Why::PlannedStop { resumed: true });
+                let resumed = matches!(
+                    why,
+                    Why::PlannedStop { resumed: true } | Why::UsageLimit { resumed: true }
+                );
                 self.one(
                     "中断したTurn",
                     "UPDATE turns SET state = 'interrupted', why = ?3, stopped_by = ?4, resumed = ?5,
-                            ended_at = ?6
+                            ended_at = ?6, end_note = ?7
                      WHERE thread_id = ?1 AND number = ?2 AND state IN ('sent', 'unknown')",
-                    params![me, no(turn), name, by, resumed, time::write(*at)?],
+                    params![
+                        me,
+                        no(turn),
+                        name,
+                        by,
+                        resumed,
+                        time::write(*at)?,
+                        self.end_note()
+                    ],
                 )?;
                 self.withdraw_approvals(me, Some(*turn))
             }
@@ -227,7 +241,7 @@ impl Saver<'_, '_> {
             Save::MarkResumed { turn } => self.one(
                 "続きを始めたTurn",
                 "UPDATE turns SET resumed = 1
-                 WHERE thread_id = ?1 AND number = ?2 AND why = 'planned_stop' AND resumed = 0",
+                 WHERE thread_id = ?1 AND number = ?2 AND why IN ('planned_stop', 'usage_limit') AND resumed = 0",
                 params![me, no(turn)],
             ),
             Save::MarkUnknown { turn, at: _ } => {
@@ -277,11 +291,20 @@ impl Saver<'_, '_> {
         self.run(sql, params![me, reason, peer])
     }
 
-    /// 答えを待つ許可を取り下げる。残すと「利用者の答え待ち」に見え、催促されない
+    /// 終わったTurnに添えるわけ。長ければ、文字の間で切る
+    fn end_note(&self) -> Option<&str> {
+        let note = self.with.end_note.as_deref()?.trim();
+        let note = &note[..note.floor_char_boundary(END_NOTE)];
+        (!note.is_empty()).then_some(note)
+    }
+
+    /// 答えを待つ許可を取り下げる。残すと「利用者の答え待ち」に見え、催促されない。
+    /// Turnが終わっただけなら、pushは残す。その場で断ってあり、許可の後に送るのはACZなので、待つプロセスはない
     fn withdraw_approvals(&self, me: &str, turn: Option<TurnNo>) -> Result<(), TurnError> {
         self.run(
             "UPDATE approvals SET state = 'withdrawn', decided_at = ?3
-             WHERE thread_id = ?1 AND turn = ifnull(?2, turn) AND state = 'waiting'",
+             WHERE thread_id = ?1 AND state = 'waiting'
+             AND (?2 IS NULL OR (turn = ?2 AND kind <> 'push'))",
             params![me, turn.map(|no| no.0.cast_signed()), self.now],
         )?;
         Ok(())
