@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use acz_provider_traits::link::{
-    Ask, AskId, Break, Connector, How, Item, Link, OpenSpec, ProcessId, Signal, Token, ToolAct,
-    Verdict, Wrote,
+    Ask, AskId, Break, Connector, How, Item, Link, NoSteer, OpenSpec, ProcessId, Signal, Token,
+    ToolAct, Verdict, Wrote,
 };
 use acz_provider_traits::{ProviderError, TurnInput};
 use serde_json::json;
@@ -16,6 +16,7 @@ use serde_json::json;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Did {
     Sent(Token, String),
+    Steered(Token, String),
     Answered(String, bool),
     Interrupted,
     Closed,
@@ -23,8 +24,11 @@ pub enum Did {
 
 #[derive(Default)]
 struct Plan {
-    /// 次の `send` の結果。なければ書けた。
+    /// 次の `send` か `steer` の結果。なければ書けた。
     writes: VecDeque<Wrote>,
+    /// 次の `interrupt` の結果。
+    interrupts: VecDeque<Wrote>,
+    no_steer: Option<NoSteer>,
     /// 次の `answer` の結果。
     answers: VecDeque<Wrote>,
     /// 閉じても、終わりを知らせない。
@@ -64,6 +68,14 @@ impl Puppet {
         self.plan.lock().unwrap().writes.push_back(wrote);
     }
 
+    pub fn next_interrupt(&self, wrote: Wrote) {
+        self.plan.lock().unwrap().interrupts.push_back(wrote);
+    }
+
+    pub fn no_steer(&self, why: Option<NoSteer>) {
+        self.plan.lock().unwrap().no_steer = why;
+    }
+
     pub fn next_answer(&self, wrote: Wrote) {
         self.plan.lock().unwrap().answers.push_back(wrote);
     }
@@ -78,6 +90,10 @@ impl Puppet {
 }
 
 impl Connector for Puppet {
+    fn interrupt_limit(&self) -> Duration {
+        Duration::ZERO
+    }
+
     fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError> {
         if let Some(why) = self.plan.lock().unwrap().refusals.pop_front() {
             return Err(ProviderError::Spawn(why));
@@ -115,8 +131,14 @@ impl Link for Strings {
         next.unwrap_or(Wrote::Written)
     }
 
-    fn steer(&self, _: Token, _: &TurnInput) -> Wrote {
-        unimplemented!("差し込みは、まだ使わない")
+    fn no_steer(&self) -> Option<NoSteer> {
+        self.plan.lock().unwrap().no_steer
+    }
+
+    fn steer(&self, token: Token, input: &TurnInput) -> Wrote {
+        let _ = self.did.send(Did::Steered(token, input.text.clone()));
+        let next = self.plan.lock().unwrap().writes.pop_front();
+        next.unwrap_or(Wrote::Written)
     }
 
     fn answer(&self, ask: &AskId, verdict: Verdict) -> Wrote {
@@ -128,7 +150,8 @@ impl Link for Strings {
 
     fn interrupt(&self) -> Wrote {
         let _ = self.did.send(Did::Interrupted);
-        Wrote::Written
+        let next = self.plan.lock().unwrap().interrupts.pop_front();
+        next.unwrap_or(Wrote::Written)
     }
 
     fn close(&self) {
@@ -164,6 +187,15 @@ impl Stage {
     pub fn did(&self) -> Did {
         let got = self.did.recv_timeout(Duration::from_secs(20));
         got.expect("接続に、何も届かない")
+    }
+
+    /// 次に差し込まれた入力の番号。
+    #[track_caller]
+    pub fn steered(&self, want: &str) -> Token {
+        match self.did() {
+            Did::Steered(token, text) if text == want => token,
+            other => panic!("{want} を差し込むはず: {other:?}"),
+        }
     }
 
     /// 次に送られた入力の番号。

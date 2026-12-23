@@ -437,6 +437,9 @@ fn an_interrupt_keeps_the_process_unless_a_steer_is_left() {
     talk.until("steer U2 Accepted");
     assert_eq!(talk.link.interrupt(), Wrote::Written);
     talk.until("broken U1 Interrupted");
+    // 終わりを読んですぐに書いても、止める途中の CLI には渡さない。渡すと、答えのないまま消える。
+    let late = talk.link.send(Token(3), &text("late"));
+    assert!(matches!(late, Wrote::NotWritten(_)), "{late:?}");
     talk.until("exited - closed");
 }
 

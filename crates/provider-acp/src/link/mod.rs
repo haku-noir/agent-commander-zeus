@@ -15,8 +15,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    AskId, Connector, How, Launch, Link, LinkProcess, OpenSpec, ProcessId, Signal, Talk, Token,
-    Unwritten, Verdict, Wrote, why_not_opened,
+    AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, ProcessId, Signal, Talk,
+    Token, Unwritten, Verdict, Wrote, why_not_opened,
 };
 use acz_provider_traits::{ProviderError, TurnInput};
 use serde_json::{Value, json};
@@ -106,6 +106,10 @@ impl Link for AgyLink {
             self.talk.lock().withdraw(id);
         }
         wrote
+    }
+
+    fn no_steer(&self) -> Option<NoSteer> {
+        Some(NoSteer::Unsupported)
     }
 
     /// 差し込みの口がない。二つ目の入力を送ると、一つ目の完了が先に返る。
@@ -282,6 +286,10 @@ fn greet(talk: &Talk<AcpReader>, spec: &OpenSpec) -> Result<Accepts, String> {
 }
 
 impl Connector for AgyConnector {
+    fn interrupt_limit(&self) -> Duration {
+        self.limits.interrupt
+    }
+
     fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError> {
         let (process, lines) = LinkProcess::spawn(&Launch {
             program: &self.program,

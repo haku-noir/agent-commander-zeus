@@ -15,6 +15,7 @@ mod unwrap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 pub use acz_os_platform::ProcessId;
 pub use acz_rules::Token;
@@ -138,6 +139,15 @@ pub enum Unwritten {
     BadInput(String),
 }
 
+/// 今、差し込めないわけ。書く前に確かめる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoSteer {
+    /// 差し込みの口がない（agy）。
+    Unsupported,
+    /// 圧縮の間は断られる（Codex）。
+    Compacting,
+}
+
 /// 許可の問い合わせへの答え。1 回だけ効く。「以後は尋ねない」は使わない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -190,6 +200,9 @@ pub enum Shell {
 pub trait Connector: Send + Sync {
     /// CLI を起動して、会話を開く。設定が効いていることを確かめられなければ、始めずに誤りを返す。
     fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError>;
+
+    /// 中断を求めてから、結果が届かないときに CLI を止めるまで。呼ぶ側の備えは、これより長くする。
+    fn interrupt_limit(&self) -> Duration;
 }
 
 /// 開いた会話。
@@ -203,6 +216,9 @@ pub trait Link: Send + Sync {
     /// 行き違いで、その応答の中で読まれることもある。どちらでも、番号は一度だけ `Began` と
     /// `Completed`（または `Broken`）に出る。ほかの応答の最中なら [`Unwritten::Busy`]。
     fn send(&self, token: Token, input: &TurnInput) -> Wrote;
+
+    /// 今は差し込めないと分かっていれば、そのわけ。`None` でも、書いた後に断られることはある。
+    fn no_steer(&self) -> Option<NoSteer>;
 
     /// 応答中の会話に差し込む。受け取られたかは [`Signal::Steer`] で伝える。
     ///
