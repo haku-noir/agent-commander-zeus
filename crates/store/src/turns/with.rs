@@ -17,6 +17,8 @@ pub struct With {
     pub letter: Option<Letter>,
     /// 送るとき（T3）と、自分から始まったとき（T14）の、SessionとモデルとProfileの版
     pub sending: Option<SendWith>,
+    /// 完了か中断にするTurnに添えるわけ（打ち切りと失敗の文、完了と言い切れないわけ）。長ければ切る
+    pub end_note: Option<String>,
     /// 会話の記録と、渡したもの。操作したThreadの、このTurnに付ける
     pub records: Option<(TurnNo, Records)>,
     pub sessions: Vec<(Ulid, SessionChange)>,

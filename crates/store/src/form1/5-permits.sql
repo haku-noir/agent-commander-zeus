@@ -34,6 +34,9 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-41: 許した範囲と時間は変えられず、
 -- subject は尋ねた内容。まとめての許しで送ったpushも、grant_id を付けて残す。
 -- deletes_ref は、ブランチかタグの削除を含むpush。削除だけなら、送るコミットはない。まとめての許しは
 -- 効かず、必ず1回ずつ確かめる。
+-- handed は、決めたことをプロバイダに返せたか。yes なら返した、no なら返せず使われなかった、unknown なら
+-- 返せたか分からない。決めてから返すまでの間はNULLで、その間に落ちたら、次に始めるときに unknown にする。
+-- 返す相手のプロセスが待っているもの（run、tool、external）だけが持つ
 -- findings は、見つけたものの種類（kind）、場所（place）、確かめた印（seen）だけ。値は入れない
 CREATE TABLE approvals (
     id            TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
@@ -50,6 +53,7 @@ CREATE TABLE approvals (
     findings      TEXT CHECK (json_type(findings) = 'array'),
     grant_id      TEXT REFERENCES push_grants (id),
     send_state    TEXT CHECK (send_state IN ('sending', 'sent', 'failed', 'unknown')),
+    handed        TEXT CHECK (handed IN ('yes', 'no', 'unknown')),
     created_at    TEXT NOT NULL,
     decided_at    TEXT,
     FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number),
@@ -60,6 +64,8 @@ CREATE TABLE approvals (
         ELSE repository_id IS NULL AND remote IS NULL AND commits IS NULL AND findings IS NULL
              AND grant_id IS NULL AND deletes_ref = 0 END),
     CONSTRAINT deletion_is_asked_each_time CHECK (deletes_ref = 0 OR grant_id IS NULL),
+    CONSTRAINT handed_after_an_answer CHECK (handed IS NULL
+        OR (state IN ('allowed', 'denied') AND kind IN ('run', 'tool', 'external'))),
     CONSTRAINT only_allowed_push_is_sent CHECK (send_state IS NULL
         OR (kind = 'push' AND state = 'allowed'))
 ) STRICT, WITHOUT ROWID;
@@ -98,6 +104,7 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-31: 尋ねた内容と、送るコミットは変
 -- 決めるのも、送り始めるのも一度だけ。送れたか分からなければ、送り先を見て決める
 CREATE TRIGGER approvals_once BEFORE UPDATE ON approvals
 WHEN (OLD.state <> 'waiting' AND (NEW.state, NEW.decided_at) IS NOT (OLD.state, OLD.decided_at))
+     OR (OLD.handed IS NOT NULL AND NEW.handed IS NOT OLD.handed)
      OR (NEW.send_state IS NOT OLD.send_state AND NOT CASE
             WHEN OLD.send_state IS NULL THEN NEW.send_state = 'sending'
             WHEN OLD.send_state = 'sending' THEN ifnull(NEW.send_state IN ('sent', 'failed', 'unknown'), 0)

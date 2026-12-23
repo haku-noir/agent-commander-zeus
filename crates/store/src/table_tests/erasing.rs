@@ -33,6 +33,7 @@ pub(super) const ERASABLE: &[(&str, &str, &str)] = &[
     ("turns", "model", "秘密"),
     ("turns", "actual_model", "秘密"),
     ("turns", "effort", "秘密"),
+    ("turns", "end_note", "秘密"),
     ("turn_inputs", "body", "秘密"),
     ("turn_inputs", "attachments", "[\"秘密\"]"),
     ("turn_inputs", "origin_ref", "wmh:doc/1#sec=秘密"),
@@ -178,7 +179,10 @@ pub(super) const DIGESTS: &[(&str, &str, &str)] = &[
 pub(super) fn filled() -> Db {
     let db = bare();
     db.accept(
-        "INSERT INTO requests VALUES ('#op', 'send', randomblob(32), '[]', '@1');
+        "INSERT INTO turns (thread_id, number, state, why, created_at, sent_at, ended_at, tokens,
+                 answer_order)
+             VALUES ('#a', 9, 'interrupted', 'failed', '@1', '@2', '@3', '[\"t9\"]', 9);
+         INSERT INTO requests VALUES ('#op', 'send', randomblob(32), '[]', '@1');
          INSERT INTO turn_inputs (id, thread_id, turn, kind, body, origin_ref, created_at)
              VALUES ('#o', '#b', 2, 'wmh', '回答', 'wmh:question/1', '@5');
          UPDATE messages SET task_ref = 'wmh:task/1', task_version = 1 WHERE id = '#m';
@@ -208,6 +212,7 @@ pub(super) fn rows(table: &str, column: &str) -> &'static str {
         ("turn_inputs", "origin_ref") => "id = '#o'",
         ("messages", "task_ref") => "id = '#m'",
         ("sessions", "end_reason") => "id = '#s2'",
+        ("turns", "end_note") => "state = 'interrupted'",
         _ => "1",
     }
 }

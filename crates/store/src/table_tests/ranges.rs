@@ -118,6 +118,7 @@ fn values_stay_in_their_range() {
         ("approvals", "findings", object),
         ("approvals", "deletes_ref", two),
         ("approvals", "send_state", word),
+        ("approvals", "handed", word),
         ("scan_words", "kind", word),
         ("tool_classes", "tool", empty),
         ("path_rules", "path", empty),

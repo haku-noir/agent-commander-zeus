@@ -13,9 +13,9 @@ use crate::marks::{
 /// 変わっても印にしない列と、その訳。`(訳, 表, 列)`
 const LEFT: &[(&str, &str, &str)] = &[
     (
-        "世代と、印と上限の控え。戻す操作が決め直す",
+        "世代と、印と上限の控え。実行係の始まりと終わり。戻す操作が決め直す",
         "meta",
-        "id generation mark_series mark turn_ceiling number_ceiling",
+        "id generation mark_series mark turn_ceiling number_ceiling run_started_at run_ended_at crashed_at",
     ),
     (
         "受けた操作の記録。追記だけ",
@@ -72,7 +72,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "Turnの進み。戻すと、どの会話も止まる。渡してよいかは、値の列を拾う",
         "turns",
-        "thread_id state why stopped_by prep_id returned tokens created_at sent_at received_at ended_at session_id model actual_model effort profile_id profile_version resumed answer_order included undone",
+        "thread_id state why stopped_by prep_id returned tokens created_at sent_at received_at ended_at session_id model actual_model effort profile_id profile_version resumed answer_order included undone end_note",
     ),
     (
         "戻すと、すべての会話を止める",
@@ -139,7 +139,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "戻すと、待ちの許可は取り下げ、送り終えていないpushは、送れたか分からないものにする",
         "approvals",
-        "id thread_id turn kind subject state answer repository_id remote commits deletes_ref findings grant_id send_state created_at decided_at",
+        "id thread_id turn kind subject state answer repository_id remote commits deletes_ref findings grant_id send_state handed created_at decided_at",
     ),
     (
         "足したことと、語と種類を変えたことを拾う",

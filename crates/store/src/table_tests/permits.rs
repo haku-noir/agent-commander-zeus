@@ -100,6 +100,23 @@ fn a_push_sends_the_shown_commits_once() {
     }
 }
 
+/// 返せたかは、プロセスが待っている許可を決めた後に、一度だけ残す
+#[test]
+fn whether_an_answer_was_handed_over_is_kept_once() {
+    let db = db();
+    let handed =
+        |id: &str, how: &str| format!("UPDATE approvals SET handed = '{how}' WHERE id = '#{id}'");
+    db.accept(&ask("r", "run", "", ""));
+    db.accept(&ask("q", "ask", "", ""));
+    db.refuse("handed_after_an_answer", &handed("r", "yes"));
+    db.accept("UPDATE approvals SET state = 'allowed', decided_at = '@6'");
+    db.refuse("handed_after_an_answer", &handed("q", "yes"));
+    db.refuse("CHECK", &handed("r", "maybe"));
+    db.accept(&handed("r", "no"));
+    db.refuse("ACZ-31", &handed("r", "yes"));
+    db.refuse("ACZ-31", "UPDATE approvals SET handed = NULL");
+}
+
 /// ACZ-33
 #[test]
 fn findings_hold_no_found_value() {
