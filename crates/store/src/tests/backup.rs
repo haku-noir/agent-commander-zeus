@@ -1,0 +1,356 @@
+//! 控えを作る、確かめる、掃除する。
+
+use super::ledger::tighten_and_send;
+use super::results::{files, long, save, talk};
+use super::*;
+use crate::{BackupFault, BackupInfo, BackupReason, Day, Listed, Tidied, backups, digest, sealed};
+
+pub(super) fn take(writer: &mut Writer) -> BackupInfo {
+    let by = Some("wmh:actor/1");
+    let started = writer.start_backup(by, BackupReason::Daily).unwrap();
+    started.finish().unwrap()
+}
+
+fn day(text: &str) -> Day {
+    let part = |at: std::ops::Range<usize>| text[at].parse::<u16>().unwrap();
+    Day::new(i32::from(part(0..4)), part(5..7) as u8, part(8..10) as u8).unwrap()
+}
+
+pub(super) fn tidy(writer: &Writer, today: &str) -> Tidied {
+    writer.backups().tidy(day(today), day).unwrap()
+}
+
+/// 2030年1月1日から `days` 日目に開く
+fn open_on(place: &Place, days: u64) -> Writer {
+    let at = 1_893_456_000_000 + days * 86_400_000;
+    Writer::open(&place.root, Fixed([at].into(), days as u8)).unwrap()
+}
+
+fn path(place: &Place, id: &str, kind: &str) -> std::path::PathBuf {
+    place.root.backup().join(format!("{id}.{kind}"))
+}
+
+fn id(info: &BackupInfo) -> Ulid {
+    info.id.parse().unwrap()
+}
+
+/// `backup/` のファイルのうち、控えのもの
+fn left(place: &Place) -> Vec<String> {
+    let names = fs::read_dir(place.root.backup()).unwrap();
+    let names = names.map(|file| file.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<_> = names
+        .filter(|name| !["numbers.json", "marks.jsonl"].contains(&name.as_str()))
+        .collect();
+    names.sort();
+    names
+}
+
+/// 控えを広げたDB
+fn opened(place: &Place, info: &BackupInfo) -> (TempDir, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let packed = fs::File::open(path(place, &info.id, "sqlite3.gz")).unwrap();
+    let mut plain = fs::File::create(dir.path().join("x")).unwrap();
+    std::io::copy(&mut flate2::read::GzDecoder::new(packed), &mut plain).unwrap();
+    let conn = Connection::open(dir.path().join("x")).unwrap();
+    (dir, conn)
+}
+
+#[test]
+fn a_backup_is_made_listed_and_verified() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    tighten_and_send(&mut writer).unwrap();
+    save(&mut writer, &long()).unwrap();
+    let info = take(&mut writer);
+    assert_eq!(
+        (info.by.as_deref(), info.reason),
+        (Some("wmh:actor/1"), BackupReason::Daily)
+    );
+    assert_eq!(info.generation, writer.generation().unwrap().to_string());
+    assert_eq!((info.form, info.position, info.mark), (1, 0, 1));
+    assert_eq!(
+        (
+            info.counts["turns"],
+            info.counts["events"],
+            info.results.len()
+        ),
+        (2, 1, 1)
+    );
+    assert_eq!((info.ceilings.turns, info.ceilings.numbers), (1002, 0));
+
+    let listed = Listed {
+        id: id(&info),
+        info: Ok(info.clone()),
+    };
+    assert_eq!(backups(&place.root).unwrap(), [listed]);
+    assert_eq!(writer.backups().verify(id(&info)).unwrap(), 0);
+    assert_eq!(left(&place).len(), 2);
+    let none = writer.backups().verify(OP.parse().unwrap());
+    assert_eq!(code(none), "not_found");
+
+    // 圧縮を解けば、それだけで開ける一つのファイル
+    let (_dir, conn) = opened(&place, &info);
+    let mode: String = conn
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .unwrap();
+    assert_eq!((version(&conn), mode.as_str()), (1, "delete"));
+}
+
+/// 写している間も書ける。写し始めた後の変更は、値も印も入らない
+#[test]
+fn writing_goes_on_while_a_backup_is_made() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let started = writer.start_backup(None, BackupReason::Asked).unwrap();
+    tighten_and_send(&mut writer).unwrap();
+    let (go, wait) = std::sync::mpsc::channel();
+    let making = std::thread::spawn(move || {
+        wait.recv().unwrap();
+        started.finish().unwrap()
+    });
+    save(&mut writer, "ほかの会話").unwrap();
+    go.send(()).unwrap();
+    for _ in 0..20 {
+        save(&mut writer, "写している間").unwrap();
+    }
+    let info = making.join().unwrap();
+    assert_eq!(
+        (info.mark, info.counts["turns"], info.counts["events"]),
+        (0, 1, 0)
+    );
+    let (_dir, conn) = opened(&place, &info);
+    let ai: String = conn
+        .query_row("SELECT ai FROM threads", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ai, r#"{"all":"allow"}"#);
+    assert_eq!(place.count("events"), 21);
+    writer.backups().verify(id(&info)).unwrap();
+    // 次の控えには入る
+    assert_eq!(take(&mut writer).mark, 1);
+}
+
+/// どこで落ちても、使える控えになるか、何も残らないか
+#[test]
+fn a_backup_cut_off_by_a_kill_is_whole_or_nothing() {
+    for (point, made) in [
+        ("backup:copied", 0),
+        ("backup:packed", 0),
+        ("backup:placed", 1),
+    ] {
+        let place = talk();
+        save(&mut place.open().unwrap(), &long()).unwrap();
+        drop(stopped(&place, "backup", point));
+        assert!(!left(&place).is_empty(), "{point}");
+        let mut writer = place.open().unwrap();
+        assert_eq!(left(&place).len(), made * 2, "{point}");
+        let listed = backups(&place.root).unwrap();
+        assert_eq!(listed.len(), made, "{point}");
+        for one in listed {
+            writer.backups().verify(one.id).unwrap();
+        }
+        let next = take(&mut writer);
+        writer.backups().verify(id(&next)).unwrap();
+    }
+}
+
+/// 記録を書き終え、本体の名前を変える前に落ちた。本体がないので、控えには数えない
+#[test]
+fn a_record_without_its_body_is_thrown_away() {
+    let place = talk();
+    let info = take(&mut place.open().unwrap());
+    for (from, to) in [("json", "json.part"), ("sqlite3.gz", "sqlite3.gz.part")] {
+        fs::rename(path(&place, &info.id, from), path(&place, &info.id, to)).unwrap();
+    }
+    place.open().unwrap();
+    assert_eq!(
+        (left(&place).len(), backups(&place.root).unwrap()),
+        (0, vec![])
+    );
+}
+
+#[test]
+fn a_broken_backup_is_shown_and_not_used() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let info = take(&mut writer);
+    let (body, record) = (
+        path(&place, &info.id, "sqlite3.gz"),
+        path(&place, &info.id, "json"),
+    );
+    let (good, good_record) = (fs::read(&body).unwrap(), fs::read(&record).unwrap());
+    let put_back = || {
+        fs::write(&body, &good).unwrap();
+        fs::write(&record, &good_record).unwrap();
+    };
+    let fault = || match writer.backups().verify(id(&info)) {
+        Err(StoreError::BackupUnusable(fault)) => fault,
+        other => panic!("{other:?}"),
+    };
+    let listed = || backups(&place.root).unwrap().remove(0).info.err();
+
+    fs::remove_file(&record).unwrap();
+    assert_eq!(
+        (listed(), fault()),
+        (Some(BackupFault::NoRecord), BackupFault::NoRecord)
+    );
+    put_back();
+    fs::write(&record, &good_record[..good_record.len() - 9]).unwrap();
+    assert_eq!(
+        (listed(), fault()),
+        (Some(BackupFault::NoRecord), BackupFault::NoRecord)
+    );
+    put_back();
+    fs::remove_file(&body).unwrap();
+    assert_eq!(
+        (listed(), fault()),
+        (Some(BackupFault::NoBody), BackupFault::NoBody)
+    );
+    fs::write(&body, &good[..good.len() / 2]).unwrap();
+    assert_eq!(
+        (listed(), fault()),
+        (Some(BackupFault::Changed), BackupFault::Changed)
+    );
+    // 大きさが同じなら、一覧では分からず、確かめると分かる
+    let mut bytes = good.clone();
+    bytes[good.len() / 2] ^= 1;
+    fs::write(&body, &bytes).unwrap();
+    assert_eq!((listed(), fault()), (None, BackupFault::Changed));
+    put_back();
+
+    // 本体と記録の照合値は合うが、中身が記録と違うか、DBではない
+    let mut other = info.clone();
+    other.counts.insert("turns".into(), 99);
+    sealed::write(&record, &other).unwrap();
+    assert_eq!(fault(), BackupFault::Differs);
+    let mut packed = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+    std::io::Write::write_all(&mut packed, &"DBではない".repeat(900).into_bytes()).unwrap();
+    let packed = packed.finish().unwrap();
+    let mut other = info.clone();
+    (other.bytes, other.digest) = (packed.len() as u64, digest::hex(&digest::of(&packed)));
+    fs::write(&body, &packed).unwrap();
+    sealed::write(&record, &other).unwrap();
+    assert_eq!(fault(), BackupFault::NotOpen);
+
+    put_back();
+    assert_eq!(writer.backups().verify(id(&info)).unwrap(), 0);
+    assert_eq!(left(&place).len(), 2);
+}
+
+/// 結果が欠けていても、控えは使える。欠けた数を示す
+#[test]
+fn a_lost_result_is_counted() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    save(&mut writer, &long()).unwrap();
+    save(&mut writer, &long().repeat(2)).unwrap();
+    let info = take(&mut writer);
+    fs::remove_file(&files(&place)[0]).unwrap();
+    assert_eq!(writer.backups().verify(id(&info)).unwrap(), 1);
+}
+
+/// 期限の過ぎた控えと、今のDBとどの控えからも指されていない結果だけを消す
+#[test]
+fn only_old_backups_and_unused_results_are_removed() {
+    let place = talk();
+    let mut writer = open_on(&place, 0);
+    save(&mut writer, &long()).unwrap();
+    let old = take(&mut writer);
+    place.raw("DROP TRIGGER events_no_delete; DELETE FROM events");
+    let first = files(&place).remove(0);
+    // DBからは消えたが、控えが指している
+    drop(writer);
+    let mut writer = open_on(&place, 1);
+    let next = take(&mut writer);
+    save(&mut writer, &long().repeat(2)).unwrap();
+    let done = tidy(&writer, "2030-01-02");
+    assert_eq!(done, Tidied::default());
+    assert!(first.exists());
+
+    // 置いただけで、まだ指していない結果は、この口が残っている間は消さない
+    let kept = writer.result_store().keep(&long().repeat(3)).unwrap();
+    let again = writer.result_store().keep(&long()).unwrap();
+    let done = tidy(&writer, "2031-01-01");
+    assert_eq!((done.removed, done.results), (vec![id(&old)], 0));
+    assert_eq!((files(&place).len(), left(&place).len()), (3, 2));
+    writer
+        .change(|tx| tx.add_tool_result(results::THREAD.parse()?, 1, &json!({}), &again))
+        .unwrap();
+    drop((kept, writer));
+
+    let writer = open_on(&place, 2);
+    let done = tidy(&writer, "2031-01-01");
+    assert_eq!((done.removed.len(), done.results), (0, 1));
+    assert_eq!(files(&place).len(), 2);
+    assert!(first.exists());
+    assert_eq!(backups(&place.root).unwrap()[0].id, id(&next));
+}
+
+/// 使えない控えは消さずに示す。一つでもあれば、何も指していない結果も消さない
+#[test]
+fn an_unusable_backup_stops_the_removal_of_results() {
+    let place = talk();
+    let mut writer = open_on(&place, 0);
+    let first = take(&mut writer);
+    drop(writer);
+    let mut writer = open_on(&place, 0);
+    let second = take(&mut writer);
+    writer.result_store().keep(&long()).unwrap();
+    drop(writer);
+    let body = path(&place, &first.id, "sqlite3.gz");
+    let mut bytes = fs::read(&body).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::write(&body, bytes).unwrap();
+
+    let writer = place.open().unwrap();
+    // 壊れたものを「その日の最初の1個」に数えて、読めるものを消すことはない
+    let done = tidy(&writer, "2030-01-05");
+    let unusable = vec![(id(&first), BackupFault::Changed)];
+    assert_eq!(
+        done,
+        Tidied {
+            unusable,
+            ..Tidied::default()
+        }
+    );
+    assert_eq!((files(&place).len(), left(&place).len()), (1, 4));
+    writer.backups().verify(id(&second)).unwrap();
+}
+
+#[test]
+fn cleaning_and_making_a_backup_do_not_overlap() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let started = writer.start_backup(None, BackupReason::Asked).unwrap();
+    let cleaner = writer.backups();
+    assert_eq!(code(cleaner.tidy(day("2030-01-01"), day)), "busy");
+    drop(started);
+    let sweeping = writer.result_store().start_sweeping().unwrap();
+    assert_eq!(code(writer.start_backup(None, BackupReason::Asked)), "busy");
+    assert_eq!(code(writer.backups().verify(OP.parse().unwrap())), "busy");
+    drop(sweeping);
+    take(&mut writer);
+    tidy(&writer, "2030-01-01");
+    // 確かめる口が残っている間は、鍵を放さない
+    drop(writer);
+    assert_eq!(code(place.open()), "busy");
+    drop(cleaner);
+    place.open().unwrap();
+}
+
+/// 消している途中で落ちても、読めない控えとして残らない
+#[test]
+fn a_removal_cut_off_by_a_kill_is_finished() {
+    let place = talk();
+    for days in 0..2 {
+        take(&mut open_on(&place, days));
+    }
+    drop(stopped(&place, "tidy", "tidy:removed"));
+    assert_eq!(left(&place).len(), 4);
+    place.open().unwrap();
+    assert_eq!(
+        (left(&place).len(), backups(&place.root).unwrap().len()),
+        (2, 1)
+    );
+    assert!(backups(&place.root).unwrap()[0].info.is_ok());
+}

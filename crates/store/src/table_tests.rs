@@ -10,6 +10,7 @@ mod ai;
 mod erasing;
 mod given;
 mod holes;
+mod marking;
 mod outside;
 mod permits;
 mod places;

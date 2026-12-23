@@ -19,12 +19,18 @@
 //! ```
 
 mod ai;
+mod backup;
 mod config;
 mod db;
+mod digest;
 mod error;
 mod id;
+mod keep;
+mod ledger;
+mod marks;
 mod requests;
 mod results;
+mod sealed;
 #[cfg(test)]
 mod stop;
 #[cfg(test)]
@@ -33,6 +39,7 @@ mod table_tests;
 mod tests;
 
 pub use ai::{Access, AiValue, AiValueError};
+pub use backup::{Backup, BackupFault, BackupInfo, BackupReason, Backups, Listed, Tidied, backups};
 pub use config::{
     ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places,
     Programs, Remote, Settings, locate, settings,
@@ -40,5 +47,6 @@ pub use config::{
 pub use db::{Reader, WriteTx, Writer};
 pub use error::StoreError;
 pub use id::{IdError, Source, SystemSource, Ulid};
+pub use keep::Day;
 pub use requests::{Applied, Item, Operation};
 pub use results::{Kept, ResultStore};

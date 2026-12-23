@@ -10,6 +10,7 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, ffi};
 
 use crate::config::DataRoot;
 use crate::id::{Ids, Source, Ulid};
+use crate::ledger::Ledger;
 use crate::results::{ResultStore, Results};
 use crate::{IdError, StoreError};
 
@@ -24,7 +25,7 @@ pub(crate) const FORMS: &[&str] = &[concat!(
     include_str!("form1/7-records.sql"),
 )];
 /// ACZのDBであることを示す印（`ACZ1`）
-const APPLICATION: i64 = 0x4143_5A31;
+pub(crate) const APPLICATION: i64 = 0x4143_5A31;
 /// SQLiteの鍵を待つ上限。書き手は一つなので、待つのは控えや後始末と重なったときだけ
 const SQLITE_WAIT: Duration = Duration::from_secs(5);
 /// 3.51.3。前の版には、複数の接続が同時に書くとDBが壊れることがある
@@ -34,7 +35,8 @@ const OLDEST_SQLITE: i32 = 3_051_003;
 pub struct Writer {
     // 並びの順に捨てられる。接続を閉じてから、鍵を放す
     pub(crate) conn: Connection,
-    ids: Ids,
+    pub(crate) ids: Ids,
+    pub(crate) ledger: Ledger,
     // 鍵は、結果を置く口と一緒に持つ。口が残っている間は、ほかのプロセスが開けない
     pub(crate) results: ResultStore,
 }
@@ -49,6 +51,7 @@ pub struct Reader {
 pub struct WriteTx<'w> {
     tx: Transaction<'w>,
     ids: &'w mut Ids,
+    ledger: &'w mut Ledger,
     pub(crate) results: &'w Results,
 }
 
@@ -95,15 +98,26 @@ impl Writer {
         // 外部キーを切った別の道具が開けたままにしていても、ここで閉める
         conn.execute("DELETE FROM erase_gate", [])?;
         ids.start_after(newest_id(&conn)?);
+        // 同じ番号の控えを上書きしない
+        ids.start_after(crate::backup::newest(root)?);
         let results = ResultStore::open(root, lock)?;
-        Ok(Self { conn, ids, results })
+        crate::backup::clear_unfinished(root)?;
+        let ledger = Ledger::open(root, &mut conn, &mut ids)?;
+        Ok(Self {
+            conn,
+            ids,
+            ledger,
+            results,
+        })
     }
 
     /// 書く権利を取ってから、読んで変える。先に読むと、読んだ後に変わったものへ書き得る
     pub(crate) fn begin(&mut self) -> Result<WriteTx<'_>, StoreError> {
+        self.ledger.ready(&mut self.conn, &mut self.ids)?;
         Ok(WriteTx {
             tx: immediate(&mut self.conn)?,
             ids: &mut self.ids,
+            ledger: &mut self.ledger,
             results: self.results.files(),
         })
     }
@@ -166,8 +180,12 @@ impl WriteTx<'_> {
         &self.tx
     }
 
+    /// 変更を確定する、ただ一つの所。確定する前に、上限と印を `backup/` に書く
     pub(crate) fn commit(self) -> Result<(), StoreError> {
-        Ok(self.tx.commit()?)
+        self.ledger.before_commit(&self.tx, self.ids)?;
+        self.tx.commit()?;
+        self.ledger.committed();
+        Ok(())
     }
 }
 
@@ -183,7 +201,7 @@ fn lock(root: &DataRoot) -> Result<FileLock, StoreError> {
     })
 }
 
-fn connect(db: &Path, flags: OpenFlags) -> Result<Connection, StoreError> {
+pub(crate) fn connect(db: &Path, flags: OpenFlags) -> Result<Connection, StoreError> {
     check_sqlite(rusqlite::version_number(), rusqlite::version())?;
     let conn = Connection::open_with_flags(db, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     conn.busy_timeout(SQLITE_WAIT)?;
@@ -191,7 +209,7 @@ fn connect(db: &Path, flags: OpenFlags) -> Result<Connection, StoreError> {
 }
 
 /// 読むだけの接続。閉じるときも、WALを本体へ移さず、消さない
-fn connect_to_read(db: &Path) -> Result<Connection, StoreError> {
+pub(crate) fn connect_to_read(db: &Path) -> Result<Connection, StoreError> {
     let conn = connect(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     Ok(conn)
@@ -381,7 +399,7 @@ fn newest_id(conn: &Connection) -> Result<Option<Ulid>, StoreError> {
     Ok(newest)
 }
 
-fn generation(conn: &Connection) -> Result<Ulid, StoreError> {
+pub(crate) fn generation(conn: &Connection) -> Result<Ulid, StoreError> {
     let text: String = conn.query_row("SELECT generation FROM meta", [], |row| row.get(0))?;
     Ok(text.parse()?)
 }

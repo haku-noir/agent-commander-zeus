@@ -20,7 +20,10 @@ use crate::{
     WriteTx, Writer,
 };
 
+mod backup;
 mod broken;
+mod keep;
+mod ledger;
 mod results;
 
 const OP: &str = "01JZZZZZZZ0000000000000001";
@@ -529,6 +532,19 @@ fn child() {
         "result" => {
             let mut writer = Writer::open(&root, SystemSource).unwrap();
             results::save(&mut writer, &results::long()).unwrap();
+        }
+        "mark" => {
+            let mut writer = Writer::open(&root, SystemSource).unwrap();
+            ledger::tighten_and_send(&mut writer).unwrap();
+        }
+        "marks" => ledger::keep_changing(&root),
+        "backup" => {
+            let mut writer = Writer::open(&root, SystemSource).unwrap();
+            backup::take(&mut writer);
+        }
+        "tidy" => {
+            let writer = Writer::open(&root, SystemSource).unwrap();
+            backup::tidy(&writer, "2040-01-01");
         }
         "results" => {
             let mut writer = Writer::open(&root, SystemSource).unwrap();
