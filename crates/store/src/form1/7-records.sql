@@ -1,0 +1,86 @@
+-- 記録と設定。
+
+-- 秘密を消した記録。places は消した場所で、`events:12` のように表と番号だけを書き、中身は書かない
+CREATE TABLE erasures (
+    op_id  TEXT NOT NULL PRIMARY KEY CHECK (length(op_id) = 26),
+    places TEXT NOT NULL CHECK (json_valid(places) AND json_type(places) = 'array'
+               AND json_array_length(places) >= 1),
+    reason TEXT,
+    actor  TEXT NOT NULL,
+    at     TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER erasures_no_replace BEFORE INSERT ON erasures
+WHEN EXISTS (SELECT 1 FROM erasures WHERE op_id = NEW.op_id)
+BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は変えられない'); END;
+
+CREATE TRIGGER erasures_no_update BEFORE UPDATE ON erasures
+WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
+     OR (NEW.op_id, NEW.places, NEW.actor, NEW.at) IS NOT (OLD.op_id, OLD.places, OLD.actor, OLD.at)
+BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は変えられない'); END;
+
+CREATE TRIGGER erasures_no_delete BEFORE DELETE ON erasures
+BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は消せない'); END;
+
+-- 覚えたブラウザ。鍵そのものは置かず、照合値だけを持つ。外すと行を消す
+CREATE TABLE browsers (
+    id           TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    name         TEXT NOT NULL,
+    key_digest   BLOB NOT NULL UNIQUE CHECK (length(key_digest) = 32),
+    added_at     TEXT NOT NULL,
+    last_used_at TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- 使用量。プロバイダが知らせなかった項目はNULL
+CREATE TABLE usage_records (
+    id            TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    thread_id     TEXT NOT NULL,
+    turn          INTEGER NOT NULL,
+    provider      TEXT NOT NULL,
+    model         TEXT,
+    input_tokens  INTEGER CHECK (input_tokens >= 0),
+    cached_tokens INTEGER CHECK (cached_tokens >= 0),
+    output_tokens INTEGER CHECK (output_tokens >= 0),
+    at            TEXT NOT NULL,
+    FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number)
+) STRICT, WITHOUT ROWID;
+
+-- 利用者への知らせ。once は、一度だけ知らせるものの鍵（待ちの輪など）
+CREATE TABLE notifications (
+    id        TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    kind      TEXT NOT NULL CHECK (kind <> ''),
+    thread_id TEXT REFERENCES threads (id),
+    body      TEXT NOT NULL,
+    once      TEXT UNIQUE,
+    at        TEXT NOT NULL,
+    read_at   TEXT
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER notifications_insert_once BEFORE INSERT ON notifications
+WHEN EXISTS (SELECT 1 FROM notifications WHERE id = NEW.id OR once = NEW.once)
+BEGIN SELECT RAISE(ABORT, 'notifications: もう一度だけの知らせを出してある'); END;
+
+CREATE TRIGGER notifications_keep_once BEFORE UPDATE ON notifications
+WHEN (NEW.id, NEW.once) IS NOT (OLD.id, OLD.once)
+BEGIN SELECT RAISE(ABORT, 'notifications: 一度だけの印は変えられない'); END;
+
+CREATE TRIGGER notifications_no_delete BEFORE DELETE ON notifications
+WHEN OLD.once IS NOT NULL AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, 'notifications: 一度だけの知らせは消せない'); END;
+
+-- 添付。実体は attachments/ に、id の名前で置く
+CREATE TABLE attachments (
+    id         TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    thread_id  TEXT NOT NULL REFERENCES threads (id),
+    name       TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    bytes      INTEGER NOT NULL CHECK (bytes >= 0),
+    digest     BLOB NOT NULL CHECK (length(digest) = 32),
+    at         TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE settings (
+    key        TEXT NOT NULL PRIMARY KEY CHECK (key <> ''),
+    value      TEXT NOT NULL CHECK (json_valid(value)),
+    updated_at TEXT NOT NULL
+) STRICT, WITHOUT ROWID;

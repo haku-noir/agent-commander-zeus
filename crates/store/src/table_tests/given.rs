@@ -1,0 +1,97 @@
+//! 渡したもの。
+
+use super::Db;
+
+fn give(position: u32, how: &str, columns: &str, values: &str) -> String {
+    format!(
+        "INSERT OR REPLACE INTO given_items (thread_id, turn, position, how{columns})
+         VALUES ('#a', 1, {position}, '{how}'{values})"
+    )
+}
+
+/// ACZ-24の土台：渡した記録が消えると、送れない内容を見落とす
+#[test]
+fn what_was_given_stays_on_the_list() {
+    let db = Db::with_request();
+    let value = ", ref, source_ai, source_checked_at, enforced_ai";
+    db.accept(&give(
+        1,
+        "given",
+        value,
+        ", 'wmh:task/1', '{\"all\":\"deny\"}', '@5', '{\"all\":\"deny\"}'",
+    ));
+    db.accept(&give(2, "opened", ", ref", ", 'kbp:knowledge/1'"));
+    db.accept(&give(3, "omitted", ", reason, count", ", '上限', 7"));
+    db.refuse("ACZ-24", &give(1, "given", ", ref", ", 'wmh:task/2'"));
+    db.refuse_all(&[
+        ("ACZ-24", "DELETE FROM given_items"),
+        (
+            "ACZ-24",
+            "UPDATE given_items SET ref = 'wmh:task/2' WHERE position = 1",
+        ),
+        (
+            "ACZ-24",
+            "UPDATE given_items SET how = 'omitted', reason = 'x' WHERE position = 1",
+        ),
+    ]);
+}
+
+/// ACZ-23、ACZ-24の土台
+#[test]
+fn a_value_read_again_does_not_replace_the_enforced_one() {
+    let db = Db::with_request();
+    db.accept(&give(1, "given", ", ref", ", 'wmh:task/1'"));
+    db.keeps_two_values("given_items", "position = 1");
+    db.refuse(
+        "ACZ-24",
+        "UPDATE given_items SET enforced_ai = NULL, source_ai = NULL, source_checked_at = NULL",
+    );
+}
+
+/// ACZ-18の土台：省いたものにも、理由と件数が残る
+#[test]
+fn an_item_says_what_it_is() {
+    let db = Db::with_request();
+    db.refuse("given_points_somewhere", &give(1, "given", "", ""));
+    db.refuse("omitted_has_reason", &give(1, "omitted", ", ref", ", 'x'"));
+    db.refuse(
+        "only_omitted_is_counted",
+        &give(1, "given", ", ref, count", ", 'x', 2"),
+    );
+    db.refuse("CHECK", &give(1, "omitted", ", reason, count", ", 'x', 0"));
+    db.refuse("CHECK", &give(1, "seen", ", ref", ", 'x'"));
+    db.refuse("FOREIGN KEY", &give(1, "given", ", text_id", ", '#none'"));
+}
+
+#[test]
+fn a_text_without_another_original_is_kept_once() {
+    let db = Db::with_request();
+    let keep = |id: &str, digest: &str| {
+        format!("INSERT OR REPLACE INTO given_texts VALUES ('#{id}', {digest}, '引き継ぎ', '@5')")
+    };
+    db.accept(&keep("t1", "zeroblob(32)"));
+    db.refuse("一度だけ", &keep("t2", "zeroblob(32)"));
+    db.refuse("CHECK", &keep("t2", "zeroblob(31)"));
+    db.refuse("ACZ-9", "UPDATE given_texts SET text = 'x'");
+    db.refuse("ACZ-9", "DELETE FROM given_texts");
+    db.accept(&give(1, "given", ", text_id", ", '#t1'"));
+    let gate = "INSERT INTO erase_gate DEFAULT VALUES";
+    db.accept(&format!(
+        "BEGIN; {gate}; UPDATE given_texts SET text = '［消去］', digest = randomblob(32);
+         DELETE FROM given_items; DELETE FROM erase_gate; COMMIT"
+    ));
+}
+
+#[test]
+fn changed_files_belong_to_a_real_turn() {
+    let db = Db::with_request();
+    db.accept("INSERT INTO turn_files VALUES ('#a', 1, 'docs/plan.md')");
+    db.refuse(
+        "UNIQUE",
+        "INSERT INTO turn_files VALUES ('#a', 1, 'docs/plan.md')",
+    );
+    db.refuse(
+        "FOREIGN KEY",
+        "INSERT INTO turn_files VALUES ('#a', 9, 'docs/plan.md')",
+    );
+}

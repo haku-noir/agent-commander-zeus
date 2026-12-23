@@ -1,0 +1,11 @@
+# 場所は、呼ぶ側が引数で渡す。この部品の中で環境やOSの場所を読むと、試験が本物のデータに触れ得る。
+disallowed-methods = [
+    { path = "std::env::var", reason = "環境変数は、呼ぶ側が読んで渡す" },
+    { path = "std::env::var_os", reason = "環境変数は、呼ぶ側が読んで渡す" },
+    { path = "std::env::vars", reason = "環境変数は、呼ぶ側が読んで渡す" },
+    { path = "std::env::vars_os", reason = "環境変数は、呼ぶ側が読んで渡す" },
+    { path = "std::env::home_dir", reason = "OSの場所は、呼ぶ側が渡す" },
+    { path = "std::env::current_dir", reason = "場所は絶対パスで受け取る" },
+    { path = "acz_os_platform::default_data_dir", reason = "OSの場所は、呼ぶ側が渡す" },
+    { path = "acz_os_platform::home_root", reason = "OSの場所は、呼ぶ側が渡す" },
+]
