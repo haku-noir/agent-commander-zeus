@@ -25,7 +25,7 @@ fn talk() -> Place {
 }
 
 pub(super) fn save(writer: &mut Writer, text: &str) -> Result<Ulid, StoreError> {
-    let kept = writer.keep_result(text)?;
+    let kept = writer.result_store().keep(text)?;
     let thread = THREAD.parse()?;
     writer.change(|tx| tx.add_tool_result(thread, 1, &json!({"tool": "Bash"}), &kept))
 }
@@ -138,7 +138,7 @@ fn a_lost_or_broken_file_is_reported_and_can_be_placed_again() {
 #[test]
 fn a_result_placed_elsewhere_is_not_pointed_at() {
     let (here, there) = (talk(), talk());
-    let kept = there.open().unwrap().keep_result(&long()).unwrap();
+    let kept = there.open().unwrap().result_store().keep(&long()).unwrap();
     let thread = THREAD.parse().unwrap();
     let mut writer = here.open().unwrap();
     let added = writer.change(|tx| tx.add_tool_result(thread, 1, &json!({}), &kept));
@@ -150,7 +150,7 @@ fn a_result_placed_elsewhere_is_not_pointed_at() {
 fn a_change_that_is_refused_leaves_nothing() {
     let place = talk();
     let mut writer = place.open().unwrap();
-    let kept = writer.keep_result("短い").unwrap();
+    let kept = writer.result_store().keep("短い").unwrap();
     let thread = THREAD.parse().unwrap();
     let refused = writer.change(|tx| {
         tx.add_tool_result(thread, 1, &json!({}), &kept)?;
@@ -201,4 +201,49 @@ fn every_saved_reference_has_its_file_after_a_kill_at_any_moment() {
         }
     }
     assert!(place.count("events") >= 12);
+}
+
+/// 結果を置く口は、書く口と別に持てるので、置く間も、ほかの会話を保存できる。
+/// 口が残っている間は、ほかのプロセスが開けない（ACZ-55）
+#[test]
+fn a_result_is_placed_while_other_talks_are_saved() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let store = writer.result_store();
+    let (go, wait) = std::sync::mpsc::channel();
+    let placing = std::thread::spawn(move || {
+        wait.recv().unwrap();
+        store.keep(&long()).unwrap()
+    });
+    save(&mut writer, "ほかの会話").unwrap();
+    go.send(()).unwrap();
+    let kept = placing.join().unwrap();
+    let thread = THREAD.parse().unwrap();
+    writer
+        .change(|tx| tx.add_tool_result(thread, 1, &json!({}), &kept))
+        .unwrap();
+    assert_eq!(place.count("events"), 2);
+
+    let store = writer.result_store();
+    drop(writer);
+    assert_eq!(code(place.open()), "busy");
+    store.keep(&long().repeat(2)).unwrap();
+    drop(store);
+    place.open().unwrap();
+}
+
+/// 同じ内容を同時に置いても、一つの正しいファイルになり、書きかけは残らない
+#[test]
+fn the_same_result_can_be_placed_at_once() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            let store = writer.result_store();
+            scope.spawn(move || store.keep(&long()).unwrap());
+        }
+    });
+    assert_eq!(files(&place).len(), 1);
+    let id = save(&mut writer, &long()).unwrap();
+    assert_eq!(writer.full_result(id).unwrap(), Some(long()));
 }

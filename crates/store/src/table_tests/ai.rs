@@ -56,6 +56,30 @@ fn only_one_form_is_read() {
     assert!(AiValue::new(Access::Allow, twice).is_err());
 }
 
+/// 約束の試験データ。3製品が、同じ文字列を同じように読む
+#[test]
+fn the_shared_cases_are_read_the_same_way() {
+    let cases = include_str!("../../../../contracts/kbp-io/visibility-cases.json");
+    let cases: serde_json::Value = serde_json::from_str(cases).unwrap();
+    let cases = cases["parse"].as_array().unwrap();
+    assert_eq!(cases.len(), 17);
+    for case in cases {
+        let found = read(case["text"].as_str().unwrap());
+        assert_eq!(found.is_some(), case["ok"].as_bool().unwrap(), "{case}");
+        let Some(found) = found else { continue };
+        let name = |access| match access {
+            Access::Allow => "allow",
+            Access::Deny => "deny",
+        };
+        let except: serde_json::Map<_, _> = found
+            .except()
+            .map(|(provider, access)| (provider.to_owned(), name(access).into()))
+            .collect();
+        let value = serde_json::json!({"all": name(found.all()), "except": except});
+        assert_eq!(value, case["value"], "{case}");
+    }
+}
+
 /// 書いた値は、同じ値として読める。表の側だけが受け入れる形は、読むときに断る
 #[test]
 fn a_value_goes_through_the_table_unchanged() {

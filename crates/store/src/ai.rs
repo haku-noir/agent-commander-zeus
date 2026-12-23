@@ -167,8 +167,10 @@ fn add<E: Error>(
 ) -> Result<(), E> {
     let plain =
         |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte);
-    if name.is_empty() || !name.bytes().all(plain) {
-        return Err(E::custom("プロバイダの名前は、英小文字、数字、-、_ で書く"));
+    if name.is_empty() || name.len() > 32 || !name.bytes().all(plain) {
+        return Err(E::custom(
+            "プロバイダの名前は、英小文字、数字、-、_ の32文字までで書く",
+        ));
     }
     if found.insert(name, access).is_some() {
         return Err(E::custom("同じプロバイダが二度ある"));

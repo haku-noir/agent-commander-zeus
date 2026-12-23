@@ -5,9 +5,12 @@
 //! 参照のないファイルを消すのは、どの控えからも使われていないと確かめられる、控えの部品の仕事。
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use acz_os_platform::{FileLock, sync_dir};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -42,14 +45,47 @@ enum Body {
     },
 }
 
-impl Writer {
-    /// ツールの結果を保存できる形にする。大きければ、ここで全文を置き終える。
-    /// 時間がかかるので、書く権利を取る前に呼ぶ
-    pub fn keep_result(&self, text: &str) -> Result<Kept, StoreError> {
+/// 大きなツールの結果を置く口。写して、別のスレッドで使える。
+///
+/// `sky/lock` を一緒に持つ。書きかけのファイルを片付けるのは、鍵を取って開くときだけなので、
+/// この口が残っている間に、置いている途中のファイルが消されることはない
+#[derive(Clone)]
+pub struct ResultStore(Arc<Held>);
+
+struct Held {
+    files: Results,
+    /// 同じ内容を同時に置いても、書きかけの名前が重ならないようにする
+    next: AtomicU64,
+    placing: Mutex<()>,
+    _lock: FileLock,
+}
+
+impl ResultStore {
+    /// 鍵を取った後に、一度だけ作る。前の回の書きかけを消し、フォルダを用意する
+    pub(crate) fn open(root: &DataRoot, lock: FileLock) -> Result<Self, StoreError> {
+        let files = Results::new(root);
+        fs::create_dir_all(&files.0)?;
+        // 初めて作ったときに、フォルダそのものが失われないようにする
+        sync_dir(&root.sky())?;
+        files.clear_unfinished()?;
+        Ok(Self(Arc::new(Held {
+            files,
+            next: AtomicU64::new(0),
+            placing: Mutex::new(()),
+            _lock: lock,
+        })))
+    }
+
+    pub(crate) fn files(&self) -> &Results {
+        &self.0.files
+    }
+
+    /// ツールの結果を保存できる形にする。大きければ、ここで全文を置き終える
+    pub fn keep(&self, text: &str) -> Result<Kept, StoreError> {
         if text.len() <= LIMIT {
             return Ok(Kept(Body::Small(text.to_owned())));
         }
-        let digest = self.results.place(text)?;
+        let digest = self.place(text)?;
         Ok(Kept(Body::Large {
             head: text[..text.floor_char_boundary(EDGE)].to_owned(),
             tail: text[text.ceil_char_boundary(text.len() - EDGE)..].to_owned(),
@@ -58,9 +94,47 @@ impl Writer {
         }))
     }
 
+    fn place(&self, text: &str) -> Result<[u8; 32], StoreError> {
+        let files = &self.0.files;
+        let digest = Sha256::digest(text).into();
+        let path = files.path(&digest);
+        let folder = path.parent().expect("results/ の中");
+        // 前に置いたものが読めるなら使う。壊れていれば、正しい内容で置き直す
+        if files.read(&digest).is_err() {
+            fs::create_dir_all(folder)?;
+            let number = self.0.next.fetch_add(1, Ordering::Relaxed);
+            let unfinished = files.0.join(format!("{number}.{UNFINISHED}"));
+            let mut file = GzEncoder::new(File::create(&unfinished)?, Compression::default());
+            file.write_all(text.as_bytes())?;
+            file.finish()?.sync_all()?;
+            #[cfg(test)]
+            crate::stop::at("result:written");
+            let _one = self
+                .0
+                .placing
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // 書いている間に、同じ内容が置かれていることがある
+            if files.read(&digest).is_ok() {
+                fs::remove_file(&unfinished)?;
+            } else {
+                fs::rename(&unfinished, &path)?;
+            }
+            #[cfg(test)]
+            crate::stop::at("result:placed");
+        }
+        // 名前の変更も届ける。前の回が、変えた直後に止まっていることもある
+        for folder in [folder, &files.0] {
+            sync_dir(folder)?;
+        }
+        Ok(digest)
+    }
+}
+
+impl Writer {
     /// ツールの結果の全文
     pub fn full_result(&self, event: Ulid) -> Result<Option<String>, StoreError> {
-        full_result(&self.conn, &self.results, event)
+        full_result(&self.conn, self.results.files(), event)
     }
 }
 
@@ -150,31 +224,6 @@ impl Results {
         self.0.join(&name[..2]).join(format!("{name}.gz"))
     }
 
-    fn place(&self, text: &str) -> Result<[u8; 32], StoreError> {
-        let digest = Sha256::digest(text).into();
-        let path = self.path(&digest);
-        let folder = path.parent().expect("results/ の中");
-        // 前に置いたものが読めるなら使う。壊れていれば、正しい内容で置き直す
-        if self.read(&digest).is_err() {
-            fs::create_dir_all(folder)?;
-            let unfinished = self.0.join(path.file_name().expect("照合値の名前"));
-            let unfinished = unfinished.with_extension(UNFINISHED);
-            let mut file = GzEncoder::new(File::create(&unfinished)?, Compression::default());
-            file.write_all(text.as_bytes())?;
-            file.finish()?.sync_all()?;
-            #[cfg(test)]
-            crate::stop::at("result:written");
-            fs::rename(&unfinished, &path)?;
-            #[cfg(test)]
-            crate::stop::at("result:placed");
-        }
-        // 名前の変更も届ける。前の回が、変えた直後に止まっていることもある
-        for folder in [folder, &self.0] {
-            acz_os_platform::sync_dir(folder)?;
-        }
-        Ok(digest)
-    }
-
     /// 全文を読み、照合値と比べる
     fn read(&self, digest: &[u8; 32]) -> Result<String, StoreError> {
         let mut text = String::new();
@@ -187,12 +236,8 @@ impl Results {
     }
 
     /// 途中で止まって残った、書きかけのファイルを消す。鍵を取った後に呼ぶ
-    pub(crate) fn clear_unfinished(&self) -> Result<(), StoreError> {
-        let files = match fs::read_dir(&self.0) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            files => files?,
-        };
-        for file in files {
+    fn clear_unfinished(&self) -> Result<(), StoreError> {
+        for file in fs::read_dir(&self.0)? {
             let path = file?.path();
             if path.extension().is_some_and(|found| found == UNFINISHED) {
                 fs::remove_file(path)?;

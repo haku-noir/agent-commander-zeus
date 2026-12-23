@@ -86,6 +86,11 @@ impl Ids {
         }
     }
 
+    /// これより大きいIDから始める
+    pub(crate) fn start_after(&mut self, newest: Option<Ulid>) {
+        self.last = self.last.max(newest.map_or(0, |id| id.0));
+    }
+
     pub(crate) fn now(&mut self) -> String {
         rfc3339(self.source.now_ms())
     }

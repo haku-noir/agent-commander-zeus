@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 
 use super::*;
 
-/// `sky/` の、鍵と共有メモリのほかのファイルの中身
+/// `sky/` のすぐ下の、鍵と共有メモリのほかのファイルの中身
 fn contents(place: &Place) -> BTreeMap<String, Vec<u8>> {
     let files = fs::read_dir(place.root.sky()).unwrap();
     files
         .map(|file| file.unwrap())
+        .filter(|file| file.file_type().unwrap().is_file())
         .map(|file| (file.file_name().into_string().unwrap(), file.path()))
         .filter(|(name, _)| name != "lock" && !name.ends_with("-shm"))
         .map(|(name, path)| (name, fs::read(path).unwrap()))
@@ -162,4 +163,26 @@ fn an_unfinished_creation_is_thrown_away() {
     Writer::create(&place.root, SystemSource).unwrap();
     let left = contents(&place);
     assert!(left.keys().all(|name| !name.contains(".new")));
+}
+
+/// DBだけが消え、外に置いたものが残っている。新しく作ると、残ったものが何の結果か分からなくなる
+#[test]
+fn files_left_without_a_database_are_not_taken_as_new() {
+    for folder in ["results", "backup", "attachments"] {
+        let place = empty();
+        let folder = place.root.sky().join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("left"), "残った中身").unwrap();
+        for found in [
+            code(Reader::open(&place.root)),
+            code(place.open()),
+            code(Writer::create(&place.root, SystemSource)),
+        ] {
+            assert_eq!(found, "internal", "{folder:?}");
+        }
+        assert!(!place.root.db().exists());
+        // 空のフォルダだけなら、まだ何もない
+        fs::remove_file(folder.join("left")).unwrap();
+        Writer::create(&place.root, SystemSource).unwrap();
+    }
 }

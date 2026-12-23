@@ -41,4 +41,4 @@ pub use db::{Reader, WriteTx, Writer};
 pub use error::StoreError;
 pub use id::{IdError, Source, SystemSource, Ulid};
 pub use requests::{Applied, Item, Operation};
-pub use results::Kept;
+pub use results::{Kept, ResultStore};

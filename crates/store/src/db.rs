@@ -10,7 +10,7 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, ffi};
 
 use crate::config::DataRoot;
 use crate::id::{Ids, Source, Ulid};
-use crate::results::Results;
+use crate::results::{ResultStore, Results};
 use crate::{IdError, StoreError};
 
 /// DBの形。並びの番号（1から）が、DBに残す形の版になる。配った形は書き換えず、後ろに足す
@@ -35,8 +35,8 @@ pub struct Writer {
     // 並びの順に捨てられる。接続を閉じてから、鍵を放す
     pub(crate) conn: Connection,
     ids: Ids,
-    pub(crate) results: Results,
-    _lock: FileLock,
+    // 鍵は、結果を置く口と一緒に持つ。口が残っている間は、ほかのプロセスが開けない
+    pub(crate) results: ResultStore,
 }
 
 /// 読むだけの口。鍵を取らず、書いている間も読める
@@ -64,7 +64,7 @@ impl Writer {
     ) -> Result<Self, StoreError> {
         std::fs::create_dir_all(root.sky())?;
         let lock = lock(root)?;
-        match examine(&root.db()) {
+        match examine(root) {
             Err(StoreError::Missing) => {}
             Ok(_) | Err(StoreError::TooNew { .. }) => return Err(StoreError::AlreadyExists),
             Err(error) => return Err(error),
@@ -84,7 +84,7 @@ impl Writer {
             return Err(StoreError::Missing);
         }
         let lock = lock(root)?;
-        examine(&root.db())?;
+        examine(root)?;
         Self::start(root, lock, Ids::new(source))
     }
 
@@ -94,14 +94,9 @@ impl Writer {
         bring_up(&mut conn, FORMS, &mut ids, back_up)?;
         // 外部キーを切った別の道具が開けたままにしていても、ここで閉める
         conn.execute("DELETE FROM erase_gate", [])?;
-        let results = Results::new(root);
-        results.clear_unfinished()?;
-        Ok(Self {
-            conn,
-            ids,
-            results,
-            _lock: lock,
-        })
+        ids.start_after(newest_id(&conn)?);
+        let results = ResultStore::open(root, lock)?;
+        Ok(Self { conn, ids, results })
     }
 
     /// 書く権利を取ってから、読んで変える。先に読むと、読んだ後に変わったものへ書き得る
@@ -109,7 +104,7 @@ impl Writer {
         Ok(WriteTx {
             tx: immediate(&mut self.conn)?,
             ids: &mut self.ids,
-            results: &self.results,
+            results: self.results.files(),
         })
     }
 
@@ -127,6 +122,12 @@ impl Writer {
         Ok(done)
     }
 
+    /// 大きなツールの結果を置く口。`Writer` とは別に持てるので、置く間も、ほかの会話を保存できる。
+    /// この口が残っている間は、`Writer` を捨てても、鍵を放さない
+    pub fn result_store(&self) -> ResultStore {
+        self.results.clone()
+    }
+
     /// DBの世代
     pub fn generation(&self) -> Result<Ulid, StoreError> {
         generation(&self.conn)
@@ -135,7 +136,7 @@ impl Writer {
 
 impl Reader {
     pub fn open(root: &DataRoot) -> Result<Self, StoreError> {
-        let form = examine(&root.db())?;
+        let form = examine(root)?;
         if (form as usize) < FORMS.len() {
             return Err(StoreError::OldForm);
         }
@@ -250,9 +251,10 @@ fn prepare_to_write(conn: &Connection) -> Result<(), StoreError> {
 
 /// DBの形の版を、読むだけの接続で調べる。扱えないDBを、開いただけで変えないため。
 ///
-/// 「まだない」と答えるのは、本体も、復旧用のファイルの中身もないときだけ。本体が空だったり、
-/// 表が見えなかったりすれば、中身が失われたおそれがあるので、作り直させない
-fn examine(db: &Path) -> Result<u32, StoreError> {
+/// 「まだない」と答えるのは、本体も、復旧用のファイルの中身も、DBの外に置いたものもないときだけ。
+/// 本体が空だったり、表が見えなかったりすれば、中身が失われたおそれがあるので、作り直させない
+fn examine(root: &DataRoot) -> Result<u32, StoreError> {
+    let db = &root.db();
     let remains = |path: &Path| match std::fs::metadata(path) {
         Ok(found) => Ok(Some(found.len())),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -265,6 +267,15 @@ fn examine(db: &Path) -> Result<u32, StoreError> {
         None => {
             for suffix in ["-wal", "-journal"] {
                 if remains(&beside(db, suffix))?.is_some_and(|size| size > 0) {
+                    return Err(StoreError::Damaged);
+                }
+            }
+            for folder in ["results", "backup", "attachments"] {
+                let left = match std::fs::read_dir(root.sky().join(folder)) {
+                    Err(error) if error.kind() == ErrorKind::NotFound => false,
+                    found => found?.next().is_some(),
+                };
+                if left {
                     return Err(StoreError::Damaged);
                 }
             }
@@ -335,6 +346,39 @@ pub(crate) fn bring_up(
 /// 今は形が一つなので、呼ばれない
 fn back_up(_: &Connection) -> Result<(), StoreError> {
     Err(StoreError::OldForm)
+}
+
+/// `WriteTx::new_id` で作るIDを持つ表
+pub(crate) const ID_TABLES: &[&str] = &[
+    "workspaces",
+    "profiles",
+    "threads",
+    "sessions",
+    "messages",
+    "turn_inputs",
+    "events",
+    "given_texts",
+    "clearances",
+    "push_grants",
+    "approvals",
+    "scan_words",
+    "awaited",
+    "browsers",
+    "usage_records",
+    "notifications",
+    "attachments",
+];
+
+/// これまでに作った、最も大きいID。時計が戻っていても、次のIDを、これより大きくするために使う
+fn newest_id(conn: &Connection) -> Result<Option<Ulid>, StoreError> {
+    let mut newest = Some(generation(conn)?);
+    for table in ID_TABLES {
+        let sql = format!("SELECT max(id) FROM {table}");
+        let found: Option<String> = conn.query_row(&sql, [], |row| row.get(0))?;
+        // ACZの作った形でないIDは、順番に関わらない
+        newest = newest.max(found.and_then(|id| id.parse().ok()));
+    }
+    Ok(newest)
 }
 
 fn generation(conn: &Connection) -> Result<Ulid, StoreError> {
