@@ -2,12 +2,14 @@ use std::io::Error;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_PARAMETER, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -20,8 +22,8 @@ use windows_sys::Win32::System::Threading::{
     THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
 };
 
+use crate::PlatformError;
 use crate::agent::{ProcessId, StopOutcome};
-use crate::{PlatformError, kill_process_tree};
 
 /// 持ち主がハンドルを閉じるか落ちると、中のプロセスが全部止まるジョブ。
 #[derive(Debug)]
@@ -169,14 +171,67 @@ pub(crate) fn stop_same_process(id: ProcessId) -> Result<StopOutcome, PlatformEr
     if started(process.as_raw_handle())? != id.started {
         return Ok(StopOutcome::NotThere);
     }
-    // 開いている間は、番号が使い回されない。先に子孫ごと止め、残れば本体を止める。
-    let tree = kill_process_tree(id.pid);
-    // SAFETY: ハンドルは有効。もう終わっていれば失敗するだけ。
-    unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-    match ended(&process, 5_000) {
-        true => tree.map(|()| StopOutcome::Stopped),
-        false => Err(PlatformError::CommandFailed(
-            "プロセスを止められません".into(),
-        )),
+    stop_tree(process, id)?;
+    Ok(StopOutcome::Stopped)
+}
+
+/// 動いている全部のプロセスの、番号と親の番号。
+fn processes() -> Result<Vec<(u32, u32)>, PlatformError> {
+    // SAFETY: 大きさを入れた、この関数の中の値だけを渡す。
+    unsafe {
+        let all = owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0))?;
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = Vec::new();
+        let mut more = Process32FirstW(all.as_raw_handle(), &mut entry) != 0;
+        while more {
+            found.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            more = Process32NextW(all.as_raw_handle(), &mut entry) != 0;
+        }
+        Ok(found)
+    }
+}
+
+/// 本体から順に止め、新しい子孫が見つからなくなるまで繰り返す。
+///
+/// 止めたもののハンドルは、終わるまで持つ。その間は番号が使い回されないので、親の番号でたどれる。
+fn stop_tree(root: OwnedHandle, id: ProcessId) -> Result<(), PlatformError> {
+    let end = Instant::now() + Duration::from_secs(5);
+    let terminate = |process: &OwnedHandle| {
+        // SAFETY: ハンドルは有効。もう終わっていれば失敗するだけで、下で終わりを確かめる。
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+    };
+    terminate(&root);
+    let mut members = vec![(id, root)];
+    loop {
+        let before = members.len();
+        for (pid, parent) in processes()? {
+            let parent = members.iter().find(|(m, _)| m.pid == parent);
+            let Some(parent) = parent.map(|(m, _)| m.started) else {
+                continue;
+            };
+            if members.iter().any(|(m, _)| m.pid == pid) {
+                continue;
+            }
+            let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE;
+            let Some(process) = open(pid, rights)? else {
+                continue;
+            };
+            let started = started(process.as_raw_handle())?;
+            // 親より先に始まったものは、親の番号が使い回されただけで、子ではない。
+            if started >= parent {
+                terminate(&process);
+                members.push((ProcessId { pid, started }, process));
+            }
+        }
+        if members.len() == before && members.iter().all(|(_, process)| ended(process, 0)) {
+            return Ok(());
+        }
+        if Instant::now() >= end {
+            return Err(PlatformError::CommandFailed(
+                "プロセスを止められません".into(),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }

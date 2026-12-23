@@ -245,6 +245,18 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_is_stopped_while_it_is_still_growing() {
+        for wait in (0..12).map(|n| Duration::from_millis(n * 12)) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut agent = spawn_agent(&mut member(dir.path(), 2)).unwrap();
+            std::thread::sleep(wait);
+            assert_eq!(stop_same_process(agent.id).unwrap(), StopOutcome::Stopped);
+            agent.child.wait().unwrap();
+            assert_all_gone(dir.path());
+        }
+    }
+
+    #[test]
     fn a_program_that_is_not_there_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         assert!(spawn_agent(&mut Command::new(dir.path().join("none"))).is_err());
