@@ -95,6 +95,8 @@ LoseSignal(t) ==
   /\ wake' = [wake EXCEPT ![t] = FALSE]
   /\ UNCHANGED <<turns, holds, up, steer, used, pend, got, again>>
 
+\* 準備を外す。停止と、自分から始まる応答の後は、準備の初めの確かめ直しからやり直す
+NoPrep(ts) == [n \in DOMAIN ts |-> IF ts[n].st = "waiting" THEN [ts[n] EXCEPT !.prep = {}] ELSE ts[n]]
 Prepared(t) == {n \in DOMAIN turns[t] : turns[t][n].st = "waiting" /\ turns[t][n].prep # {}}
 Deliver(ins, d) == got' = [i \in Inputs |-> IF i \in ins THEN got[i] + d ELSE got[i]]
 
@@ -174,7 +176,7 @@ Stop(t) ==
   /\ up /\ used.stop < MaxStop
   /\ used' = [used EXCEPT !.stop = @ + 1]
   /\ holds' = [holds EXCEPT ![t] = @ \cup {"stopped"}]
-  /\ IF Sent(t) = {} THEN UNCHANGED <<turns, steer>>
+  /\ IF Sent(t) = {} THEN turns' = [turns EXCEPT ![t] = NoPrep(@)] /\ UNCHANGED steer
      ELSE LET n == Min(Sent(t)) IN
           /\ turns' = [turns EXCEPT ![t][n].st = IF turns[t][n].wrote THEN "interrupted" ELSE "waiting",
                                     ![t][n].prep = IF turns[t][n].wrote THEN @ ELSE {}]
@@ -243,6 +245,8 @@ Release(t, why) ==
 \* T13 差し込む。保存してから書く
 SteerSave ==
   /\ up /\ used.steer < MaxSteer /\ steer.st = "none"
+  \* 不明のTurnか、止める理由があるときは、差し込まない
+  /\ Bug = "steer_when_held" \/ (holds["A"] = {} /\ ~Has("A", "unknown"))
   /\ \E n \in Sent("A") : turns["A"][n].ack /\ steer' = [st |-> "saving", at |-> n]
   /\ used' = [used EXCEPT !.steer = @ + 1, !.arrived = @ \cup {"ux"}]
   /\ UNCHANGED <<turns, holds, up, pend, wake, got, again>>
@@ -278,7 +282,7 @@ SteerDecide(resend) ==
 SelfStart(t) ==
   /\ up /\ used.self < MaxSelf /\ turns[t] # <<>>
   /\ Bug = "self_ignores_sent" \/ Sent(t) = {}
-  /\ turns' = [turns EXCEPT ![t] = Append(@, [New({}) EXCEPT !.st = "sent", !.ack = TRUE, !.wrote = TRUE])]
+  /\ turns' = [turns EXCEPT ![t] = Append(NoPrep(@), [New({}) EXCEPT !.st = "sent", !.ack = TRUE, !.wrote = TRUE])]
   /\ used' = [used EXCEPT !.self = @ + 1]
   /\ UNCHANGED <<holds, up, steer, pend, wake, got, again>>
 
@@ -349,6 +353,9 @@ ACZ8 == [][\A t \in Threads : Has(t, "unknown") =>
 
 \* 取り下げた入力は、その後に送られない
 Dropped == [][\A i \in used.gone : got'[i] <= got[i]]_vars
+
+\* 不明のTurnか、止める理由がある間は、差し込みを始めない
+NoSteerHeld == [][(steer.st = "none" /\ steer'.st = "saving") => holds["A"] = {} /\ ~Has("A", "unknown")]_vars
 
 \* いつか起きる性質
 Fair ==
