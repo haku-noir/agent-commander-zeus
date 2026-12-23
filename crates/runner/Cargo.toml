@@ -1,0 +1,25 @@
+[package]
+name = "acz-runner"
+description = "実行係。会話ごとに入力を一つずつプロバイダへ送り、合図を規則に渡して保存する"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+acz-os-platform.workspace = true
+acz-provider-traits.workspace = true
+acz-rules.workspace = true
+acz-store.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+acz-fake-provider.workspace = true
+acz-os-platform.workspace = true
+acz-provider-acp.workspace = true
+acz-provider-claude.workspace = true
+acz-provider-codex.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true

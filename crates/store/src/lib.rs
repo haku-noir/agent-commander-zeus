@@ -77,7 +77,7 @@ pub use restore::{
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
-    Answer, Approval, ApprovalKind, Checked, Content, Event, Fresh, GivenItem, Handed, How, Letter,
-    Limited, Mismatch, NewApproval, NewSession, Notice, Once, Records, Removal, SendWith, Session,
-    SessionChange, Startable, Started, TurnError, Usage, With,
+    Answer, Approval, ApprovalKind, Checked, Content, Event, Fresh, GivenItem, Handed, How,
+    InputText, Letter, Limited, Mismatch, NewApproval, NewSession, Notice, Once, Records, Removal,
+    SendWith, Session, SessionChange, Startable, Started, TurnError, Usage, Watched, With,
 };

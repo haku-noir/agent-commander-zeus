@@ -916,15 +916,21 @@ impl Erasing {
             checked.left.is_empty() && checked.unread.is_empty() && entry.stage >= Stage::Compacted;
         let pending = !clean || !accepted.is_empty();
         let op = entry.op.clone();
-        if !pending {
-            finished(root, [&op, &entry.by, &recorded])?;
-        }
+        // 会話の保存が続いて、書く順番が回ってこなければ、途中の印を残し、次に開いたときに書く。
+        // 消し終えてはいるので、誤りにはしない
+        let noted = match pending {
+            true => false,
+            false => match finished(root, [&op, &entry.by, &recorded]) {
+                Err(StoreError::Busy) => false,
+                done => done.map(|()| true)?,
+            },
+        };
         #[cfg(test)]
         crate::stop::at("redact:finished");
         if clean {
             entry.stage = Stage::Waiting;
         }
-        set(root, &op, pending.then_some(entry))?;
+        set(root, &op, (!noted).then_some(entry))?;
         Ok(Erased {
             op,
             before,

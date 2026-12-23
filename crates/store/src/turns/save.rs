@@ -189,7 +189,9 @@ impl Saver<'_, '_> {
                 self.one(
                     "待ちに戻すTurn",
                     "UPDATE turns SET state = 'waiting', returned = max(returned, ?3), sent_at = NULL,
-                            tokens = NULL, answer_order = NULL, included = NULL
+                            tokens = NULL, answer_order = NULL, included = NULL,
+                            session_id = NULL, model = NULL, effort = NULL,
+                            profile_id = NULL, profile_version = NULL
                      WHERE thread_id = ?1 AND number = ?2 AND state = 'sent'",
                     params![me, no(turn), silent],
                 )?;

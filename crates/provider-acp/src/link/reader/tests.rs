@@ -462,4 +462,17 @@ fn only_what_follows_the_input_counts_as_having_spoken() {
     assert_eq!(end(&[say("a", "m")]), "exited U1");
     let title = update("session_info_update", json!({ "title": "x" }));
     assert_eq!(end(&[title]), "exited U1");
+    // こちらが止めたか、中断を求めた。読んだ後に、出す前に止まっただけかもしれない。
+    let (mut talk, _) = Talk::sent();
+    let closed = Exit {
+        closed: true,
+        ..exit()
+    };
+    assert_eq!(
+        steps(&talk.reader.exit(closed).signals),
+        ["exited U1 closed"]
+    );
+    let (mut talk, _) = Talk::sent();
+    talk.reader.interrupt(talk.now).unwrap();
+    assert_eq!(steps(&talk.reader.exit(exit()).signals), ["exited U1"]);
 }

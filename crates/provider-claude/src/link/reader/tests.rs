@@ -780,6 +780,21 @@ fn an_exit_names_the_input_that_never_ended() {
     let mut talk = Talk::new();
     talk.send(1);
     assert_eq!(end(&mut talk, false), ["exited U1"]);
+    // こちらが止めたか、中断を求めた。読んだ後に、出す前に止まっただけかもしれない。
+    let mut talk = Talk::new();
+    talk.send(1);
+    let closed = Exit {
+        closed: true,
+        ..exit(true)
+    };
+    assert_eq!(
+        steps(&talk.reader.exit(closed).signals),
+        ["exited U1 closed"]
+    );
+    let mut talk = Talk::new();
+    talk.send(1);
+    talk.reader.interrupt(talk.now).unwrap();
+    assert_eq!(end(&mut talk, true), ["exited U1"]);
     // 預かったと言っている。
     let mut talk = Talk::new();
     talk.send(1);

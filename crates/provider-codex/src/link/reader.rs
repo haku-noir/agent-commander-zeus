@@ -1151,7 +1151,10 @@ impl Reader for CodexReader {
             .or(self.turn.as_ref().map(|t| t.token));
         out.tell(Signal::Exited {
             last,
-            silent: last.is_some() && exit.complete && !self.spoke,
+            // 止めたか、中断を求めた後は、読む前だったとは言えない
+            silent: last.is_some()
+                && exit.complete
+                && !(self.spoke || self.stopping || exit.closed),
             code: exit.code,
             closed: exit.closed,
             stderr: exit.stderr,

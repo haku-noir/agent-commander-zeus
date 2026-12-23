@@ -13,6 +13,7 @@ mod restart;
 mod save;
 mod session;
 mod time;
+mod view;
 mod with;
 
 use acz_rules::{
@@ -30,6 +31,7 @@ pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
 pub use port::{Answer, Fresh, Once, Startable};
 pub use restart::Started;
 pub use session::Session;
+pub use view::{InputText, Watched};
 pub use with::{
     Checked, Content, Event, GivenItem, How, Letter, NewSession, Notice, Records, Removal,
     SendWith, SessionChange, Usage, With,

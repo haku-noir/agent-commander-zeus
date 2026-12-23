@@ -1,0 +1,301 @@
+//! 実行係の試験の土台。データは一時フォルダに置き、DBの中身はSQLで見る。
+#![allow(dead_code)]
+
+pub mod puppet;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use acz_provider_traits::link::{Connector, EnvVars};
+use acz_rules::{Input, Op, Source, ThreadId, TurnNo, TurnSet};
+use acz_runner::{
+    AskAlways, Gate, News, OpenAs, Parts, PrepareError, Ready, Runner, Scene, ToPrepare, Waits,
+    plain_text,
+};
+use acz_store::{Content, DataRoot, SystemSource, Ulid, With, Writer};
+use rusqlite::{Connection, OpenFlags};
+
+pub const A: ThreadId = ThreadId(1);
+pub const B: ThreadId = ThreadId(2);
+/// 固まったときに落とすためだけの上限。
+const LIMIT: Duration = Duration::from_secs(40);
+
+pub const QUICK: Waits = Waits {
+    rescan: Duration::from_millis(200),
+    flush: Duration::from_millis(50),
+    exit: Duration::from_secs(20),
+    prepare: Duration::from_secs(60),
+};
+
+/// 三つの会話が入ったデータ。
+pub struct Place {
+    pub dir: tempfile::TempDir,
+    root: DataRoot,
+}
+
+impl Place {
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = DataRoot::new(dir.path().join("cosmos")).unwrap();
+        drop(Writer::create(&root, SystemSource).unwrap());
+        let place = Self { dir, root };
+        place.raw(
+            "INSERT INTO workspaces (id, name, kind, path, path_key, created_at)
+                 VALUES (printf('%026d', 1), '写真', 'folder', '<場所>', '<場所>', 'x');
+             INSERT INTO profiles (id, name, created_at) VALUES (printf('%026d', 1), 'リード', 'x');
+             INSERT INTO threads (id, workspace_id, profile_id, ai, created_at)
+                 SELECT printf('%026d', value), printf('%026d', 1), printf('%026d', 1),
+                        '{\"all\":\"allow\"}', 'x' FROM json_each('[1,2,3,4,5,6,7,8,9]');",
+        );
+        place
+    }
+
+    fn db(&self) -> std::path::PathBuf {
+        self.root.sky().join("acz.sqlite3")
+    }
+
+    pub fn raw(&self, sql: &str) {
+        Connection::open(self.db())
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+    }
+
+    pub fn direct(&self) -> Connection {
+        Connection::open(self.db()).unwrap()
+    }
+
+    /// 一つの値を、文字で読む。
+    pub fn one(&self, sql: &str) -> String {
+        one(&self.db(), sql)
+    }
+
+    pub fn writer(&self) -> Writer {
+        Writer::open(&self.root, SystemSource).unwrap()
+    }
+
+    #[track_caller]
+    pub fn until(&self, sql: &str, want: &str) {
+        let end = Instant::now() + LIMIT;
+        loop {
+            let got = self.one(sql);
+            if got == want {
+                return;
+            }
+            assert!(
+                Instant::now() < end,
+                "{sql}\n  ほしい: {want}\n  今: {got}\n{}",
+                self.picture()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// 落ちたときに見せる、今の全体。
+    pub fn picture(&self) -> String {
+        let all = |sql: &str| self.one(&format!("SELECT group_concat(x, char(10)) FROM ({sql})"));
+        [
+            all(
+                "SELECT CAST(thread_id AS INTEGER) || '#' || number || ' ' || state || ' '
+                     || ifnull(why, '') || ' ' || ifnull(end_note, '') AS x FROM turns",
+            ),
+            all("SELECT CAST(thread_id AS INTEGER) || ' hold ' || reason AS x FROM thread_holds"),
+            all("SELECT 'approval ' || turn || state || ifnull(handed, '') AS x FROM approvals"),
+            all("SELECT 'notice ' || kind || body AS x FROM notifications"),
+            all(
+                "SELECT turn || ' ' || kind || ' ' || ifnull(text, '') || ' ' || ifnull(data, '') AS x
+                 FROM events",
+            ),
+        ]
+        .join("\n---\n")
+    }
+
+    /// 何も待っていないのに動いていない会話がないこと。見張りが何も片付けていないこと。
+    #[track_caller]
+    pub fn assert_nothing_is_stuck(&self) {
+        let stuck = "SELECT count(*) FROM turns AS t WHERE state = 'sent' OR prep_id IS NOT NULL
+             OR (state = 'waiting' AND NOT EXISTS (
+                 SELECT 1 FROM thread_holds AS h WHERE h.thread_id = t.thread_id)
+             AND NOT EXISTS (SELECT 1 FROM turns AS u
+                 WHERE u.thread_id = t.thread_id AND u.state = 'unknown'))";
+        self.until(stuck, "0");
+        let waiting = "SELECT count(*) FROM approvals WHERE state = 'waiting'";
+        assert_eq!(self.one(waiting), "0", "{}", self.picture());
+        self.assert_no_rescue();
+    }
+
+    #[track_caller]
+    pub fn assert_no_rescue(&self) {
+        let rescued = "SELECT count(*) FROM notifications WHERE kind = 'rescued'";
+        assert_eq!(self.one(rescued), "0", "{}", self.picture());
+    }
+
+    /// 会話の、Turnごとの状態。
+    pub fn states(&self, who: ThreadId) -> String {
+        self.one(&states(who))
+    }
+}
+
+pub fn states(who: ThreadId) -> String {
+    format!(
+        "SELECT group_concat(state || ifnull(':' || why, ''), ' ') FROM (
+             SELECT * FROM turns WHERE thread_id = printf('%026d', {}) ORDER BY number)",
+        who.0
+    )
+}
+
+fn one(db: &std::path::Path, sql: &str) -> String {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    let value: rusqlite::types::Value = conn.query_row(sql, [], |row| row.get(0)).unwrap();
+    use rusqlite::types::Value;
+    match value {
+        Value::Null => String::new(),
+        Value::Integer(n) => n.to_string(),
+        Value::Real(n) => n.to_string(),
+        Value::Text(text) => text,
+        Value::Blob(_) => "<blob>".into(),
+    }
+}
+
+type Prepare = dyn Fn(&ToPrepare, OpenAs) -> Result<OpenAs, PrepareError> + Send + Sync;
+
+/// 入力の文章をそのまま渡す準備。
+pub struct Plain {
+    pub open: OpenAs,
+    /// 準備の途中に挟むこと。
+    pub prepare: Box<Prepare>,
+    pub before_write: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
+}
+
+pub fn open_as(provider: &str, place: &Place, env: Vec<(String, String)>) -> OpenAs {
+    OpenAs {
+        provider: provider.into(),
+        cwd: place.dir.path().into(),
+        model: Some("m1".into()),
+        effort: None,
+        instructions: None,
+        env: EnvVars::new(env),
+        writable: vec![],
+        web_search: false,
+        stamp: String::new(),
+    }
+}
+
+impl Plain {
+    pub fn new(open: OpenAs) -> Self {
+        Self {
+            open,
+            prepare: Box::new(|_, open| Ok(open)),
+            before_write: Box::new(|| Ok(())),
+        }
+    }
+}
+
+impl Scene for Plain {
+    fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError> {
+        let open = (self.prepare)(turn, self.open.clone())?;
+        Ok(Ready {
+            open,
+            input: plain_text(&turn.inputs),
+            given: vec![],
+            left_out: TurnSet::default(),
+            workspace: "00000000000000000000000001".parse::<Ulid>().unwrap(),
+            profile: None,
+            shared: None,
+            local: None,
+        })
+    }
+
+    fn before_write(&self, _: ThreadId, _: TurnNo) -> Result<(), String> {
+        (self.before_write)()
+    }
+}
+
+/// 知らせが来たときに、DBで見たこと。
+pub type Seen = Arc<Mutex<Vec<String>>>;
+
+pub struct Setup {
+    pub connectors: HashMap<String, Arc<dyn Connector>>,
+    pub scene: Plain,
+    pub gate: Arc<dyn Gate>,
+    pub waits: Waits,
+}
+
+impl Setup {
+    pub fn new(name: &str, connector: Arc<dyn Connector>, scene: Plain) -> Self {
+        Self {
+            connectors: [(name.to_string(), connector)].into(),
+            scene,
+            gate: Arc::new(AskAlways),
+            waits: QUICK,
+        }
+    }
+
+    /// 始める。許可を尋ねたときと、完了したときに、もうDBにある記録を `Seen` に残す。
+    pub fn start(self, place: &Place) -> (Runner, Seen) {
+        let seen = Seen::default();
+        let (db, log) = (place.db(), seen.clone());
+        let news = move |news: News| {
+            let have =
+                "SELECT group_concat(kind || ifnull(':' || trim(text), ''), ' ') FROM events";
+            let what = match &news {
+                News::Asked { .. } => "asked",
+                News::Changed { items, .. }
+                    if items
+                        .iter()
+                        .any(|i| i.state.as_deref() == Some("completed")) =>
+                {
+                    "completed"
+                }
+                News::Rescued { .. } => "rescued",
+                News::OwnerFailed { .. } => "failed",
+                News::Fatal { .. } => "fatal",
+                News::Loose { .. } => "loose",
+                _ => return,
+            };
+            log.lock()
+                .unwrap()
+                .push(format!("{what}: {}", one(&db, have)));
+        };
+        let parts = Parts {
+            connectors: self.connectors,
+            scene: Arc::new(self.scene),
+            gate: self.gate,
+            news: Box::new(news),
+            waits: self.waits,
+        };
+        let (runner, _) = Runner::start(place.writer(), parts).unwrap();
+        (runner, seen)
+    }
+}
+
+/// 利用者の入力（T1）。
+pub fn say(runner: &Runner, who: ThreadId, body: &str) {
+    let content = Content {
+        body: Some(body.into()),
+        ..Content::default()
+    };
+    let with = With {
+        input: Some(content),
+        ..With::default()
+    };
+    let arrive = |new: &mut acz_store::Fresh<'_, '_>| {
+        let input: Input = new.input(Source::User);
+        let duplicate = false;
+        Op::Arrive { input, duplicate }
+    };
+    let answer = runner.save(|writer| writer.turn(who, arrive, &with));
+    answer.unwrap().unwrap();
+}
+
+/// 答えを待っている、いちばん古い許可。
+pub fn waiting_approval(place: &Place) -> Ulid {
+    place.until(
+        "SELECT count(*) > 0 FROM approvals WHERE state = 'waiting'",
+        "1",
+    );
+    let id = place.one("SELECT min(id) FROM approvals WHERE state = 'waiting'");
+    id.parse().unwrap()
+}
