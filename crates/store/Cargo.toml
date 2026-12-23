@@ -8,6 +8,7 @@ authors.workspace = true
 
 [dependencies]
 acz-os-platform.workspace = true
+acz-rules.workspace = true
 flate2.workspace = true
 getrandom.workspace = true
 rusqlite.workspace = true
@@ -18,4 +19,5 @@ thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true

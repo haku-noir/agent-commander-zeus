@@ -109,6 +109,9 @@ CREATE TRIGGER approvals_no_delete BEFORE DELETE ON approvals
 WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
 BEGIN SELECT RAISE(ABORT, 'ACZ-31: 許可の記録は消せない'); END;
 
+-- 答えを待つ許可を、判断のたびに探す
+CREATE INDEX approvals_waiting ON approvals (thread_id, turn) WHERE state = 'waiting';
+
 -- 検査で探す語。personal は利用者の名前など、video はほかの人の動画に由来するもの
 CREATE TABLE scan_words (
     id       TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),

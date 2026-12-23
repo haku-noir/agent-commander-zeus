@@ -148,8 +148,10 @@ name = "acz-store"
 version = "0.1.0"
 dependencies = [
  "acz-os-platform",
+ "acz-rules",
  "flate2",
  "getrandom 0.4.4",
+ "proptest",
  "rusqlite",
  "serde",
  "serde_json",
