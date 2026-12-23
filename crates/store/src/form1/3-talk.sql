@@ -1,4 +1,7 @@
 -- 会話とやり取り。状態の名前は docs/DETAIL.md 4章と5章。
+--
+-- source_ai、source_checked_at、enforced_ai は、WMHとKBPの参照の値。意味と、【注意】source_ai を
+-- enforced_ai へ丸ごと写さないことは、4-given.sql の given_items と同じ。参照がなければ、三つともNULL
 
 -- 会話や秘密を消す間だけ、追記だけの決まりを外す口。使い方：
 --   BEGIN IMMEDIATE;
@@ -246,7 +249,7 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-6: Turnの行は消せない'); END;
 CREATE TABLE thread_holds (
     thread_id TEXT NOT NULL REFERENCES threads (id),
     reason    TEXT NOT NULL CHECK (reason IN ('stopped', 'recovery', 'usage_limit', 'confirm_send',
-                  'materials', 'too_large', 'cannot_start', 'round_trip', 'frozen')),
+                  'materials', 'too_large', 'cannot_start', 'round_trip', 'frozen', 'actor_pending')),
     peer      TEXT REFERENCES threads (id),
     until     TEXT,
     tries     INTEGER CHECK (tries >= 1),
@@ -273,6 +276,11 @@ CREATE TABLE messages (
     reply_as        TEXT CHECK (reply_as IN ('accept', 'question', 'answer', 'decline', 'result')),
     task_ref        TEXT,
     task_version    INTEGER,
+    source_ai       TEXT CHECK (source_ai IS NULL
+                        OR ifnull(json_extract(source_ai, '$.all') IN ('allow', 'deny'), 0)),
+    source_checked_at TEXT,
+    enforced_ai     TEXT CHECK (enforced_ai IS NULL
+                        OR ifnull(json_extract(enforced_ai, '$.all') IN ('allow', 'deny'), 0)),
     body            TEXT NOT NULL,
     written_reads   INTEGER NOT NULL CHECK (written_reads >= 0),
     stage           TEXT NOT NULL CHECK (stage IN ('open', 'asked', 'closed')),
@@ -294,6 +302,9 @@ CREATE TABLE messages (
     CONSTRAINT to_another_thread CHECK (from_thread <> to_thread),
     CONSTRAINT reply_is_whole CHECK ((kind = 'reply') = (reply_to IS NOT NULL)
                                      AND (kind = 'reply') = (reply_as IS NOT NULL)),
+    CONSTRAINT source_value_has_time CHECK ((source_ai IS NULL) = (source_checked_at IS NULL)),
+    CONSTRAINT read_value_is_enforced CHECK (source_ai IS NULL OR enforced_ai IS NOT NULL),
+    CONSTRAINT value_has_ref CHECK (task_ref IS NOT NULL OR enforced_ai IS NULL),
     CONSTRAINT task_has_version CHECK ((task_ref IS NULL) = (task_version IS NULL)),
     CONSTRAINT task_note_is_short CHECK (kind <> 'request' OR task_ref IS NULL
                                          OR octet_length(body) <= 4096),
@@ -332,6 +343,11 @@ WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.from_turn, NEW.to_thread, NEW.reply
      OR (NEW.body <> OLD.body AND NOT EXISTS (SELECT 1 FROM erase_gate))
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 送ったメッセージは変えられない'); END;
 
+CREATE TRIGGER messages_keep_value BEFORE UPDATE ON messages
+WHEN (OLD.source_ai IS NOT NULL AND NEW.source_ai IS NULL)
+     OR (OLD.enforced_ai IS NOT NULL AND NEW.enforced_ai IS NULL)
+BEGIN SELECT RAISE(ABORT, 'ACZ-23: 確かめた値は消せない'); END;
+
 CREATE TRIGGER messages_stay_closed BEFORE UPDATE ON messages
 WHEN OLD.stage = 'closed' AND (NEW.stage, NEW.ending, NEW.closed_at, NEW.accepted_at)
      IS NOT (OLD.stage, OLD.ending, OLD.closed_at, OLD.accepted_at)
@@ -367,6 +383,11 @@ CREATE TABLE turn_inputs (
     message_id    TEXT REFERENCES messages (id),
     about_turn    INTEGER,
     origin_ref    TEXT,
+    source_ai     TEXT CHECK (source_ai IS NULL
+                      OR ifnull(json_extract(source_ai, '$.all') IN ('allow', 'deny'), 0)),
+    source_checked_at TEXT,
+    enforced_ai   TEXT CHECK (enforced_ai IS NULL
+                      OR ifnull(json_extract(enforced_ai, '$.all') IN ('allow', 'deny'), 0)),
     written_turn  INTEGER,
     written_reads INTEGER CHECK (written_reads >= 0),
     delivery      TEXT NOT NULL DEFAULT 'with_turn' CHECK (delivery IN ('with_turn', 'steer')),
@@ -382,6 +403,9 @@ CREATE TABLE turn_inputs (
     CONSTRAINT input_message CHECK ((message_id IS NOT NULL)
         = (kind NOT IN ('user', 'wmh', 'kbp', 'resume'))),
     CONSTRAINT input_about CHECK ((about_turn IS NOT NULL) = (kind = 'halted')),
+    CONSTRAINT source_value_has_time CHECK ((source_ai IS NULL) = (source_checked_at IS NULL)),
+    CONSTRAINT read_value_is_enforced CHECK (source_ai IS NULL OR enforced_ai IS NOT NULL),
+    CONSTRAINT value_has_ref CHECK (origin_ref IS NOT NULL OR enforced_ai IS NULL),
     CONSTRAINT input_origin CHECK ((origin_ref IS NOT NULL) = (kind IN ('wmh', 'kbp'))),
     CONSTRAINT user_input_has_body CHECK (kind <> 'user' OR body IS NOT NULL),
     CONSTRAINT written_is_whole CHECK ((written_turn IS NULL) = (written_reads IS NULL)
@@ -432,6 +456,11 @@ WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.message_id, NEW.about_turn, NEW.ori
      OR ((NEW.body, NEW.attachments) IS NOT (OLD.body, OLD.attachments)
          AND NOT EXISTS (SELECT 1 FROM erase_gate))
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 受け付けた入力は変えられない'); END;
+
+CREATE TRIGGER turn_inputs_keep_value BEFORE UPDATE ON turn_inputs
+WHEN (OLD.source_ai IS NOT NULL AND NEW.source_ai IS NULL)
+     OR (OLD.enforced_ai IS NOT NULL AND NEW.enforced_ai IS NULL)
+BEGIN SELECT RAISE(ABORT, 'ACZ-23: 確かめた値は消せない'); END;
 
 CREATE TRIGGER turn_inputs_no_delete BEFORE DELETE ON turn_inputs
 WHEN NOT EXISTS (SELECT 1 FROM erase_gate)

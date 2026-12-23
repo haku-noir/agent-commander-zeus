@@ -507,6 +507,44 @@ fn an_input_names_where_it_came_from() {
     ));
 }
 
+/// ACZ-23の土台：待っている入力とTaskの参照も、相手から読んだ値と、使う値を分けて持つ
+#[test]
+fn values_of_answers_and_tasks_are_kept_in_two() {
+    let db = Db::with_request();
+    db.waiting("a", 2);
+    db.accept(
+        "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, origin_ref, created_at)
+         VALUES ('#o', '#a', 2, 'wmh', '回答', 'wmh:question/1', '@5')",
+    );
+    db.keeps_two_values("turn_inputs", "id = '#o'");
+    let task = ", task_ref, task_version";
+    db.accept(&message(
+        "k",
+        "request",
+        "a",
+        "b",
+        task,
+        ", 'wmh:task/1', 2",
+    ));
+    db.keeps_two_values("messages", "id = '#k'");
+
+    // 参照がなければ、値も持たない
+    let value = "SET enforced_ai = '{\"all\":\"deny\"}'";
+    db.refuse(
+        "value_has_ref",
+        &format!("UPDATE turn_inputs {value} WHERE id = '#ia2'"),
+    );
+    db.refuse(
+        "value_has_ref",
+        &format!("UPDATE messages {value} WHERE id = '#m'"),
+    );
+    let read = "source_ai = '{\"all\":\"deny\"}', source_checked_at = '@5'";
+    db.refuse(
+        "read_value_is_enforced",
+        &format!("UPDATE messages SET {read} WHERE id = '#m'"),
+    );
+}
+
 /// 差し込み（T13）と、読まれずに終わった差し込み（T6）。ACZ-2、ACZ-4
 #[test]
 fn a_steered_input_moves_only_when_it_was_not_read() {
@@ -599,6 +637,7 @@ fn a_thread_is_held_once_for_each_reason_and_peer() {
         ("too_large", none, none, none),
         ("cannot_start", none, none, none),
         ("frozen", none, none, none),
+        ("actor_pending", none, none, none),
     ] {
         db.accept(&hold(reason, peer, until, tries));
         db.refuse("UNIQUE", &hold(reason, peer, until, tries));
@@ -606,6 +645,9 @@ fn a_thread_is_held_once_for_each_reason_and_peer() {
     db.accept("DELETE FROM thread_holds");
     db.refuse("hold_peer", &hold("round_trip", none, none, none));
     db.refuse("hold_peer", &hold("frozen", "'#b'", none, none));
+    db.refuse("hold_peer", &hold("actor_pending", "'#b'", none, none));
+    db.refuse("hold_until", &hold("actor_pending", none, "'@2'", none));
+    db.refuse("hold_tries", &hold("actor_pending", none, none, "1"));
     db.refuse("hold_until", &hold("materials", none, none, "1"));
     db.refuse("hold_until", &hold("frozen", none, "'@2'", none));
     db.refuse("hold_tries", &hold("materials", none, "'@2'", none));

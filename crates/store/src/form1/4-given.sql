@@ -23,7 +23,7 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-9: 渡した文章は消せない'); END;
 -- how は、渡した（given）、省いた（omitted）、エージェントが開いた（opened）。position はTurnの中の順番。
 -- count は、まとめて省いた件数。title は、相手から最後に読んだ題。
 --
--- 送ってよいかの値は、二つに分けて持つ。
+-- 送ってよいかの値は、二つに分けて持つ。messages と turn_inputs の同じ名前の列も、同じ決まりにする。
 --   source_ai    相手（WMHかKBP）から最後に読んだ値。読み直すたびに、そのまま置き換える。
 --                source_checked_at は、それを確かめた時刻。
 --   enforced_ai  ACZが使う値。送ってよいかは、必ずこちらで決める。

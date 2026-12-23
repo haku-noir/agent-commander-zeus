@@ -95,6 +95,43 @@ impl Db {
         all
     }
 
+    /// 相手から読んだ値と、使う値を、別々に持つこと。`row` は、参照があり、まだ値のない行
+    #[track_caller]
+    fn keeps_two_values(&self, table: &str, row: &str) {
+        let (allow, deny) = ("{\"all\":\"allow\"}", "{\"all\":\"deny\"}");
+        let set = |set: &str| format!("UPDATE {table} SET {set} WHERE {row}");
+        let read =
+            |value: &str, at: &str| format!("source_ai = '{value}', source_checked_at = '{at}'");
+
+        // 読んだ値があるのに、使う値を決めないままにはできない。使う値だけを厳しくすることはできる
+        self.refuse("read_value_is_enforced", &set(&read(deny, "@5")));
+        self.accept(&set(&format!("enforced_ai = '{deny}'")));
+        self.refuse("消せない", &set("enforced_ai = NULL"));
+        self.accept(&set(&read(deny, "@5")));
+
+        // 相手が控えから戻って緩んだ値を読んでも、使う値は残る
+        self.accept(&set(&read(allow, "@6")));
+        let sql = format!("SELECT source_ai, enforced_ai FROM {table} WHERE {row}");
+        let kept: (String, String) = self
+            .0
+            .query_row(&fill(&sql), [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        assert_eq!((kept.0.as_str(), kept.1.as_str()), (allow, deny));
+
+        // どちらも、確かめたことがない形には戻せない
+        self.refuse(
+            "消せない",
+            &set("source_ai = NULL, source_checked_at = NULL"),
+        );
+        self.refuse(
+            "消せない",
+            &set("source_ai = NULL, source_checked_at = NULL, enforced_ai = NULL"),
+        );
+        self.refuse("source_value_has_time", &set("source_checked_at = NULL"));
+        self.refuse("json_extract(source_ai", &set("source_ai = '{}'"));
+        self.refuse("json_extract(enforced_ai", &set("enforced_ai = '{}'"));
+    }
+
     /// 待ちのTurnと、利用者の入力 `i<Thread><番号>`
     #[track_caller]
     fn waiting(&self, thread: &str, number: u32) {
