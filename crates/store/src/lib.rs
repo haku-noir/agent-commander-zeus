@@ -9,6 +9,8 @@
 //! # Ok(()) }
 //! ```
 //!
+//! 控えは [`Writer::start_backup`] で作り、[`Backups`] で確かめて掃除する。戻すのは [`restore`]。ACZを止めてから使う。
+//!
 //! 読むだけの口には、変える操作がない。
 //!
 //! ```compile_fail,E0599
@@ -28,18 +30,23 @@ mod id;
 mod keep;
 mod ledger;
 mod marks;
+mod reapply;
 mod requests;
+mod restore;
 mod results;
 mod sealed;
 #[cfg(test)]
 mod stop;
 #[cfg(test)]
-mod table_tests;
+pub(crate) mod table_tests;
 #[cfg(test)]
 mod tests;
 
 pub use ai::{Access, AiValue, AiValueError};
-pub use backup::{Backup, BackupFault, BackupInfo, BackupReason, Backups, Listed, Tidied, backups};
+pub use backup::{
+    Backup, BackupFault, BackupInfo, BackupReason, Backups, BrokenDb, Listed, Tidied, backups,
+    broken_dbs,
+};
 pub use config::{
     ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places,
     Programs, Remote, Settings, locate, settings,
@@ -48,5 +55,7 @@ pub use db::{Reader, WriteTx, Writer};
 pub use error::StoreError;
 pub use id::{IdError, Source, SystemSource, Ulid};
 pub use keep::Day;
+pub use reapply::Reapplied;
 pub use requests::{Applied, Item, Operation};
+pub use restore::{LostResult, LostTurns, Previous, RestoreFrom, Restored, restore};
 pub use results::{Kept, ResultStore};

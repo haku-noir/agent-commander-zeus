@@ -22,8 +22,9 @@ use sha2::{Digest, Sha256};
 use crate::config::DataRoot;
 use crate::db::{APPLICATION, Writer, connect, connect_to_read, generation};
 use crate::digest;
+use crate::id::Ids;
 use crate::keep::{Aged, Day, to_remove};
-use crate::ledger::Ceilings;
+use crate::ledger::{Ceilings, Outside};
 use crate::results::{ResultStore, Working};
 use crate::sealed::{self, Found, UNFINISHED};
 use crate::{StoreError, Ulid};
@@ -103,20 +104,56 @@ pub struct Tidied {
     pub removed: Vec<Ulid>,
     /// 使えない控え。自動では消さない。一つでもあれば、使われていない結果も消さない
     pub unusable: Vec<(Ulid, BackupFault)>,
+    /// 壊れて移したDB。これも自動では消さず、残っている間は、使われていない結果も消さない
+    pub broken: Vec<BrokenDb>,
     /// 消した結果のファイルの数
     pub results: usize,
 }
 
 /// 控えの記録と本体の場所
-struct Files {
+pub(crate) struct Files {
     folder: PathBuf,
 }
 
 impl Files {
-    fn new(root: &DataRoot) -> Self {
+    pub(crate) fn new(root: &DataRoot) -> Self {
         Self {
             folder: root.backup(),
         }
+    }
+
+    /// ほかの場所へ写した控えのフォルダ
+    pub(crate) fn at(folder: PathBuf) -> Self {
+        Self { folder }
+    }
+
+    /// 本体を広げ、開いて、記録と比べる
+    pub(crate) fn unpack(&self, info: &BackupInfo, to: &Path) -> Result<(), StoreError> {
+        let mut packed = GzDecoder::new(File::open(self.of(&info.id, BODY))?);
+        let mut plain = File::create(to)?;
+        io::copy(&mut packed, &mut plain).map_err(|error| match error.kind() {
+            ErrorKind::StorageFull => StoreError::Io(error),
+            _ => BackupFault::NotOpen.into(),
+        })?;
+        drop(plain);
+        let same = (|| {
+            let conn = connect_to_read(to)?;
+            let application: i64 =
+                conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+            if application != APPLICATION || !whole(&conn) {
+                return Err(BackupFault::NotOpen.into());
+            }
+            let found = (form(&conn)?, generation(&conn)?.to_string());
+            Ok::<_, StoreError>(
+                (found.0, &found.1) == (info.form, &info.generation)
+                    && counts(&conn)? == info.counts
+                    && used_results(&conn)? == info.results,
+            )
+        })();
+        if !same.map_err(|_| BackupFault::NotOpen)? {
+            return Err(BackupFault::Differs.into());
+        }
+        Ok(())
     }
 
     fn of(&self, id: impl std::fmt::Display, kind: &str) -> PathBuf {
@@ -161,7 +198,7 @@ impl Files {
     }
 
     /// 本体を最後まで読み、照合値も見る
-    fn check(&self, id: Ulid) -> Result<Result<BackupInfo, BackupFault>, StoreError> {
+    pub(crate) fn check(&self, id: Ulid) -> Result<Result<BackupInfo, BackupFault>, StoreError> {
         let info = match self.look(id)? {
             Ok(info) => info,
             fault => return Ok(fault),
@@ -170,6 +207,14 @@ impl Files {
         io::copy(&mut File::open(self.of(id, BODY))?, &mut hash)?;
         let same = digest::hex(&hash.finalize()) == info.digest;
         Ok(same.then_some(info).ok_or(BackupFault::Changed))
+    }
+
+    /// 控えがあれば、確かめた記録
+    pub(crate) fn find(&self, id: Ulid) -> Result<Result<BackupInfo, BackupFault>, StoreError> {
+        if !self.list()?.iter().any(|one| one.id == id) {
+            return Err(StoreError::NoBackup);
+        }
+        self.check(id)
     }
 
     fn list(&self) -> Result<Vec<Listed>, StoreError> {
@@ -257,40 +302,11 @@ impl Writer {
         reason: BackupReason,
     ) -> Result<Backup, StoreError> {
         let results = self.result_store();
-        let working = results.start_working()?;
-        let files = Files::new(results.root());
-        let source = connect_to_read(&results.root().db())?;
         self.ledger.ready(&mut self.conn, &mut self.ids)?;
-        let (place, ceilings) = self.ledger.place()?;
+        let place = self.ledger.place();
         let mut tx = self.begin()?;
         let (id, at) = (tx.new_id()?, tx.now());
-        // 読み始めた時点の内容が、`source` を閉じるまで見え続ける
-        source.execute_batch("BEGIN")?;
-        let info = BackupInfo {
-            id: id.to_string(),
-            by: by.map(str::to_owned),
-            at,
-            reason,
-            generation: generation(&source)?.to_string(),
-            position: position(&source)?,
-            form: form(&source)?,
-            counts: BTreeMap::new(),
-            bytes: 0,
-            digest: String::new(),
-            results: BTreeSet::new(),
-            place: place.to_string(),
-            ceilings,
-            mark: source.query_row("SELECT mark FROM meta", [], |row| {
-                row.get::<_, i64>(0).map(|n| n as u64)
-            })?,
-        };
-        drop(tx);
-        Ok(Backup {
-            source,
-            info,
-            files,
-            _working: working,
-        })
+        begin(&results, place, id, at, by, reason)
     }
 
     /// 控えの確かめと掃除をする口。書く口とは別に持てる
@@ -299,7 +315,56 @@ impl Writer {
     }
 }
 
-fn position(conn: &Connection) -> Result<u64, StoreError> {
+/// 写し始める時点を決める。書く権利を持って呼ぶ
+pub(crate) fn begin(
+    results: &ResultStore,
+    (place, ceilings): (String, Ceilings),
+    id: Ulid,
+    at: String,
+    by: Option<&str>,
+    reason: BackupReason,
+) -> Result<Backup, StoreError> {
+    let working = results.start_working()?;
+    let source = connect_to_read(&results.root().db())?;
+    // 読み始めた時点の内容が、`source` を閉じるまで見え続ける
+    source.execute_batch("BEGIN")?;
+    let info = BackupInfo {
+        id: id.to_string(),
+        by: by.map(str::to_owned),
+        at,
+        reason,
+        generation: generation(&source)?.to_string(),
+        position: position(&source)?,
+        form: form(&source)?,
+        counts: BTreeMap::new(),
+        bytes: 0,
+        digest: String::new(),
+        results: BTreeSet::new(),
+        place,
+        ceilings,
+        mark: source.query_row("SELECT mark FROM meta", [], |row| {
+            row.get::<_, i64>(0).map(|n| n as u64)
+        })?,
+    };
+    Ok(Backup {
+        source,
+        info,
+        files: Files::new(results.root()),
+        _working: working,
+    })
+}
+
+/// DBの形を変える前の控え。作れなければ、形を変えない
+pub(crate) fn before_form(results: &ResultStore, ids: &mut Ids) -> Result<BackupInfo, StoreError> {
+    let outside = Outside::read(results.root())?;
+    let place = outside.place().unwrap_or_default().to_owned();
+    ids.start_after(newest(results.root())?);
+    let (id, at) = (ids.next()?, ids.now());
+    let place = (place, outside.ceilings());
+    begin(results, place, id, at, None, BackupReason::BeforeForm)?.finish()
+}
+
+pub(crate) fn position(conn: &Connection) -> Result<u64, StoreError> {
     let sql = "SELECT ifnull(max(seq), 0) FROM sqlite_sequence WHERE name = 'changes'";
     Ok(conn.query_row(sql, [], |row| row.get::<_, i64>(0).map(|n| n as u64))?)
 }
@@ -330,7 +395,7 @@ fn used_results(conn: &Connection) -> Result<BTreeSet<String>, StoreError> {
     found.map(|one| Ok(digest::hex(&one?))).collect()
 }
 
-fn whole(conn: &Connection) -> bool {
+pub(crate) fn whole(conn: &Connection) -> bool {
     let sql = "PRAGMA quick_check(1)";
     conn.query_row(sql, [], |row| row.get::<_, String>(0))
         .is_ok_and(|found| found == "ok")
@@ -352,7 +417,7 @@ impl<W: Write> Write for Hashing<W> {
 }
 
 /// 捨てると、広げたDBを消す
-struct Plain(PathBuf);
+pub(crate) struct Plain(pub(crate) PathBuf);
 
 impl Drop for Plain {
     fn drop(&mut self) {
@@ -455,35 +520,64 @@ impl<R: Read> Read for HashingRead<R> {
 /// 控えの確かめと掃除をする口。残っている間は、鍵を放さない
 pub struct Backups(ResultStore);
 
+/// 壊れて読めなくなり、控えから戻すときに移したDB
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrokenDb {
+    /// 移した時に付けた番号
+    pub id: String,
+    pub bytes: u64,
+}
+
+const BROKEN: &str = "broken-";
+
+/// 壊れたDBを移す先
+pub(crate) fn broken_folder(root: &DataRoot, id: impl std::fmt::Display) -> PathBuf {
+    root.sky().join(format!("{BROKEN}{id}"))
+}
+
+/// 壊れて移したDBの一覧。古い順。鍵は要らない
+pub fn broken_dbs(root: &DataRoot) -> Result<Vec<BrokenDb>, StoreError> {
+    let folders = match fs::read_dir(root.sky()) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(vec![]),
+        folders => folders?,
+    };
+    let mut found = vec![];
+    for folder in folders {
+        let folder = folder?;
+        let name = folder.file_name();
+        let id = name.to_str().and_then(|name| name.strip_prefix(BROKEN));
+        let Some(id) = id.filter(|id| id.parse::<Ulid>().is_ok()) else {
+            continue;
+        };
+        let mut bytes = 0;
+        for file in fs::read_dir(folder.path())? {
+            bytes += file?.metadata()?.len();
+        }
+        let id = id.to_owned();
+        found.push(BrokenDb { id, bytes });
+    }
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(found)
+}
+
 impl Backups {
+    /// 壊れて移したDBを消す。中身を取り出せるかもしれないので、利用者が選んだときだけ呼ぶ
+    pub fn remove_broken(&self, id: Ulid) -> Result<(), StoreError> {
+        match fs::remove_dir_all(broken_folder(self.0.root(), id)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Err(StoreError::NoBackup),
+            removed => Ok(removed?),
+        }
+    }
+
     /// 控えを広げて開き、記録と比べる。使えれば、欠けている結果の数を返す。
     /// 結果が欠けていても、控えからは戻せる
     pub fn verify(&self, id: Ulid) -> Result<usize, StoreError> {
         let files = Files::new(self.0.root());
         // 掃除に消されないように、控えを作るときと同じ印を立てる
         let _working = self.0.start_working()?;
-        let found = files.list()?.into_iter().find(|one| one.id == id);
-        found.ok_or(StoreError::NoBackup)?.info?;
-        let info = files.check(id)??;
+        let info = files.find(id)??;
         let plain = Plain(files.of(id, &format!("check.{UNFINISHED}")));
-        let mut packed = GzDecoder::new(File::open(files.of(id, BODY))?);
-        io::copy(&mut packed, &mut File::create(&plain.0)?).map_err(|_| BackupFault::NotOpen)?;
-        let same = (|| {
-            let conn = connect_to_read(&plain.0)?;
-            let application: i64 =
-                conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
-            if application != APPLICATION || !whole(&conn) {
-                return Err(BackupFault::NotOpen.into());
-            }
-            Ok::<_, StoreError>(
-                (form(&conn)?, generation(&conn)?.to_string()) == (info.form, info.generation)
-                    && counts(&conn)? == info.counts
-                    && used_results(&conn)? == info.results,
-            )
-        })();
-        if !same.map_err(|_| BackupFault::NotOpen)? {
-            return Err(BackupFault::Differs.into());
-        }
+        files.unpack(&info, &plain.0)?;
         let mut lost = 0;
         for one in &info.results {
             let digest = digest::from_hex(one).ok_or(BackupFault::Differs)?;
@@ -527,7 +621,8 @@ impl Backups {
             good.remove(&id);
             tidied.removed.push(id);
         }
-        if tidied.unusable.is_empty() {
+        tidied.broken = broken_dbs(self.0.root())?;
+        if tidied.unusable.is_empty() && tidied.broken.is_empty() {
             let mut used: HashSet<String> =
                 good.into_values().flat_map(|info| info.results).collect();
             used.extend(used_results(&connect_to_read(&self.0.root().db())?)?);

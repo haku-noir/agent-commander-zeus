@@ -256,7 +256,7 @@ fn a_mark_is_void_when_the_commit_fails() {
 fn lost_and_broken_files_are_made_again() {
     let place = talk();
     tighten_and_send(&mut place.open().unwrap()).unwrap();
-    let (before, saved) = (numbers(&place)["ceilings"].clone(), meta(&place));
+    let (before, mut saved) = (numbers(&place)["ceilings"].clone(), meta(&place));
     let paths = [
         place.root.backup().join("numbers.json"),
         marks_file(&place),
@@ -272,6 +272,12 @@ fn lost_and_broken_files_are_made_again() {
             drop(place.open().unwrap());
             assert_eq!(numbers(&place)["ceilings"], before, "{path:?}");
             assert_eq!(numbers(&place)["place"], place_mark(&place), "{path:?}");
+            // 印を書き始め直したら、番号を進める。前の控えの後の印が、揃っているように見せない
+            let renewed = i64::from(path == &marks_file(&place));
+            let (mark, turns, numbers) = saved;
+            saved = (mark + renewed, turns, numbers);
+            assert_eq!(meta(&place), saved, "{path:?}");
+            drop(place.open().unwrap());
             assert_eq!(meta(&place), saved, "{path:?}");
         }
     }
@@ -313,7 +319,7 @@ fn a_broken_line_of_a_committed_mark_is_not_cut_off() {
     assert_eq!(lines.len(), 1);
     assert_eq!(
         (lines[0]["n"].as_i64(), lines[0].get("start").is_some()),
-        (Some(1), true)
+        (Some(2), true)
     );
     let names = fs::read_dir(place.root.backup()).unwrap();
     let mut names = names.map(|f| f.unwrap().path());

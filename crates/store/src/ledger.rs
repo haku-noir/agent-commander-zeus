@@ -9,21 +9,23 @@
 //! - `place.json`：この場所の印。`numbers.json` がここで使い続けていたものか、写したものかを見分ける。
 //!   フォルダごと複製して両方を使い始めた場合は、見分けられない。同じ番号が、両方で別の内容を指す。
 //!
-//! DBを手で古いものに替えると、`meta` の値が合わなくなる。替えたものが、上限も印も同じだった頃のもの
-//! なら、合ってしまうので見分けられない。
+//! DBを手で古いものに替えると、`meta` の値が合わなくなる。ただし、次の二つは見分けられない。
+//!
+//! - 替えたものが、上限も印も同じだった頃のもの。初めから合ってしまう。
+//! - 替えた後、控えから戻す前に、ふつうに使い続けた。次に上限か印を書いた時点で、合うようになる。
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use acz_rules::{NumbersRefusal, extend_ceiling};
+use acz_rules::{Ceiling, NumbersRefusal, extend_ceiling};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
 use crate::config::DataRoot;
 use crate::digest;
-use crate::id::{Ids, Ulid};
+use crate::id::{Ids, ms_of};
 use crate::marks::{self, Mark};
 use crate::sealed::{self, Found};
 
@@ -36,7 +38,7 @@ pub(crate) struct Ceilings {
 }
 
 impl Ceilings {
-    fn max(self, other: Self) -> Self {
+    pub(crate) fn max(self, other: Self) -> Self {
         Self {
             turns: self.turns.max(other.turns),
             numbers: self.numbers.max(other.numbers),
@@ -83,10 +85,10 @@ enum Kind {
 }
 
 /// `meta` に残した値
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Saved {
-    mark: u64,
-    ceilings: Ceilings,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Saved {
+    pub(crate) mark: u64,
+    pub(crate) ceilings: Ceilings,
 }
 
 impl Saved {
@@ -104,7 +106,7 @@ impl Saved {
         })?)
     }
 
-    fn write(&self, conn: &Connection) -> Result<(), StoreError> {
+    pub(crate) fn write(&self, conn: &Connection) -> Result<(), StoreError> {
         conn.execute(
             "UPDATE meta SET mark = ?1, turn_ceiling = ?2, number_ceiling = ?3",
             [
@@ -128,6 +130,131 @@ pub(crate) struct Ledger {
     last: u64,
     /// ファイルに書いた後、DBに確定したと分かっていない
     unsettled: bool,
+    /// 開いたとき、DBとファイルが合っていた。合わなければ、手で古いものに替えられたおそれがある
+    latest: bool,
+}
+
+/// フォルダの場所の照合値
+fn folder_of(root: &DataRoot) -> Result<String, StoreError> {
+    let folder = fs::canonicalize(root.sky())?;
+    Ok(digest::hex(&digest::of(
+        folder.as_os_str().as_encoded_bytes(),
+    )))
+}
+
+/// 無効にしたものを除いた行
+fn live(lines: &[Line]) -> impl DoubleEndedIterator<Item = &Line> {
+    lines.iter().filter(|line| {
+        let mut all = lines.iter();
+        !all.any(|other| other.n == line.n && other.kind == Kind::Void(()))
+    })
+}
+
+/// 控えから戻すときに読む、DBの外のもの。読むだけで、直さない
+pub(crate) struct Outside {
+    folder: String,
+    place: Option<Place>,
+    numbers: Option<Numbers>,
+    lines: Vec<Line>,
+    /// 印の行が、終わりの書きかけを除いて、欠けていない
+    whole: bool,
+}
+
+impl Outside {
+    pub(crate) fn read(root: &DataRoot) -> Result<Self, StoreError> {
+        fn good<T>(found: Found<T>) -> Option<T> {
+            match found {
+                Found::Good(found) => Some(found),
+                _ => None,
+            }
+        }
+        let bytes = match fs::read(root.backup().join("marks.jsonl")) {
+            Err(error) if error.kind() == ErrorKind::NotFound => vec![],
+            bytes => bytes?,
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let all: Vec<Option<Line>> = text.split_inclusive('\n').map(sealed::unseal).collect();
+        // 改行まで書けていない終わりの行は、届いたと答えていないので、DBにも確定していない
+        let torn = !text.ends_with('\n') && all.last().is_some_and(Option::is_none);
+        let bad = all.iter().filter(|line| line.is_none()).count();
+        Ok(Self {
+            folder: folder_of(root)?,
+            place: good(sealed::read(&root.sky().join("place.json"))?),
+            numbers: good(sealed::read(&root.backup().join("numbers.json"))?),
+            whole: bad == usize::from(torn) && all.len() > bad,
+            lines: all.into_iter().flatten().collect(),
+        })
+    }
+
+    /// この場所で使い続けてきたものか。写したものなら偽
+    fn here(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| {
+            place.folder == self.folder
+                && self.numbers.as_ref().is_none_or(|numbers| {
+                    (&numbers.place.id, &numbers.place.folder) == (&place.id, &place.folder)
+                        && numbers.place.writes >= place.writes
+                })
+        })
+    }
+
+    pub(crate) fn place(&self) -> Option<&str> {
+        let numbers = self.numbers.as_ref().map(|numbers| &numbers.place);
+        self.place
+            .as_ref()
+            .or(numbers)
+            .map(|place| place.id.as_str())
+    }
+
+    pub(crate) fn ceilings(&self) -> Ceilings {
+        let numbers = self.numbers.as_ref();
+        numbers.map_or_else(Ceilings::default, |numbers| numbers.ceilings)
+    }
+
+    pub(crate) fn ceiling(&self, of: fn(Ceilings) -> u64, now: &str) -> Option<Ceiling> {
+        let numbers = self.numbers.as_ref()?;
+        let ceiling = of(numbers.ceilings);
+        Some(if self.here() {
+            Ceiling::Here(ceiling)
+        } else {
+            copied(ceiling, &numbers.at, now)
+        })
+    }
+
+    /// `place` で `mark` の後に作った印が、すべて揃っているか
+    pub(crate) fn covers(&self, place: &str, mark: u64) -> bool {
+        let start = |line: &&Line| line.kind == Kind::Start(());
+        let started = self.lines.iter().rfind(start);
+        self.whole
+            && self.here()
+            && self.place() == Some(place)
+            && started.is_some_and(|line| line.n <= mark)
+            && self.last() >= mark
+    }
+
+    /// 無効にしていない印。`after` があれば、その番号より後だけ
+    pub(crate) fn marks(&self, after: Option<u64>) -> Vec<Mark> {
+        let lines = live(&self.lines).filter(|line| after.is_none_or(|after| line.n > after));
+        let marks = lines.filter_map(|line| match &line.kind {
+            Kind::Marks(marks) => Some(marks.clone()),
+            _ => None,
+        });
+        marks.flatten().collect()
+    }
+
+    /// 無効にしていない、最後の番号
+    pub(crate) fn last(&self) -> u64 {
+        live(&self.lines).next_back().map_or(0, |line| line.n)
+    }
+}
+
+/// ほかの場所から写した上限。日数は、書いた時刻から数える
+pub(crate) fn copied(ceiling: u64, at: &str, now: &str) -> Ceiling {
+    let ms = |at| ms_of(at).unwrap_or(0);
+    let days = ms(now).saturating_sub(ms(at)) / 86_400_000;
+    Ceiling::Copied {
+        ceiling,
+        days: u32::try_from(days).unwrap_or(u32::MAX),
+    }
 }
 
 impl Ledger {
@@ -140,8 +267,7 @@ impl Ledger {
         let sky = root.sky();
         fs::create_dir_all(root.backup())?;
         acz_os_platform::sync_dir(&sky)?;
-        let folder = fs::canonicalize(&sky)?;
-        let folder = digest::hex(&digest::of(folder.as_os_str().as_encoded_bytes()));
+        let folder = folder_of(root)?;
         let mut ledger = Self {
             place_file: sky.join("place.json"),
             numbers_file: root.backup().join("numbers.json"),
@@ -155,10 +281,70 @@ impl Ledger {
             ceilings: Ceilings::default(),
             last: 0,
             unsettled: false,
+            latest: false,
         };
         ledger.settle(conn, ids)?;
         marks::watch(conn)?;
         Ok(ledger)
+    }
+
+    /// DBを読めないときに、上限を書き直すために開く。印は読むだけにする
+    pub(crate) fn without_db(
+        root: &DataRoot,
+        outside: &Outside,
+        ids: &mut Ids,
+    ) -> Result<Self, StoreError> {
+        let (sky, backup) = (root.sky(), root.backup());
+        let writes = [
+            &outside.place,
+            &outside.numbers.as_ref().map(|n| n.place.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|place| place.writes)
+        .max();
+        let id = match outside.place() {
+            Some(id) => id.to_owned(),
+            None => ids.next()?.to_string(),
+        };
+        Ok(Self {
+            place_file: sky.join("place.json"),
+            numbers_file: backup.join("numbers.json"),
+            marks_file: backup.join("marks.jsonl"),
+            place: Place {
+                id,
+                folder: outside.folder.clone(),
+                writes: writes.unwrap_or(0),
+            },
+            folder: outside.folder.clone(),
+            ceilings: outside.ceilings(),
+            last: outside.last(),
+            unsettled: false,
+            latest: false,
+        })
+    }
+
+    pub(crate) fn latest(&self) -> bool {
+        self.latest
+    }
+
+    /// 戻したDBを書き戻す前に、新しい上限と、前のDBから読んだ厳しさを書く。最後の印の番号を返す
+    pub(crate) fn before_restore(
+        &mut self,
+        ceilings: Ceilings,
+        marks: Vec<Mark>,
+        at: &str,
+    ) -> Result<(), StoreError> {
+        self.write_numbers(ceilings, at.to_owned())?;
+        if !marks.is_empty() {
+            self.append(self.last + 1, Kind::Marks(marks), at.to_owned())?;
+        }
+        Ok(())
+    }
+
+    /// 次の印の番号
+    pub(crate) fn next_mark(&self) -> u64 {
+        self.last + 1
     }
 
     /// 書く前に呼ぶ。前の確定が終わったか分からなければ、突き合わせ直す
@@ -187,35 +373,41 @@ impl Ledger {
                 None
             }
         };
-        let lines = self.lines(saved.mark, ids)?;
+        // 初めて開いたのでなければ、失われた印があったかもしれない。番号を一つ進めて書き始め、前の控えには、
+        // その後の印が揃っていると言えないようにする
+        let first = place.is_none() && numbers.is_none() && saved == Saved::default();
+        let start = saved.mark + u64::from(!first);
+        let lines = self.lines(saved.mark, start, ids)?;
+        let renewed = !first
+            && matches!(live(&lines).next_back(), Some(line) if line.kind == Kind::Start(()) && line.n == start);
 
         self.last = lines
             .last()
             .map_or(saved.mark, |line| line.n.max(saved.mark));
-        // 無効にしたものを除いた番号。末尾が、確定したはずの最後の印
-        let void = |n| {
-            let mut lines = lines.iter();
-            lines.any(|line| line.n == n && line.kind == Kind::Void(()))
-        };
-        let mut live = lines.iter().map(|line| line.n).filter(|n| !void(*n));
+        // 末尾が、確定したはずの最後の印
+        let mut live = live(&lines).map(|line| line.n);
         let (last, before) = (live.next_back(), live.next_back());
         let live = last.unwrap_or(saved.mark);
         let one_step = numbers.as_ref().is_none_or(|numbers| {
             numbers.ceilings == saved.ceilings || numbers.before == saved.ceilings
         });
-        let latest = one_step && (live == saved.mark || before == Some(saved.mark));
+        let latest = one_step && (live == saved.mark || before == Some(saved.mark) || renewed);
+        self.latest = latest;
 
         if live < saved.mark {
             self.append(saved.mark, Kind::Start(()), ids.now())?;
-        } else if latest && live > saved.mark {
+        } else if latest && live > saved.mark && !renewed {
             self.append(live, Kind::Void(()), ids.now())?;
         }
         let written = numbers.as_ref().map(|numbers| numbers.ceilings);
         self.ceilings = saved.ceilings.max(written.unwrap_or_default());
-        if latest && self.ceilings != saved.ceilings {
+        let agreed = Saved {
+            mark: if renewed { start } else { saved.mark },
+            ceilings: self.ceilings,
+        };
+        if latest && agreed != saved {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let ceilings = self.ceilings;
-            Saved { ceilings, ..saved }.write(&tx)?;
+            agreed.write(&tx)?;
             tx.commit()?;
         }
 
@@ -241,8 +433,8 @@ impl Ledger {
         Ok(())
     }
 
-    /// 印のファイルを読む。書きかけの終わりは切り取る。壊れていれば、別の名前で残し、書き始め直す
-    fn lines(&self, saved: u64, ids: &mut Ids) -> Result<Vec<Line>, StoreError> {
+    /// 印のファイルを読む。書きかけの終わりは切り取る。壊れていれば別の名前で残し、`start` から書き始め直す
+    fn lines(&self, saved: u64, start: u64, ids: &mut Ids) -> Result<Vec<Line>, StoreError> {
         let bytes = match fs::read(&self.marks_file) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -276,7 +468,7 @@ impl Ledger {
             self.set_aside(&self.marks_file, ids)?;
         }
         let start = Line {
-            n: saved,
+            n: start,
             at: ids.now(),
             kind: Kind::Start(()),
         };
@@ -368,7 +560,7 @@ impl Ledger {
     }
 
     /// 控えに書く、この場所の番号と上限
-    pub(crate) fn place(&self) -> Result<(Ulid, Ceilings), StoreError> {
-        Ok((self.place.id.parse()?, self.ceilings))
+    pub(crate) fn place(&self) -> (String, Ceilings) {
+        (self.place.id.clone(), self.ceilings)
     }
 }

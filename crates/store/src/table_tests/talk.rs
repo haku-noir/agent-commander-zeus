@@ -250,6 +250,20 @@ fn lost_numbers_are_never_used_again() {
     db.accept(&lose(6, 8));
     db.refuse("ACZ-6", &turn(8, "waiting", "", ""));
     db.accept(&turn(9, "waiting", "", ""));
+    // 送らないまま入力を外したTurnの番号だけは、後からでも失われたものにできる。戻した控えで待ちだった
+    // 番号は、控えの後に使われたかもしれないため
+    db.completed("b", 1);
+    db.waiting("b", 2);
+    db.waiting("b", 3);
+    let lose_b = |first: u32, last: u32| lose(first, last).replace("'#a'", "'#b'");
+    db.refuse("ACZ-42", &lose_b(1, 1));
+    db.refuse("ACZ-42", &lose_b(2, 2));
+    db.accept("UPDATE turn_inputs SET withdrawn_at = '@6' WHERE id = '#ib2'");
+    db.accept("UPDATE turns SET state = 'interrupted', why = 'withdrawn', ended_at = '@6' WHERE thread_id = '#b' AND number = 2");
+    db.refuse("ACZ-42", &lose_b(2, 3));
+    db.accept(&lose_b(2, 2));
+    db.refuse("ACZ-42", &lose_b(2, 2));
+    db.accept(&lose_b(4, 6));
     db.refuse("ACZ-42", "UPDATE lost_turns SET last = 4");
     db.refuse("ACZ-42", "DELETE FROM lost_turns");
 }

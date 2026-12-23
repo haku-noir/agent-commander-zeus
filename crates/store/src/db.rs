@@ -87,6 +87,7 @@ impl Writer {
             return Err(StoreError::Missing);
         }
         let lock = lock(root)?;
+        crate::restore::clear_unfinished(root)?;
         examine(root)?;
         Self::start(root, lock, Ids::new(source))
     }
@@ -94,14 +95,16 @@ impl Writer {
     fn start(root: &DataRoot, lock: FileLock, mut ids: Ids) -> Result<Self, StoreError> {
         let mut conn = connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         prepare_to_write(&conn)?;
-        bring_up(&mut conn, FORMS, &mut ids, back_up)?;
+        let results = ResultStore::open(root, lock)?;
+        crate::backup::clear_unfinished(root)?;
+        bring_up(&mut conn, FORMS, &mut ids, |_, ids| {
+            crate::backup::before_form(&results, ids).map(|_| ())
+        })?;
         // 外部キーを切った別の道具が開けたままにしていても、ここで閉める
         conn.execute("DELETE FROM erase_gate", [])?;
         ids.start_after(newest_id(&conn)?);
         // 同じ番号の控えを上書きしない
         ids.start_after(crate::backup::newest(root)?);
-        let results = ResultStore::open(root, lock)?;
-        crate::backup::clear_unfinished(root)?;
         let ledger = Ledger::open(root, &mut conn, &mut ids)?;
         Ok(Self {
             conn,
@@ -193,7 +196,7 @@ fn immediate(conn: &mut Connection) -> Result<Transaction<'_>, StoreError> {
     Ok(conn.transaction_with_behavior(TransactionBehavior::Immediate)?)
 }
 
-fn lock(root: &DataRoot) -> Result<FileLock, StoreError> {
+pub(crate) fn lock(root: &DataRoot) -> Result<FileLock, StoreError> {
     FileLock::try_acquire(&root.lock()).map_err(|error| match error {
         PlatformError::LockHeld => StoreError::Busy,
         PlatformError::Io(error) => StoreError::Io(error),
@@ -216,7 +219,7 @@ pub(crate) fn connect_to_read(db: &Path) -> Result<Connection, StoreError> {
 }
 
 /// `db` の隣の、SQLiteが使うファイル
-fn beside(db: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn beside(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
     name.push(suffix);
     name.into()
@@ -235,7 +238,7 @@ fn build(db: &Path, ids: &mut Ids) -> Result<(), StoreError> {
     let create = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
     let mut conn = connect(&unfinished, create)?;
     prepare_to_write(&conn)?;
-    bring_up(&mut conn, FORMS, ids, back_up)?;
+    bring_up(&mut conn, FORMS, ids, |_, _| Ok(()))?;
     // 名前を変えるのは本体だけなので、先にWALの中身をすべて移す
     let left: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
     if left != 0 {
@@ -255,7 +258,7 @@ pub(crate) fn check_sqlite(number: i32, name: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn prepare_to_write(conn: &Connection) -> Result<(), StoreError> {
+pub(crate) fn prepare_to_write(conn: &Connection) -> Result<(), StoreError> {
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     if mode != "wal" {
         return Err(StoreError::NoWal);
@@ -271,7 +274,7 @@ fn prepare_to_write(conn: &Connection) -> Result<(), StoreError> {
 ///
 /// 「まだない」と答えるのは、本体も、復旧用のファイルの中身も、DBの外に置いたものもないときだけ。
 /// 本体が空だったり、表が見えなかったりすれば、中身が失われたおそれがあるので、作り直させない
-fn examine(root: &DataRoot) -> Result<u32, StoreError> {
+pub(crate) fn examine(root: &DataRoot) -> Result<u32, StoreError> {
     let db = &root.db();
     let remains = |path: &Path| match std::fs::metadata(path) {
         Ok(found) => Ok(Some(found.len())),
@@ -332,7 +335,7 @@ pub(crate) fn bring_up(
     conn: &mut Connection,
     forms: &[&str],
     ids: &mut Ids,
-    back_up: impl FnOnce(&Connection) -> Result<(), StoreError>,
+    back_up: impl FnOnce(&Connection, &mut Ids) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
     let from: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let from = from as usize;
@@ -340,7 +343,7 @@ pub(crate) fn bring_up(
         return Ok(());
     }
     if from > 0 {
-        back_up(conn)?;
+        back_up(conn, ids)?;
     }
     let tx = immediate(conn)?;
     for form in &forms[from..] {
@@ -358,12 +361,6 @@ pub(crate) fn bring_up(
     #[cfg(test)]
     crate::stop::at("create:committed");
     Ok(())
-}
-
-/// DBの形を変える前の控え。控えを作る部品ができるまでは断る。控えなしで形を変えないため。
-/// 今は形が一つなので、呼ばれない
-fn back_up(_: &Connection) -> Result<(), StoreError> {
-    Err(StoreError::OldForm)
 }
 
 /// `WriteTx::new_id` で作るIDを持つ表
@@ -388,7 +385,7 @@ pub(crate) const ID_TABLES: &[&str] = &[
 ];
 
 /// これまでに作った、最も大きいID。時計が戻っていても、次のIDを、これより大きくするために使う
-fn newest_id(conn: &Connection) -> Result<Option<Ulid>, StoreError> {
+pub(crate) fn newest_id(conn: &Connection) -> Result<Option<Ulid>, StoreError> {
     let mut newest = Some(generation(conn)?);
     for table in ID_TABLES {
         let sql = format!("SELECT max(id) FROM {table}");

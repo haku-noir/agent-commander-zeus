@@ -24,7 +24,9 @@ mod backup;
 mod broken;
 mod keep;
 mod ledger;
+mod restore;
 mod results;
+mod rules;
 
 const OP: &str = "01JZZZZZZZ0000000000000001";
 const THREAD: &str = "acz:thread/01JZZZZZZZ000000000000000A";
@@ -340,13 +342,13 @@ fn a_backup_is_made_before_the_form_changes() {
     let forms = [FORMS[0], SECOND];
 
     // 控えを作れなければ、形を変えない
-    let refused = bring_up(&mut conn, &forms, &mut ids, |_| Err(StoreError::Busy));
+    let refused = bring_up(&mut conn, &forms, &mut ids, |_, _| Err(StoreError::Busy));
     assert_eq!(code(refused), "busy");
     assert_eq!(version(&conn), 1);
 
     // 控えを作るときは、まだ前の形
     let mut seen = None;
-    bring_up(&mut conn, &forms, &mut ids, |conn| {
+    bring_up(&mut conn, &forms, &mut ids, |conn, _| {
         seen = Some(version(conn));
         Ok(())
     })
@@ -355,7 +357,7 @@ fn a_backup_is_made_before_the_form_changes() {
     assert_eq!(place.count("added"), 1);
 
     // もう足りているなら、何もしない
-    bring_up(&mut conn, &forms, &mut ids, |_| panic!("控えは要らない")).unwrap();
+    bring_up(&mut conn, &forms, &mut ids, |_, _| panic!("控えは要らない")).unwrap();
     assert_eq!(place.count("added"), 1);
 }
 
@@ -364,7 +366,7 @@ fn a_form_that_fails_leaves_the_former_one() {
     let place = made();
     let mut conn = place.direct();
     let forms = [FORMS[0], SECOND, "CREATE TABLE meta (x INTEGER)"];
-    let failed = bring_up(&mut conn, &forms, &mut Ids::new(fixed()), |_| Ok(()));
+    let failed = bring_up(&mut conn, &forms, &mut Ids::new(fixed()), |_, _| Ok(()));
     assert_eq!(code(failed), "internal");
     assert_eq!(version(&conn), 1);
     let added = "SELECT count(*) FROM sqlite_schema WHERE name = 'added'";
@@ -541,6 +543,9 @@ fn child() {
         "backup" => {
             let mut writer = Writer::open(&root, SystemSource).unwrap();
             backup::take(&mut writer);
+        }
+        "restore" => {
+            restore::again(&root, false).unwrap();
         }
         "tidy" => {
             let writer = Writer::open(&root, SystemSource).unwrap();

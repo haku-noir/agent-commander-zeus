@@ -1,0 +1,883 @@
+//! 控えから広げたDBを、書き戻す前に直す（docs/DETAIL.md 11章「ACZを戻すとき」の1〜4）。
+//!
+//! 直すのは広げた写しだけで、今のDBは変えない。`main` が写しで、今のDBが読めれば `now` の名前でつなぐ。
+//! 全部を一つのトランザクションで行う。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::StoreError;
+use crate::ai::AiValue;
+use crate::id::Ids;
+use crate::marks::{ERASED, Guarded, Mark, VALUES};
+
+/// 消した文の代わりに置く文字
+const SIGN: &str = "［消去］";
+/// 長さの上限を超えるときに置く文字
+const SHORT_SIGN: &str = "■";
+
+/// 当て直したこと。後で緩めたものも、厳しいまま戻っていることがあるので、利用者に示す
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum Reapplied {
+    /// AIに送ってよいかの値を、厳しい方にした。`table` は、会話（threads）、Turn（turns）、入力
+    /// （turn_inputs）、渡したもの（given_items）、依頼（messages。`thread` は宛先）のどれか
+    Value {
+        table: String,
+        thread: String,
+        turn: Option<u64>,
+        ai: String,
+    },
+    /// 会話を消した
+    Talk { thread: String },
+    /// 文を消した。`columns` が空なら、行ごと
+    Erased {
+        table: String,
+        row: String,
+        columns: Vec<String>,
+    },
+    /// リポジトリを凍結した
+    Frozen { repository: String },
+    /// リポジトリのpushを禁止した
+    PushDenied { repository: String },
+    /// 覚えたブラウザを外した
+    Browser { id: String },
+    /// 今のDBから引き継いだ、守りに関わる設定の数
+    Settings { table: String, count: u64 },
+}
+
+/// 直した結果
+#[derive(Debug, Default)]
+pub(crate) struct Fixed {
+    pub(crate) reapplied: BTreeSet<Reapplied>,
+    /// 変わっていたことしか分からない設定の表
+    pub(crate) changed: BTreeSet<String>,
+    /// 区分と方針を選び直すリポジトリ
+    pub(crate) repositories: BTreeSet<String>,
+    /// 当て直したことの、印の形
+    pub(crate) marks: Vec<Mark>,
+}
+
+pub(crate) struct Fix<'a> {
+    pub(crate) copy: &'a Connection,
+    pub(crate) ids: &'a mut Ids,
+    pub(crate) at: &'a str,
+    /// 今のDBがつないであり、最新だと確かめてある。中身を写してよい
+    pub(crate) now: bool,
+    /// 控えを取ってから、一度も戻していない。今のDBに行がなければ、消したことになる
+    pub(crate) direct: bool,
+    pub(crate) fixed: Fixed,
+    /// 会話を消したので、相手に知らせるもの。知らせるThreadと、終わったメッセージ
+    pub(crate) notices: Vec<(String, String)>,
+}
+
+/// `alias` の表の、行を指す条件。`?1` に、行を指す列の値の配列を渡す
+fn at(alias: &str, keys: &[&str]) -> String {
+    let each = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| format!("{alias}{key} IS json_extract(?1, '$[{i}]')"));
+    each.collect::<Vec<_>>().join(" AND ")
+}
+
+fn key(alias: &str, keys: &[&str]) -> String {
+    let keys: Vec<_> = keys.iter().map(|key| format!("{alias}.{key}")).collect();
+    format!("json_array({})", keys.join(", "))
+}
+
+fn same(keys: &[&str]) -> String {
+    let each = keys.iter().map(|key| format!("c.{key} IS n.{key}"));
+    each.collect::<Vec<_>>().join(" AND ")
+}
+
+/// 値を後から変えることのある列。違うだけでは、消したとは言えないので、置き換えた文字があるかで見る。
+/// ここにない列は書き換えないので、違えば消してある
+const REWRITTEN: &[(&str, &[&str])] = &[
+    ("repositories", &["push_refs"]),
+    ("workspaces", &["name", "path", "path_key"]),
+    ("profiles", &["name"]),
+    ("threads", &["title", "model", "effort"]),
+    ("sessions", &["end_reason"]),
+    ("turns", &["model", "actual_model", "effort"]),
+    ("clearances", &["end_reason"]),
+    ("approvals", &["answer", "findings"]),
+    ("tool_classes", &["tool"]),
+    ("path_rules", &["path_key", "path"]),
+    ("outbox", &["result"]),
+    ("browsers", &["name"]),
+    ("notifications", &["body"]),
+    ("settings", &["value"]),
+];
+
+fn rewritten(table: &str, column: &str) -> bool {
+    let mut all = REWRITTEN.iter();
+    all.any(|(t, columns)| *t == table && columns.contains(&column))
+}
+
+/// 行を消すことのある表。今のDBに行がなければ、消してある
+const DELETED: &[&str] = &[
+    "turn_inputs",
+    "events",
+    "notes",
+    "given_items",
+    "given_texts",
+    "approvals",
+    "notifications",
+    "attachments",
+];
+
+/// 利用者が決めた設定。今のDBが最新なら、厳しい方をここで引き継ぐ
+const INHERITED: &[&str] = &["scan_words", "path_rules", "tool_classes"];
+
+/// 消した所に置く値。列の制約に合う形にする。値のない列は、ないままにする
+fn blank(table: &str, column: &str) -> String {
+    let value = match (table, column) {
+        ("threads", "title") => {
+            return format!("iif(deleted_at IS NULL AND title IS NOT NULL, '{SIGN}', NULL)");
+        }
+        ("threads" | "turns" | "usage_records", _)
+        | ("events", "result_head" | "result_tail" | "result_digest") => return "NULL".into(),
+        // 大きな結果は、短い結果の形にする
+        ("events", "text") => {
+            return format!("iif(coalesce(text, result_head) IS NOT NULL, '{SIGN}', NULL)");
+        }
+        ("workspaces", "path_key") | ("profiles", "name") => format!("'{SIGN}' || id"),
+        ("repositories", "push_refs")
+        | ("profile_versions", "skills")
+        | ("turn_inputs", "attachments")
+        | ("approvals", "findings") => "'[]'".into(),
+        ("events", "data")
+        | ("notes", "content")
+        | ("approvals", "subject")
+        | ("outbox", "input" | "result")
+        | ("profile_versions", "run" | "permissions" | "context") => "'{}'".into(),
+        ("settings", "value") => "'null'".into(),
+        ("given_texts" | "attachments", "digest") => "randomblob(32)".into(),
+        _ => format!("'{SIGN}'"),
+    };
+    format!("iif({column} IS NULL, NULL, {value})")
+}
+
+fn erased_of(table: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    let mut all = ERASED.iter();
+    all.find(|(name, ..)| *name == table)
+        .map(|(_, keys, columns)| (*keys, *columns))
+}
+
+impl Fix<'_> {
+    /// 印と、今のDBの両方から、厳しい方を当てる
+    pub(crate) fn reapply(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
+        self.values(marks)?;
+        self.talks(marks)?;
+        self.erase(marks)?;
+        self.repositories(marks)?;
+        self.browsers(marks)?;
+        self.settings(marks)
+    }
+
+    fn strings(&self, sql: &str) -> Result<Vec<String>, StoreError> {
+        let mut read = self.copy.prepare(sql)?;
+        let found = read.query_map([], |row| row.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    fn values(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
+        let mut found: Vec<(&str, String, AiValue)> = vec![];
+        for mark in marks {
+            if let Mark::Value { table, row, ai } = mark {
+                found.push((table, Value::from(row.clone()).to_string(), ai.clone()));
+            }
+        }
+        if self.now {
+            for (table, keys, column) in VALUES {
+                let sql = format!(
+                    "SELECT {}, n.{column} FROM main.{table} AS c JOIN now.{table} AS n ON {}
+                     WHERE n.{column} IS NOT NULL AND n.{column} IS NOT c.{column}",
+                    key("c", keys),
+                    same(keys)
+                );
+                let mut read = self.copy.prepare(&sql)?;
+                let rows = read.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for one in rows {
+                    let (row, ai) = one?;
+                    // 読めない値は、どこにも送れないものとして扱う
+                    found.push((table, row, ai.parse().unwrap_or_else(|_| AiValue::closed())));
+                }
+            }
+        }
+        for (table, row, ai) in found {
+            let Some((_, keys, column)) = VALUES.iter().find(|(name, ..)| *name == table) else {
+                continue;
+            };
+            let place = match table {
+                "threads" => "id, NULL",
+                "turns" => "thread_id, number",
+                "messages" => "to_thread, NULL",
+                _ => "thread_id, turn",
+            };
+            let sql = format!(
+                "SELECT {column}, {place} FROM {table} WHERE {}",
+                at("", keys)
+            );
+            let old = self.copy.query_row(&sql, [&row], |row| {
+                let turn = row.get::<_, Option<i64>>(2)?.map(|n| n as u64);
+                Ok((row.get::<_, Option<String>>(0)?, row.get(1)?, turn))
+            });
+            let Some((old, thread, turn)) = old.optional()? else {
+                continue;
+            };
+            let parsed = old
+                .as_ref()
+                .map(|old| old.parse().unwrap_or_else(|_| AiValue::closed()));
+            let new = parsed
+                .as_ref()
+                .map_or(ai.clone(), |old: &AiValue| old.strictest(&ai));
+            if parsed.as_ref() == Some(&new) {
+                continue;
+            }
+            let sql = format!("UPDATE {table} SET {column} = ?2 WHERE {}", at("", keys));
+            self.copy.execute(&sql, params![row, new])?;
+            let ai = new.to_string();
+            self.fixed.marks.push(Mark::Value {
+                table: table.to_owned(),
+                row: serde_json::from_str(&row)?,
+                ai: new,
+            });
+            self.fixed.reapplied.insert(Reapplied::Value {
+                table: table.to_owned(),
+                thread,
+                turn,
+                ai,
+            });
+        }
+        Ok(())
+    }
+
+    fn talks(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
+        let mut gone: BTreeSet<String> = marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Gone { thread } => Some(thread.clone()),
+                _ => None,
+            })
+            .collect();
+        if self.now {
+            gone.extend(self.strings("SELECT id FROM now.threads WHERE deleted_at IS NOT NULL")?);
+        }
+        for thread in gone {
+            let sql = "SELECT 1 FROM threads WHERE id = ?1 AND deleted_at IS NULL";
+            if self.copy.prepare_cached(sql)?.exists([&thread])? {
+                self.notices
+                    .extend(erase_talk(self.copy, &thread, self.at)?);
+                self.fixed.marks.push(Mark::Gone {
+                    thread: thread.clone(),
+                });
+                self.fixed.reapplied.insert(Reapplied::Talk { thread });
+            }
+        }
+        Ok(())
+    }
+
+    fn erase(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
+        // 同じ行の、いくつもの列をまとめる。`None` は行ごと
+        let mut places: BTreeMap<(String, String), Option<BTreeSet<String>>> = BTreeMap::new();
+        let mut add = |table: &str, row: String, column: Option<String>| {
+            let place = places
+                .entry((table.to_owned(), row))
+                .or_insert_with(|| Some(BTreeSet::new()));
+            match (column, &mut *place) {
+                (None, _) => *place = None,
+                (Some(column), Some(columns)) => _ = columns.insert(column),
+                (Some(_), None) => {}
+            }
+        };
+        for mark in marks {
+            if let Mark::Erased {
+                table,
+                row,
+                columns,
+            } = mark
+            {
+                let row = Value::from(row.clone().unwrap_or_default()).to_string();
+                if columns.is_empty() {
+                    add(table, row.clone(), None);
+                }
+                for column in columns {
+                    add(table, row.clone(), Some(column.clone()));
+                }
+            }
+        }
+        if self.now {
+            for (table, keys, columns) in ERASED.iter().filter(|(table, ..)| *table != "requests") {
+                if INHERITED.contains(table) {
+                    continue;
+                }
+                for column in *columns {
+                    let signed = if rewritten(table, column) || !self.direct {
+                        format!(
+                            "AND (instr(n.{column}, '{SIGN}') OR instr(n.{column}, '{SHORT_SIGN}'))"
+                        )
+                    } else {
+                        String::new()
+                    };
+                    if *table == "turn_files" {
+                        continue;
+                    }
+                    let sql = format!(
+                        "SELECT {} FROM main.{table} AS c JOIN now.{table} AS n ON {}
+                         WHERE c.{column} IS NOT NULL AND c.{column} IS NOT n.{column} {signed}",
+                        key("c", keys),
+                        same(keys)
+                    );
+                    for row in self.strings(&sql)? {
+                        add(table, row, Some((*column).to_owned()));
+                    }
+                }
+                if self.direct && (DELETED.contains(table) || *table == "turn_files") {
+                    let path = if *table == "turn_files" {
+                        "AND n.path = c.path"
+                    } else {
+                        ""
+                    };
+                    let sql = format!(
+                        "SELECT DISTINCT {} FROM main.{table} AS c WHERE NOT EXISTS (
+                             SELECT 1 FROM now.{table} AS n WHERE {} {path})",
+                        key("c", keys),
+                        same(keys)
+                    );
+                    for row in self.strings(&sql)? {
+                        let whole = (*table == "turn_files").then(|| "path".to_owned());
+                        add(table, row, whole);
+                    }
+                }
+            }
+            let sql = "SELECT 1 FROM main.requests AS c JOIN now.requests AS n USING (op_id)
+                       WHERE c.digest IS NOT NULL AND n.digest IS NULL";
+            if self.copy.prepare(sql)?.exists([])? {
+                add("requests", "[]".into(), Some("digest".into()));
+            }
+        }
+        for ((table, row), columns) in places {
+            let columns: Option<Vec<String>> = columns.map(|all| all.into_iter().collect());
+            if self.erase_place(&table, &row, columns.as_deref())? {
+                let at: Vec<Value> = serde_json::from_str(&row)?;
+                self.fixed.marks.push(Mark::Erased {
+                    table: table.clone(),
+                    row: (!at.is_empty()).then_some(at),
+                    columns: columns.clone().unwrap_or_default(),
+                });
+                self.fixed.reapplied.insert(Reapplied::Erased {
+                    table,
+                    row,
+                    columns: columns.unwrap_or_default(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// 一つの所を消す。消すものがなければ偽
+    fn erase_place(
+        &self,
+        table: &str,
+        row: &str,
+        columns: Option<&[String]>,
+    ) -> Result<bool, StoreError> {
+        let Some((keys, erasable)) = erased_of(table) else {
+            return Ok(false);
+        };
+        if table == "requests" {
+            // どれが秘密に関わるかは分からないので、すべて空にする
+            let sql = "UPDATE requests SET digest = NULL WHERE digest IS NOT NULL";
+            return Ok(self.copy.execute(sql, [])? > 0);
+        }
+        let here = at("", keys);
+        if INHERITED.contains(&table) {
+            // 名前そのものが秘密なので、行を消す。今のDBが最新なら、後で引き継ぐ
+            let sql = format!("DELETE FROM {table} WHERE {here}");
+            return Ok(self.copy.execute(&sql, [row])? > 0);
+        }
+        let delete = format!("DELETE FROM main.{table} WHERE {here}");
+        if table == "turn_files" {
+            let gone = self.copy.execute(&delete, [row])? > 0;
+            if gone && self.now {
+                let sql = format!(
+                    "INSERT INTO main.turn_files SELECT * FROM now.turn_files WHERE {here}"
+                );
+                self.copy.execute(&sql, [row])?;
+            } else if gone {
+                let sql = format!(
+                    "INSERT INTO turn_files VALUES (json_extract(?1, '$[0]'), json_extract(?1, '$[1]'), '{SIGN}')"
+                );
+                self.copy.execute(&sql, [row])?;
+            }
+            return Ok(gone);
+        }
+        let all: Vec<&str>;
+        let columns: Vec<&str> = match columns {
+            Some(columns) => columns
+                .iter()
+                .map(String::as_str)
+                .filter(|column| erasable.contains(column))
+                .collect(),
+            None => {
+                // ほかの行から指されていれば消せないので、中身だけを消す
+                if let Some(gone) = self.or_undo(&delete, row)? {
+                    return Ok(gone > 0);
+                }
+                all = erasable.to_vec();
+                all
+            }
+        };
+        if columns.is_empty() {
+            return Ok(false);
+        }
+        // 大きな結果の列は、一つでも消すなら、大きさまでそろえて変える
+        let large = table == "events" && columns.iter().any(|column| column.starts_with("result_"));
+        let mut list = columns.join(", ");
+        if large {
+            list += ", result_size";
+        }
+        if self.now {
+            let there = format!("SELECT 1 FROM now.{table} WHERE {here}");
+            if self.copy.prepare(&there)?.exists([row])? {
+                let sql = format!(
+                    "UPDATE main.{table} SET ({list}) = (SELECT {list} FROM now.{table} WHERE {here})
+                     WHERE {here}"
+                );
+                if let Some(copied) = self.or_undo(&sql, row)? {
+                    return Ok(copied > 0);
+                }
+            }
+        }
+        let mut set: BTreeSet<&str> = columns.iter().copied().collect();
+        if large {
+            set.extend(["text", "result_head", "result_tail", "result_digest"]);
+        }
+        let mut set: Vec<String> = set
+            .into_iter()
+            .map(|column| format!("{column} = {}", blank(table, column)))
+            .collect();
+        if large {
+            set.push("result_size = NULL".into());
+        }
+        let sql = format!("UPDATE {table} SET {} WHERE {here}", set.join(", "));
+        Ok(self.copy.execute(&sql, [row])? > 0)
+    }
+
+    /// 制約で断られたら、なかったことにして `None`
+    fn or_undo(&self, sql: &str, row: &str) -> Result<Option<usize>, StoreError> {
+        self.copy.execute_batch("SAVEPOINT one")?;
+        match self.copy.execute(sql, [row]) {
+            Ok(done) => {
+                self.copy.execute_batch("RELEASE one")?;
+                Ok(Some(done))
+            }
+            Err(error)
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) =>
+            {
+                self.copy.execute_batch("ROLLBACK TO one; RELEASE one")?;
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn repositories(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
+        let mut all: Vec<Mark> = marks
+            .iter()
+            .filter(|mark| matches!(mark, Mark::Repository { .. }))
+            .cloned()
+            .collect();
+        if self.now {
+            for id in self.strings("SELECT id FROM now.repositories")? {
+                let old = Guarded::read(self.copy, "main", &id)?;
+                let now = Guarded::read(self.copy, "now", &id)?;
+                all.extend(now.and_then(|now| now.tightened(id, old.as_ref())));
+            }
+        }
+        self.fixed.marks.extend(all.iter().cloned());
+        for mark in all {
+            let Mark::Repository {
+                id,
+                frozen,
+                deny,
+                ask,
+            } = mark
+            else {
+                continue;
+            };
+            let known = Guarded::read(self.copy, "main", &id)?;
+            if known.is_none() {
+                if !(frozen || deny) {
+                    continue;
+                }
+                self.copy
+                    .execute("INSERT INTO repositories (id) VALUES (?1)", [&id])?;
+            }
+            let denied = known.is_some_and(|known| known.denied());
+            if frozen {
+                let sql =
+                    "UPDATE repositories SET frozen_at = ?2 WHERE id = ?1 AND frozen_at IS NULL";
+                if self.copy.execute(sql, [&id, self.at])? > 0 {
+                    let repository = id.clone();
+                    self.fixed
+                        .reapplied
+                        .insert(Reapplied::Frozen { repository });
+                }
+            }
+            if deny && !denied {
+                let sql =
+                    "UPDATE repositories SET push_policy = 'deny', push_refs = NULL WHERE id = ?1";
+                self.copy.execute(sql, [&id])?;
+                self.fixed.repositories.remove(&id);
+                let repository = id.clone();
+                self.fixed
+                    .reapplied
+                    .insert(Reapplied::PushDenied { repository });
+            } else if ask && !deny && !denied {
+                // 何を狭めたかは分からない。選ぶまでは、送れない
+                let sql =
+                    "UPDATE repositories SET audience = NULL, push_policy = NULL, push_refs = NULL
+                           WHERE id = ?1";
+                self.copy.execute(sql, [&id])?;
+                self.fixed.repositories.insert(id);
+            }
+        }
+        Ok(())
+    }
+
+    fn browsers(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
+        let mut gone: Vec<String> = marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Browser { id } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        if self.now {
+            let sql = "SELECT id FROM main.browsers WHERE id NOT IN (SELECT id FROM now.browsers)";
+            gone.extend(self.strings(sql)?);
+        }
+        for id in gone {
+            if self
+                .copy
+                .execute("DELETE FROM browsers WHERE id = ?1", [&id])?
+                > 0
+            {
+                self.fixed.marks.push(Mark::Browser { id: id.clone() });
+                self.fixed.reapplied.insert(Reapplied::Browser { id });
+            }
+        }
+        Ok(())
+    }
+
+    fn settings(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
+        for mark in marks {
+            if let Mark::Changed { table } = mark
+                && !(self.now && INHERITED.contains(&table.as_str()))
+            {
+                self.fixed.changed.insert(table.clone());
+            }
+        }
+        if !self.now {
+            return Ok(());
+        }
+        let mut inherit = |table: &str, count: usize| {
+            if count > 0 {
+                let (table, count) = (table.to_owned(), count as u64);
+                self.fixed
+                    .reapplied
+                    .insert(Reapplied::Settings { table, count });
+            }
+        };
+        let words =
+            "INSERT INTO main.scan_words SELECT * FROM now.scan_words AS n WHERE NOT EXISTS (
+                         SELECT 1 FROM main.scan_words AS c WHERE c.id = n.id OR c.word = n.word)";
+        inherit("scan_words", self.copy.execute(words, [])?);
+        let tools = "INSERT INTO main.tool_classes SELECT * FROM now.tool_classes AS n
+                     WHERE class = 'external' AND NOT EXISTS (
+                         SELECT 1 FROM main.tool_classes AS c WHERE c.tool = n.tool AND c.class = 'external')
+                     ON CONFLICT (tool) DO UPDATE SET class = 'external'";
+        inherit("tool_classes", self.copy.execute(tools, [])?);
+        let paths =
+            "INSERT INTO main.path_rules SELECT * FROM now.path_rules AS n WHERE NOT EXISTS (
+                         SELECT 1 FROM main.path_rules AS c WHERE c.path_key = n.path_key)";
+        let mut count = self.copy.execute(paths, [])?;
+        let mut read = self.copy.prepare(
+            "SELECT path_key, c.ai, n.ai FROM main.path_rules AS c JOIN now.path_rules AS n USING (path_key)
+             WHERE c.ai <> n.ai",
+        )?;
+        let both = read.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for one in both.collect::<Result<Vec<_>, _>>()? {
+            let value = |text: &str| text.parse().unwrap_or_else(|_| AiValue::closed());
+            let (old, now): (AiValue, AiValue) = (value(&one.1), value(&one.2));
+            let new = old.strictest(&now);
+            if new != old {
+                let sql = "UPDATE main.path_rules SET ai = ?2 WHERE path_key = ?1";
+                count += self.copy.execute(sql, params![one.0, new])?;
+            }
+        }
+        inherit("path_rules", count);
+        for (table, sql) in [
+            (
+                "profile_versions",
+                "SELECT 1 FROM now.profile_versions AS n WHERE NOT EXISTS (SELECT 1
+                     FROM main.profile_versions AS c WHERE (c.profile_id, c.version) = (n.profile_id, n.version))",
+            ),
+            (
+                "settings",
+                "SELECT 1 WHERE EXISTS (SELECT key, value FROM now.settings
+                         EXCEPT SELECT key, value FROM main.settings)
+                     OR EXISTS (SELECT key, value FROM main.settings
+                         EXCEPT SELECT key, value FROM now.settings)",
+            ),
+        ] {
+            if self.copy.prepare(sql)?.exists([])? {
+                self.fixed.changed.insert(table.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// 今までの続きを、何も使えなくする（手順の1と3）
+    pub(crate) fn stop_everything(&self) -> Result<(), StoreError> {
+        let run = |sql: &str| self.copy.execute(sql, [self.at]);
+        run("UPDATE sessions SET ended_at = ?1, end_reason = '控えから戻した', pid = NULL, pid_started = NULL
+             WHERE ended_at IS NULL")?;
+        run("UPDATE push_grants SET revoked_at = ?1 WHERE revoked_at IS NULL")?;
+        run(
+            "UPDATE clearances SET ended_at = ?1, end_reason = '控えから戻した' WHERE ended_at IS NULL",
+        )?;
+        run("UPDATE approvals SET state = 'withdrawn', decided_at = ?1 WHERE state = 'waiting'")?;
+        self.copy.execute(
+            "UPDATE approvals SET send_state = 'unknown' WHERE send_state = 'sending'",
+            [],
+        )?;
+        run(
+            "INSERT INTO thread_holds (thread_id, reason, at)
+             SELECT id, 'recovery', ?1 FROM threads WHERE deleted_at IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM thread_holds WHERE thread_id = threads.id AND reason = 'recovery')",
+        )?;
+        Ok(())
+    }
+
+    /// 待ちのTurnを閉じて、その番号を失われたものにし、入力を `number` の新しいTurnへ移す。
+    /// 移す入力がなければ、閉じるだけで、偽を返す
+    pub(crate) fn move_waiting(
+        &mut self,
+        thread: &str,
+        from: u64,
+        number: u64,
+    ) -> Result<bool, StoreError> {
+        let mut read = self.copy.prepare_cached(
+            "SELECT id FROM turn_inputs WHERE thread_id = ?1 AND turn = ?2 AND withdrawn_at IS NULL
+             ORDER BY id",
+        )?;
+        let inputs = read.query_map(params![thread, from as i64], |row| row.get(0))?;
+        let inputs: Vec<String> = inputs.collect::<Result<_, _>>()?;
+        self.copy.execute(
+            "UPDATE turn_inputs SET withdrawn_at = ?3
+             WHERE thread_id = ?1 AND turn = ?2 AND withdrawn_at IS NULL",
+            params![thread, from as i64, self.at],
+        )?;
+        // 会話を消したときは、もう閉じている
+        self.copy.execute(
+            "UPDATE turns SET state = 'interrupted', why = 'withdrawn', ended_at = ?3, prep_id = NULL
+             WHERE thread_id = ?1 AND number = ?2 AND state = 'waiting'",
+            params![thread, from as i64, self.at],
+        )?;
+        self.lose(thread, from, from)?;
+        if inputs.is_empty() {
+            return Ok(false);
+        }
+        self.open_turn(thread, number)?;
+        for from in inputs {
+            self.copy.execute(
+                "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, from_thread,
+                     message_id, about_turn, origin_ref, source_ai, source_checked_at, enforced_ai,
+                     written_turn, written_reads, resent_from, moved_from, created_at)
+                 SELECT ?1, thread_id, ?2, kind, body, attachments, from_thread, message_id, about_turn,
+                     origin_ref, source_ai, source_checked_at, enforced_ai, written_turn, written_reads,
+                     resent_from, id, created_at FROM turn_inputs WHERE id = ?3",
+                params![self.ids.next()?.to_string(), number as i64, from],
+            )?;
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn open_turn(&self, thread: &str, number: u64) -> Result<(), StoreError> {
+        self.copy.execute(
+            "INSERT INTO turns (thread_id, number, state, created_at) VALUES (?1, ?2, 'waiting', ?3)",
+            params![thread, number as i64, self.at],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn lose(&self, thread: &str, first: u64, last: u64) -> Result<(), StoreError> {
+        self.copy.execute(
+            "INSERT INTO lost_turns (thread_id, first, last, at) VALUES (?1, ?2, ?3, ?4)",
+            params![thread, first as i64, last as i64, self.at],
+        )?;
+        Ok(())
+    }
+
+    /// 相手の会話が消えて、終わったことを知らせる入力（5章のM8）
+    pub(crate) fn tell_closed(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        message: &str,
+    ) -> Result<(), StoreError> {
+        self.copy.execute(
+            "INSERT INTO turn_inputs (id, thread_id, turn, kind, message_id, created_at)
+             VALUES (?1, ?2, ?3, 'closed', ?4, ?5)",
+            params![
+                self.ids.next()?.to_string(),
+                thread,
+                turn as i64,
+                message,
+                self.at
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+/// 会話の中身を消し、番号と日時だけを残す（docs/DETAIL.md 11章「会話を消すとき」）。
+///
+/// 口（`erase_gate`）を開けてから呼ぶ。終わっていない依頼と質問は終わりにし、知らせるThreadと
+/// メッセージの組を返す。知らせる入力は、呼ぶ側が作る。
+pub(crate) fn erase_talk(
+    conn: &Connection,
+    thread: &str,
+    at: &str,
+) -> Result<Vec<(String, String)>, StoreError> {
+    let notices = close_messages(conn, thread, at)?;
+    let run = |sql: &str| conn.execute(sql, [thread]);
+    // この会話だけが使っていた文も、後で消す
+    let mut texts = conn.prepare(
+        "SELECT DISTINCT text_id FROM given_items WHERE thread_id = ?1 AND text_id IS NOT NULL",
+    )?;
+    let texts = texts.query_map([thread], |row| row.get(0))?;
+    let texts: Vec<String> = texts.collect::<Result<_, _>>()?;
+
+    for column in ["resent_from", "moved_from"] {
+        run(&format!(
+            "UPDATE turn_inputs SET {column} = NULL WHERE thread_id <> ?1 AND {column} IN (
+                 SELECT id FROM turn_inputs WHERE thread_id = ?1)"
+        ))?;
+        run(&format!(
+            "UPDATE turn_inputs SET {column} = NULL WHERE thread_id = ?1 AND {column} IS NOT NULL"
+        ))?;
+    }
+    for table in [
+        "turn_inputs",
+        "events",
+        "notes",
+        "given_items",
+        "turn_files",
+        "clearances",
+        "approvals",
+        "notifications",
+        "attachments",
+        "thread_holds",
+    ] {
+        run(&format!("DELETE FROM {table} WHERE thread_id = ?1"))?;
+    }
+    for text in texts {
+        conn.execute(
+            "DELETE FROM given_texts WHERE id = ?1 AND NOT EXISTS (
+                 SELECT 1 FROM given_items WHERE text_id = ?1)",
+            [text],
+        )?;
+    }
+    let done = |sql: &str| conn.execute(sql, [thread, at]);
+    // 待ちは送らなかったもの、応答中は途中で止めたもの、不明は利用者が決めたものとして閉じる
+    done(
+        "UPDATE turns SET state = 'interrupted', ended_at = ?2, prep_id = NULL, why = CASE state
+             WHEN 'waiting' THEN 'withdrawn' WHEN 'sent' THEN 'stopped' ELSE 'decided' END
+         WHERE thread_id = ?1 AND state IN ('waiting', 'sent', 'unknown')",
+    )?;
+    run("UPDATE turns SET model = NULL, actual_model = NULL, effort = NULL WHERE thread_id = ?1")?;
+    run("UPDATE usage_records SET model = NULL WHERE thread_id = ?1")?;
+    run("UPDATE changes SET source = NULL WHERE thread_id = ?1")?;
+    run(
+        "UPDATE outbox SET input = '{}', result = iif(result IS NULL, NULL, '{}') WHERE thread_id = ?1",
+    )?;
+    done("UPDATE push_grants SET revoked_at = ?2 WHERE thread_id = ?1 AND revoked_at IS NULL")?;
+    done("UPDATE awaited SET ended_at = ?2 WHERE thread_id = ?1 AND ended_at IS NULL")?;
+    done("UPDATE thread_actors SET detached_at = ?2 WHERE thread_id = ?1 AND detached_at IS NULL")?;
+    done(
+        "UPDATE sessions SET ended_at = ?2, end_reason = '会話を消した', pid = NULL, pid_started = NULL
+         WHERE thread_id = ?1 AND ended_at IS NULL",
+    )?;
+    done(
+        "UPDATE threads SET deleted_at = ?2, title = NULL, model = NULL, effort = NULL WHERE id = ?1",
+    )?;
+    Ok(notices)
+}
+
+/// 終わっていない依頼と質問を終わりにする（5章のM8）。相手がまだ受け取っていなければ、待ちから外す
+fn close_messages(
+    conn: &Connection,
+    thread: &str,
+    at: &str,
+) -> Result<Vec<(String, String)>, StoreError> {
+    let mut read = conn.prepare(
+        "SELECT id, reply_thread, to_thread FROM messages
+         WHERE stage <> 'closed' AND (reply_thread = ?1 OR to_thread = ?1) ORDER BY id",
+    )?;
+    let open = read.query_map([thread], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut notices = vec![];
+    for one in open.collect::<Result<Vec<_>, _>>()? {
+        let (message, sender, receiver) = one;
+        let mut told = true;
+        if sender == thread {
+            let unread: Option<(String, bool)> = conn
+                .query_row(
+                    "SELECT i.id, i.resent_from IS NOT NULL FROM turn_inputs AS i JOIN turns AS t
+                         ON (t.thread_id, t.number) = (i.thread_id, i.turn)
+                     WHERE i.message_id = ?1 AND i.thread_id = ?2 AND i.kind IN ('request', 'question')
+                     AND i.withdrawn_at IS NULL AND t.state = 'waiting'",
+                    [&message, &receiver],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((input, resent)) = unread {
+                // 送り直しなら、元は読まれたかもしれない
+                told = resent;
+                conn.execute(
+                    "UPDATE turn_inputs SET withdrawn_at = ?2 WHERE id = ?1",
+                    [&input, at],
+                )?;
+            }
+        }
+        conn.execute(
+            "UPDATE messages SET stage = 'closed', ending = 'thread_gone', closed_at = ?2 WHERE id = ?1",
+            [&message, at],
+        )?;
+        if told {
+            let peer = if sender == thread { receiver } else { sender };
+            notices.push((peer, message));
+        }
+    }
+    Ok(notices)
+}
