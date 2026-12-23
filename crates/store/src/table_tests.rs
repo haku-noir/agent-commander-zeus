@@ -15,6 +15,7 @@ mod outside;
 mod permits;
 mod places;
 mod ranges;
+mod reapplying;
 mod records;
 mod talk;
 mod whole;
@@ -210,7 +211,7 @@ fn message(id: &str, kind: &str, from: &str, to: &str, columns: &str, values: &s
 }
 
 /// `#名前` を26文字のIDに、`@数` を時刻にする
-fn fill(sql: &str) -> String {
+pub(crate) fn fill(sql: &str) -> String {
     let mut parts = sql.split_inclusive(['#', '@']);
     let mut out = String::new();
     let mut mark = None;

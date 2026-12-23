@@ -372,7 +372,48 @@ pub(crate) fn collect(conn: &Connection) -> Result<Vec<Mark>, StoreError> {
             columns: columns.into_iter().filter(|_| !all).cloned().collect(),
         });
     }
-    Ok(marks)
+    with_origins(conn, marks)
+}
+
+/// 入力 `?1` の元をたどる。控えから戻すときと、担当を替えるときは、新しい行へ移し（`moved_from`）、送り直す
+/// ときは、同じ内容の新しい行を作る（`resent_from`）。もう一度戻すと新しい行はなくなり、元の行に戻る
+const ORIGINS: &str = "
+    WITH RECURSIVE up (id) AS (
+        SELECT ?1
+        UNION SELECT i.moved_from FROM turn_inputs AS i JOIN up USING (id) WHERE i.moved_from IS NOT NULL
+        UNION SELECT i.resent_from FROM turn_inputs AS i JOIN up USING (id) WHERE i.resent_from IS NOT NULL)
+    SELECT id FROM up WHERE id <> ?1";
+
+/// 移したか送り直した入力の印を、元の入力にも付ける
+fn with_origins(conn: &Connection, marks: Vec<Mark>) -> Result<Vec<Mark>, StoreError> {
+    let mut all = vec![];
+    for mark in marks {
+        let row = match &mark {
+            Mark::Value { table, row, .. } if table == "turn_inputs" => Some(row),
+            Mark::Erased {
+                table,
+                row: Some(row),
+                columns,
+            } if table == "turn_inputs" && !columns.is_empty() => Some(row),
+            _ => None,
+        };
+        let Some(id) = row.and_then(|row| row.first()?.as_str()) else {
+            all.push(mark);
+            continue;
+        };
+        let mut read = conn.prepare_cached(ORIGINS)?;
+        let origins = read.query_map([id], |row| row.get::<_, String>(0))?;
+        let origins: Vec<String> = origins.collect::<Result<_, _>>()?;
+        for origin in origins {
+            let mut copy = mark.clone();
+            if let Mark::Value { row, .. } | Mark::Erased { row: Some(row), .. } = &mut copy {
+                *row = vec![origin.into()];
+            }
+            all.push(copy);
+        }
+        all.push(mark);
+    }
+    Ok(all)
 }
 
 fn row(s: &Seen) -> Result<Vec<Value>, StoreError> {
@@ -431,7 +472,7 @@ fn tightened(old: Option<&AiValue>, now: &AiValue) -> bool {
 
 /// リポジトリの、守りに関わる値
 #[derive(Default, Deserialize)]
-struct Guarded {
+pub(crate) struct Guarded {
     audience: Option<String>,
     push_policy: Option<String>,
     push_refs: Option<String>,
@@ -439,7 +480,55 @@ struct Guarded {
 }
 
 impl Guarded {
-    fn denied(&self) -> bool {
+    pub(crate) fn read(conn: &Connection, db: &str, id: &str) -> Result<Option<Self>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM {db}.repositories WHERE id = ?1",
+            REPOSITORY.join(", ")
+        );
+        Ok(conn
+            .query_row(&sql, [id], |row| {
+                Ok(Self {
+                    audience: row.get(0)?,
+                    push_policy: row.get(1)?,
+                    push_refs: row.get(2)?,
+                    frozen_at: row.get(3)?,
+                })
+            })
+            .optional()?)
+    }
+
+    /// `old` より厳しくなったこと。`old` がなければ、初めて登録したもの
+    pub(crate) fn tightened(&self, id: String, old: Option<&Self>) -> Option<Mark> {
+        let narrowed = old.is_some_and(|old| {
+            let policy = |of: &Self| of.push_policy.clone();
+            let fewer = match (old.refs(), self.refs()) {
+                (Some(old), Some(now)) => old.iter().any(|one| !now.contains(one)),
+                (Some(_), None) => policy(self).is_none(),
+                (None, now) => now.is_some() && policy(old).is_some(),
+            };
+            !old.denied()
+                && !self.denied()
+                && (fewer
+                    || (old.audience.as_deref() == Some("private")
+                        && self.audience != old.audience)
+                    || (policy(old).is_some() && policy(self).is_none()))
+        });
+        let (frozen, denied) = old.map_or((false, false), |old| {
+            (old.frozen_at.is_some(), old.denied())
+        });
+        let (frozen, deny) = (
+            self.frozen_at.is_some() && !frozen,
+            self.denied() && !denied,
+        );
+        (frozen || deny || narrowed).then_some(Mark::Repository {
+            id,
+            frozen,
+            deny,
+            ask: narrowed,
+        })
+    }
+
+    pub(crate) fn denied(&self) -> bool {
         self.push_policy.as_deref() == Some("deny") || self.audience.as_deref() == Some("local")
     }
 
@@ -450,47 +539,7 @@ impl Guarded {
 
 fn repository(conn: &Connection, s: &Seen) -> Result<Option<Mark>, StoreError> {
     let id = id(s)?;
-    let sql = format!(
-        "SELECT {} FROM repositories WHERE id = ?1",
-        REPOSITORY.join(", ")
-    );
-    let now = conn.query_row(&sql, [&id], |row| {
-        Ok(Guarded {
-            audience: row.get(0)?,
-            push_policy: row.get(1)?,
-            push_refs: row.get(2)?,
-            frozen_at: row.get(3)?,
-        })
-    })?;
     let old: Option<Guarded> = s.old.as_deref().map(serde_json::from_str).transpose()?;
-    let narrowed = old.as_ref().is_some_and(|old| {
-        let policy = |of: &Guarded| of.push_policy.clone();
-        let fewer = match (old.refs(), now.refs()) {
-            (Some(old), Some(now)) => old.iter().any(|one| !now.contains(one)),
-            (Some(_), None) => policy(&now).is_none(),
-            (None, now) => now.is_some() && policy(old).is_some(),
-        };
-        !old.denied()
-            && !now.denied()
-            && (fewer
-                || (old.audience.as_deref() == Some("private") && now.audience != old.audience)
-                || (policy(old).is_some() && policy(&now).is_none()))
-    });
-    let old = old.unwrap_or_default();
-    let mark = Mark::Repository {
-        id,
-        frozen: now.frozen_at.is_some() && old.frozen_at.is_none(),
-        deny: now.denied() && !old.denied(),
-        ask: narrowed,
-    };
-    let none = matches!(
-        mark,
-        Mark::Repository {
-            frozen: false,
-            deny: false,
-            ask: false,
-            ..
-        }
-    );
-    Ok((!none).then_some(mark))
+    let now = Guarded::read(conn, "main", &id)?;
+    Ok(now.and_then(|now| now.tightened(id, old.as_ref())))
 }

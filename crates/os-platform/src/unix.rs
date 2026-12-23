@@ -67,6 +67,10 @@ pub(crate) fn default_data_dir() -> Option<PathBuf> {
         .map(|base| base.join("acz"))
 }
 
+pub(crate) fn is_in_use(_: &std::io::Error) -> bool {
+    false
+}
+
 pub(crate) fn sync_dir(path: &Path) -> std::io::Result<()> {
     std::fs::File::open(path)?.sync_all()
 }

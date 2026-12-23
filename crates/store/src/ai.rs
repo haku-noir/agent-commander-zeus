@@ -57,6 +57,26 @@ impl AiValue {
         }
     }
 
+    /// どちらかで送れないプロバイダには、送れない
+    pub(crate) fn strictest(&self, other: &Self) -> Self {
+        let named = self.except.keys().chain(other.except.keys());
+        let either = |a, b| {
+            if a == Access::Deny || b == Access::Deny {
+                Access::Deny
+            } else {
+                Access::Allow
+            }
+        };
+        let all = either(self.all, other.all);
+        let except = named
+            .map(|name| (name.clone(), either(self.of(name), other.of(name))))
+            .filter(|(_, access)| *access != all);
+        Self {
+            all,
+            except: except.collect(),
+        }
+    }
+
     /// このプロバイダに効く値
     pub(crate) fn of(&self, provider: &str) -> Access {
         self.except.get(provider).copied().unwrap_or(self.all)

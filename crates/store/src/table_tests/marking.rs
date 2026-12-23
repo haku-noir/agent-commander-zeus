@@ -15,7 +15,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "世代と、印と上限の控え。戻す操作が決め直す",
         "meta",
-        "id generation mark turn_ceiling number_ceiling",
+        "id generation mark_series mark turn_ceiling number_ceiling",
     ),
     (
         "受けた操作の記録。追記だけ",
@@ -137,7 +137,7 @@ const LEFT: &[(&str, &str, &str)] = &[
         "id repository_id remote branch thread_id granted_at expires_at revoked_at",
     ),
     (
-        "戻すと、待ちの許可は取り下げる。決めた許可は、一度しか使えない",
+        "戻すと、待ちの許可は取り下げ、送り終えていないpushは、送れたか分からないものにする",
         "approvals",
         "id thread_id turn kind subject state answer repository_id remote commits deletes_ref findings grant_id send_state created_at decided_at",
     ),
@@ -466,6 +466,51 @@ fn a_value_in_every_table_is_marked() {
             (*table, keys.len(), deny)
         );
     }
+}
+
+/// 移した入力と、送り直した入力の印は、元の入力にも付く。戻した後は、元の行に戻るため
+#[test]
+fn the_origins_of_an_input_are_marked_too() {
+    let db = Db::new();
+    db.waiting("a", 1);
+    db.waiting("a", 2);
+    let copy = |id: &str, column: &str, from: &str| {
+        format!(
+            "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, origin_ref, {column}, created_at)
+             VALUES ('#{id}', '#a', 2, 'wmh', '回答', 'wmh:question/1', '#{from}', '@2')"
+        )
+    };
+    db.accept(
+        "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, origin_ref, created_at)
+             VALUES ('#first', '#a', 1, 'wmh', '回答', 'wmh:question/1', '@1')",
+    );
+    db.accept(&copy("again", "resent_from", "first"));
+    db.accept("UPDATE turn_inputs SET withdrawn_at = '@3' WHERE id = '#again'");
+    let moved = copy("moved", "moved_from", "again")
+        .replace("moved_from,", "moved_from, resent_from,")
+        .replace("'#again', '@2'", "'#again', '#first', '@2'");
+    db.accept(&moved);
+    let db = watched(db);
+    let rows = |found: Vec<Mark>| -> BTreeSet<String> {
+        let row = |mark: &Mark| match mark {
+            Mark::Value { row, .. } | Mark::Erased { row: Some(row), .. } => {
+                row[0].as_str().unwrap().trim_start_matches('0').to_owned()
+            }
+            other => panic!("{other:?}"),
+        };
+        found.iter().map(row).collect()
+    };
+    let all = BTreeSet::from(["first", "again", "moved"].map(String::from));
+    let tighten = "UPDATE turn_inputs SET enforced_ai = '{\"all\":\"deny\"}' WHERE id = '#moved'";
+    assert_eq!(rows(marks(&db, tighten)), all);
+    let erase = through("UPDATE turn_inputs SET body = '［消去］' WHERE id = '#moved'");
+    assert_eq!(rows(marks(&db, &erase)), all);
+    // 元の方だけを変えても、移した先には付けない
+    let first = "UPDATE turn_inputs SET enforced_ai = '{\"all\":\"deny\"}' WHERE id = '#first'";
+    assert_eq!(
+        rows(marks(&db, first)),
+        BTreeSet::from(["first".to_owned()])
+    );
 }
 
 /// ACZ-25、ACZ-35：禁止、凍結、狭めた範囲を拾う。緩めたものは拾わない

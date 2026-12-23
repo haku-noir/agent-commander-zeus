@@ -11,6 +11,7 @@ use crate::{
     Writer,
 };
 
+mod restored;
 mod same;
 
 const A: ThreadId = ThreadId(1);

@@ -57,6 +57,11 @@ pub fn sync_dir(path: &Path) -> std::io::Result<()> {
     imp::sync_dir(path)
 }
 
+/// ファイルを、ほかが開いているために動かせなかったか。Windows だけで起き、ほかの OS では開いていても動かせる。
+pub fn is_in_use(error: &std::io::Error) -> bool {
+    imp::is_in_use(error)
+}
+
 /// 画面を持たない補助のプロセスとして起動するように設定する。
 /// Windows でコンソールの窓が開くのを防ぐ。ほかの OS では何もしない。
 pub fn configure_background(command: &mut std::process::Command) {

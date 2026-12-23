@@ -120,6 +120,17 @@ impl Ids {
     }
 }
 
+/// `rfc3339` の逆。この部品が書いた形だけを読む
+pub(crate) fn ms_of(text: &str) -> Option<u64> {
+    let number = |at: std::ops::Range<usize>| text.get(at)?.parse::<u64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let date = crate::Day::new(year as i32, month as u8, day as u8)?;
+    let days = u64::try_from(date.number()).ok()?;
+    let seconds = (number(11..13)? * 60 + number(14..16)?) * 60 + number(17..19)?;
+    let ms = (days * 86_400 + seconds) * 1000 + number(20..23)?;
+    (rfc3339(ms) == text).then_some(ms)
+}
+
 /// UTCのRFC 3339形式。ミリ秒まで
 pub(crate) fn rfc3339(ms: u64) -> String {
     let (seconds, ms) = (ms / 1000, ms % 1000);

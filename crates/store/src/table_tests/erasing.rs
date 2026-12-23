@@ -83,6 +83,7 @@ const NO_SECRET: &[(&str, &[&str])] = &[
         "ACZか、操作した側が作る番号（ULID）",
         &[
             "meta.generation",
+            "meta.mark_series",
             "workspaces.id",
             "profiles.id",
             "threads.id",
@@ -221,7 +222,7 @@ pub(super) fn put_triggers_back(db: &Db) {
 }
 
 /// 文字列と照合値の列の、すべて。計算する列は除く
-fn columns(db: &Db) -> Vec<(String, String)> {
+pub(super) fn columns(db: &Db) -> Vec<(String, String)> {
     let sql = "SELECT s.name, c.name FROM sqlite_schema AS s, pragma_table_xinfo(s.name) AS c
                WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite_%' AND c.hidden = 0
                AND c.type IN ('TEXT', 'BLOB', 'ANY')";
