@@ -1,10 +1,12 @@
 //! DBを開く二つの口と、接続の決まり（docs/DETAIL.md 11章の鍵、3章）。
 
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use acz_os_platform::{FileLock, PlatformError};
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use rusqlite::config::DbConfig;
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, ffi};
 
 use crate::config::DataRoot;
 use crate::id::{Ids, Source, Ulid};
@@ -52,7 +54,10 @@ pub struct WriteTx<'w> {
 
 impl Writer {
     /// 新しいデータを作る。既にあれば断る。開く口と分けるのは、場所の書き間違いで、
-    /// 空のデータから始めないため
+    /// 空のデータから始めないため。
+    ///
+    /// 別の名前で作り終えてから、名前を変える。本来の名前のDBは、いつも作り終えたものなので、
+    /// 作りかけと、中身が失われたものを取り違えない
     pub fn create(
         root: &DataRoot,
         source: impl Source + Send + 'static,
@@ -60,12 +65,16 @@ impl Writer {
         std::fs::create_dir_all(root.sky())?;
         let lock = lock(root)?;
         match examine(&root.db()) {
-            // 作る途中で止まったものは、続きから作る
             Err(StoreError::Missing) => {}
             Ok(_) | Err(StoreError::TooNew { .. }) => return Err(StoreError::AlreadyExists),
             Err(error) => return Err(error),
         }
-        Self::start(root, lock, OpenFlags::SQLITE_OPEN_CREATE, source)
+        let mut ids = Ids::new(source);
+        build(&root.db(), &mut ids)?;
+        acz_os_platform::sync_dir(&root.sky())?;
+        #[cfg(test)]
+        crate::stop::at("create:placed");
+        Self::start(root, lock, ids)
     }
 
     /// 今あるデータを開く。鍵を取れなければ、待たずに `Busy`
@@ -76,18 +85,12 @@ impl Writer {
         }
         let lock = lock(root)?;
         examine(&root.db())?;
-        Self::start(root, lock, OpenFlags::empty(), source)
+        Self::start(root, lock, Ids::new(source))
     }
 
-    fn start(
-        root: &DataRoot,
-        lock: FileLock,
-        create: OpenFlags,
-        source: impl Source + Send + 'static,
-    ) -> Result<Self, StoreError> {
-        let mut conn = connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_WRITE | create)?;
+    fn start(root: &DataRoot, lock: FileLock, mut ids: Ids) -> Result<Self, StoreError> {
+        let mut conn = connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         prepare_to_write(&conn)?;
-        let mut ids = Ids::new(source);
         bring_up(&mut conn, FORMS, &mut ids, back_up)?;
         // 外部キーを切った別の道具が開けたままにしていても、ここで閉める
         conn.execute("DELETE FROM erase_gate", [])?;
@@ -136,7 +139,7 @@ impl Reader {
         if (form as usize) < FORMS.len() {
             return Err(StoreError::OldForm);
         }
-        let conn = connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let conn = connect_to_read(&root.db())?;
         let results = Results::new(root);
         Ok(Self { conn, results })
     }
@@ -186,6 +189,46 @@ fn connect(db: &Path, flags: OpenFlags) -> Result<Connection, StoreError> {
     Ok(conn)
 }
 
+/// 読むだけの接続。閉じるときも、WALを本体へ移さず、消さない
+fn connect_to_read(db: &Path) -> Result<Connection, StoreError> {
+    let conn = connect(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    Ok(conn)
+}
+
+/// `db` の隣の、SQLiteが使うファイル
+fn beside(db: &Path, suffix: &str) -> PathBuf {
+    let mut name = db.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// 新しいDBを、別の名前で作り終えてから `db` に置く。鍵を取り、`db` がないと確かめてから呼ぶ
+fn build(db: &Path, ids: &mut Ids) -> Result<(), StoreError> {
+    let unfinished = beside(db, ".new");
+    // 前の回が途中で止まったもの。作り終えたと答えたことはないので、消してよい
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        match std::fs::remove_file(beside(&unfinished, suffix)) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+    }
+    let create = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+    let mut conn = connect(&unfinished, create)?;
+    prepare_to_write(&conn)?;
+    bring_up(&mut conn, FORMS, ids, back_up)?;
+    // 名前を変えるのは本体だけなので、先にWALの中身をすべて移す
+    let left: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    if left != 0 {
+        return Err(StoreError::Busy);
+    }
+    conn.close().map_err(|(_, error)| error)?;
+    #[cfg(test)]
+    crate::stop::at("create:closed");
+    std::fs::rename(&unfinished, db)?;
+    Ok(())
+}
+
 pub(crate) fn check_sqlite(number: i32, name: &str) -> Result<(), StoreError> {
     if number < OLDEST_SQLITE {
         return Err(StoreError::OldSqlite(name.to_owned()));
@@ -205,25 +248,51 @@ fn prepare_to_write(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// DBの形の版を、読むだけの接続で調べる。扱えないDBを、開いただけで変えないため
+/// DBの形の版を、読むだけの接続で調べる。扱えないDBを、開いただけで変えないため。
+///
+/// 「まだない」と答えるのは、本体も、復旧用のファイルの中身もないときだけ。本体が空だったり、
+/// 表が見えなかったりすれば、中身が失われたおそれがあるので、作り直させない
 fn examine(db: &Path) -> Result<u32, StoreError> {
-    if !db.try_exists()? {
-        return Err(StoreError::Missing);
+    let remains = |path: &Path| match std::fs::metadata(path) {
+        Ok(found) => Ok(Some(found.len())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    // 本体が空だと、SQLiteは開いただけで復旧用のファイルを消すことがあるので、先に見る
+    match remains(db)? {
+        Some(1..) => {}
+        Some(0) => return Err(StoreError::Damaged),
+        None => {
+            for suffix in ["-wal", "-journal"] {
+                if remains(&beside(db, suffix))?.is_some_and(|size| size > 0) {
+                    return Err(StoreError::Damaged);
+                }
+            }
+            return Err(StoreError::Missing);
+        }
     }
-    let conn = connect(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let (application, form, objects): (i64, u32, i64) = conn.query_row(
+    let conn = connect_to_read(db)?;
+    let found = conn.query_row(
         "SELECT (SELECT application_id FROM pragma_application_id),
                 (SELECT user_version FROM pragma_user_version),
                 (SELECT count(*) FROM sqlite_schema)",
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
+    );
+    let (application, form, objects): (i64, u32, i64) = match found {
+        // 巻き戻しの要るジャーナルが残っている。ACZはWALだけを使うので、ACZのものではない
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if error.extended_code.get() == ffi::SQLITE_READONLY_ROLLBACK =>
+        {
+            return Err(StoreError::NotAcz);
+        }
+        found => found?,
+    };
     let known = FORMS.len() as u32;
     match (application, form) {
-        // 作り始めて、中身を確定する前に止まったもの
-        (0, 0) if objects == 0 => Err(StoreError::Missing),
         (APPLICATION, 1..) if form > known => Err(StoreError::TooNew { found: form, known }),
         (APPLICATION, 1..) => Ok(form),
+        (0, 0) if objects == 0 => Err(StoreError::Damaged),
         _ => Err(StoreError::NotAcz),
     }
 }

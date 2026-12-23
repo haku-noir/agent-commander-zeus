@@ -7,6 +7,10 @@ pub enum StoreError {
     Busy,
     #[error("データがまだない。初めの設定を行うか、データの根元の指定を確かめてください")]
     Missing,
+    #[error(
+        "データが失われたか、壊れているおそれがある。今あるファイルを消さずに、控えから戻してください"
+    )]
+    Damaged,
     #[error("データが既にある")]
     AlreadyExists,
     #[error("ACZのデータではないファイルがある")]
@@ -42,9 +46,12 @@ impl StoreError {
             Self::AlreadyExists => "blocked",
             Self::NotAcz | Self::TooNew { .. } | Self::OldSqlite(_) | Self::NoWal => "unsupported",
             Self::OpMismatch => "op_mismatch",
-            Self::ResultLost | Self::Id(_) | Self::Io(_) | Self::Sql(_) | Self::Broken(_) => {
-                "internal"
-            }
+            Self::Damaged
+            | Self::ResultLost
+            | Self::Id(_)
+            | Self::Io(_)
+            | Self::Sql(_)
+            | Self::Broken(_) => "internal",
         }
     }
 }

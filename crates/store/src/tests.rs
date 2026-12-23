@@ -20,6 +20,7 @@ use crate::{
     WriteTx, Writer,
 };
 
+mod broken;
 mod results;
 
 const OP: &str = "01JZZZZZZZ0000000000000001";
@@ -598,7 +599,9 @@ fn creation_cut_off_by_a_kill_can_be_started_again() {
     for (point, saved) in [
         ("create:wal", false),
         ("create:built", false),
-        ("create:committed", true),
+        ("create:committed", false),
+        ("create:closed", false),
+        ("create:placed", true),
     ] {
         let place = empty();
         drop(stopped(&place, "create", point));
