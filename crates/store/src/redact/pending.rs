@@ -8,11 +8,12 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::backup::{Files, broken_dbs};
 use crate::config::DataRoot;
+use crate::db::connect;
 use crate::sealed::{self, Found, UNFINISHED};
 use crate::{StoreError, Ulid, digest};
 
@@ -154,7 +155,7 @@ pub(crate) fn finish_on_open(root: &DataRoot, conn: &Connection) -> Result<(), S
         let stored = entry.stage == Stage::Stored
             || (entry.stage == Stage::Noted && stored(conn, &entry.op)?);
         // できなくても、開くのは止めない。続きを行うときに、もう一度試す
-        if stored && compact(conn).unwrap_or(false) {
+        if stored && compact(conn) == Packed::Done {
             entry.stage = Stage::Compacted;
         }
         kept.push(entry);
@@ -171,10 +172,38 @@ pub(super) fn stored(conn: &Connection, op: &str) -> Result<bool, StoreError> {
     Ok(conn.prepare_cached(sql)?.exists([op])?)
 }
 
-/// DBを詰め直し、書き込みの記録（WAL）を空にする。読んでいるものがあって空にできなければ、偽
-pub(super) fn compact(conn: &Connection) -> Result<bool, StoreError> {
-    conn.execute_batch("VACUUM")?;
-    empty_wal(conn)
+/// 詰め直しが、どこまでできたか
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Packed {
+    /// 詰め直せなかった
+    No,
+    /// 詰め直したが、読んでいるものがあって、書き込みの記録（WAL）を空にできない
+    WalLeft,
+    Done,
+}
+
+/// DBを詰め直し、WALを空にする。できなくても、中身は正しい
+pub(super) fn compact(conn: &Connection) -> Packed {
+    if conn.execute_batch("VACUUM").is_err() {
+        return Packed::No;
+    }
+    match empty_wal(conn) {
+        Ok(true) => Packed::Done,
+        _ => Packed::WalLeft,
+    }
+}
+
+/// 読んでいるものが終わるのを待ちながら、WALを空にする。一回ごとに短くあきらめるので、会話の保存を止めない
+pub(super) fn wait_to_empty_wal(root: &DataRoot) -> Result<bool, StoreError> {
+    let conn = connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.busy_timeout(Duration::from_millis(50))?;
+    for _ in 0..10 {
+        if empty_wal(&conn).unwrap_or(false) {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(false)
 }
 
 /// 読んでいるものがあれば、待たずにあきらめる。中身は正しく、後の書き込みで移る

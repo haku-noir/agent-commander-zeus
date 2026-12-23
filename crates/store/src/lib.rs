@@ -26,6 +26,7 @@ mod config;
 mod db;
 mod digest;
 mod error;
+mod export;
 mod id;
 mod journal;
 mod keep;
@@ -58,6 +59,7 @@ pub use config::{
 };
 pub use db::{Reader, WriteTx, Writer};
 pub use error::StoreError;
+pub use export::{EXPORT_NOTICE, ExportError, ExportPlace, Exported, Exporting};
 pub use id::{IdError, Source, SystemSource, Ulid};
 pub use keep::Day;
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};

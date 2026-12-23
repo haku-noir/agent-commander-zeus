@@ -8,6 +8,7 @@ use crate::db::FORMS;
 
 mod ai;
 pub(crate) mod erasing;
+mod exporting;
 mod given;
 mod holes;
 mod marking;

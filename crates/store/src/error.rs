@@ -29,7 +29,9 @@ pub enum StoreError {
     ResultLost,
     #[error("番号を使い切った")]
     NumbersUsedUp,
-    #[error("控えを作る間は掃除できず、掃除の間は控えを作れない")]
+    #[error(
+        "控えを作る間と書き出す間は、掃除も消去もできず、掃除と消去の間は、控えも書き出しも作れない"
+    )]
     BackupRunning,
     #[error("この番号の控えはない")]
     NoBackup,

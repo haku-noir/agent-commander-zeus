@@ -925,6 +925,33 @@ fn the_same_operation_goes_on_from_where_it_stopped() {
     assert_eq!(count("SELECT count(*) FROM requests"), 1);
 }
 
+/// 控えを直して確かめている間も、会話の保存は断られず、待たされない
+#[test]
+fn talks_go_on_while_the_backups_are_rewritten() {
+    let place = story();
+    let mut writer = place.open().unwrap();
+    (0..3).for_each(|_| _ = take(&mut writer));
+    let prepared = writer.redactor().prepare(wish(SECRET)).unwrap().unwrap();
+    let erasing = writer.erase(prepared).unwrap();
+    // 読んでいるものがあって、WALを空にするのを待つときも、止めない
+    let reader = place.direct();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM events")
+        .unwrap();
+    let finishing = std::thread::spawn(move || erasing.finish());
+    let (mut saved, mut longest) = (0, std::time::Duration::ZERO);
+    while !finishing.is_finished() {
+        let start = std::time::Instant::now();
+        save(&mut writer, "きれいな発言").unwrap();
+        longest = longest.max(start.elapsed());
+        saved += 1;
+    }
+    let done = finishing.join().unwrap().unwrap();
+    assert!(done.left.is_empty() && done.backups == 5, "{done:?}");
+    // SQLiteの鍵を待ち切ると5秒で断られる。その前に、必ず書ける
+    assert!(saved > 1 && longest.as_secs() < 4, "{saved}回、{longest:?}");
+}
+
 /// 100 MBのDBと控え10個で、何秒か。`--ignored --nocapture` で流す
 #[test]
 #[ignore = "時間を測るときだけ"]
@@ -965,7 +992,18 @@ fn how_long_it_takes() {
     let looked = start.elapsed();
     let erasing = writer.erase(prepared).unwrap();
     let stopped = start.elapsed() - looked;
-    let done = erasing.finish().unwrap();
+    // 控えを直している間の、会話の保存
+    let finishing = std::thread::spawn(move || erasing.finish());
+    let (mut saved, mut longest) = (0, std::time::Duration::ZERO);
+    while !finishing.is_finished() {
+        let one = std::time::Instant::now();
+        save(&mut writer, "きれいな発言").unwrap();
+        longest = longest.max(one.elapsed());
+        saved += 1;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let done = finishing.join().unwrap().unwrap();
+    println!("控えを直す間に {saved}回保存。最も待ったもの {longest:.1?}");
     println!(
         "DB {size} MB、控え {}個：探す {looked:.1?}、会話を止める {stopped:.1?}、全部で {:.1?}",
         done.backups,

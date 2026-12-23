@@ -22,6 +22,7 @@ use crate::{
 
 mod backup;
 mod broken;
+mod export;
 mod keep;
 mod ledger;
 mod redact;
@@ -553,6 +554,7 @@ fn child() {
         }
         "redact" => redact::again(&root, false),
         "erase-talk" => turns::erase_b(&root),
+        "export" => export::to_side(&root),
         "tidy" => {
             let writer = Writer::open(&root, SystemSource).unwrap();
             backup::tidy(&writer, "2040-01-01");

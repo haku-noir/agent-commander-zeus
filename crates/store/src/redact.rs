@@ -22,12 +22,13 @@ mod table;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::json;
 
 use crate::backup::{BackupFault, BackupInfo, BrokenDb, Files, Plain, broken_dbs};
-use crate::db::{FORMS, Writer, connect, connect_to_read, prepare_to_write};
+use crate::db::{FORMS, Writer, connect_to_read};
+use crate::export::{self, ExportPlace};
 use crate::requests::{record, recorded};
 use crate::results::{ResultStore, Sweeping};
 use crate::sealed::UNFINISHED;
@@ -40,7 +41,7 @@ pub(crate) use pending::{finish_on_open, mark_attachments, settle_attachments, t
 pub use table::{Effect, Guard, Place};
 
 use files::{Check, in_use, look_at_attachments, look_at_results, lost, not_known};
-use pending::{Entry, Stage, compact, set, stored};
+use pending::{Entry, Packed, Stage, compact, set, stored, wait_to_empty_wal};
 use table::{Finder, Paper, Swaps};
 
 #[derive(Debug, thiserror::Error)]
@@ -123,6 +124,8 @@ pub struct Look {
     pub fixed: Vec<(String, u64)>,
     /// 短いので、件数を見てから選んでもらう
     pub short: bool,
+    /// 前に書き出した場所。ACZの外にあるので、ここからは消えない
+    pub exports: Vec<ExportPlace>,
 }
 
 /// 消した結果
@@ -143,8 +146,17 @@ pub struct Erased {
     /// ファイルのバイト列でも確かめたか。番号や決まった言葉と重なる文字列では、列ごとにだけ確かめる
     pub raw_checked: bool,
     pub other_attachments: Vec<OtherAttachment>,
+    /// 前に書き出した場所。ACZの外にあるので、ここからは消えていない。利用者が自分で消す
+    pub exports: Vec<ExportPlace>,
     /// まだ消し切れていない所がある
     pub pending: bool,
+}
+
+fn masked(mut all: Vec<ExportPlace>, secrets: &Secrets) -> Vec<ExportPlace> {
+    for one in &mut all {
+        one.place = secrets.masked(&one.place);
+    }
+    all
 }
 
 /// 一つの控えの中
@@ -184,7 +196,20 @@ impl Redactor {
         let (papers, other_attachments) = look_at_attachments(root, &conn, secrets, chosen, false)?;
         let finder = Finder::new(secrets, &swaps, &papers);
         let found = finder.scan(&conn)?;
-        let places = found.places();
+        let mut places = found.places();
+        // 書き出した場所の名前にも、入っていることがある
+        let exports = export::places(root)?;
+        let named = exports.iter().map(|one| secrets.count(&one.place, false));
+        let named = named.sum();
+        if named > 0 {
+            places.push(Place {
+                reference: None,
+                table: "exports".into(),
+                column: "place".into(),
+                row: String::new(),
+                count: named,
+            });
+        }
 
         let files = Files::new(root);
         let (mut backups, mut unusable) = (vec![], vec![]);
@@ -222,6 +247,7 @@ impl Redactor {
             other_attachments,
             unread,
             short: secrets.short(),
+            exports: masked(exports, secrets),
         };
         Ok(Survey {
             look,
@@ -292,7 +318,7 @@ impl Redactor {
             op: before.map_or_else(|| wish.op.to_string(), |before| before.op),
             at: String::new(),
             stage: Stage::Noted,
-            in_data: !look.places.is_empty(),
+            in_data: look.places.iter().any(|one| one.table != "exports"),
             backups: with_it
                 .map(|one| (one.info.id.clone(), one.info.digest.clone()))
                 .collect(),
@@ -365,6 +391,7 @@ pub struct Prepared {
 #[must_use = "finish を呼ぶまで、控えには残っている"]
 pub struct Erasing {
     prepared: Prepared,
+    packed: Packed,
     /// 消した時刻
     at: String,
     places: Vec<Place>,
@@ -435,6 +462,9 @@ impl Writer {
         finder.erase(tx.conn(), &found, &at)?;
         let kept = finder.scan(tx.conn())?.places();
 
+        if survey.look.places.iter().any(|one| one.table == "exports") {
+            names.insert("exports".into());
+        }
         let backups = survey.backups.iter().filter(|one| one.count > 0);
         names.extend(backups.map(|one| format!("backup:{}", one.info.id)));
         if !names.is_empty() {
@@ -474,14 +504,16 @@ impl Writer {
         settle_attachments(&root, &self.conn)?;
         #[cfg(test)]
         crate::stop::at("redact:stored");
-        // できなくても、もうDBからは消えている。控えの後で、もう一度試す
-        if compact(&self.conn).unwrap_or(false) {
+        // できなくても、もうDBからは消えている。WALだけなら、控えの後で、もう一度試す
+        let packed = compact(&self.conn);
+        if packed == Packed::Done {
             entry.stage = Stage::Compacted;
             set(&root, &entry.op, Some(entry.clone()))?;
         }
         #[cfg(test)]
         crate::stop::at("redact:compacted");
         Ok(Erasing {
+            packed,
             prepared,
             at,
             places,
@@ -495,6 +527,7 @@ impl Erasing {
     /// 控えを直し、古い結果のファイルを消し、残っていないことを確かめる。会話は続けられる
     pub fn finish(self) -> Result<Erased, RedactError> {
         let Self {
+            packed,
             prepared,
             at,
             places,
@@ -555,14 +588,11 @@ impl Erasing {
         #[cfg(test)]
         crate::stop::at("redact:discarded");
 
-        if entry.stage < Stage::Compacted {
-            let again = connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            prepare_to_write(&again)?;
-            again.execute_batch("PRAGMA temp_store = MEMORY")?;
-            if compact(&again).unwrap_or(false) {
-                entry.stage = Stage::Compacted;
-            }
+        // 詰め直しからやり直すと、会話の保存を止める。それは、次に開いたときか、続きを行うときにする
+        if packed == Packed::WalLeft && wait_to_empty_wal(root)? {
+            entry.stage = Stage::Compacted;
         }
+        export::mask(root, |place| secrets.masked(place))?;
         let accepted: Vec<String> = [&entry.unusable[..], &entry.broken[..]].concat();
         let conn: Connection = connect_to_read(&root.db())?;
         let check = Check {
@@ -607,6 +637,7 @@ impl Erasing {
             unread: checked.unread,
             raw_checked: checked.raw,
             other_attachments: look.other_attachments,
+            exports: look.exports,
             pending,
         })
     }

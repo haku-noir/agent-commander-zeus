@@ -89,6 +89,11 @@ impl DataRoot {
         self.sky().join("erasing.json")
     }
 
+    /// 書き出した場所の一覧
+    pub(crate) fn exports(&self) -> PathBuf {
+        self.sky().join("exports.json")
+    }
+
     /// 控え、使ってよい番号の上限、印
     pub(crate) fn backup(&self) -> PathBuf {
         self.sky().join("backup")

@@ -272,7 +272,23 @@ fn takes_no_words(db: &Db, table: &str, column: &str) -> bool {
 /// 列を足して、どちらにも書かなければ、ここで落ちる
 #[test]
 fn every_column_is_erasable_or_has_no_secret() {
+    let missing = undecided(&filled());
+    assert!(
+        missing.is_empty(),
+        "消し方か、秘密が入らない訳を決めていない: {missing:?}"
+    );
+}
+
+/// 列を足すと、気づく
+#[test]
+fn an_added_column_is_noticed() {
     let db = filled();
+    db.accept("ALTER TABLE turns ADD COLUMN unsure TEXT");
+    assert_eq!(undecided(&db), ["turns.unsure"]);
+}
+
+/// 消し方も、秘密が入らない訳も決めていない列
+fn undecided(db: &Db) -> Vec<String> {
     let mut listed: Vec<String> = vec![];
     listed.extend(
         ERASABLE
@@ -294,23 +310,20 @@ fn every_column_is_erasable_or_has_no_secret() {
 
     let mut missing = vec![];
     let mut known = BTreeSet::new();
-    for (table, column) in columns(&db) {
+    for (table, column) in columns(db) {
         let name = format!("{table}.{column}");
         let sql =
             format!("SELECT count(*) FROM pragma_foreign_key_list('{table}') WHERE \"from\" = ?1");
         let points: i64 = db.0.query_row(&sql, [&column], |row| row.get(0)).unwrap();
         let time = column == "at" || column == "until" || column.ends_with("_at");
-        if !set.contains(&name) && points == 0 && !time && !takes_no_words(&db, &table, &column) {
+        if !set.contains(&name) && points == 0 && !time && !takes_no_words(db, &table, &column) {
             missing.push(name.clone());
         }
         known.insert(name);
     }
-    assert!(
-        missing.is_empty(),
-        "消し方か、秘密が入らない訳を決めていない: {missing:?}"
-    );
     let gone: Vec<_> = set.iter().filter(|name| !known.contains(**name)).collect();
     assert!(gone.is_empty(), "もうない列: {gone:?}");
+    missing
 }
 
 /// すべての列に秘密を入れ、口を開けて置き換えると、DBのどこにも残らない
