@@ -1,0 +1,84 @@
+//! 実行係が、準備と見張りのために読む口。
+
+use acz_rules::{InputId, ThreadId, TurnNo};
+use rusqlite::params;
+
+use super::TurnError;
+use super::names::{id, number};
+use super::with::{self, Notice};
+use crate::db::Writer;
+use crate::{StoreError, Ulid};
+
+/// Turnに入っている、取り下げていない入力
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputText {
+    pub id: InputId,
+    /// `turn_inputs.kind` の名前
+    pub kind: String,
+    /// 依頼と返信では、メッセージの本文。ACZの知らせには、本文がない
+    pub body: Option<String>,
+    pub attachments: Vec<Ulid>,
+}
+
+/// 終わっていないものがあり、誰かが受け持っているはずのThread
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Watched {
+    pub thread: ThreadId,
+    /// 送信済みのTurnがある
+    pub answering: bool,
+}
+
+impl Writer {
+    /// 届いた順に返す
+    pub fn turn_inputs(&self, who: ThreadId, turn: TurnNo) -> Result<Vec<InputText>, TurnError> {
+        let mut read = self.conn.prepare_cached(
+            "SELECT i.id, i.kind, ifnull(i.body, m.body), i.attachments
+             FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
+             WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL
+             AND i.delivery = 'with_turn' ORDER BY i.id",
+        )?;
+        let mut rows = read.query(params![id(who.0), turn.0.cast_signed()])?;
+        let mut found = vec![];
+        while let Some(row) = rows.next()? {
+            let attachments: String = row.get(3)?;
+            let attachments: Vec<String> =
+                serde_json::from_str(&attachments).map_err(StoreError::from)?;
+            let attachments = attachments
+                .iter()
+                .map(|a| Ok(Ulid::from_number(number(a)?)));
+            found.push(InputText {
+                id: InputId(number(&row.get::<_, String>(0)?)?),
+                kind: row.get(1)?,
+                body: row.get(2)?,
+                attachments: attachments.collect::<Result<_, TurnError>>()?,
+            });
+        }
+        Ok(found)
+    }
+
+    /// 準備中か送信済みのTurnか、プロセスが待っている許可のあるThread
+    pub fn watched(&self) -> Result<Vec<Watched>, TurnError> {
+        let mut read = self.conn.prepare_cached(
+            "SELECT thread_id, max(sent) FROM (
+                 SELECT thread_id, state = 'sent' AS sent FROM turns
+                 WHERE state = 'sent' OR prep_id IS NOT NULL
+                 UNION ALL SELECT thread_id, 0 FROM approvals
+                 WHERE state = 'waiting' AND kind IN ('run', 'tool', 'external'))
+             GROUP BY thread_id ORDER BY thread_id",
+        )?;
+        let mut rows = read.query([])?;
+        let mut found = vec![];
+        while let Some(row) = rows.next()? {
+            found.push(Watched {
+                thread: ThreadId(number(&row.get::<_, String>(0)?)?),
+                answering: row.get(1)?,
+            });
+        }
+        Ok(found)
+    }
+
+    /// 状態を変えずに、利用者へ知らせる。鍵があり、もう知らせてあれば偽
+    pub fn tell_user(&mut self, notice: &Notice) -> Result<bool, TurnError> {
+        self.change(|tx| with::notify(tx, notice))
+    }
+}

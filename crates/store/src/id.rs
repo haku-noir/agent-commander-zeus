@@ -13,11 +13,11 @@ pub struct Ulid(u128);
 
 impl Ulid {
     /// 規則の使う数との行き来
-    pub(crate) fn number(self) -> u128 {
+    pub fn number(self) -> u128 {
         self.0
     }
 
-    pub(crate) fn from_number(number: u128) -> Self {
+    pub fn from_number(number: u128) -> Self {
         Self(number)
     }
 }

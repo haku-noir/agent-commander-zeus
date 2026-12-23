@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
-use crate::{ApprovalKind, Handed, IdError, NewApproval, Session, Source as Clock};
+use crate::{
+    ApprovalKind, Handed, IdError, NewApproval, Notice, Session, Source as Clock, Watched,
+};
 
 const MINUTE: u64 = 60_000;
 
@@ -117,6 +119,58 @@ fn acz_7_a_restart_withdraws_what_a_process_was_waiting_for() {
     assert_eq!(place.one(states), format!("{} {}", each(1), each(2)));
 }
 
+/// 準備に渡す本文は、取り下げた分を除いて、届いた順。見張るのは、終わっていないものがあるThreadだけ
+#[test]
+fn the_runner_reads_the_words_and_the_unfinished_talks() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    assert_eq!(writer.watched().unwrap(), []);
+    for body in ["一", "二", "三"] {
+        say(&mut writer, A, body);
+    }
+    let read = |writer: &Writer, who| {
+        let all = writer.turn_inputs(who, TurnNo(1)).unwrap().into_iter();
+        all.map(|i| (i.id, i.kind, i.body.unwrap_or_default()))
+            .collect::<Vec<_>>()
+    };
+    let input = read(&writer, A)[1].0;
+    let by = Withdrawer::User;
+    op(&mut writer, A, Op::Withdraw { input, by });
+    let bodies: Vec<_> = read(&writer, A).into_iter().map(|i| i.2).collect();
+    assert_eq!(bodies, ["一", "三"]);
+    let watched = |answering| {
+        [Watched {
+            thread: A,
+            answering,
+        }]
+    };
+    prepare(&mut writer, A);
+    assert_eq!(writer.watched().unwrap(), watched(false));
+    commit(&mut writer, A, &With::default());
+    assert_eq!(writer.watched().unwrap(), watched(true));
+    // 依頼の本文は、メッセージにある
+    let ask = |new: &mut crate::Fresh<'_, '_>| MessageOp::Send {
+        id: new.message(),
+        kind: MessageKind::Question,
+        from: A,
+        to: B,
+    };
+    writer.message(ask, &letter(1, "質問")).unwrap();
+    let [(_, kind, body)] = &read(&writer, B)[..] else {
+        panic!()
+    };
+    assert_eq!((kind.as_str(), body.as_str()), ("question", "質問"));
+
+    let notice = Notice {
+        kind: "x".into(),
+        thread: Some(A),
+        body: json!({}),
+        once: Some("一度".into()),
+    };
+    assert!(writer.tell_user(&notice).unwrap());
+    assert!(!writer.tell_user(&notice).unwrap());
+}
+
 /// 答えは一度だけ。返せなかったことも残る
 #[test]
 fn an_answer_is_kept_once_with_whether_it_reached_the_process() {
@@ -224,6 +278,40 @@ fn a_process_that_remains_stops_only_its_talk() {
         assert_eq!(place.one(holds), "1cannot_start");
         assert_eq!(place.count("notifications"), 1, "同じプロセスは一度だけ");
     }
+}
+
+/// 待ちに戻したTurnは、前のSessionが終わっていても、新しいSessionで送れる
+#[test]
+fn a_returned_turn_can_be_sent_in_another_session() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    say(&mut writer, A, "始めて");
+    let send_in = |writer: &mut Writer, name: &str| {
+        let on = session(writer, A, name);
+        prepare(writer, A);
+        let sending = SendWith {
+            session: Some(on),
+            model: Some(name.into()),
+            ..SendWith::default()
+        };
+        let with = With {
+            sending: Some(sending),
+            ..With::default()
+        };
+        let then = commit(writer, A, &with);
+        let [(_, Act::Write(permit))] = &then[..] else {
+            panic!("書く権利が出ない: {then:?}")
+        };
+        (on, permit.token())
+    };
+    let (old, token) = send_in(&mut writer, "n1");
+    let proof = ReturnProof::SilentExit(token);
+    op(&mut writer, A, Op::Return(proof));
+    let ended = SessionChange::Ended("続けられない".into());
+    writer.change_session(old, &ended).unwrap();
+    let (new, _) = send_in(&mut writer, "n2");
+    let row = "SELECT session_id || model FROM turns";
+    assert_eq!(place.one(row), format!("{new}n2"));
 }
 
 /// 一つのThreadだけの後始末は、ほかの応答に触れない
