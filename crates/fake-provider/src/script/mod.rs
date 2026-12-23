@@ -139,6 +139,8 @@ struct State {
     steer: (SteerMode, Option<String>),
     usage: Option<Usage>,
     total_usage: (i64, i64, i64),
+    /// 再開の後に、もう一度知らせる使用量（Codex）。
+    usage_again: Option<Value>,
     /// Codex の、進んでいる圧縮の項目の番号。
     compact_item: String,
     /// Codex の `thread/queue/add` で預かった入力。
@@ -801,6 +803,7 @@ pub fn run(provider: Provider, script: &Path) {
         lifecycle: true,
         steer: (SteerMode::Accept, None),
         usage: None,
+        usage_again: None,
         total_usage: (0, 0, 0),
         compact_item: String::new(),
         staged: None,

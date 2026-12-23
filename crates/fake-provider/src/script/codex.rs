@@ -14,6 +14,7 @@ pub struct Codex;
 
 /// 利用者の設定の代わり。記録のフォルダに置く。
 const USER_CONFIG: &str = "user-config.json";
+const USAGE: &str = "thread/tokenUsage/updated";
 
 fn reply(id: &Value, result: Value) {
     send(&json!({ "id": id, "result": result }));
@@ -120,6 +121,23 @@ fn open(state: &mut State, id: &Value, method: &str, params: &Value) {
     result["thread"] = thread;
     result["model"] = json!(model);
     reply(id, result);
+    // 実物と同じく、前の応答の使用量を、その番号のまま届け直す。
+    if method == "thread/resume" {
+        let usage = state.session.usage.clone();
+        let count = |key: &str| {
+            let total = usage.as_ref().map(|u| &u["tokenUsage"]["total"][key]);
+            total.and_then(Value::as_i64).unwrap_or(0)
+        };
+        state.total_usage = (
+            count("inputTokens"),
+            count("cachedInputTokens"),
+            count("outputTokens"),
+        );
+        state.usage_again = usage;
+        if config["usage_after_start"] != true {
+            tell_usage_again(state);
+        }
+    }
     // `plugin_mcp` は、設定に出ないのに動く MCP。
     let own = config["mcp_servers"].as_object().into_iter().flatten();
     let own = own.filter(|(_, server)| server["enabled"] != false);
@@ -128,6 +146,12 @@ fn open(state: &mut State, id: &Value, method: &str, params: &Value) {
     for name in names {
         let status = json!({ "name": name, "status": "ready", "error": null });
         notify(state, "mcpServer/startupStatus/updated", status);
+    }
+}
+
+fn tell_usage_again(state: &mut State) {
+    if let Some(usage) = state.usage_again.take() {
+        notify(state, USAGE, usage);
     }
 }
 
@@ -246,7 +270,10 @@ impl Wire for Codex {
                 json!({ "rateLimits": { "primary": { "usedPercent": 42,
                     "windowDurationMins": 300, "resetsAt": 1_800_000_000 } } }),
             ),
-            "turn/start" => push(state, params["clientUserMessageId"].clone(), id, text),
+            "turn/start" => {
+                tell_usage_again(state);
+                push(state, params["clientUserMessageId"].clone(), id, text);
+            }
             "turn/steer" => steer(state, &id, params),
             "turn/interrupt" => {
                 reply(&id, json!({}));
@@ -374,12 +401,10 @@ impl Wire for Codex {
             "outputTokens": usage.output });
         let total = json!({ "inputTokens": total.0, "cachedInputTokens": total.1,
             "outputTokens": total.2 });
-        in_turn(
-            state,
-            "thread/tokenUsage/updated",
-            json!({ "tokenUsage": { "total": total, "last": last,
-                    "modelContextWindow": usage.window } }),
-        );
+        let params = json!({ "turnId": turn_id(state), "tokenUsage": { "total": total,
+            "last": last, "modelContextWindow": usage.window } });
+        state.session.usage = Some(params.clone());
+        notify(state, USAGE, params);
     }
 
     fn quota(&self, _state: &mut State, used_percent: f64, resets_at: i64) {
