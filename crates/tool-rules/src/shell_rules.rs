@@ -6,6 +6,7 @@ use crate::file_rules::{is_protected_file, path_hits};
 use crate::overrides::RuleOverrides;
 use crate::paths::Located;
 use crate::paths::{Location, Locator, PathResolver};
+use crate::publish;
 use crate::shell::Separator;
 use crate::shell::{self, Syntax, Word};
 use crate::{
@@ -237,41 +238,23 @@ fn is_null_device(target: &str) -> bool {
     )
 }
 
-fn not_read_method(method: &str) -> bool {
-    !matches!(
-        method.to_ascii_uppercase().as_str(),
-        "GET" | "HEAD" | "OPTIONS"
-    )
-}
-
 pub(super) const WRAPPERS: &[&str] = &[
-    "time", "nice", "nohup", "command", "exec", "call", "builtin", "xargs", "stdbuf",
-];
-
-const REMOTE_PROGRAMS: &[&str] = &[
-    "ssh", "scp", "sftp", "rsync", "ftp", "telnet", "nc", "ncat", "netcat",
-];
-
-const CLOUD_PROGRAMS: &[&str] = &[
-    "aws",
-    "gcloud",
-    "gsutil",
-    "az",
-    "kubectl",
-    "helm",
-    "terraform",
-    "pulumi",
-    "vercel",
-    "netlify",
-    "firebase",
-    "heroku",
-    "fly",
-    "flyctl",
-    "wrangler",
-    "doctl",
-    "gh",
-    "glab",
-    "supabase",
+    "time",
+    "nice",
+    "nohup",
+    "command",
+    "exec",
+    "call",
+    "builtin",
+    "xargs",
+    "stdbuf",
+    "timeout",
+    "setsid",
+    "ionice",
+    "winpty",
+    "unbuffer",
+    "caffeinate",
+    "chronic",
 ];
 
 const OS_PROGRAMS: &[&str] = &[
@@ -1327,6 +1310,12 @@ impl<R: PathResolver> Scope<'_, R> {
             );
         } else {
             self.program_rules(&program, args, hits, nested);
+            let texts: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+            let found =
+                publish::classify(&publish::name(&first.text), &texts, rest == Rest::Computed);
+            if let Some((rule, detail)) = found {
+                hits.push(ask(rule, detail));
+            }
         }
         if uncertain && let Some(failure) = &mut self.failure {
             failure.merge(before.clone());
@@ -1845,81 +1834,6 @@ impl<R: PathResolver> Scope<'_, R> {
                 }
             }
 
-            // ---- 外部への送信 ----
-            "curl" => {
-                let mut send = false;
-                for (index, arg) in texts.iter().enumerate() {
-                    let following = texts.get(index + 1).copied().unwrap_or("");
-                    if let Some(long) = arg.strip_prefix("--") {
-                        let (name, value) = long.split_once('=').unwrap_or((long, following));
-                        send |= name.starts_with("data")
-                            || name.starts_with("form")
-                            || name == "upload-file"
-                            || name == "json"
-                            || (name == "request" && not_read_method(value));
-                    } else if let Some(cluster) = arg.strip_prefix('-') {
-                        send |= cluster.contains(['d', 'F', 'T']);
-                        if let Some(position) = cluster.find('X') {
-                            let attached = &cluster[position + 1..];
-                            let method = if attached.is_empty() {
-                                following
-                            } else {
-                                attached
-                            };
-                            send |= not_read_method(method);
-                        }
-                    }
-                }
-                if send {
-                    hits.push(ask(rule::NETWORK_SEND, "curl による外部への送信"));
-                }
-            }
-            "wget" => {
-                let send = texts.iter().enumerate().any(|(index, arg)| {
-                    arg.starts_with("--post-")
-                        || arg.starts_with("--body-")
-                        || arg.strip_prefix("--method").is_some_and(|rest| {
-                            let value = rest
-                                .strip_prefix('=')
-                                .unwrap_or_else(|| texts.get(index + 1).copied().unwrap_or(""));
-                            not_read_method(value)
-                        })
-                });
-                if send {
-                    hits.push(ask(rule::NETWORK_SEND, "wget による外部への送信"));
-                }
-            }
-            "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => {
-                let send = lower.iter().enumerate().any(|(index, arg)| {
-                    ps_flag(arg, "-body", 2)
-                        || ps_flag(arg, "-infile", 3)
-                        || ps_flag(arg, "-form", 2)
-                        || (ps_flag(arg, "-method", 3)
-                            && not_read_method(lower.get(index + 1).map_or("", String::as_str)))
-                });
-                if send {
-                    hits.push(ask(
-                        rule::NETWORK_SEND,
-                        format!("{program} による外部への送信"),
-                    ));
-                }
-            }
-
-            // ---- パッケージの公開と認証 ----
-            "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "docker" | "podman" | "gem" | "twine"
-            | "uv" | "poetry" => match sub {
-                "publish" | "push" | "upload" | "yank" | "unpublish" | "deprecate" => {
-                    hits.push(ask(
-                        rule::PACKAGE_PUBLISH,
-                        format!("外部への公開: {program} {sub}"),
-                    ));
-                }
-                "login" | "logout" | "adduser" | "token" | "owner" | "access" => hits.push(ask(
-                    rule::AUTH_CHANGE,
-                    format!("認証・権限の変更: {program} {sub}"),
-                )),
-                _ => {}
-            },
             "net" if matches!(sub, "user" | "localgroup" | "share" | "use" | "accounts") => {
                 hits.push(ask(rule::OS_CHANGE, format!("OS の設定変更: net {sub}")));
             }
@@ -1975,14 +1889,6 @@ impl<R: PathResolver> Scope<'_, R> {
                 }
             }
 
-            _ if REMOTE_PROGRAMS.contains(&program) => hits.push(ask(
-                rule::REMOTE_ACCESS,
-                format!("外部のホストへの接続: {program}"),
-            )),
-            _ if CLOUD_PROGRAMS.contains(&program) => hits.push(ask(
-                rule::CLOUD_CLI,
-                format!("クラウド・外部サービスの CLI: {program}"),
-            )),
             _ if OS_PROGRAMS.contains(&program) => hits.push(ask(
                 rule::OS_CHANGE,
                 format!("OS の設定・権限の変更: {program}"),

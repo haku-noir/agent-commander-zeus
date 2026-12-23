@@ -12,6 +12,7 @@ mod guarded;
 mod mode;
 mod overrides;
 mod paths;
+mod publish;
 mod sed;
 mod shell;
 mod shell_rules;
