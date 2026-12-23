@@ -42,7 +42,8 @@ fn once(all: &[&str]) -> String {
 const PREPARE: &str = "UPDATE turns SET prep_id = '#p1'";
 const CLEAR: &str = "UPDATE turns SET prep_id = NULL";
 const RETURN: &str =
-    "UPDATE turns SET state = 'waiting', returned = 1, sent_at = NULL, tokens = NULL";
+    "UPDATE turns SET state = 'waiting', returned = 1, sent_at = NULL, tokens = NULL,
+         answer_order = NULL, included = NULL";
 const UNKNOWN: &str = "UPDATE turns SET state = 'unknown'";
 
 fn stopped(why: &str) -> String {
@@ -89,7 +90,7 @@ fn a_steered_input_takes_every_path_of_the_design() {
     let db = Db::new();
     db.answering("a", 1);
     let steer = |id: &str, turn: u32| {
-        let columns = ", body, delivery, steer_token, steer_state";
+        let columns = ", body, delivery, token, steer_state";
         input(
             id,
             "a",
@@ -103,7 +104,7 @@ fn a_steered_input_takes_every_path_of_the_design() {
     for id in ["s1", "s2", "s3", "s4"] {
         db.accept(&steer(id, 1));
     }
-    let waiting = "delivery = 'with_turn', steer_token = NULL, steer_state = NULL";
+    let waiting = "delivery = 'with_turn', token = NULL, steer_state = NULL";
     db.accept(&once(&[
         &open("a", 2),
         &set("s1", &format!("turn = 2, {waiting}")),
@@ -112,27 +113,31 @@ fn a_steered_input_takes_every_path_of_the_design() {
     // 読まれなかった二つをまとめた、送信済みのTurn
     let carried = |number: u32, tokens: &str| {
         format!(
-            "INSERT INTO turns (thread_id, number, state, created_at, sent_at, tokens)
-             VALUES ('#a', {number}, 'sent', '@6', '@6', '{tokens}')"
+            "INSERT INTO turns (thread_id, number, state, created_at, sent_at, tokens, answer_order, included)
+             VALUES ('#a', {number}, 'sent', '@6', '@6', '{tokens}', {number}, '[1]')"
         )
     };
+    let into = |number: u32| format!("turn = {number}, delivery = 'with_turn', steer_state = NULL");
     db.accept(&once(&[
         &set("s2", "steer_state = 'read'"),
         &of(COMPLETE, "a", 1),
         &carried(3, "[\"s3\", \"s4\"]"),
-        &set("s3", "turn = 3"),
-        &set("s4", "turn = 3"),
+        &set("s3", &into(3)),
+        &set("s4", &into(3)),
     ]));
-    // 一つだけが読まれて終わったので、残りをもう一度移す
+    // T5。一つだけが受領されたので、残りは「差し込み中」になる
     db.accept(&once(&[
-        &of(RECEIVE, "a", 3),
-        &set("s3", "steer_state = 'read'"),
+        &set("s4", "delivery = 'steer', steer_state = 'saving'"),
+        &of(&format!("{RECEIVE}, tokens = '[\"s3\"]'"), "a", 3),
+    ]));
+    // それも読まれないまま終わったので、もう一度、新しいTurnへ移す
+    db.accept(&once(&[
         &of(COMPLETE, "a", 3),
         &carried(4, "[\"s4\"]"),
-        &set("s4", "turn = 4"),
+        &set("s4", &into(4)),
     ]));
     // まとめたTurnが、何も出さずに終わって待ちに戻る（T8）。取り下げもできる
-    db.accept(&once(&[&of(RETURN, "a", 4), &set("s4", waiting)]));
+    db.accept(&once(&[&of(RETURN, "a", 4), &set("s4", "token = NULL")]));
     db.accept(&set("s4", "withdrawn_at = '@7'"));
     db.accept(&of(&stopped("withdrawn"), "a", 4));
 
@@ -174,8 +179,9 @@ fn a_thread_stops_starts_and_drops_its_inputs() {
     db.accept("DELETE FROM thread_holds");
     db.accept(&of(PREPARE, "a", 2));
     let own =
-        "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, tokens)
-               VALUES ('#a', 3, 'sent', '@6', '@6', '@6', '[\"own\"]')";
+        "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, tokens,
+                   answer_order, included)
+               VALUES ('#a', 3, 'sent', '@6', '@6', '@6', '[\"own\"]', 2, '[1]')";
     db.accept(&once(&[&of(CLEAR, "a", 2), own]));
     db.accept(&of(COMPLETE, "a", 3));
     db.accept(&of(PREPARE, "a", 2));
@@ -325,53 +331,60 @@ fn an_actor_goes_on_in_a_new_thread() {
     );
 }
 
-/// 分岐（4章）。終わったTurnを、同じ番号で写す。写すときも、待ちから順に進める
+/// 分岐（4章）。終わったTurnを、同じ番号と、同じ応答した順で写す。待ちのTurnを番号の順に作ってから、
+/// 応答した順に進める
 #[test]
-fn a_fork_copies_ended_turns_with_their_numbers() {
+fn a_fork_copies_ended_turns_with_their_numbers_and_order() {
     let db = Db::new();
     db.completed("a", 1);
-    db.answering("a", 2);
-    let columns = ", body, delivery, steer_token, steer_state";
-    db.accept(&input(
-        "s",
-        "a",
-        2,
-        "user",
-        columns,
-        ", 'x', 'steer', 't', 'saving'",
-    ));
+    db.waiting("a", 2);
+    let own =
+        "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, tokens,
+                   answer_order, included)
+               VALUES ('#a', 3, 'sent', '@6', '@6', '@6', '[\"own\"]', 2, '[1]')";
+    db.accept(own);
+    db.accept(&of(COMPLETE, "a", 3));
+    db.accept(&of(&format!("{SEND}, included = '[1, 3]'"), "a", 2));
+    db.accept(&of(RECEIVE, "a", 2));
+    let columns = ", body, delivery, token, steer_state";
+    let steer = |id: &str, thread: &str| {
+        input(
+            id,
+            thread,
+            2,
+            "user",
+            columns,
+            ", 'x', 'steer', 't', 'saving'",
+        )
+    };
+    db.accept(&steer("s", "a"));
     db.accept("UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#s'");
     db.accept(&of(COMPLETE, "a", 2));
     db.accept(
         "INSERT INTO threads (id, workspace_id, profile_id, forked_from, forked_turn, ai, created_at)
          VALUES ('#f', '#w', '#p', '#a', 2, '{\"all\":\"allow\"}', '@9')",
     );
-    let mut copy = vec![];
-    for number in [1, 2] {
-        copy.push(open("f", number));
-        copy.push(input(
-            &format!("f{number}"),
-            "f",
-            number,
-            "user",
-            ", body",
-            ", '入力'",
-        ));
-        copy.push(of(SEND, "f", number));
-        copy.push(of(RECEIVE, "f", number));
-        if number == 2 {
-            copy.push(input(
-                "fs",
-                "f",
-                2,
-                "user",
-                columns,
-                ", 'x', 'steer', 't', 'saving'",
-            ));
-            copy.push("UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#fs'".into());
-        }
-        copy.push(of(COMPLETE, "f", number));
-    }
-    let copy: Vec<&str> = copy.iter().map(String::as_str).collect();
-    db.accept(&once(&copy));
+    let put = |number: u32| input(&format!("f{number}"), "f", number, "resume", "", "");
+    let send = |order: u32, included: &str| {
+        format!(
+            "UPDATE turns SET state = 'sent', sent_at = '@2', tokens = '[1]', answer_order = {order},
+                 included = '{included}'"
+        )
+    };
+    db.accept(&once(&[
+        &open("f", 1),
+        &open("f", 2),
+        &put(1),
+        &put(2),
+        &of(&send(1, "[]"), "f", 1),
+        &of(RECEIVE, "f", 1),
+        &of(COMPLETE, "f", 1),
+        &own.replace("'#a'", "'#f'"),
+        &of(COMPLETE, "f", 3),
+        &of(&send(3, "[1, 3]"), "f", 2),
+        &of(RECEIVE, "f", 2),
+        &steer("fs", "f"),
+        "UPDATE turn_inputs SET steer_state = 'read' WHERE id = '#fs'",
+        &of(COMPLETE, "f", 2),
+    ]));
 }

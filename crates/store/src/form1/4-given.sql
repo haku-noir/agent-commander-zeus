@@ -91,21 +91,19 @@ CREATE TABLE turn_files (
     FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number)
 ) STRICT, WITHOUT ROWID;
 
--- 送れないものを含むTurnのうち、利用者が見て、このプロバイダに渡してよいとした範囲。
+-- 送れないものを含むTurnのうち、利用者が見て、このプロバイダに渡してよいとしたもの。turns は番号の
+-- 集まりで持つ。応答した順は番号の順と違うことがあり、始めと終わりでは、見ていないTurnが入り得るため。
 -- 許した後に新しく送れなくなったら、行は残し、ended_at と理由を付けて外す
 CREATE TABLE clearances (
     id         TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
-    thread_id  TEXT NOT NULL,
+    thread_id  TEXT NOT NULL REFERENCES threads (id),
     provider   TEXT NOT NULL,
-    first_turn INTEGER NOT NULL,
-    last_turn  INTEGER NOT NULL,
+    turns      TEXT NOT NULL CHECK (json_valid(turns) AND json_type(turns) = 'array'
+                   AND json_array_length(turns) >= 1),
     actor      TEXT NOT NULL,
     at         TEXT NOT NULL,
     ended_at   TEXT,
     end_reason TEXT,
-    FOREIGN KEY (thread_id, first_turn) REFERENCES turns (thread_id, number),
-    FOREIGN KEY (thread_id, last_turn) REFERENCES turns (thread_id, number),
-    CHECK (last_turn >= first_turn),
     CONSTRAINT clearance_end_has_reason CHECK ((ended_at IS NULL) = (end_reason IS NULL))
 ) STRICT, WITHOUT ROWID;
 
@@ -113,10 +111,15 @@ CREATE TRIGGER clearances_no_replace BEFORE INSERT ON clearances
 WHEN EXISTS (SELECT 1 FROM clearances WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 許した範囲は置き換えられない'); END;
 
+CREATE TRIGGER clearances_real_turns BEFORE INSERT ON clearances
+WHEN EXISTS (SELECT 1 FROM json_each(NEW.turns) AS one WHERE one.type <> 'integer' OR NOT EXISTS (
+        SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, one.value)))
+BEGIN SELECT RAISE(ABORT, 'clearances: turns は、このThreadのTurnの番号だけ'); END;
+
 CREATE TRIGGER clearances_only_end BEFORE UPDATE ON clearances
 WHEN OLD.ended_at IS NOT NULL
-     OR (NEW.id, NEW.thread_id, NEW.provider, NEW.first_turn, NEW.last_turn, NEW.actor, NEW.at)
-        IS NOT (OLD.id, OLD.thread_id, OLD.provider, OLD.first_turn, OLD.last_turn, OLD.actor, OLD.at)
+     OR (NEW.id, NEW.thread_id, NEW.provider, NEW.turns, NEW.actor, NEW.at)
+        IS NOT (OLD.id, OLD.thread_id, OLD.provider, OLD.turns, OLD.actor, OLD.at)
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 許した範囲は変えられず、外したら戻せない'); END;
 
 CREATE TRIGGER clearances_no_delete BEFORE DELETE ON clearances

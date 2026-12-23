@@ -83,9 +83,8 @@ fn a_text_without_another_original_is_kept_once() {
 }
 
 #[test]
-fn files_and_clearances_point_at_real_turns() {
+fn changed_files_belong_to_a_real_turn() {
     let db = Db::with_request();
-    db.completed("a", 2);
     db.accept("INSERT INTO turn_files VALUES ('#a', 1, 'docs/plan.md')");
     db.refuse(
         "UNIQUE",
@@ -95,12 +94,4 @@ fn files_and_clearances_point_at_real_turns() {
         "FOREIGN KEY",
         "INSERT INTO turn_files VALUES ('#a', 9, 'docs/plan.md')",
     );
-    let clear = |first: u32, last: u32| {
-        format!(
-            "INSERT INTO clearances VALUES ('#k', '#a', 'codex', {first}, {last}, 'user', '@6', NULL, NULL)"
-        )
-    };
-    db.refuse("CHECK", &clear(2, 1));
-    db.refuse("FOREIGN KEY", &clear(1, 9));
-    db.accept(&clear(1, 2));
 }

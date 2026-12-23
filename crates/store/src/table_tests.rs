@@ -186,7 +186,9 @@ impl Db {
 }
 
 const SEND: &str =
-    "UPDATE turns SET state = 'sent', sent_at = '@2', tokens = '[\"x\"]', prep_id = NULL";
+    "UPDATE turns SET state = 'sent', sent_at = '@2', tokens = '[\"x\"]', prep_id = NULL,
+         answer_order = (SELECT ifnull(max(answer_order), 0) + 1 FROM turns AS other
+                         WHERE other.thread_id = turns.thread_id)";
 const RECEIVE: &str = "UPDATE turns SET received_at = '@3'";
 const COMPLETE: &str = "UPDATE turns SET state = 'completed', ended_at = '@4'";
 

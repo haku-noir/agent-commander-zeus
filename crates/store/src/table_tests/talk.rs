@@ -6,7 +6,8 @@ const PREPARE: &str = "UPDATE turns SET prep_id = '#x'";
 const INTERRUPT: &str = "UPDATE turns SET state = 'interrupted', why = 'failed', ended_at = '@4'";
 const UNKNOWN: &str = "UPDATE turns SET state = 'unknown'";
 const RETURN: &str =
-    "UPDATE turns SET state = 'waiting', returned = 1, sent_at = NULL, tokens = NULL";
+    "UPDATE turns SET state = 'waiting', returned = 1, sent_at = NULL, tokens = NULL,
+         answer_order = NULL, included = NULL";
 
 /// `更新 WHERE Thread aのその番号`
 fn at(update: &str, number: u32) -> String {
@@ -25,8 +26,8 @@ fn sent(number: u32) -> String {
     turn(
         number,
         "sent",
-        ", sent_at, received_at, tokens",
-        ", '@2', '@2', '[\"y\"]'",
+        ", sent_at, received_at, tokens, answer_order",
+        ", '@2', '@2', '[\"y\"]', 99",
     )
 }
 
@@ -347,8 +348,8 @@ fn a_turn_has_the_columns_its_state_needs() {
             "UPDATE turns SET state = 'sent', tokens = '[\"x\"]'",
         ),
         (
-            "CHECK",
-            "UPDATE turns SET state = 'sent', sent_at = '@2', tokens = '[]'",
+            "json_type(tokens)",
+            "UPDATE turns SET state = 'sent', sent_at = '@2', answer_order = 1, tokens = '[]'",
         ),
         ("interrupted_has_why", "UPDATE turns SET why = 'failed'"),
         ("only_ended_is_undone", "UPDATE turns SET undone = 1"),

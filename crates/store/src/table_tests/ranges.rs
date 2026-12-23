@@ -26,7 +26,7 @@ fn bare() -> Db {
          INSERT INTO turn_inputs (id, thread_id, turn, kind, from_thread, message_id, written_turn,
                  written_reads, created_at)
              VALUES ('#q', '#b', 2, 'request', '#a', '#m', 1, 0, '@5');
-         INSERT INTO turn_inputs (id, thread_id, turn, kind, body, delivery, steer_token, steer_state,
+         INSERT INTO turn_inputs (id, thread_id, turn, kind, body, delivery, token, steer_state,
                  created_at)
              VALUES ('#t', '#c', 2, 'user', '', 'steer', 't', 'saving', '@5');
          INSERT INTO events (id, thread_id, turn, kind, at, data)
@@ -84,7 +84,8 @@ fn values_stay_in_their_range() {
         ("turns", "number", zero),
         ("turns", "why", word),
         ("turns", "resumed", two),
-        ("turns", "left_out", object),
+        ("turns", "included", object),
+        ("turns", "answer_order", zero),
         ("turns", "undone", two),
         ("turns", "ai", object),
         ("thread_holds", "tries", zero),
@@ -146,14 +147,14 @@ fn a_steer_is_whole_without_triggers() {
     let db = bare();
     for (reason, set) in [
         ("steer_is_whole", "steer_state = NULL"),
-        ("steer_is_whole", "steer_token = NULL"),
+        ("steer_is_whole", "token = NULL"),
         ("steer_is_whole", "delivery = 'with_turn'"),
         ("steer_is_not_withdrawn", "withdrawn_at = '@6'"),
     ] {
         let sql = format!("UPDATE turn_inputs SET {set} WHERE id = '#t'");
         db.refuse(reason, &sql);
     }
-    let steer = "delivery = 'steer', steer_token = 't', steer_state = 'saving'";
+    let steer = "delivery = 'steer', token = 't', steer_state = 'saving'";
     db.refuse(
         "not_steerable",
         &format!("UPDATE turn_inputs SET {steer} WHERE id = '#q'"),
