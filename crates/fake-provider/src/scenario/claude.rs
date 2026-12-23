@@ -1,12 +1,10 @@
 //! 試験用の、偽の `claude`（stream-json）。
 
-#[path = "support.rs"]
-mod support;
-
 use std::io::BufRead;
 
 use serde_json::{Value, json};
-use support::{Ask, Scenario, send};
+
+use super::{self as support, Ask, Scenario, send};
 
 fn delta(text: &str) {
     send(&json!({ "type": "stream_event", "event": {
@@ -22,7 +20,7 @@ fn result(extra: Value) {
     send(&line);
 }
 
-fn main() {
+pub fn run() {
     support::record_start("claude");
     // 知らないセッションの再開を求められたら、本物と同じく、何も返さずに終わる。
     let args: Vec<String> = std::env::args().collect();

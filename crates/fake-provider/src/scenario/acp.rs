@@ -1,12 +1,10 @@
 //! 試験用の、偽の ACP エージェント（JSON-RPC 2.0）。
 
-#[path = "support.rs"]
-mod support;
-
 use std::io::BufRead;
 
 use serde_json::{Value, json};
-use support::{Ask, Scenario, send};
+
+use super::{self as support, Ask, Scenario, send};
 
 const SESSION: &str = "acp-session-1";
 const FORKED: &str = "forked";
@@ -23,7 +21,7 @@ fn chunk(text: &str) {
 }
 
 /// 設定の選択肢。いまの値を入れて返す。
-fn config_options(model: &str, effort: &str) -> Value {
+pub(crate) fn config_options(model: &str, effort: &str) -> Value {
     json!([
         { "id": "model", "name": "Model", "category": "model", "type": "select",
           "currentValue": model, "options": [
@@ -55,7 +53,7 @@ fn print_usage() {
     );
 }
 
-fn main() {
+pub fn run() {
     if std::env::args().nth(1).as_deref() == Some("usage") {
         return print_usage();
     }

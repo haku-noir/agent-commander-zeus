@@ -1,7 +1,11 @@
-//! 試験用の偽のプロバイダ CLI が共有する部分。
+//! 台本がないときの偽の CLI。
 //!
 //! 偽の CLI は、受け取った指示の中の `scenario:<名前>` で、どう振る舞うかを決める。
 //! 本物のプロバイダも、外部のサービスも呼ばない。
+
+pub mod acp;
+pub mod claude;
+pub mod codex;
 
 use std::io::Write;
 
@@ -118,5 +122,4 @@ pub const DENIED_TEXT: &str = "拒否されたのでやめました";
 pub const SLOW_TEXT: &str = "作業中です";
 pub const LIMIT_MESSAGE: &str = "usage limit reached";
 /// 利用枠が戻る時刻（秒）。
-#[allow(dead_code)]
 pub const QUOTA_RESETS_AT: i64 = 1_800_000_000;

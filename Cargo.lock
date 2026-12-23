@@ -27,6 +27,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "acz-fake-provider"
+version = "0.1.0"
+dependencies = [
+ "acz-provider-acp",
+ "acz-provider-claude",
+ "acz-provider-codex",
+ "acz-provider-traits",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "acz-os-platform"
 version = "0.1.0"
 dependencies = [
@@ -91,6 +104,7 @@ version = "0.1.0"
 dependencies = [
  "acz-cli",
  "acz-core-domain",
+ "acz-fake-provider",
  "acz-os-platform",
  "acz-provider-acp",
  "acz-provider-claude",

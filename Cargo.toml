@@ -13,6 +13,7 @@ members = [
     "crates/tool-rules",
     "crates/cli",
     "crates/server",
+    "crates/fake-provider",
     "tools/repo-guard",
 ]
 
@@ -35,6 +36,7 @@ acz-provider-codex = { path = "crates/provider-codex" }
 acz-workspace-git = { path = "crates/workspace-git" }
 acz-tool-rules = { path = "crates/tool-rules" }
 acz-cli = { path = "crates/cli" }
+acz-fake-provider = { path = "crates/fake-provider" }
 
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
