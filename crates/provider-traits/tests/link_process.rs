@@ -14,6 +14,9 @@ const ROLE: &str = "ACZ_TEST_ROLE";
 const PID_FILE: &str = "ACZ_TEST_PID_FILE";
 const SECRET: &str = "fictional-secret-value";
 
+/// 書き終わらない書き込みを待つ上限。
+const WRITE_LIMIT: Duration = Duration::from_secs(1);
+
 fn start(
     program: &str,
     args: &[String],
@@ -26,6 +29,7 @@ fn start(
         args,
         cwd,
         env: &env,
+        write_limit: WRITE_LIMIT,
     })
     .unwrap();
     let (sender, heard) = channel();
@@ -172,6 +176,25 @@ fn closing_ends_a_write_the_cli_never_reads() {
 }
 
 #[test]
+fn a_cli_that_stops_reading_does_not_hold_the_writer_forever() {
+    let dir = tempfile::tempdir().unwrap();
+    let (process, heard) = role(dir.path(), "deaf");
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| process.write(&"x".repeat(4 << 20)));
+        std::thread::sleep(WRITE_LIMIT / 5);
+        // 詰まった書き込みの後ろに並んだものは、書き始めていないと言い切れる。
+        let second = scope.spawn(|| process.write("{}"));
+        assert!(matches!(first.join().unwrap(), Wrote::Unclear(_)));
+        assert!(matches!(second.join().unwrap(), Wrote::NotWritten(_)));
+    });
+    let start = std::time::Instant::now();
+    assert!(matches!(process.write("{}"), Wrote::NotWritten(_)));
+    assert!(start.elapsed() < WRITE_LIMIT / 2);
+    process.close();
+    assert!(finish(&heard).1.closed);
+}
+
+#[test]
 fn a_program_that_is_not_there_is_an_error_without_the_secrets() {
     let dir = tempfile::tempdir().unwrap();
     let env = EnvVars::new(vec![("ACZ_TOKEN".into(), SECRET.into())]);
@@ -180,6 +203,7 @@ fn a_program_that_is_not_there_is_an_error_without_the_secrets() {
         args: &[],
         cwd: dir.path(),
         env: &env,
+        write_limit: WRITE_LIMIT,
     });
     let error = result.err().unwrap().to_string();
     assert!(!error.contains(SECRET), "{error}");

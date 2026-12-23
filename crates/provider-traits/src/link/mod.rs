@@ -5,6 +5,7 @@
 //!
 //! 上の階層の `ProviderAdapter` と `NormalizedStreamEvent` は、古いサーバーだけが使う。
 
+mod asks;
 mod process;
 mod signal;
 mod unwrap;
@@ -16,6 +17,7 @@ use std::sync::mpsc::Receiver;
 pub use acz_os_platform::ProcessId;
 pub use acz_rules::Token;
 
+pub use asks::{Asked, Asks, Dropped, Question};
 pub use process::{Exit, Heard, Launch, LineReader, LinkProcess};
 pub use signal::{
     Ask, AskId, BODY_LIMIT, Break, Item, Permission, Signal, SteerAnswer, SteerRefusal, clip,
@@ -194,6 +196,10 @@ pub trait Link: Send + Sync {
     fn process(&self) -> ProcessId;
 
     /// 新しい応答を始める入力を書く。
+    ///
+    /// プロバイダが自分から始めた応答の最中なら、断らずに書く。その応答が終わってから始まる。
+    /// 行き違いで、その応答の中で読まれることもある。どちらでも、番号は一度だけ `Began` と
+    /// `Completed`（または `Broken`）に出る。ほかの応答の最中なら [`Unwritten::Busy`]。
     fn send(&self, token: Token, input: &TurnInput) -> Wrote;
 
     /// 応答中の会話に差し込む。受け取られたかは [`Signal::Steer`] で伝える。

@@ -5,6 +5,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -19,12 +20,15 @@ const STDERR_SHOWN: usize = 4 * 1024;
 const STDERR_KEPT: usize = 4 * STDERR_SHOWN;
 /// 終わった後の残りの出力と、止めた後の終わりを待つ上限。
 const GRACE: Duration = Duration::from_secs(3);
+const STUCK: &str = "CLI が入力を読まないので、書き込みをやめました";
 
 pub struct Launch<'a> {
     pub program: &'a str,
     pub args: &'a [String],
     pub cwd: &'a Path,
     pub env: &'a EnvVars,
+    /// 1 行を書き終えるのを待つ上限。CLI が入力を読まなくなると、書き込みは終わらない。
+    pub write_limit: Duration,
 }
 
 /// 届いたもの。最後に一度だけ `Exit` が来る。
@@ -74,6 +78,8 @@ impl Watch {
 
 struct Job {
     line: Vec<u8>,
+    /// 書き始めたか、書くのをやめたか。先に立てた方が決める。
+    taken: Arc<AtomicBool>,
     reply: Sender<Wrote>,
 }
 
@@ -91,6 +97,9 @@ pub struct LinkProcess {
     group: Arc<AgentGroup>,
     watch: Arc<Watch>,
     writer: Mutex<Sender<Job>>,
+    write_limit: Duration,
+    /// 上限までに書き終わらなかった。もう何も書かない。
+    stuck: Arc<AtomicBool>,
 }
 
 /// CLI からの出力を読む口。
@@ -131,7 +140,9 @@ impl LinkProcess {
         let (pump, pumped) = channel();
 
         let (writer, jobs) = channel::<Job>();
-        std::thread::spawn(move || write_jobs(stdin, &jobs));
+        let stuck = Arc::new(AtomicBool::new(false));
+        let gave_up = stuck.clone();
+        std::thread::spawn(move || write_jobs(stdin, &jobs, &gave_up));
 
         let lines = pump.clone();
         std::thread::spawn(move || {
@@ -172,6 +183,8 @@ impl LinkProcess {
             group,
             watch,
             writer: Mutex::new(writer),
+            write_limit: launch.write_limit,
+            stuck,
         };
         Ok((process, reader))
     }
@@ -180,11 +193,18 @@ impl LinkProcess {
         self.id
     }
 
-    /// 1 行を書く。改行は付け足す。書き終えるか、失敗が分かるまで待つ。
+    /// 1 行を書く。改行は付け足す。書き終えるか、失敗が分かるか、上限の時間まで待つ。
+    ///
+    /// 上限を過ぎたら、この後は何も書けない。[`close`](Self::close) するしかない。
     pub fn write(&self, line: &str) -> Wrote {
+        if self.stuck.load(Ordering::SeqCst) {
+            return Wrote::NotWritten(Unwritten::Closed(STUCK.into()));
+        }
         let (reply, answer) = channel();
+        let taken = Arc::new(AtomicBool::new(false));
         let job = Job {
             line: format!("{line}\n").into_bytes(),
+            taken: taken.clone(),
             reply,
         };
         let sent = self
@@ -195,10 +215,21 @@ impl LinkProcess {
         if sent.is_err() {
             return Wrote::NotWritten(Unwritten::Closed("書く係が終わっています".into()));
         }
-        // 書く係が答えずに終わることは、書いている途中の異常のときだけ。
-        answer
-            .recv()
-            .unwrap_or_else(|_| Wrote::Unclear("書いた結果が分かりません".into()))
+        match answer.recv_timeout(self.write_limit) {
+            Ok(wrote) => wrote,
+            Err(error) => {
+                self.stuck.store(true, Ordering::SeqCst);
+                match taken.swap(true, Ordering::SeqCst) {
+                    // 前の書き込みが詰まっていて、これはまだ書き始めていない。
+                    false => Wrote::NotWritten(Unwritten::Closed(STUCK.into())),
+                    // 書いている途中か、書く係が答えずに終わった。
+                    true => Wrote::Unclear(match error {
+                        RecvTimeoutError::Timeout => STUCK.into(),
+                        RecvTimeoutError::Disconnected => "書いた結果が分かりません".into(),
+                    }),
+                }
+            }
+        }
     }
 
     /// 子孫ごと止めて、終わるのを待つ。何度呼んでもよい。
@@ -275,9 +306,16 @@ impl LineReader {
     }
 }
 
-fn write_jobs(mut stdin: impl Write, jobs: &Receiver<Job>) {
+fn write_jobs(mut stdin: impl Write, jobs: &Receiver<Job>, stuck: &AtomicBool) {
     let mut broken = None;
     for job in jobs {
+        // 待つ側がもうやめている。
+        if job.taken.swap(true, Ordering::SeqCst) {
+            continue;
+        }
+        if stuck.load(Ordering::SeqCst) {
+            broken.get_or_insert(STUCK.to_string());
+        }
         let wrote = match &broken {
             // 途中まで書いた行に続けて書くと、別の行と混ざる。
             Some(why) => Wrote::NotWritten(Unwritten::Closed(String::clone(why))),
@@ -378,7 +416,8 @@ mod tests {
             .map(|_| {
                 let (reply, answer) = channel();
                 let line = b"{}\n".to_vec();
-                jobs.send(Job { line, reply }).unwrap();
+                let taken = Arc::default();
+                jobs.send(Job { line, taken, reply }).unwrap();
                 answer
             })
             .collect();
@@ -389,6 +428,7 @@ mod tests {
                 got: Vec::new(),
             },
             &work,
+            &AtomicBool::new(false),
         );
         assert!(matches!(answers[0].recv().unwrap(), Wrote::Unclear(_)));
         assert!(matches!(answers[1].recv().unwrap(), Wrote::NotWritten(_)));

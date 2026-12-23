@@ -32,6 +32,8 @@ pub enum Signal {
         read: Vec<Token>,
         /// 書いたが、読まれないまま終わった差し込み。プロバイダが続けて応答する。
         unread: Vec<Token>,
+        /// ここまでを写して分岐するときに渡す位置。分からなければ `None`。
+        point: Option<String>,
         /// 打ち切りでないことを確かめられなかったとき、そのわけ。
         doubt: Option<String>,
     },
@@ -47,7 +49,8 @@ pub enum Signal {
     },
     /// 応答の中身。
     Output {
-        /// どの応答のものか。分からなければ `None`。
+        /// どの応答のものか。分からなければ `None`。規則が知らない番号（送信済みの Turn が
+        /// ある間に、自分から始まった応答）なら、送信済みの Turn の記録に入れる。
         of: Option<Token>,
         /// その応答の終わりを伝えた後に届いた。前の記録に足す。
         late: bool,
@@ -163,6 +166,11 @@ pub enum SteerRefusal {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Text(String),
+    /// 道具として動いた、別のエージェントの文章。
+    Nested {
+        call_id: String,
+        text: String,
+    },
     ToolCall {
         call_id: String,
         name: String,
@@ -197,7 +205,7 @@ pub struct AskId(pub String);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {
     pub id: AskId,
-    /// どの応答のものか。
+    /// どの応答のものか。分からなくても捨てず、`None` で渡す。
     pub of: Option<Token>,
     pub call_id: String,
     pub tool: String,
