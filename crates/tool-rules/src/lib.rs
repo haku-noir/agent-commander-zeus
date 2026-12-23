@@ -5,13 +5,16 @@
 //! 閉じた操作は自動で通す。評価できないもの、パスを解決できないもの、リンクで worktree の
 //! 外へ出るものは、通さずに確認へ回す。
 
+mod always;
 mod cwd;
 mod cwd_syntax;
 mod file_rules;
 mod guarded;
+mod judge;
 mod mode;
 mod overrides;
 mod paths;
+mod plain;
 mod publish;
 mod sed;
 mod shell;
@@ -22,6 +25,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use cwd::{Cwds, ShellTransition, shell_after};
+pub use judge::{AskKind, Facts, Judged, McpClass, judge, mcp_key};
 pub use mode::{AUTO_RULES, ApprovalMode, verdict_under};
 pub use overrides::{OverrideError, PathOverride, RuleOverrides, ShellOverride};
 pub use paths::{FsPathResolver, PathResolver};
@@ -42,8 +46,10 @@ pub struct RuleHit {
     pub rule: &'static str,
     pub verdict: Verdict,
     pub detail: String,
-    /// プロジェクトの設定で緩められない規則なら `true`。
+    /// `Turbo` でも省かない確認。
     pub hard: bool,
+    /// どの承認モードでも確認する（10章）。[`judge`] が見る。
+    pub always: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -82,6 +88,8 @@ pub mod rule {
     pub const DATA_ACCESS: &str = "data_access";
     pub const EXTERNAL_DB_ACCESS: &str = "external_db_access";
     pub const GIT_PUSH: &str = "git_push";
+    /// 仲介役の検査を通らないpush。
+    pub const GIT_PUSH_UNSCANNED: &str = "git_push_unscanned";
     /// 外へ出してはならないリポジトリからの push。プロジェクトの上書きでは緩められない。
     pub const GIT_PUSH_FORBIDDEN: &str = "git_push_forbidden";
     pub const GIT_HISTORY_REWRITE: &str = "git_history_rewrite";
@@ -131,6 +139,18 @@ pub enum ToolRequest {
 /// コマンドの中にこの変数で書かれたパスは、置き場所に読み替えて判定する。
 pub const SCRATCH_ENV: &str = "ACZ_SCRATCH_DIR";
 
+/// コマンドを読む、シェルの決まり。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialect {
+    Posix,
+    PowerShell,
+    Cmd,
+    /// 分からない。どれで読んでもよいことを確かめる。
+    Unstated,
+    /// [`ToolRuleEngine::evaluate`] の読み方。POSIXを主とし、注記と本文を取り分けない。
+    Mixed,
+}
+
 /// push を禁じるリポジトリの一覧。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum NoPushList {
@@ -157,6 +177,8 @@ pub struct EvalContext {
     pub scratch_root: Option<PathBuf>,
     /// スレッドの添付の置き場所。
     pub attachments_root: Option<PathBuf>,
+    /// `git push` を、送る直前に仲介役が受けるか。受けるなら、普通のpushは実行の段階で尋ねない。
+    pub push_broker: bool,
 }
 
 impl EvalContext {
@@ -169,6 +191,7 @@ impl EvalContext {
             no_push: NoPushList::default(),
             scratch_root: None,
             attachments_root: None,
+            push_broker: false,
         }
     }
 
@@ -228,9 +251,21 @@ impl<R: PathResolver> ToolRuleEngine<R> {
                 file_rules::evaluate(&locator, &self.overrides, *op, path)
             }
             ToolRequest::Shell { command, cwd } => {
-                shell_rules::evaluate(&ctx, &locator, &self.overrides, command, cwd.as_ref())
+                self.shell(&ctx, command, cwd.as_ref(), Dialect::Mixed)
             }
         }
+    }
+
+    /// `ctx` には、上書きを当てたものを渡す。
+    fn shell(
+        &self,
+        ctx: &EvalContext,
+        command: &str,
+        cwd: Option<&Cwds>,
+        dialect: Dialect,
+    ) -> Decision {
+        let locator = paths::Locator::new(ctx, &self.resolver);
+        shell_rules::evaluate(ctx, &locator, &self.overrides, command, cwd, dialect)
     }
 
     /// 形の分からない要求の文字列に、守るデータ領域の場所が現れれば、拒否の結論を返す。
@@ -248,6 +283,7 @@ pub(crate) fn hit(rule: &'static str, verdict: Verdict, detail: impl Into<String
         verdict,
         detail: detail.into(),
         hard: false,
+        always: false,
     }
 }
 

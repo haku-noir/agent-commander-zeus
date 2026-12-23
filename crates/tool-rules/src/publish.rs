@@ -70,6 +70,26 @@ pub(crate) fn name(raw: &str) -> String {
     lower
 }
 
+/// 文章の中の語の、名前。`alias.p=npm` は、右側を見る。
+pub(crate) fn named(word: &str) -> String {
+    name(word.rsplit('=').next().unwrap_or(word))
+}
+
+pub(crate) fn is_outward(program: &str) -> bool {
+    [PACKAGE, RELEASE, CLOUD]
+        .iter()
+        .any(|list| listed(list, program))
+        || is_sender(program)
+}
+
+pub(crate) fn is_sender(program: &str) -> bool {
+    listed(
+        "curl wget http https xh invoke-webrequest iwr invoke-restmethod irm send-mailmessage \
+         sendmail msmtp mutt ssh scp sftp rsync ftp telnet nc ncat netcat",
+        program,
+    )
+}
+
 /// シェルが実行のときに値を作る語か。
 fn computed(arg: &str) -> bool {
     arg.contains(['$', '`']) || arg.matches('%').count() >= 2
@@ -469,6 +489,105 @@ fn curl(args: &[&str], more: bool) -> bool {
     (sends && !query && !local) || (more && places.is_empty())
 }
 
+/// 台本や、別の道具に渡す文章の中に、公開か課金の操作が文字として見えるか。
+pub(crate) fn mentioned(text: &str) -> Vec<Found> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let words = tokens(line);
+        for (at, word) in words.iter().enumerate() {
+            let program = named(word);
+            // 文章の中の `http` や `np` などは、名前だけでは決められない。
+            if !is_outward(&program) || program.len() < 3 && program != "gh" && program != "az" {
+                continue;
+            }
+            let rest: Vec<&str> = words[at + 1..]
+                .iter()
+                .map(String::as_str)
+                .take(24)
+                .collect();
+            let hit = if listed(PACKAGE, program.as_str()) {
+                package(&program, &rest, false)
+            } else if listed(CLOUD, program.as_str()) {
+                let near = rest.iter().filter(|w| !w.starts_with('-')).take(3);
+                let writes = near.map(|w| w.to_ascii_lowercase()).any(|w| {
+                    listed(WRITE_VERBS, w.as_str())
+                        || w.starts_with("create-")
+                        || w.starts_with("put-")
+                        || w.starts_with("delete-")
+                        || w == "api"
+                });
+                writes.then(|| classify(&program, &rest, false)).flatten()
+            } else if matches!(
+                program.as_str(),
+                "http" | "https" | "ssh" | "ftp" | "nc" | "telnet"
+            ) {
+                None
+            } else {
+                classify(&program, &rest, false)
+            };
+            found.extend(hit.filter(|(rule, _)| *rule != rule::AUTH_CHANGE));
+        }
+    }
+    if calls_out(text, SCRIPT_CALLS) || calls_out(text, DOTNET_CALLS) {
+        found.push((
+            rule::NETWORK_SEND,
+            "台本の中に、外部への送信が見える".to_string(),
+        ));
+    }
+    found
+}
+
+/// 引用、かっこ、読点を区切りとして、語に分ける。引用の中の空白も区切る。
+pub(crate) fn tokens(line: &str) -> Vec<String> {
+    line.split(|c: char| c.is_whitespace() || "'\"`,;()[]{}|&<>!".contains(c))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// よく使う部品の、送る呼び出し。
+const SCRIPT_CALLS: &[&str] = &[
+    "requests.post(",
+    "requests.put(",
+    "requests.patch(",
+    "requests.delete(",
+    "httpx.post(",
+    "httpx.put(",
+    "axios.post(",
+    "axios.put(",
+    "method:'post'",
+    "method:\"post\"",
+    "method='post'",
+    "method=\"post\"",
+];
+
+/// PowerShellの文の中に、そのまま書ける呼び出し。
+pub(crate) const DOTNET_CALLS: &[&str] = &[
+    ".uploadstring(",
+    ".uploadfile(",
+    ".uploaddata(",
+    ".uploadvalues(",
+    ".postasync(",
+    ".putasync(",
+    ".deleteasync(",
+];
+
+/// 送る呼び出しと、このPCの外の送り先が、両方見えるか。
+pub(crate) fn calls_out(text: &str, calls: &[&str]) -> bool {
+    let lower: String = text
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| *c != ' ')
+        .collect();
+    let far = lower.match_indices("://").any(|(at, _)| {
+        let end = lower[at + 3..]
+            .find(['\'', '"', ')', ',', '\n'])
+            .map_or(lower.len(), |n| at + 3 + n);
+        !is_loopback(&lower[at..end])
+    });
+    far && calls.iter().any(|call| lower.contains(call))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,6 +722,31 @@ mod tests {
         }
         for command in ["scp host:a .", "rsync -a a/ b/", "rsync -a a/ D:/b/"] {
             assert_eq!(found(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn operations_written_in_a_script_are_seen() {
+        for text in [
+            "subprocess.run(['npm', 'publish'])",
+            "os.system(\"cargo publish\")",
+            "execSync('gh release create v1')",
+            "Start-Process npm -ArgumentList 'publish'",
+            "npx -y @scope/vsce publish",
+            "requests.post('https://example.com', data=x)",
+            "fetch('https://example.com', { method: 'POST' })",
+            "run(['curl', '-d', '@a', 'https://example.com'])",
+        ] {
+            assert!(!mentioned(text).is_empty(), "{text}");
+        }
+        for text in [
+            "print('gh is a tool')",
+            "import json; print(json.dumps({}))",
+            "requests.post('http://localhost:8000')",
+            "requests.get('https://example.com')",
+            "see https://example.com/docs",
+        ] {
+            assert!(mentioned(text).is_empty(), "{text}: {:?}", mentioned(text));
         }
     }
 }

@@ -714,6 +714,11 @@ fn only_command_fields_are_split_and_only_shell_names_are_unescaped() {
         r#"CTL=/c/tools/acz.exe; "$CTL" wait --id 1"#,
         "C=./x.exe; for f in a b; do $C status $f; done",
         "C=./x.exe; $C -rf ../outside",
+    ] {
+        four_modes(&ctx, cmd, [Allow; 4]);
+    }
+    // 名前が、実行のときに決まる。
+    for cmd in [
         "$C --help",
         "$C status -f x",
         "$C run --recursive src",
@@ -721,7 +726,7 @@ fn only_command_fields_are_split_and_only_shell_names_are_unescaped() {
         "$(echo tool) status",
         "${X:-rm} --help",
     ] {
-        four_modes(&ctx, cmd, [Allow; 4]);
+        four_modes(&ctx, cmd, [RequireApproval, RequireApproval, Allow, Allow]);
     }
     four_modes(
         &ctx,
@@ -787,6 +792,7 @@ fn outside_cwd_does_not_turn_plain_arguments_into_paths() {
     let ctx = fx.ctx();
     let outside = Cwds::from_directory(&ctx, "../outside");
     let cd = fx.shell("cd ../outside");
+    let unnamed = [RequireApproval, RequireApproval, Allow, Allow];
     for cmd in [
         "$C wait --thread x --timeout 600",
         "$C status",
@@ -794,6 +800,13 @@ fn outside_cwd_does_not_turn_plain_arguments_into_paths() {
         "$C wait --timeout=600",
         "$C work",
         "`echo tool` status",
+    ] {
+        let d = four_modes(&ctx, cmd, unnamed);
+        assert_eq!(d.hits.len(), 1, "{cmd}: {d:?}");
+        four_mode_decision(cmd, &at(&ctx, &outside, cmd), unnamed);
+        four_modes(&ctx, &format!("cd ../outside; {cmd}"), unnamed);
+    }
+    for cmd in [
         r#"sed -n "$n,$((n+50))p" f"#,
         r#"sed -n "$((N-5)),$((N+5))p" f"#,
         r#"sed -n "$((N))p" f"#,
@@ -886,11 +899,9 @@ fn locale_quotes_backticks_and_braces_preserve_command_boundaries() {
     for cmd in [
         r#"$"echo" hello"#,
         r#"e$"cho" hello"#,
-        "`echo tool` --help",
         "ls `echo a`",
         "ls `echo a` -rf ../outside",
         "X=`pwd`; cd a",
-        "`echo tool`; echo -rf ../outside",
         "{ echo ok; }",
         "echo {a,b}",
         "'{rm,-rf,../outside}'",
@@ -899,11 +910,13 @@ fn locale_quotes_backticks_and_braces_preserve_command_boundaries() {
     ] {
         four_modes(&ctx, cmd, [Allow; 4]);
     }
-    four_modes(
-        &ctx,
+    for cmd in [
         "`echo tool` .env",
-        [RequireApproval, RequireApproval, Allow, Allow],
-    );
+        "`echo tool` --help",
+        "`echo tool`; echo -rf ../outside",
+    ] {
+        four_modes(&ctx, cmd, [RequireApproval, RequireApproval, Allow, Allow]);
+    }
 }
 
 #[test]

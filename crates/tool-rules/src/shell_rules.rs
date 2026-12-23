@@ -1,17 +1,19 @@
 //! シェルコマンドのブラックリスト判定。
 
+use crate::always::{self, Reading, surely};
 use crate::cwd::{Cwds, Flow, Outcome, plain_name};
 use crate::cwd_syntax::Bindings;
 use crate::file_rules::{is_protected_file, path_hits};
 use crate::overrides::RuleOverrides;
 use crate::paths::Located;
 use crate::paths::{Location, Locator, PathResolver};
-use crate::publish;
 use crate::shell::Separator;
 use crate::shell::{self, Syntax, Word};
 use crate::{
-    Decision, EvalContext, FileOp, NoPushList, RuleHit, Verdict, ask, data_denied, hit, rule,
+    Decision, Dialect, EvalContext, FileOp, NoPushList, RuleHit, Verdict, ask, data_denied, hit,
+    rule,
 };
+use crate::{plain, publish};
 
 /// `bash -c "..."` のような入れ子をたどる深さの上限。超えたら評価不能として確認に回す。
 const MAX_DEPTH: usize = 4;
@@ -24,6 +26,15 @@ struct SegmentCheck<'a> {
     names: Option<(&'a Bindings, usize)>,
     expanded: bool,
     rest: Rest,
+    syntax: Syntax,
+    /// PowerShellの `&` で呼ぶ。`$x = 1` のような式と区別する。
+    called: bool,
+    /// 計算式や、並べた値の中。コマンドの名前ではない。
+    value: bool,
+    /// 前のコマンドの出力を受け取る。
+    piped: bool,
+    /// この区切りを含む、コマンドの全体。
+    whole: &'a str,
 }
 
 /// 区切りの後ろに、このコマンドの引数の続きがあるか。
@@ -79,6 +90,7 @@ pub(crate) fn evaluate<R: PathResolver>(
     overrides: &RuleOverrides,
     command: &str,
     origin: Option<&Cwds>,
+    dialect: Dialect,
 ) -> Decision {
     let mut hits = Vec::new();
     hits.extend(
@@ -86,23 +98,140 @@ pub(crate) fn evaluate<R: PathResolver>(
             .data_in_text(command)
             .map(|found| data_denied(&found)),
     );
-    if let Some(origin) = origin {
-        for cwd in origin.origins(&ctx.worktree_root, locator) {
-            if cwd.locate(locator, ".", false).iter().any(|p| p.in_data) {
-                hits.push(data_denied("現在地"));
-            }
-            run(ctx, locator, Some(overrides), Some(cwd), command, &mut hits);
+    let origins: Vec<Option<Cwds>> = match origin {
+        Some(origin) => {
+            let origins = origin.origins(&ctx.worktree_root, locator);
+            origins.into_iter().map(Some).collect()
         }
-    } else {
-        run(ctx, locator, Some(overrides), None, command, &mut hits);
+        None => vec![None],
+    };
+    for cwd in origins {
+        if let Some(cwd) = &cwd
+            && cwd.locate(locator, ".", false).iter().any(|p| p.in_data)
+        {
+            hits.push(data_denied("現在地"));
+        }
+        let reader = Reader {
+            ctx,
+            locator,
+            overrides,
+            dialect,
+            origin: cwd,
+        };
+        match dialect {
+            Dialect::Mixed | Dialect::Posix => reader.read(command, Syntax::Shell, &mut hits),
+            Dialect::PowerShell => reader.read(command, Syntax::PowerShell, &mut hits),
+            Dialect::Cmd => reader.read(command, Syntax::Cmd, &mut hits),
+            Dialect::Unstated => {
+                reader.read(command, Syntax::Shell, &mut hits);
+                // PowerShellは、`<<` のある文を動かさない。
+                if !plain::read(command, Syntax::Shell).is_some_and(|p| !p.bodies.is_empty()) {
+                    reader.read(command, Syntax::PowerShell, &mut hits);
+                }
+            }
+        }
     }
     let mut unique: Vec<RuleHit> = Vec::new();
     for hit in hits {
-        if !unique.contains(&hit) {
-            unique.push(hit);
+        let same = unique.iter_mut().find(|known| {
+            (known.rule, known.verdict, &known.detail) == (hit.rule, hit.verdict, &hit.detail)
+        });
+        match same {
+            Some(known) => {
+                known.hard |= hit.hard;
+                known.always |= hit.always;
+            }
+            None => unique.push(hit),
         }
     }
     Decision::from_hits(unique)
+}
+
+/// 一つの読み方で、全体を調べる。
+struct Reader<'a, R: PathResolver> {
+    ctx: &'a EvalContext,
+    locator: &'a Locator<'a, R>,
+    overrides: &'a RuleOverrides,
+    dialect: Dialect,
+    origin: Option<Cwds>,
+}
+
+impl<R: PathResolver> Reader<'_, R> {
+    fn run(&self, command: &str, syntax: Syntax, origin: Option<Cwds>, hits: &mut Vec<RuleHit>) {
+        let loose = matches!(self.dialect, Dialect::Mixed | Dialect::Unstated);
+        run(
+            self.ctx,
+            self.locator,
+            Some(self.overrides),
+            origin,
+            (command, syntax, loose),
+            hits,
+        );
+    }
+
+    /// 注記とヒアドキュメントの本文を取り分けてから調べる。取り分けられなければ、そのまま調べる。
+    fn read(&self, command: &str, syntax: Syntax, hits: &mut Vec<RuleHit>) {
+        let plain = match self.dialect {
+            Dialect::Mixed => None,
+            _ => {
+                let plain = plain::read(command, syntax);
+                if plain.is_none() {
+                    hits.push(surely(
+                        rule::UNEVALUABLE,
+                        "引用かヒアドキュメントの終わりが見つからない",
+                    ));
+                }
+                plain
+            }
+        };
+        // .NETの呼び出しは、コマンドの形をしていない。
+        if syntax == Syntax::PowerShell && publish::calls_out(command, publish::DOTNET_CALLS) {
+            hits.push(surely(
+                rule::NETWORK_SEND,
+                "外部への送信（公開か課金の可能性がある）: .NET",
+            ));
+        }
+        let Some(plain) = plain.filter(|plain| plain.outer != command) else {
+            self.run(command, syntax, self.origin.clone(), hits);
+            return;
+        };
+        if self.dialect == Dialect::Unstated {
+            // 注記の決まりはシェルで違うので、元の文も調べる。読めたので、引用の乱れは数えない。
+            let mut raw = Vec::new();
+            self.run(command, syntax, self.origin.clone(), &mut raw);
+            for hit in &mut raw {
+                hit.always &= hit.rule != rule::UNEVALUABLE;
+            }
+            hits.extend(raw);
+        }
+        self.run(&plain.outer, syntax, self.origin.clone(), hits);
+        for body in &plain.bodies {
+            self.body(body, &plain.outer, hits);
+        }
+    }
+
+    fn body(&self, body: &plain::Body, outer: &str, hits: &mut Vec<RuleHit>) {
+        // 本文を受け取るまでに移っているかもしれない。
+        let origin = self.origin.as_ref().map(|before| {
+            let after = transition(self.ctx, self.locator, before, outer);
+            let mut origin = before.clone();
+            origin.merge(after.success);
+            origin.merge(after.failure);
+            origin
+        });
+        if !body.quoted {
+            for inner in shell::expansions(&body.text) {
+                self.run(&inner, Syntax::Shell, origin.clone(), hits);
+            }
+        }
+        match always::reading(body, outer) {
+            Reading::Text => {}
+            Reading::Script => always::script(self.ctx, "", &body.text, hits),
+            Reading::Commands => {
+                self.run(&body.text, Syntax::Shell, origin, hits);
+            }
+        }
+    }
 }
 
 pub(crate) fn transition<R: PathResolver>(
@@ -116,7 +245,7 @@ pub(crate) fn transition<R: PathResolver>(
         locator,
         None,
         Some(before.clone()),
-        command,
+        (command, Syntax::Shell, true),
         &mut Vec::new(),
     )
 }
@@ -126,7 +255,7 @@ fn run<R: PathResolver>(
     locator: &Locator<'_, R>,
     overrides: Option<&RuleOverrides>,
     origin: Option<Cwds>,
-    command: &str,
+    (command, syntax, loose): (&str, Syntax, bool),
     hits: &mut Vec<RuleHit>,
 ) -> Outcome {
     let tracked = origin.is_some();
@@ -143,8 +272,10 @@ fn run<R: PathResolver>(
         ctx,
         locator,
         overrides,
+        loose,
+        arithmetic: false,
     };
-    scope.eval_command(command, Syntax::Shell, 0, hits)
+    scope.eval_command(command, syntax, 0, hits)
 }
 
 struct Scope<'a, R: PathResolver> {
@@ -162,6 +293,10 @@ struct Scope<'a, R: PathResolver> {
     locator: &'a Locator<'a, R>,
     /// None のときは移動だけを追跡し、操作の許可判定は行わない。
     overrides: Option<&'a RuleOverrides>,
+    /// どのシェルが動かすか、決まっていない。
+    loose: bool,
+    /// `$((…))` の中。
+    arithmetic: bool,
 }
 
 /// 実行ファイルの名前を、場所と拡張子を落として小文字にする。
@@ -652,7 +787,7 @@ impl<R: PathResolver> Scope<'_, R> {
         hits: &mut Vec<RuleHit>,
     ) -> Outcome {
         if depth > MAX_DEPTH {
-            hits.push(ask(rule::UNEVALUABLE, "入れ子が深すぎて評価できない"));
+            hits.push(surely(rule::UNEVALUABLE, "入れ子が深すぎて評価できない"));
             let mut unknown = self.cwd.clone();
             unknown.mark_unknown();
             return Outcome::unchanged(unknown);
@@ -738,7 +873,12 @@ impl<R: PathResolver> Scope<'_, R> {
         }
         // 実行シェルが不明な入口だけで両方の解釈を調べる。本文の引用符で
         // bash の引用が途切れた後のコマンドも、元の解析結果から必ず判定する。
-        if depth == 0 && command.contains('@') && command.contains(['\n', '\r']) {
+        if depth == 0
+            && self.loose
+            && syntax == Syntax::Shell
+            && command.contains('@')
+            && command.contains(['\n', '\r'])
+        {
             let mut ps = shell::parse_with(command, Syntax::PowerShell);
             if !ps.here_strings.is_empty() || ps.unclosed_here_string {
                 if powershell_wrapper(&parsed) {
@@ -800,7 +940,7 @@ impl<R: PathResolver> Scope<'_, R> {
         if parsed.unfinished_substitution {
             hits.push(RuleHit {
                 hard: !parsed.here_strings.is_empty(),
-                ..ask(rule::UNEVALUABLE, "コマンド置換が閉じておらず評価できない")
+                ..surely(rule::UNEVALUABLE, "コマンド置換が閉じておらず評価できない")
             });
         }
         if !parsed.balanced {
@@ -815,7 +955,7 @@ impl<R: PathResolver> Scope<'_, R> {
                 };
             hits.push(RuleHit {
                 hard: parsed.unclosed_here_string,
-                ..ask(rule::UNEVALUABLE, reason)
+                ..surely(rule::UNEVALUABLE, reason)
             });
         }
         // 子シェルには現在地を渡すが、子の移動は親に持ち帰らない。
@@ -846,8 +986,11 @@ impl<R: PathResolver> Scope<'_, R> {
         if parsed.brace_command {
             hits.push(RuleHit {
                 hard: true,
-                ..ask(rule::UNEVALUABLE, "コマンド名の位置に波かっこの展開がある")
+                ..surely(rule::UNEVALUABLE, "コマンド名の位置に波かっこの展開がある")
             });
+        }
+        if parsed.backtick_command && self.overrides.is_some() {
+            hits.push(unnamed());
         }
         let backticks = command.contains('`');
         let chars: Vec<char> = command.chars().collect();
@@ -863,9 +1006,17 @@ impl<R: PathResolver> Scope<'_, R> {
             self.tracked && parsed.separators.iter().any(|(_, op)| *op == Separator::Or);
         let mut separators = parsed.separators.into_iter().peekable();
         let mut backtick = false;
+        let mut last = None;
+        let cases = syntax == Syntax::Shell
+            && parsed
+                .segments
+                .iter()
+                .any(|s| s.first().is_some_and(|w| w.raw == "case"));
         // 末尾の閉じ括弧も処理して、eval 内の子シェルの移動を持ち帰らない。
         for index in 0..=parsed.segments.len() {
+            let mut before = None;
             while let Some((_, mut op)) = separators.next_if(|(at, _)| *at <= index) {
+                before = Some(op);
                 if op == Separator::Backtick {
                     scope.stable = false;
                     backtick = !backtick;
@@ -930,6 +1081,9 @@ impl<R: PathResolver> Scope<'_, R> {
                 // 置換の出力は呼び出し側で実行されうる。内側だけを見て本文を除かない。
                 Scope {
                     in_substitution: true,
+                    arithmetic: syntax == Syntax::Shell
+                        && inner.starts_with('(')
+                        && inner.ends_with(')'),
                     failure: None,
                     cwd: scope.cwd.clone(),
                     ..scope
@@ -972,6 +1126,28 @@ impl<R: PathResolver> Scope<'_, R> {
                 let args: Vec<_> = segment.iter().filter(|w| !w.redirect_target).collect();
                 scope.dynamic_rules(&args, &mut segment_hits);
             }
+            // `case` の選択肢。`*)` や `*.a|*.b)`。
+            let label = cases
+                && segment.len() == 1
+                && match separators.peek() {
+                    Some((at, Separator::Close)) => *at == index + 1,
+                    Some((at, Separator::Pipe)) => {
+                        *at == index + 1 && !segment[0].raw.contains(['$', '`'])
+                    }
+                    _ => false,
+                };
+            // `x=(a b)` の中は並べた値、`((…))` の中は計算式。
+            let value = self.arithmetic
+                || label
+                || parsed.operators.iter().any(|op| {
+                    let before = op.pos.checked_sub(1).map(|at| chars[at]);
+                    // 開いた所では、`x=` の区切りがまだ閉じていない。
+                    let listed = before == Some('=') && op.segment + 1 == index;
+                    let counted = op.segment == index
+                        && (before == Some('(') || chars.get(op.pos + 1) == Some(&'('));
+                    op.kind == '(' && (listed || counted)
+                });
+            last = before.or(last);
             let mut nested = Vec::new();
             let mut local = Scope {
                 cwd: scope.cwd.clone(),
@@ -1007,6 +1183,11 @@ impl<R: PathResolver> Scope<'_, R> {
                         .then_some((&bindings, index)),
                     expanded: false,
                     rest: Rest::of(&chars, &parsed.operators, index),
+                    syntax,
+                    called: before == Some(Separator::Background),
+                    value,
+                    piped: last == Some(Separator::Pipe),
+                    whole: command,
                 },
                 &mut segment_hits,
                 &mut nested,
@@ -1113,6 +1294,17 @@ impl<R: PathResolver> Scope<'_, R> {
         }
 
         let mut words: Vec<_> = segment.iter().filter(|w| !w.redirect_target).collect();
+        // PowerShellの `$x = <コマンド>` は、右側を動かす。
+        if check.syntax == Syntax::PowerShell
+            && let [target, sign, _, ..] = words.as_slice()
+            && target.raw.starts_with('$')
+            && sign.raw == "="
+        {
+            words.drain(..2);
+        }
+        if self.overrides.is_some() {
+            always::environment(self.ctx, segment, &moved_program(&words), hits);
+        }
         let mut generated;
         self.cdpath |= words.iter().any(|w| w.assignment() == Some("CDPATH"));
         let mut uncertain = false;
@@ -1186,7 +1378,27 @@ impl<R: PathResolver> Scope<'_, R> {
                         && shell::command_literal(&first.raw).is_none()
                     {
                         self.dynamic_rules(&words[1..], hits);
+                        if always::computed_name(&first.raw)
+                            && !check.value
+                            && !(self.loose && is_expression(&words))
+                        {
+                            hits.push(unnamed());
+                        }
                     }
+                }
+                let unnamed_elsewhere = match check.syntax {
+                    Syntax::PowerShell => check.called && always::computed_name(&first.raw),
+                    Syntax::Cmd => always::computed_in_cmd(&first.raw),
+                    Syntax::Shell => {
+                        (self.loose && always::computed_in_cmd(&first.raw))
+                            || (!first.quoted
+                                && !first.raw.contains(['$', '`'])
+                                && !first.raw.starts_with('[')
+                                && always::computed_name(&first.raw))
+                    }
+                };
+                if unnamed_elsewhere && !check.value && self.overrides.is_some() {
+                    hits.push(unnamed());
                 }
                 if name == "sudo" || name == "doas" {
                     hits.push(ask(rule::OS_CHANGE, format!("権限を上げて実行: {name}")));
@@ -1210,7 +1422,7 @@ impl<R: PathResolver> Scope<'_, R> {
                             if arg.starts_with("-S") || arg.starts_with("--split-string") {
                                 hits.push(RuleHit {
                                     hard: true,
-                                    ..ask(rule::UNEVALUABLE, "env の引数の再分割")
+                                    ..surely(rule::UNEVALUABLE, "env の引数の再分割")
                                 });
                             }
                             words.remove(0);
@@ -1223,10 +1435,9 @@ impl<R: PathResolver> Scope<'_, R> {
                         rest = Rest::Computed;
                     }
                     words.remove(0);
-                    while words
-                        .first()
-                        .is_some_and(|w| is_flag(&w.text, false) || is_env_assignment(w))
-                    {
+                    while words.first().is_some_and(|w| {
+                        is_flag(&w.text, false) || is_env_assignment(w) || is_wrapper_value(&w.text)
+                    }) {
                         words.remove(0);
                     }
                 } else {
@@ -1299,6 +1510,14 @@ impl<R: PathResolver> Scope<'_, R> {
             program.as_str(),
             "eval" | "iex" | "invoke-expression" | "source" | "."
         ) {
+            // PowerShellの `. $x 引数` も、名前の決まらない呼び出し。
+            if check.syntax == Syntax::PowerShell
+                && program == "."
+                && args.len() > 1
+                && always::computed_name(&args[0].raw)
+            {
+                hits.push(unnamed());
+            }
             self.inline_script(&program, args, check.depth, hits);
         } else if program == "git" {
             self.git_rules(
@@ -1310,11 +1529,8 @@ impl<R: PathResolver> Scope<'_, R> {
             );
         } else {
             self.program_rules(&program, args, hits, nested);
-            let texts: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
-            let found =
-                publish::classify(&publish::name(&first.text), &texts, rest == Rest::Computed);
-            if let Some((rule, detail)) = found {
-                hits.push(ask(rule, detail));
+            if self.overrides.is_some() {
+                self.outward_rules(&program, args, rest, check, nested.is_empty(), hits);
             }
         }
         if uncertain && let Some(failure) = &mut self.failure {
@@ -1353,10 +1569,13 @@ impl<R: PathResolver> Scope<'_, R> {
                     && !w.text.contains(['$', '`', '%'])
             });
         if !matches!(program, "source" | ".") {
-            hits.push(ask(
-                rule::UNEVALUABLE,
-                format!("現在のシェルで台本を実行: {program}"),
-            ));
+            hits.push(RuleHit {
+                always: !literal,
+                ..ask(
+                    rule::UNEVALUABLE,
+                    format!("現在のシェルで台本を実行: {program}"),
+                )
+            });
         }
         if !literal {
             self.cwd.mark_unknown();
@@ -1379,6 +1598,60 @@ impl<R: PathResolver> Scope<'_, R> {
         self.cdpath |= body.contains("CDPATH") || result.success.unknown();
         self.cwd = result.success;
         self.failure = Some(result.failure);
+    }
+
+    /// 公開と課金。別の道具に渡す文章の中も見る。
+    fn outward_rules(
+        &self,
+        program: &str,
+        args: &[&Word],
+        rest: Rest,
+        check: SegmentCheck<'_>,
+        opaque: bool,
+        hits: &mut Vec<RuleHit>,
+    ) {
+        let texts: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+        if matches!(program, "alias" | "set-alias" | "new-alias" | "doskey") {
+            let known = |name: &String| {
+                let name = publish::named(name);
+                publish::is_outward(&name) || (name == "git" && !self.ctx.push_broker)
+            };
+            if texts.iter().any(|t| publish::tokens(t).iter().any(known)) {
+                hits.push(surely(
+                    rule::UNEVALUABLE,
+                    "外へ書き込む道具に、別の名前を付ける",
+                ));
+            }
+        }
+        // `pub\lish` は、POSIXのシェルでは `publish` になる。
+        let unescaped: Vec<String> = args
+            .iter()
+            .map(|w| {
+                let escaped = check.syntax == Syntax::Shell && w.raw.contains(['\\', '$']);
+                let literal = escaped.then(|| shell::command_literal(&w.raw)).flatten();
+                literal.unwrap_or_else(|| w.text.clone())
+            })
+            .collect();
+        let unescaped: Vec<&str> = unescaped.iter().map(String::as_str).collect();
+        let more = rest == Rest::Computed;
+        let found = publish::classify(program, &texts, more)
+            .or_else(|| publish::classify(program, &unescaped, more));
+        if let Some(found) = found {
+            hits.push(always::outward(found));
+        } else if !always::only_text(program)
+            && !publish::is_sender(program)
+            && (opaque || !always::is_shell(program))
+        {
+            // 引数に、別のコマンドや台本が入っていることがある。
+            let mut words = texts;
+            if !publish::is_outward(program) {
+                words.insert(0, program);
+            }
+            always::script(self.ctx, program, &words.join(" "), hits);
+        }
+        if check.piped && always::reads_script_from_input(program, &unescaped) {
+            always::script(self.ctx, program, check.whole, hits);
+        }
     }
 
     /// どのコマンドでも見る規則。守るデータ領域、外の DB 実体、秘密のファイル。
@@ -1644,6 +1917,7 @@ impl<R: PathResolver> Scope<'_, R> {
                             rule: rule::DESTRUCTIVE_DELETE_OUTSIDE_WORKTREE,
                             verdict: Verdict::Deny,
                             hard: true,
+                            always: false,
                             detail: format!("worktree 外への破壊的な削除: {target}"),
                         });
                         return;
@@ -1871,7 +2145,7 @@ impl<R: PathResolver> Scope<'_, R> {
             }
             "powershell" | "pwsh" => {
                 if lower.iter().any(|a| ps_flag(a, "-encodedcommand", 2)) {
-                    hits.push(ask(
+                    hits.push(surely(
                         rule::UNEVALUABLE,
                         "符号化されたコマンドは評価できない: -EncodedCommand",
                     ));
@@ -1923,8 +2197,54 @@ impl<R: PathResolver> Scope<'_, R> {
             NoPushList::Unreadable => push_denied(detail),
             NoPushList::Listed(roots) => RuleHit {
                 hard: !roots.is_empty(),
-                ..ask(rule::UNEVALUABLE, detail)
+                ..surely(rule::UNEVALUABLE, detail)
             },
+        }
+    }
+
+    /// Gitが別のコマンドを動かす書き方と、pushの以外の送信、仲介役の設定の変更。
+    fn git_scripts(
+        &self,
+        sub: &str,
+        rest: &[&str],
+        before: &[&str],
+        dodges: bool,
+        hits: &mut Vec<RuleHit>,
+    ) {
+        let executes = matches!(
+            sub,
+            "submodule" | "bisect" | "filter-branch" | "config" | "difftool"
+        ) || (sub == "rebase"
+            && rest
+                .iter()
+                .any(|a| a.starts_with("-x") || a.starts_with("--exec")));
+        if executes {
+            always::script(self.ctx, "git", &rest.join(" "), hits);
+        }
+        always::script(self.ctx, "git", &before.join("\n"), hits);
+        if matches!(sub, "send-email" | "imap-send")
+            || (matches!(sub, "svn" | "p4")
+                && rest
+                    .iter()
+                    .any(|a| matches!(*a, "dcommit" | "submit" | "commit")))
+        {
+            hits.push(surely(
+                rule::NETWORK_SEND,
+                format!("外部への送信: git {sub}"),
+            ));
+        }
+        let reads = rest.iter().any(|a| {
+            a.starts_with("--get") || matches!(*a, "--list" | "-l" | "get" | "list" | "--unset")
+        });
+        if self.ctx.push_broker
+            && sub == "config"
+            && !reads
+            && (dodges || rest.iter().any(|a| always::broker_setting(a)))
+        {
+            hits.push(surely(
+                rule::GIT_PUSH_UNSCANNED,
+                "送り先の読み替えかフックの設定を変える（この後のpushは、検査していないことがある）",
+            ));
         }
     }
 
@@ -1944,12 +2264,19 @@ impl<R: PathResolver> Scope<'_, R> {
         let mut git_dir = false;
         // `-c alias.<名前>=<中身>` で、その場で付けた別名。
         let mut aliases = Vec::new();
+        // 仲介役を外し得る、その場の設定。
+        let mut dodges = false;
         self.process_local = true;
         while let Some(arg) = args.get(index) {
             if !arg.starts_with('-') {
                 break;
             }
             simple &= matches!(*arg, "-C" | "--no-pager");
+            dodges |= always::dodges_broker(arg)
+                || (*arg == "-c"
+                    && args
+                        .get(index + 1)
+                        .is_some_and(|s| always::broker_setting(s)));
             match *arg {
                 "-C" | "--git-dir" | "--work-tree" => {
                     let target = args.get(index + 1).copied().unwrap_or("");
@@ -2081,12 +2408,13 @@ impl<R: PathResolver> Scope<'_, R> {
                 format!("強制・巻き戻しの指定: {}", describe()),
             ));
         }
+        self.git_scripts(sub, rest, &args[..index], dodges, hits);
         // push と同じ働きをする書き方も、push として扱う。
-        let is_push = |name: &str| matches!(name, "push" | "send-pack");
+        let is_push = |name: &str| matches!(name, "push" | "send-pack" | "http-push");
         let pushes = is_push(sub)
             // bash が引用や \ を除いた後の名前。
             || shell::command_literal(&words[index].raw).is_some_and(|name| is_push(&name))
-            || (sub == "subtree" && has("push"))
+            || (matches!(sub, "subtree" | "lfs") && has("push"))
             || alias(sub).is_some_and(|body| body.contains("push") || body.contains("send-pack"));
         match sub {
             _ if pushes => {
@@ -2114,7 +2442,14 @@ impl<R: PathResolver> Scope<'_, R> {
                         Some(false) => {}
                     }
                 }
-                if unknown {
+                // 普通のpushは、仲介役が送る直前に受けて確かめる。
+                let scanned = self.ctx.push_broker
+                    && !dodges
+                    && !matches!(sub, "send-pack" | "http-push" | "lfs")
+                    && !alias(sub)
+                        .is_some_and(|body| body.starts_with('!') || body.contains("send-pack"))
+                    && !rest.iter().any(|arg| always::dodges_broker(arg));
+                if unknown && !scanned {
                     hits.push(RuleHit {
                         hard: true,
                         ..ask(
@@ -2133,8 +2468,18 @@ impl<R: PathResolver> Scope<'_, R> {
                             format!("外へ出してはならないリポジトリからの push: {}", describe())
                         }
                     }));
+                } else if self.ctx.push_broker {
+                    if !scanned {
+                        hits.push(surely(
+                            rule::GIT_PUSH_UNSCANNED,
+                            format!("検査を通らないpush（検査していない）: {}", describe()),
+                        ));
+                    }
                 } else {
-                    hits.push(ask(rule::GIT_PUSH, format!("外部への反映: {}", describe())));
+                    hits.push(surely(
+                        rule::GIT_PUSH,
+                        format!("外部への反映: {}", describe()),
+                    ));
                 }
             }
             "rebase" | "filter-branch" | "filter-repo" => {
@@ -2210,6 +2555,46 @@ impl<R: PathResolver> Scope<'_, R> {
             _ => {}
         }
     }
+}
+
+/// 名前を読めないコマンド。
+fn unnamed() -> RuleHit {
+    surely(rule::UNEVALUABLE, "コマンドの名前が、実行のときに決まる")
+}
+
+/// 前置きと代入を除いた、動かすコマンドの名前。
+fn moved_program(words: &[&Word]) -> String {
+    let mut prefixed = false;
+    for word in words {
+        let name = program_name(&word.text);
+        if WRAPPERS.contains(&name.as_str()) || matches!(name.as_str(), "env" | "sudo" | "doas") {
+            prefixed = true;
+        } else if !(is_env_assignment(word)
+            || prefixed && (is_flag(&word.text, false) || is_wrapper_value(&word.text)))
+        {
+            return name;
+        }
+    }
+    String::new()
+}
+
+/// `timeout 60` や `xargs -I {}` の値。
+fn is_wrapper_value(text: &str) -> bool {
+    text == "{}"
+        || text
+            .strip_suffix(['s', 'm', 'h', 'd'])
+            .unwrap_or(text)
+            .parse::<f64>()
+            .is_ok()
+}
+
+/// PowerShellの式（`$x = 1`、`$x.Name`）に見えるか。
+fn is_expression(words: &[&Word]) -> bool {
+    let Some(first) = words.first().filter(|w| w.raw.starts_with('$')) else {
+        return false;
+    };
+    let sign = words.get(1).map_or("", |w| w.raw.as_str());
+    matches!(sign, "=" | "+=" | "-=" | "|") || first.raw[1..].contains(['.', '[', '=', '+'])
 }
 
 /// どの承認モードでも、プロジェクトの上書きでも緩められない、push の拒否。
