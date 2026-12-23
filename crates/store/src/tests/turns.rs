@@ -4,10 +4,12 @@ use acz_rules::*;
 use serde_json::json;
 
 use super::{Place, Running, empty, operation, stopped};
-use crate::turns::{
-    Answer, Ask, Content, Letter, Mismatch, Removal, TurnError, With, measure, step,
+use crate::turns::{Ask, measure};
+use crate::{
+    Answer, Content, Event, GivenItem, How, Letter, Mismatch, NewSession, Once, Records, Removal,
+    SendWith, SessionChange, Startable, StoreError, SystemSource, TurnError, Ulid, Usage, With,
+    Writer,
 };
-use crate::{Applied, StoreError, SystemSource, Ulid, Writer};
 
 mod same;
 
@@ -35,8 +37,13 @@ fn number(id: Ulid) -> u128 {
 
 /// 一回の操作を保存し、確定した後に行うことを返す
 fn run(writer: &mut Writer, ask: Ask, with: &With) -> Result<Vec<(ThreadId, Act)>, TurnError> {
-    match writer.change(|tx| step(tx, ask, with))? {
-        Answer::Changed(then) => Ok(then),
+    let answer = match ask {
+        Ask::Op(who, op) => writer.turn(who, |_| op, with)?,
+        Ask::Message(op) => writer.message(|_| op, with)?,
+        Ask::FollowUp(_) | Ask::Cycles => unreachable!("tend で行う"),
+    };
+    match answer {
+        Answer::Changed { then, .. } => Ok(then),
         Answer::Recorded(rule) => panic!("変わるはず: {rule:?}"),
     }
 }
@@ -67,23 +74,40 @@ fn say(writer: &mut Writer, who: ThreadId, body: &str) {
     run(writer, Ask::Op(who, Op::Arrive { input, duplicate }), &with).unwrap();
 }
 
+fn prepare(writer: &mut Writer, who: ThreadId) -> PrepId {
+    let none = &With::default();
+    match writer.turn(who, |new| Op::Prepare { prep: new.prep() }, none) {
+        Ok(Answer::Changed { then, .. }) => match then[..] {
+            [(_, Act::Prepare { prep, .. })] => prep,
+            _ => panic!("準備しない: {then:?}"),
+        },
+        other => panic!("準備できない: {other:?}"),
+    }
+}
+
+/// 準備中のTurnを送る
+fn commit(writer: &mut Writer, who: ThreadId, with: &With) -> Vec<(ThreadId, Act)> {
+    let (_, prep) = writer.thread(who).unwrap().unwrap().preparing().unwrap();
+    let left_out = TurnSet::default();
+    let op = |new: &mut crate::Fresh<'_, '_>| Op::Commit {
+        prep,
+        token: new.token(),
+        left_out,
+    };
+    match writer.turn(who, op, with).unwrap() {
+        Answer::Changed { then, .. } => then,
+        other => panic!("送れない: {other:?}"),
+    }
+}
+
 /// 待ちのTurnを、送ると決めるまで進める
 fn send(writer: &mut Writer, who: ThreadId) -> Token {
-    let prep = PrepId(new_id(writer));
-    op(writer, who, Op::Prepare { prep });
-    let token = Token(new_id(writer));
-    let left_out = TurnSet::default();
-    let then = op(
-        writer,
-        who,
-        Op::Commit {
-            prep,
-            token,
-            left_out,
-        },
-    );
-    assert!(matches!(then[..], [(_, Act::Write(_))]));
-    token
+    prepare(writer, who);
+    let then = commit(writer, who, &With::default());
+    let [(_, Act::Write(permit))] = &then[..] else {
+        panic!("書く権利が出ない: {then:?}")
+    };
+    permit.token()
 }
 
 fn answering(writer: &mut Writer, who: ThreadId) -> Token {
@@ -110,35 +134,25 @@ fn letter(turn: u64, body: &str) -> With {
     }
 }
 
-fn ask_b(id: u128) -> Ask {
-    Ask::Message(MessageOp::Send {
-        id: MessageId(id),
+/// AがBに依頼する。操作IDは決めてある
+pub(super) fn send_once(writer: &mut Writer) -> Result<Once, TurnError> {
+    let input = json!({"text": "依頼"});
+    let send = |id| MessageOp::Send {
+        id,
         kind: MessageKind::Request { confirm: false },
         from: A,
         to: B,
-    })
-}
-
-/// AがBに依頼する。操作IDは決めてある
-pub(super) fn send_once(writer: &mut Writer) -> Result<Applied, TurnError> {
-    writer.apply(&operation(&json!({"text": "依頼"})), |tx| {
-        let id = number(tx.new_id().map_err(StoreError::from)?);
-        step(tx, ask_b(id), &letter(1, "依頼"))?;
-        Ok(vec![])
-    })
+    };
+    writer.message_once(
+        &operation(&input),
+        |new| send(new.message()),
+        &letter(1, "依頼"),
+    )
 }
 
 /// 起動し直したときの、全部のThreadの後始末
 pub(super) fn restart(writer: &mut Writer) {
-    writer
-        .change(|tx| -> Result<(), TurnError> {
-            for who in [A, B, ThreadId(3)] {
-                let ask = Ask::Op(who, Op::Restart(RestartKind::Normal));
-                step(tx, ask, &With::default())?;
-            }
-            Ok(())
-        })
-        .unwrap();
+    assert_eq!(writer.restart(RestartKind::Normal).unwrap(), []);
 }
 
 impl Place {
@@ -194,7 +208,7 @@ fn a_message_cut_off_by_a_kill_is_delivered_whole_or_not_at_all() {
                 // 同じ操作IDで送り直しても、一度だけになる
                 let mut writer = place.open().unwrap();
                 let again = send_once(&mut writer).unwrap();
-                assert_eq!(matches!(again, Applied::Again(_)), saved, "{point}");
+                assert_eq!(matches!(again, Once::Again(_)), saved, "{point}");
                 assert_eq!(rows(), whole, "{point}");
             });
         }
@@ -229,10 +243,15 @@ fn a_restart_ends_the_former_turn_and_tells_the_waiting_side_once() {
     assert_eq!(place.one("SELECT halted_turn FROM messages"), "1");
     assert_eq!(place.one("SELECT stage FROM messages"), "open");
     assert_eq!(place.one("SELECT state FROM approvals"), "withdrawn");
+    let notices = "SELECT group_concat(kind || body) FROM notifications";
+    let told = r#"turn_ended{"state":"interrupted","turn":1}"#;
+    assert_eq!(place.one(notices), told);
+    let ready = vec![(A, TurnNo(2))];
+    let next_at = None;
+    assert_eq!(writer.startable().unwrap(), Startable { ready, next_at });
 
     // 知らせてあるので、Bには催促しない（M3）
-    let idle = writer.change(|tx| step(tx, Ask::FollowUp(B), &With::default()));
-    assert!(matches!(idle, Ok(Answer::Recorded(Rule::M3))), "{idle:?}");
+    assert!(!writer.tend().unwrap());
     // Aは、知らせを受けて次のTurnを始める
     let token = answering(&mut writer, A);
     complete(&mut writer, A, token);
@@ -360,8 +379,7 @@ fn a_removed_talk_waits_for_nothing_and_frees_its_actor() {
              VALUES (printf('%026d', 2), 'wmh:actor/1', 'x');",
     );
     // 答えを待つ間は、催促しない（ACZ-50）
-    let idle = writer.change(|tx| step(tx, Ask::FollowUp(B), &With::default()));
-    assert!(matches!(idle, Ok(Answer::Recorded(Rule::M3))), "{idle:?}");
+    assert!(!writer.tend().unwrap());
     let with = With {
         removal: Removal::Delete,
         ..With::default()
@@ -378,6 +396,253 @@ fn a_removed_talk_waits_for_nothing_and_frees_its_actor() {
         Err(TurnError::Refused(Rule::M8, Refusal::ThreadGone))
     );
     assert!(gone, "{again:?}");
+}
+
+/// Aが終わったTurnを二つ持ち、Bの返事を待っている。Bは、終わったTurnを二つ持つ
+fn both_worked() -> (Place, Writer) {
+    let (place, token) = b_is_answering();
+    let mut writer = place.open().unwrap();
+    complete(&mut writer, B, token);
+    for who in [A, B] {
+        say(&mut writer, who, "もう一つ");
+        let token = answering(&mut writer, who);
+        complete(&mut writer, who, token);
+    }
+    (place, writer)
+}
+
+/// 制約とトリガーを通さずに、DBを壊す
+fn damage(place: &Place, trigger: &str, sql: &str) {
+    let conn = place.direct();
+    let find = "SELECT sql FROM sqlite_schema WHERE name = ?1";
+    let make: String = conn.query_row(find, [trigger], |row| row.get(0)).unwrap();
+    conn.execute_batch(&format!(
+        "PRAGMA ignore_check_constraints = ON; DROP TRIGGER {trigger}; {sql}; {make};"
+    ))
+    .unwrap();
+}
+
+/// 古いTurnの食い違いは、起動し直したときに見つかる。そのThreadだけが止まり、利用者が外せば続けられる
+#[test]
+fn a_broken_talk_is_stopped_and_shown_while_the_others_go_on() {
+    let (place, mut writer) = both_worked();
+    let sql = "UPDATE turns SET answer_order = NULL, included = NULL
+               WHERE thread_id = printf('%026d', 2) AND number = 1";
+    damage(&place, "turns_keep_value", sql);
+    say(&mut writer, A, "次");
+    say(&mut writer, B, "次");
+    let wanted = Mismatch::Thread(B, Broken::SendingRecord(TurnNo(1)));
+    assert_eq!(writer.restart(RestartKind::Normal).unwrap(), [(B, wanted)]);
+    let holds = "SELECT group_concat(CAST(thread_id AS INTEGER) || reason) FROM thread_holds";
+    assert_eq!(place.one(holds), "2cannot_start");
+    let notices = "SELECT group_concat(kind || body) FROM notifications";
+    let told = r#"mismatch{"found":"SendingRecord(TurnNo(1))"}"#;
+    assert_eq!(place.one(notices), told);
+    assert_eq!(writer.startable().unwrap().ready, [(A, TurnNo(3))]);
+
+    // 確かめて外せば続けられ、同じ食い違いでは、もう止めない
+    let (hold, by) = (Hold::CannotStart, ReleasedBy::User);
+    op(&mut writer, B, Op::Release { hold, by });
+    assert_eq!(writer.restart(RestartKind::Normal).unwrap().len(), 1);
+    assert_eq!(
+        (place.one(holds).as_str(), place.one(notices).as_str()),
+        ("なし", told)
+    );
+    assert_eq!(writer.startable().unwrap().ready.len(), 2);
+}
+
+/// 判断に要る所が食い違ったThreadは、操作できない。ほかのThreadから届くものは、失わずに積む
+#[test]
+fn mail_to_a_broken_talk_is_kept_and_nothing_else_is_done_to_it() {
+    let (place, mut writer) = both_worked();
+    // 入力のない待ちのTurn
+    place.raw(
+        "INSERT INTO turns (thread_id, number, state, created_at)
+         VALUES (printf('%026d', 2), 3, 'waiting', 'x')",
+    );
+    let broken = writer.restart(RestartKind::Normal).unwrap();
+    assert!(matches!(broken[..], [(B, Mismatch::Row(_))]), "{broken:?}");
+    let failed = writer.turn(B, |new| Op::Prepare { prep: new.prep() }, &With::default());
+    assert!(matches!(failed, Err(TurnError::Mismatch(_))), "{failed:?}");
+    // Bは依頼の番を持ったままだが、催促しない
+    assert!(!writer.tend().unwrap());
+    assert_eq!(writer.startable().unwrap(), Startable::default());
+
+    say(&mut writer, A, "聞いて");
+    answering(&mut writer, A);
+    let ask = |new: &mut crate::Fresh<'_, '_>| MessageOp::Send {
+        id: new.message(),
+        kind: MessageKind::Question,
+        from: A,
+        to: B,
+    };
+    writer.message(ask, &letter(3, "質問")).unwrap();
+    let kept = "SELECT turn || kind FROM turn_inputs WHERE kind = 'question'";
+    assert_eq!(place.one(kept), "4question");
+
+    // 片付けたThreadとの、終わっていない依頼が残っていても、ほかのThreadは続けられる
+    let (place, mut writer) = both_worked();
+    place.raw("UPDATE threads SET archived_at = 'x' WHERE id = printf('%026d', 2)");
+    say(&mut writer, ThreadId(3), "別の仕事");
+    assert_eq!(writer.restart(RestartKind::Normal).unwrap().len(), 2);
+    assert_eq!(
+        writer.startable().unwrap().ready,
+        [(ThreadId(3), TurnNo(1))]
+    );
+}
+
+/// Session、渡したもの、記録、使用量を、Turnの変更と一度に保存する
+#[test]
+fn what_the_rules_do_not_know_is_saved_with_the_change() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let new = NewSession {
+        thread: A,
+        provider: "claude".into(),
+        name: None,
+        workspace: Ulid::from_number(1),
+        profile: None,
+        shared: None,
+        local: None,
+    };
+    let session = writer.start_session(&new).unwrap();
+    let (pid, started) = (7, 100);
+    let process = SessionChange::Process { pid, started };
+    writer.change_session(session, &process).unwrap();
+    say(&mut writer, A, "始めて");
+
+    let given = |texts: [&str; 2]| With {
+        sending: Some(SendWith {
+            session: Some(session),
+            model: Some("m".into()),
+            ..SendWith::default()
+        }),
+        records: Some((
+            TurnNo(1),
+            Records {
+                given: texts
+                    .map(|text| GivenItem {
+                        text: Some(text.into()),
+                        ..GivenItem::new(How::Given)
+                    })
+                    .into(),
+                ..Records::default()
+            },
+        )),
+        ..With::default()
+    };
+    prepare(&mut writer, A);
+    // 別のTurnに付けた「渡したもの」は断る
+    let mut wrong = given(["甲", "乙"]);
+    wrong.records.as_mut().unwrap().0 = TurnNo(9);
+    let (_, prep) = writer.thread(A).unwrap().unwrap().preparing().unwrap();
+    let (token, left_out) = (Token(1), TurnSet::default());
+    let op_wrong = Op::Commit {
+        prep,
+        token,
+        left_out,
+    };
+    let refused = writer.turn(A, |_| op_wrong, &wrong);
+    assert!(
+        matches!(refused, Err(TurnError::Mismatch(Mismatch::Row(_)))),
+        "{refused:?}"
+    );
+
+    // 書かずに戻し（T8）、もう一度送る。番号は続きになり、同じ文章は一つだけ持つ
+    let mut then = commit(&mut writer, A, &given(["甲", "乙"]));
+    let Some((_, Act::Write(permit))) = then.pop() else {
+        panic!("書く権利が出ない")
+    };
+    op(&mut writer, A, Op::Return(ReturnProof::Unwritten(permit)));
+    prepare(&mut writer, A);
+    let mut then = commit(&mut writer, A, &given(["甲", "丙"]));
+    let list = "SELECT group_concat(position || text, '') FROM
+                (SELECT * FROM given_items ORDER BY position) JOIN given_texts ON id = text_id";
+    assert_eq!(place.one(list), "1甲2乙3甲4丙");
+    assert_eq!(place.count("given_texts"), 3);
+    let Some((_, Act::Write(permit))) = then.pop() else {
+        panic!("書く権利が出ない")
+    };
+    let token = permit.token();
+    assert_eq!(
+        writer.spend(permit).unwrap(),
+        Ok((WriteTo::Turn(TurnNo(1)), token))
+    );
+
+    // 応答の途中の記録
+    let result = writer.result_store().keep(&super::results::long()).unwrap();
+    let data = json!({"tool": "Bash"});
+    let events = vec![
+        Event::Said {
+            kind: "agent".into(),
+            text: Some("読みます".into()),
+            data: None,
+        },
+        Event::ToolResult { data, result },
+    ];
+    let records = Records {
+        events,
+        actual_model: Some("m-1".into()),
+        ..Records::default()
+    };
+    let made = writer.record(A, TurnNo(1), &records).unwrap();
+    assert_eq!(
+        writer.full_result(made[1]).unwrap(),
+        Some(super::results::long())
+    );
+
+    // プロセスの終わりを、Turnの中断と一度に
+    let usage = Usage {
+        provider: "claude".into(),
+        output: Some(5),
+        ..Usage::default()
+    };
+    let ended = With {
+        records: Some((
+            TurnNo(1),
+            Records {
+                usage: vec![usage],
+                ..Records::default()
+            },
+        )),
+        sessions: vec![(session, SessionChange::Ended("exit".into()))],
+        ..With::default()
+    };
+    let cause = Cause::ProcessExit;
+    let answer = writer
+        .turn(A, |_| Op::Interrupt { token, cause }, &ended)
+        .unwrap();
+    let Answer::Changed { items, .. } = answer else {
+        panic!("中断しない")
+    };
+    let turn = format!("acz:thread/{:026}#turn=1", 1);
+    assert_eq!(
+        (items[0].reference.as_str(), items[0].state.as_deref()),
+        (turn.as_str(), Some("interrupted"))
+    );
+    let all =
+        "SELECT model || actual_model || (session_id NOTNULL) || (SELECT end_reason || (pid ISNULL)
+               FROM sessions) || (SELECT output_tokens FROM usage_records) FROM turns";
+    assert_eq!(place.one(all), "mm-11exit15");
+
+    // 終わったSessionでは送れない（ACZ-43）。何も残さない
+    say(&mut writer, A, "続けて");
+    prepare(&mut writer, A);
+    let mut again = given(["甲", "丁"]);
+    again.records.as_mut().unwrap().0 = TurnNo(2);
+    let (_, prep) = writer.thread(A).unwrap().unwrap().preparing().unwrap();
+    let left_out = TurnSet::default();
+    let commit = Op::Commit {
+        prep,
+        token,
+        left_out,
+    };
+    let refused = writer.turn(A, |_| commit, &again);
+    assert!(
+        matches!(&refused, Err(TurnError::Mismatch(Mismatch::Table(why))) if why.contains("ACZ-43")),
+        "{refused:?}"
+    );
+    assert_eq!(place.count("given_texts"), 3);
 }
 
 /// 会話が長くても、中身を読むTurnは増えない
@@ -522,7 +787,7 @@ fn how_long_a_decision_takes_in_a_long_talk() {
         let place = long_talk(turns);
         let mut writer = place.open().unwrap();
         let mut took: Vec<(&str, Vec<f64>)> = vec![];
-        for round in 0..30 {
+        for round in 0..30_u64 {
             let mut at = 0;
             let mut time = |name, f: &mut dyn FnMut()| {
                 let start = std::time::Instant::now();
@@ -570,7 +835,27 @@ fn how_long_a_decision_takes_in_a_long_talk() {
             time("T5 受領", &mut || {
                 drop(op(&mut writer, A, Op::Ack { token }))
             });
+            let said = Event::Said {
+                kind: "agent".into(),
+                text: Some("途中の文章".repeat(20)),
+                data: None,
+            };
+            let events = vec![said];
+            let records = Records {
+                events,
+                ..Records::default()
+            };
+            let turn = TurnNo(u64::from(turns) + round + 1);
+            time("記録だけ1件", &mut || {
+                writer.record(A, turn, &records).unwrap();
+            });
             time("T6 完了", &mut || complete(&mut writer, A, token));
+            time("見回り", &mut || {
+                assert!(!writer.tend().unwrap() && writer.startable().unwrap().ready.is_empty());
+            });
+            time("起動し直し（3つのThread）", &mut || {
+                restart(&mut writer)
+            });
         }
         println!("== 終わったTurn {turns} 件（30回の中央値。ms）");
         for (name, mut ms) in took {

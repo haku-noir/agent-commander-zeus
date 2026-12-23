@@ -1,17 +1,26 @@
-//! 規則の性質の試験と同じ操作の列を、本物のDBに保存しながら流す。1回ごとに、次の二つを確かめる。
-//! - DBから読み直した状態が、規則の側で変更を当てた状態と同じ
+//! 規則の性質の試験と同じ操作の列を、サーバーが使う口だけで、本物のDBに流す。途中で落とす、同じ操作IDで
+//! 送り直す、を無作為に混ぜる。1回ごとに、次のことを確かめる。
+//! - DBから読み直した状態が、規則の側で変更を当てた状態と同じ。次の操作は、読み直した状態から選ぶ
 //! - 要る分だけを読んだときの答えが、全部を読んだときと同じ
+//! - 落ちた操作は、全部残るか、何も残らないか。送り直しで二重にならない
 
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use acz_rules::*;
 use rusqlite::params;
+use serde_json::json;
 
 use super::super::Place;
 use super::{letter, talk};
-use crate::Writer;
-use crate::turns::{Ask, Content, Loaded, With, answers, keep, load};
+use crate::stop::{Cut, cut_at};
+use crate::turns::{Ask, Loaded, answers, load};
+use crate::{
+    Answer, Content, Event, GivenItem, How, IdError, Once, Operation, Records, Source as Clock,
+    TurnError, Ulid, With, Writer,
+};
 
 #[path = "../../../../rules/tests/common/mod.rs"]
 mod common;
@@ -22,25 +31,77 @@ use common::BoardStore;
 use world::{Asked, Beside};
 
 /// 種ごとに流す列の数。時間がかかるので、規則だけの試験（500本）より少なくする
-const CASES: u32 = 10;
+const CASES: u32 = 5;
 
-/// 種類ごとの、保存した回数
+/// 種類ごとの、起きた回数
 type Kinds = Arc<Mutex<BTreeMap<String, u32>>>;
 
+/// 試験の決めた時刻。乱数は使わないので、IDは一つずつ増える
+#[derive(Clone, Default)]
+struct Now(Arc<AtomicU64>);
+
+impl Clock for Now {
+    fn now_ms(&mut self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn random(&mut self) -> Result<[u8; 10], IdError> {
+        Ok([0; 10])
+    }
+}
+
+/// 口の返事のうち、比べるもの
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Changed,
+    Unchanged,
+    /// 確定した直後に落ち、変えたかを返事から読めない。DBの状態で確かめる
+    Untold,
+}
+
 struct RealDb {
-    writer: Writer,
-    _place: Place,
-    now: Time,
-    ask: Option<MessageOp>,
-    with: With,
+    /// 落とす間だけ空く
+    writer: Option<Writer>,
+    place: Place,
+    now: Now,
+    outcome: Option<Outcome>,
+    /// 記録した `events`、渡したもの、終わりの知らせの数
+    wrote: [i64; 3],
+    dice: u64,
     kinds: Kinds,
 }
 
+/// 落とす所。最後の一つだけは、もう保存されている
+const POINTS: &[&str] = &[
+    "apply:begun",
+    "apply:changed",
+    "apply:recorded",
+    "change:done",
+    "commit:ceiling",
+    "commit:marked",
+    "apply:committed",
+];
+
 impl RealDb {
-    fn new(kinds: Kinds) -> Self {
-        let place = talk();
-        let writer = place.open().unwrap();
-        // 落ちたときのことは、ほかの試験で見る。ここでは、ディスクを待たない
+    fn new(kinds: Kinds, seed: u64) -> Self {
+        let mut made = Self {
+            writer: None,
+            place: talk(),
+            now: Now::default(),
+            outcome: None,
+            wrote: [0; 3],
+            dice: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+            kinds,
+        };
+        made.open();
+        made
+    }
+
+    /// 前の口を捨てて、開き直す。プロセスが落ちて、起動し直したのと同じ
+    fn open(&mut self) {
+        self.writer = None;
+        let writer = Writer::open(&self.place.root, self.now.clone()).unwrap();
+        // 電源が落ちたときのことは見ないので、ディスクを待たない
         writer
             .conn
             .execute_batch("PRAGMA synchronous = OFF")
@@ -50,20 +111,28 @@ impl RealDb {
             .pragma_query_value(None, "foreign_keys", |r| r.get(0))
             .unwrap();
         assert!(foreign);
-        Self {
-            writer,
-            _place: place,
-            now: Time(0),
-            ask: None,
-            with: With::default(),
-            kinds,
-        }
+        self.writer = Some(writer);
+    }
+
+    fn writer(&mut self) -> &mut Writer {
+        self.writer.as_mut().unwrap()
+    }
+
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.dice ^= self.dice << 13;
+        self.dice ^= self.dice >> 7;
+        self.dice ^= self.dice << 17;
+        self.dice % sides
+    }
+
+    fn saw(&self, what: &str) {
+        *self.kinds.lock().unwrap().entry(what.into()).or_default() += 1;
     }
 
     /// 規則を通らない変化（担当の移動、利用者への問い）を、DBにも写す
     fn follow(&mut self, s: &BoardStore) {
-        let conn = &self.writer.conn;
-        let id = |n: u128| crate::Ulid::from_number(n).to_string();
+        let conn = &self.writer().conn;
+        let id = |n: u128| Ulid::from_number(n).to_string();
         for m in s.messages.iter().filter(|m| m.open().is_some()) {
             let sql = "UPDATE messages SET reply_thread = ?1 WHERE id = ?2 AND reply_thread <> ?1";
             conn.execute(sql, params![id(m.reply_to.0), id(m.id.0)])
@@ -80,67 +149,243 @@ impl RealDb {
             conn.execute(sql, [id(t.id.0)]).unwrap();
         }
     }
-}
 
-impl Beside for RealDb {
-    fn asked(&mut self, before: &BoardStore, asked: Asked<'_>, now: Time) {
-        self.follow(before);
-        self.now = now;
-        self.ask = None;
-        self.with = With::default();
-        let copy = || match asked {
-            Asked::Op(who, op) => Ask::Op(who, copy(op)),
-            Asked::Message(op) => Ask::Message(op),
-            Asked::FollowUp(who) => Ask::FollowUp(who),
-            Asked::Cycles => Ask::Cycles,
-        };
-        let (needed, whole) = answers(&self.writer, [copy(), copy()], now);
-        assert_eq!(needed, whole, "読む範囲で答えが変わった: {:?}", copy());
+    /// 何が残ったかを、数で確かめる
+    fn count(&mut self) {
+        let sql = "SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM given_items),
+                   (SELECT count(*) FROM notifications WHERE kind = 'turn_ended')";
+        let read = |r: &rusqlite::Row<'_>| Ok([r.get(0)?, r.get(1)?, r.get(2)?]);
+        let found: [i64; 3] = self.writer().conn.query_row(sql, [], read).unwrap();
+        assert_eq!(found, self.wrote, "記録、渡したもの、終わりの知らせの数");
+    }
 
-        match asked {
-            Asked::Op(_, Op::Arrive { input, .. } | Op::Steer { input, .. }) => {
-                self.with.input = Some(Content {
-                    body: Some("本文".into()),
-                    origin: (input.source != Source::User).then(|| "wmh:question/1".into()),
-                    ..Content::default()
-                });
-            }
-            Asked::Message(op) => {
-                self.ask = Some(op);
-                if let MessageOp::Send { from: by, .. } | MessageOp::Reply { by, .. } = op {
-                    // 書けるのは、応答中のThreadだけ
-                    let (turn, _) = before
-                        .board()
-                        .seat(by)
-                        .unwrap()
-                        .thread
-                        .sent()
-                        .map(|(no, s)| (no, s.clone()))
-                        .unwrap();
-                    self.with = letter(turn.0, "本文");
+    /// ときどき途中で落とし、開き直して、もう一度行う。`again` は、同じ操作の送り直しか
+    fn call<T>(
+        &mut self,
+        base: u128,
+        mut call: impl FnMut(&mut Writer) -> Result<T, TurnError>,
+    ) -> Result<T, TurnError> {
+        let point = POINTS[usize::try_from(self.roll(7)).unwrap()];
+        cut_at((self.roll(12) == 0).then_some(point));
+        // 規則の側と同じIDが付くように、同じ所から数える
+        let from = |w: &mut Writer| w.ids.start_after(Some(Ulid::from_number(base)));
+        from(self.writer());
+        let writer = self.writer();
+        let first = catch_unwind(AssertUnwindSafe(|| call(writer)));
+        cut_at(None);
+        match first {
+            Ok(done) => done,
+            Err(why) if why.is::<Cut>() => {
+                self.saw(point);
+                self.open();
+                if point != "apply:committed" {
+                    self.count();
                 }
+                from(self.writer());
+                call(self.writer())
             }
-            _ => {}
+            Err(why) => resume_unwind(why),
         }
     }
 
-    fn saved(&mut self, saves: &[BoardSave], after: &BoardStore) {
+    /// 操作IDを付けて行う。落ちた後の送り直しと、返事が届かなかったときの送り直しで、二重にならない
+    fn once(
+        &mut self,
+        base: u128,
+        mut call: impl FnMut(&mut Writer, &Operation<'_>) -> Result<Once, TurnError>,
+    ) -> Result<Outcome, TurnError> {
+        let input = json!({});
+        let id = Ulid::from_number((1 << 127) | u128::from(self.roll(u64::MAX)));
+        let operation = Operation {
+            id,
+            name: "op",
+            caller: "x",
+            input: &input,
+        };
+        let first = self.call(base, |w| call(w, &operation))?;
+        let changed = match first {
+            Once::First(Answer::Recorded(_)) => Outcome::Unchanged,
+            Once::Again(items) if items.is_empty() => Outcome::Untold,
+            Once::First(Answer::Changed { .. }) | Once::Again(_) => Outcome::Changed,
+        };
+        if self.roll(4) == 0 {
+            self.saw("sent-again");
+            let again = call(self.writer(), &operation)?;
+            assert!(matches!(again, Once::Again(_)), "二度行った: {again:?}");
+        }
+        Ok(changed)
+    }
+
+    /// 規則の知らないもの。Turnがあれば、記録を一つ付ける
+    fn with(&mut self, before: &BoardStore, who: ThreadId, op: Option<&Op>) -> With {
+        let mut with = With::default();
+        if let Some(Op::Arrive { input, .. } | Op::Steer { input, .. }) = op {
+            with.input = Some(Content {
+                body: Some("本文".into()),
+                origin: (input.source != Source::User).then(|| "wmh:question/1".into()),
+                ..Content::default()
+            });
+        }
+        let thread = before.thread(who);
+        let preparing = thread.thread().preparing().map(|(no, _)| no);
+        let (turn, given) = match op {
+            Some(Op::Commit { .. }) => (
+                preparing,
+                vec![GivenItem {
+                    reference: Some("wmh:task/1".into()),
+                    ..GivenItem::new(How::Given)
+                }],
+            ),
+            _ => (thread.turns.last().map(|t| t.no), vec![]),
+        };
+        if let Some(turn) = turn {
+            let events = vec![Event::Said {
+                kind: "note".into(),
+                text: None,
+                data: None,
+            }];
+            let records = Records {
+                events,
+                given,
+                ..Records::default()
+            };
+            with.records = Some((turn, records));
+        }
+        with
+    }
+}
+
+fn outcome(answer: Answer) -> Outcome {
+    match answer {
+        Answer::Changed { .. } => Outcome::Changed,
+        Answer::Recorded(_) => Outcome::Unchanged,
+    }
+}
+
+impl Beside for RealDb {
+    fn asked(&mut self, before: &BoardStore, asked: Asked<'_>, now: Time, ids: &mut u128) {
+        assert_eq!(self.outcome, None);
+        self.now.0.store(now.0.cast_unsigned(), Ordering::Relaxed);
+        self.follow(before);
+        // これまでのIDと、今の時刻から作るIDの、どちらよりも後から数える
+        *ids = (*ids).max((now.0.cast_unsigned() as u128 + 1) << 80);
+        let base = *ids;
+
+        let ready = before
+            .threads
+            .iter()
+            .filter_map(|t| match next_step(&t.thread(), now) {
+                NextStep::Prepare(turn) => Some((t.id, turn)),
+                NextStep::Wait(_) => None,
+            });
+        assert_eq!(
+            self.writer().startable().unwrap().ready,
+            ready.collect::<Vec<_>>()
+        );
+        let copy = || match asked {
+            Asked::Op(who, op) => Some(Ask::Op(who, copy(op))),
+            Asked::Message(op) => Some(Ask::Message(op)),
+            _ => None,
+        };
+        if let (Some(needed), Some(whole)) = (copy(), copy()) {
+            let (needed, whole) = answers(self.writer(), [needed, whole], now);
+            assert_eq!(needed, whole, "読む範囲で答えが変わった: {:?}", copy());
+        }
+
+        let mut noted = [0; 3];
+        let done = match asked {
+            Asked::Op(who, op) => {
+                let with = self.with(before, who, Some(op));
+                if let Some((_, records)) = &with.records {
+                    noted = [1, i64::try_from(records.given.len()).unwrap(), 0];
+                }
+                // 利用者の操作には、操作IDが付く
+                let by_user = matches!(
+                    op,
+                    Op::Arrive { .. }
+                        | Op::Withdraw { .. }
+                        | Op::Resolve { .. }
+                        | Op::Release { .. }
+                        | Op::Stop { .. }
+                );
+                if by_user {
+                    self.once(base, |w, operation| {
+                        w.turn_once(operation, who, |_| self::copy(op), &with)
+                    })
+                } else {
+                    self.call(base, |w| w.turn(who, |_| self::copy(op), &with))
+                        .map(outcome)
+                }
+            }
+            Asked::Message(op) => {
+                let by = match op {
+                    MessageOp::Send { from: by, .. }
+                    | MessageOp::Reply { by, .. }
+                    | MessageOp::Withdraw { by, .. } => Some(by),
+                    MessageOp::Remove { thread } | MessageOp::Withhold { thread, .. } => {
+                        Some(thread)
+                    }
+                    MessageOp::TaskProgress { .. } => None,
+                };
+                let mut with = by.map(|by| self.with(before, by, None)).unwrap_or_default();
+                noted[0] = i64::from(with.records.is_some());
+                if let MessageOp::Send { from: by, .. } | MessageOp::Reply { by, .. } = op {
+                    // 書けるのは、応答中のThreadだけ
+                    let turn = before.thread(by).thread().sent().unwrap().0;
+                    with.letter = letter(turn.0, "本文").letter;
+                }
+                self.once(base, |w, operation| {
+                    w.message_once(operation, |_| op, &with)
+                })
+            }
+            Asked::Restart(kind) => {
+                let sent = before
+                    .threads
+                    .iter()
+                    .filter(|t| t.thread().sent().is_some());
+                noted[2] = i64::try_from(sent.count()).unwrap();
+                self.open();
+                self.call(base, |w| w.restart(kind)).map(|broken| {
+                    assert_eq!(broken, []);
+                    Outcome::Changed
+                })
+            }
+            Asked::Tend => self.call(base, Writer::tend).map(|changed| {
+                if changed {
+                    Outcome::Changed
+                } else {
+                    Outcome::Unchanged
+                }
+            }),
+            Asked::FollowUp(_) | Asked::Cycles => unreachable!("まとめて行う"),
+        };
+        self.outcome = Some(match done {
+            Ok(done) => {
+                for (all, one) in self.wrote.iter_mut().zip(noted) {
+                    *all += one;
+                }
+                done
+            }
+            Err(TurnError::Refused(..)) => Outcome::Unchanged,
+            Err(error) => panic!("保存できない: {error}"),
+        });
+        self.count();
+    }
+
+    fn saved(&mut self, saves: &[BoardSave], after: &mut BoardStore, ids: &mut u128) {
         for save in saves {
             let name = format!("{save:?}");
             let name = match save {
                 BoardSave::Thread(..) => name.split(", ").nth(1).unwrap(),
                 _ => &name,
             };
-            let name = name.split(|c: char| !c.is_alphanumeric()).next().unwrap();
-            *self.kinds.lock().unwrap().entry(name.into()).or_default() += 1;
+            self.saw(name.split(|c: char| !c.is_alphanumeric()).next().unwrap());
         }
-        keep(&mut self.writer, saves, self.now, &self.with, self.ask)
-            .unwrap_or_else(|error| panic!("保存できない: {error}\n{saves:?}"));
-        let found = load(&self.writer);
+        let told = self.outcome.take().unwrap();
+        assert_ne!(told, Outcome::Unchanged, "規則は変えた: {saves:?}");
+        let found = load(self.writer());
         let wanted = Loaded {
-            seats: after
-                .threads
-                .iter()
+            seats: (after.threads.iter())
                 .map(|t| Seat {
                     thread: t.thread(),
                     asking: after.asking.contains(&t.id),
@@ -149,12 +394,40 @@ impl Beside for RealDb {
             messages: after.messages.clone(),
             counts: after.counts.clone(),
             told: after.told.clone(),
+            stopped: BTreeMap::new(),
         };
+        let stores = found.seats.iter().map(|seat| common::Store {
+            id: seat.thread.id(),
+            turns: seat.thread.turns().to_vec(),
+            next: seat.thread.next_no().0,
+            holds: seat.thread.holds().clone(),
+            gone: seat.thread.gone(),
+        });
+        after.threads = stores.collect();
+        after.messages = found.messages.clone();
+        after.counts = found.counts.clone();
+        after.told = found.told.clone();
         assert_eq!(
             in_order(found),
             in_order(wanted),
             "DBと規則の状態が違う\n{saves:?}"
         );
+        *ids = (*ids).max(self.writer().ids.next().unwrap().number());
+    }
+
+    fn unchanged(&mut self, ids: &mut u128) {
+        let told = self.outcome.take().unwrap();
+        assert_ne!(told, Outcome::Changed, "規則は変えなかった");
+        *ids = (*ids).max(self.writer().ids.next().unwrap().number());
+    }
+
+    fn spend(&mut self, permit: &WritePermit) -> Option<bool> {
+        let permit = again(permit);
+        Some(self.writer().spend(permit).unwrap().is_ok())
+    }
+
+    fn tends_all(&self) -> bool {
+        true
     }
 }
 
@@ -341,7 +614,7 @@ fn again(permit: &WritePermit) -> WritePermit {
     made
 }
 
-/// ACZ-3、ACZ-6ほか。規則の性質の試験（`acz-rules` の `properties.rs`）と同じ列の、初めの方を流す
+/// ACZ-1〜8、ACZ-11、ACZ-56ほか。規則の性質の試験（`acz-rules` の `properties.rs`）と同じ列の、初めの方を流す
 #[test]
 fn the_database_follows_the_rules_in_any_order() {
     let kinds = Kinds::default();
@@ -367,8 +640,12 @@ fn the_database_follows_the_rules_in_any_order() {
     std::thread::scope(|all| {
         for (seed, often) in runs {
             let kinds = &kinds;
+            let case = AtomicU64::new(u64::from(seed) << 32);
             all.spawn(move || {
-                world::explore(seed, often, CASES, || Box::new(RealDb::new(kinds.clone())))
+                world::explore(seed, often, CASES, || {
+                    let case = case.fetch_add(1, Ordering::Relaxed);
+                    Box::new(RealDb::new(kinds.clone(), case))
+                })
             });
         }
     });
@@ -376,8 +653,8 @@ fn the_database_follows_the_rules_in_any_order() {
     let kinds = kinds.lock().unwrap();
     let wanted = "AddHold AddSteer ClearPrep CloseUnsent Complete Count Gone Interrupt MarkReceived
         MarkResumed MarkSent MarkUnknown Message OpenTurn PutInput RemoveHold ReturnToWaiting SettleSteer
-        StartPrep TakeSteer TellUser WithdrawInput";
-    for name in wanted.split_whitespace() {
+        StartPrep TakeSteer TellUser WithdrawInput sent-again";
+    for name in wanted.split_whitespace().chain(POINTS.iter().copied()) {
         assert!(kinds.contains_key(name), "{name} を試していない: {kinds:?}");
     }
 }

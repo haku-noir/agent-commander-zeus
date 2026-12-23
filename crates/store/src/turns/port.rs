@@ -1,0 +1,336 @@
+//! サーバーが使う口。どれも、書く権利を取ってから読み、一つの確定で保存する。
+//!
+//! - プロバイダの合図と実行係の操作は [`Writer::turn`]。
+//! - 送り直され得る操作は [`Writer::turn_once`] と [`Writer::message_once`]。
+//! - 応答の途中の出力のような、状態を変えない記録は [`Writer::record`]。
+//!
+//! 確定した後に行うこと（`Act`）は、この口の返事でだけ渡る。返事が誤りなら、何も行わない。
+
+use acz_rules::{
+    Act, Hold, Input, InputId, MessageId, MessageOp, NextStep, Op, PrepId, RestartKind, Rule,
+    Source, Thread, ThreadId, Time, Token, TurnNo, WritePermit, WriteTo, next_step,
+};
+use rusqlite::params;
+
+use super::names::id;
+use super::read::{self, Depth};
+use super::with::{self, NewSession, Records, SessionChange};
+use super::{Ask, Mismatch, TurnError, Want, With, save, step, time};
+use crate::db::{WriteTx, Writer};
+use crate::{Applied, Item, Operation, StoreError, Ulid};
+
+#[derive(Debug)]
+pub enum Answer {
+    Changed {
+        /// 変わったTurn、メッセージ、Thread。状態の名前は、製品間の約束に合わせる
+        items: Vec<Item>,
+        /// 保存が確定したので、これから行うこと
+        then: Vec<(ThreadId, Act)>,
+    },
+    /// 状態は変わらない。渡した記録だけを保存した
+    Recorded(Rule),
+}
+
+#[derive(Debug)]
+pub enum Once {
+    First(Answer),
+    /// 前に受けた操作の送り直し。何も変えていない。行うことも、もうない
+    Again(Vec<Item>),
+}
+
+/// 始めてよいもの
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Startable {
+    pub ready: Vec<(ThreadId, TurnNo)>,
+    /// 止めている理由の時刻が、次に来るとき。その時に、もう一度探す
+    pub next_at: Option<Time>,
+}
+
+/// 操作に使う新しいIDと、今の時刻。保存と同じ元から取る
+pub struct Fresh<'a, 'w> {
+    tx: &'a mut WriteTx<'w>,
+    failed: Option<TurnError>,
+}
+
+impl Fresh<'_, '_> {
+    fn number(&mut self) -> u128 {
+        match self.tx.new_id() {
+            Ok(id) => id.number(),
+            // 後でまとめて断るので、この値は使われない
+            Err(error) => {
+                self.failed = Some(StoreError::from(error).into());
+                0
+            }
+        }
+    }
+
+    pub fn prep(&mut self) -> PrepId {
+        PrepId(self.number())
+    }
+
+    pub fn token(&mut self) -> Token {
+        Token(self.number())
+    }
+
+    pub fn input(&mut self, source: Source) -> Input {
+        Input::new(InputId(self.number()), source)
+    }
+
+    pub fn message(&mut self) -> MessageId {
+        MessageId(self.number())
+    }
+
+    pub fn now(&mut self) -> Time {
+        time::read(&self.tx.now()).unwrap_or_else(|error| {
+            self.failed = Some(error);
+            Time(0)
+        })
+    }
+}
+
+fn run(
+    tx: &mut WriteTx<'_>,
+    ask: impl FnOnce(&mut Fresh<'_, '_>) -> Ask,
+    with: &With,
+) -> Result<Answer, TurnError> {
+    let mut fresh = Fresh { tx, failed: None };
+    let ask = ask(&mut fresh);
+    match fresh.failed {
+        Some(error) => Err(error),
+        None => step(tx, ask, with),
+    }
+}
+
+impl Writer {
+    /// 一つのThreadへの操作（T1〜T15）。操作IDのない、プロバイダの合図と実行係の操作に使う
+    pub fn turn(
+        &mut self,
+        who: ThreadId,
+        op: impl FnOnce(&mut Fresh<'_, '_>) -> Op,
+        with: &With,
+    ) -> Result<Answer, TurnError> {
+        self.change(|tx| run(tx, |fresh| Ask::Op(who, op(fresh)), with))
+    }
+
+    /// 同じ操作IDでは、一度だけ行う。断ったら何も残さないので、同じ操作IDで送り直せる
+    pub fn turn_once(
+        &mut self,
+        operation: &Operation<'_>,
+        who: ThreadId,
+        op: impl FnOnce(&mut Fresh<'_, '_>) -> Op,
+        with: &With,
+    ) -> Result<Once, TurnError> {
+        self.once(operation, |fresh| Ask::Op(who, op(fresh)), with)
+    }
+
+    /// メッセージへの操作（M1、M2、M6、M8）。操作IDのないもの（Taskの進みなど）
+    pub fn message(
+        &mut self,
+        op: impl FnOnce(&mut Fresh<'_, '_>) -> MessageOp,
+        with: &With,
+    ) -> Result<Answer, TurnError> {
+        self.change(|tx| run(tx, |fresh| Ask::Message(op(fresh)), with))
+    }
+
+    /// メッセージへの操作を、同じ操作IDでは一度だけ行う
+    pub fn message_once(
+        &mut self,
+        operation: &Operation<'_>,
+        op: impl FnOnce(&mut Fresh<'_, '_>) -> MessageOp,
+        with: &With,
+    ) -> Result<Once, TurnError> {
+        self.once(operation, |fresh| Ask::Message(op(fresh)), with)
+    }
+
+    fn once(
+        &mut self,
+        operation: &Operation<'_>,
+        ask: impl FnOnce(&mut Fresh<'_, '_>) -> Ask,
+        with: &With,
+    ) -> Result<Once, TurnError> {
+        let mut answer = None;
+        let applied = self.apply(operation, |tx| -> Result<_, TurnError> {
+            let made = run(tx, ask, with)?;
+            let items = match &made {
+                Answer::Changed { items, .. } => items.clone(),
+                Answer::Recorded(_) => vec![],
+            };
+            answer = Some(made);
+            Ok(items)
+        })?;
+        Ok(match (applied, answer) {
+            (Applied::First(_), Some(answer)) => Once::First(answer),
+            (Applied::First(items) | Applied::Again(items), _) => Once::Again(items),
+        })
+    }
+
+    /// 起動し直したときの後始末（T10）。全部のThreadを、一つの確定で行う。途中で落ちても、もう一度行える。
+    ///
+    /// ここでだけ、全部を読んで確かめる。食い違ったThreadは「起動できない」で止めて利用者に知らせ、返す。
+    /// ほかのThreadは続けられる。同じ食い違いで止めるのは一度だけなので、利用者が確かめて外せば、次に
+    /// 起動し直しても止めない。判断に要る所が食い違ったものは、外しても、操作のたびに誤りになる。
+    pub fn restart(&mut self, kind: RestartKind) -> Result<Vec<(ThreadId, Mismatch)>, TurnError> {
+        self.change(|tx| {
+            let sent = read::sent(tx.conn())?;
+            let threads = read::threads(tx.conn())?;
+            let mut broken = read::check(tx.conn(), &threads)?;
+            for who in threads {
+                let ask = Ask::Op(who, Op::Restart(kind));
+                // 途中まで書いてから食い違いが分かったときも、そのThreadの分だけを戻す
+                tx.conn().execute_batch("SAVEPOINT one_thread")?;
+                match step(tx, ask, &With::default()) {
+                    Ok(_) => {}
+                    Err(TurnError::Mismatch(found)) => {
+                        tx.conn().execute_batch("ROLLBACK TO one_thread")?;
+                        broken.entry(who).or_insert(found);
+                    }
+                    Err(error) => return Err(error),
+                }
+                tx.conn().execute_batch("RELEASE one_thread")?;
+            }
+            for (who, turn) in sent {
+                if let Some(state) = read::ended_state(tx.conn(), who, turn)? {
+                    with::notify(tx, &with::turn_ended(who, turn, &state))?;
+                }
+            }
+            for (who, found) in &broken {
+                if with::notify(tx, &with::mismatch(*who, found))? {
+                    save::stop(tx, *who, Hold::CannotStart)?;
+                }
+            }
+            Ok(broken.into_iter().collect())
+        })
+    }
+
+    /// 催促、返信なしの知らせ、待ちの輪（M3、M4、M7）。実行係が、DBを見るたびに呼ぶ。変えたら真
+    pub fn tend(&mut self) -> Result<bool, TurnError> {
+        self.change(|tx| {
+            let mut changed = false;
+            let (_, stopped) = read::board(tx.conn(), &Want::default(), Depth::Needed)?;
+            for who in read::holders(tx.conn())? {
+                // 食い違って止めたThreadには、催促しない
+                if stopped.contains_key(&who) {
+                    continue;
+                }
+                let answer = step(tx, Ask::FollowUp(who), &With::default())?;
+                changed |= matches!(answer, Answer::Changed { .. });
+            }
+            let answer = step(tx, Ask::Cycles, &With::default())?;
+            Ok(changed | matches!(answer, Answer::Changed { .. }))
+        })
+    }
+
+    /// 準備を始めてよいThreadを探す（T2の条件）。食い違ったThreadは入らない
+    pub fn startable(&mut self) -> Result<Startable, TurnError> {
+        let now = time::read(&self.ids.now())?;
+        let mut found = Startable::default();
+        for who in read::waiting(&self.conn)? {
+            let thread = match read::thread(&self.conn, who, &Want::default(), Depth::Needed) {
+                Ok(Some(thread)) => thread,
+                Ok(None) | Err(TurnError::Mismatch(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            if let NextStep::Prepare(turn) = next_step(&thread, now) {
+                found.ready.push((who, turn));
+            }
+            let times = thread.holds().as_slice().iter().filter_map(|h| match h {
+                Hold::UsageLimit { until } => *until,
+                Hold::Materials { retry_at, .. } => Some(*retry_at),
+                _ => None,
+            });
+            let next = times.filter(|at| *at > now);
+            found.next_at = next.chain(found.next_at).min();
+        }
+        Ok(found)
+    }
+
+    /// プロバイダへ書く直前に、権利を使い切る（T4）。`Err` で返った権利は、まだ書いていない証拠になる
+    pub fn spend(
+        &mut self,
+        permit: WritePermit,
+    ) -> Result<Result<(WriteTo, Token), WritePermit>, TurnError> {
+        Ok(match self.thread(permit.thread())? {
+            Some(thread) => permit.spend(&thread),
+            None => Err(permit),
+        })
+    }
+
+    /// 判断に要る部分だけのThread。終わったTurnは、最後に送ったもののほかは入らない
+    pub fn thread(&self, who: ThreadId) -> Result<Option<Thread>, TurnError> {
+        read::thread(&self.conn, who, &Want::default(), Depth::Needed)
+    }
+
+    /// 記録だけを足す。状態を読まず、変えない。足した `events` のIDを返す
+    pub fn record(
+        &mut self,
+        who: ThreadId,
+        turn: TurnNo,
+        records: &Records,
+    ) -> Result<Vec<Ulid>, TurnError> {
+        self.change(|tx| with::records(tx, who, turn, records))
+    }
+
+    pub fn start_session(&mut self, new: &NewSession) -> Result<Ulid, TurnError> {
+        self.change(|tx| with::start_session(tx, new))
+    }
+
+    /// Sessionだけを変える。Turnの変更と一度に保存するときは [`With::sessions`]
+    pub fn change_session(
+        &mut self,
+        session: Ulid,
+        change: &SessionChange,
+    ) -> Result<(), TurnError> {
+        self.change(|tx| with::change_session(tx, session, change))
+    }
+}
+
+/// 変わったものを、参照と今の状態で示す
+pub(super) fn items(
+    tx: &WriteTx<'_>,
+    messages: &[(String, bool)],
+    turns: &[((ThreadId, TurnNo), bool)],
+    threads: &[ThreadId],
+) -> Result<Vec<Item>, TurnError> {
+    let mut items = Vec::new();
+    let conn = tx.conn();
+    let mut add = |reference, (state, rev): (String, Option<i64>), created| {
+        let rev = rev.map(i64::cast_unsigned);
+        items.push(Item {
+            reference,
+            state: Some(state),
+            version: None,
+            rev,
+            created,
+        });
+    };
+    let sql = "SELECT iif(stage = 'open' AND accepted_at IS NOT NULL, 'accepted', stage), rev
+               FROM messages WHERE id = ?1";
+    for (me, created) in messages {
+        let found = conn
+            .prepare_cached(sql)?
+            .query_row([me], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        add(format!("acz:message/{me}"), found, *created);
+    }
+    let sql = "SELECT state FROM turns WHERE thread_id = ?1 AND number = ?2";
+    for ((who, turn), created) in turns {
+        let me = id(who.0);
+        let state = conn
+            .prepare_cached(sql)?
+            .query_row(params![me, turn.0.cast_signed()], |row| row.get(0))?;
+        add(
+            format!("acz:thread/{me}#turn={}", turn.0),
+            (state, None),
+            *created,
+        );
+    }
+    let sql = "SELECT CASE WHEN deleted_at IS NOT NULL THEN 'lost' WHEN archived_at IS NOT NULL
+                      THEN 'archived' ELSE 'active' END, rev FROM threads WHERE id = ?1";
+    for who in threads {
+        let me = id(who.0);
+        let found = conn
+            .prepare_cached(sql)?
+            .query_row([&me], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        add(format!("acz:thread/{me}"), found, false);
+    }
+    Ok(items)
+}

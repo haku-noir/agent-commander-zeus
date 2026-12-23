@@ -2,21 +2,29 @@
 //! （docs/DETAIL.md 4章、5章）。
 //!
 //! 読むのも書くのも、書く権利を取った [`WriteTx`] の中で行う。先に読むと、古い状態で判断し得る。
-//! 確定した後に行うこと（`Act`）は、確定した後にだけ、呼ぶ側へ渡す。
+//! 確定した後に行うこと（`Act`）は、確定した後にだけ、呼ぶ側へ渡す。サーバーが使う口は [`port`] にある。
 
 mod names;
+mod port;
 mod read;
 mod save;
 mod time;
+mod with;
 
 use acz_rules::{
-    Act, Board, BoardChange, Broken, BrokenBoard, Decision, InputId, MessageId, MessageOp, Op,
-    Refusal, ReplyAs, ResolveTarget, Rule, SteerResult, ThreadId, Time, TurnNo, WriteTo, decide_in,
-    decide_message, find_cycles, follow_up,
+    Board, BoardChange, BoardSave, Broken, BrokenBoard, Decision, InputId, MessageId, MessageOp,
+    Op, Refusal, ReplyAs, ResolveTarget, Rule, Save, SteerResult, ThreadId, Time, TurnNo, WriteTo,
+    decide_in, decide_message, find_cycles, follow_up,
 };
 
+use crate::StoreError;
 use crate::db::WriteTx;
-use crate::{AiValue, StoreError, Ulid};
+
+pub use port::{Answer, Fresh, Once, Startable};
+pub use with::{
+    Checked, Content, Event, GivenItem, How, Letter, NewSession, Notice, Records, Removal,
+    SendWith, SessionChange, Usage, With,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TurnError {
@@ -28,7 +36,7 @@ pub enum TurnError {
     Mismatch(Mismatch),
     /// 保存できなかった
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(StoreError),
 }
 
 /// 食い違い。本文は入れない
@@ -48,6 +56,15 @@ impl From<Mismatch> for TurnError {
     }
 }
 
+impl From<StoreError> for TurnError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Sql(error) => error.into(),
+            error => Self::Store(error),
+        }
+    }
+}
+
 impl From<rusqlite::Error> for TurnError {
     fn from(error: rusqlite::Error) -> Self {
         match error.sqlite_error_code() {
@@ -57,52 +74,6 @@ impl From<rusqlite::Error> for TurnError {
             _ => Self::Store(error.into()),
         }
     }
-}
-
-/// 規則が知らないもの。変更と同じ保存で書く
-#[derive(Debug, Clone, Default)]
-pub struct With {
-    /// 利用者、WMH、KBPから届いた入力の中身（T1、T13）
-    pub input: Option<Content>,
-    /// 送るメッセージか返信の中身（M1、M2）
-    pub letter: Option<Letter>,
-    pub removal: Removal,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct Content {
-    pub body: Option<String>,
-    pub attachments: Vec<Ulid>,
-    /// WMHとKBPの参照
-    pub origin: Option<String>,
-    pub value: Checked,
-}
-
-/// 参照の値。どちらもなければ、確かめたことがない。使う値を決めるのは規則で、ここでは写さない
-#[derive(Debug, Clone, Default)]
-pub struct Checked {
-    /// 相手から読んだ値と、確かめた時刻
-    pub source: Option<(AiValue, Time)>,
-    pub enforced: Option<AiValue>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Letter {
-    /// 書いたTurnと、その時までに読んだものの数
-    pub turn: TurnNo,
-    pub reads: u64,
-    pub body: String,
-    /// Taskの参照と版
-    pub task: Option<(String, i64)>,
-    pub value: Checked,
-}
-
-/// 会話を片付けるときの、保管か削除か。文章を消すのは、別の操作
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Removal {
-    #[default]
-    Archive,
-    Delete,
 }
 
 /// 規則に聞くこと
@@ -124,14 +95,6 @@ struct Reply {
     to: MessageId,
     by: ThreadId,
     how: ReplyAs,
-}
-
-#[derive(Debug)]
-pub(crate) enum Answer {
-    /// 変えた。確定した後に行うこと
-    Changed(Vec<(ThreadId, Act)>),
-    /// 変えることはない
-    Recorded(Rule),
 }
 
 impl Ask {
@@ -243,9 +206,10 @@ enum Past {
 }
 
 /// 読んで、聞いて、保存する。確定は呼ぶ側が行い、`Answer` は、確定した後に使う
-pub(crate) fn step(tx: &mut WriteTx<'_>, ask: Ask, with: &With) -> Result<Answer, TurnError> {
+fn step(tx: &mut WriteTx<'_>, ask: Ask, with: &With) -> Result<Answer, TurnError> {
     let now = time::read(&tx.now())?;
-    let board = read::board(tx.conn(), &ask.want(), read::Depth::Needed)?;
+    let want = ask.want();
+    let (board, _) = read::board(tx.conn(), &want, read::Depth::Needed)?;
     let reply = ask.reply();
     let mut failed = None;
     let decision = ask.decide(&board, now, &mut || match tx.new_id() {
@@ -258,13 +222,40 @@ pub(crate) fn step(tx: &mut WriteTx<'_>, ask: Ask, with: &With) -> Result<Answer
     if let Some(error) = failed {
         return Err(StoreError::from(error).into());
     }
-    match decision {
+    let who = want.threads.first().copied();
+    let answer = match decision {
         Decision::Change(change) => {
-            save::change(tx, &change.save, now, with, reply)?;
-            Ok(Answer::Changed(change.then))
+            check_given(&change.save, who, with)?;
+            let items = save::change(tx, &change.save, now, with, reply)?;
+            let then = change.then;
+            Answer::Changed { items, then }
         }
-        Decision::RecordOnly(rule) => Ok(Answer::Recorded(rule)),
-        Decision::Refuse(rule, why) => Err(TurnError::Refused(rule, why)),
+        Decision::RecordOnly(rule) => Answer::Recorded(rule),
+        Decision::Refuse(rule, why) => return Err(TurnError::Refused(rule, why)),
+    };
+    with.write_rest(tx, who)?;
+    Ok(answer)
+}
+
+/// 送るとき（T3）の「渡したもの」は、送るTurnに付く。取り違えると、値をたどれなくなる
+fn check_given(saves: &[BoardSave], who: Option<ThreadId>, with: &With) -> Result<(), TurnError> {
+    let named = match &with.records {
+        Some((turn, records)) if !records.given.is_empty() => *turn,
+        _ => return Ok(()),
+    };
+    let mut sent = saves.iter().filter_map(|save| match save {
+        BoardSave::Thread(to, Save::MarkSent { turn, .. }) if Some(*to) == who => Some(*turn),
+        _ => None,
+    });
+    match sent.next() {
+        Some(turn) if turn != named => {
+            let found = format!(
+                "送るのは {} なのに、渡したものは {} に付いている",
+                turn.0, named.0
+            );
+            Err(Mismatch::Row(found).into())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -276,7 +267,6 @@ pub(crate) use for_tests::*;
 mod for_tests {
     use super::*;
     use crate::Writer;
-    use acz_rules::BoardSave;
 
     pub(crate) use super::read::Parts as Loaded;
 
@@ -292,7 +282,7 @@ mod for_tests {
         now: Time,
     ) -> (Decision<BoardChange>, Decision<BoardChange>) {
         let answer = |ask: Ask, depth| {
-            let board = read::board(&writer.conn, &ask.want(), depth).unwrap();
+            let (board, _) = read::board(&writer.conn, &ask.want(), depth).unwrap();
             let mut next = 1 << 100;
             ask.decide(&board, now, &mut || {
                 next += 1;
@@ -305,18 +295,6 @@ mod for_tests {
         )
     }
 
-    /// 規則の返した変更だけを保存する
-    pub(crate) fn keep(
-        writer: &mut Writer,
-        saves: &[BoardSave],
-        now: Time,
-        with: &With,
-        message: Option<MessageOp>,
-    ) -> Result<(), TurnError> {
-        let reply = message.and_then(|op| Ask::Message(op).reply());
-        writer.change(|tx| save::change(tx, saves, now, with, reply))
-    }
-
     /// `who` だけを見る判断のために読み、読んだTurnの数を返す
     pub(crate) fn measure(writer: &Writer, who: ThreadId, whole: bool) -> usize {
         let want = Ask::FollowUp(who).want();
@@ -325,7 +303,7 @@ mod for_tests {
         } else {
             read::Depth::Needed
         };
-        let board = read::board(&writer.conn, &want, depth).unwrap();
+        let (board, _) = read::board(&writer.conn, &want, depth).unwrap();
         board.seat(who).unwrap().thread.turns().len()
     }
 }

@@ -1,5 +1,6 @@
 //! Turn、止めている理由、Thread。
 
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use crate::change::{Opening, Save};
@@ -398,8 +399,8 @@ impl Thread {
     }
 
     fn check_inputs(&self) -> Result<(), Broken> {
-        let mut seen: Vec<InputId> = Vec::new();
-        let mut orders: Vec<u64> = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut orders = BTreeSet::new();
         for turn in &self.turns {
             let live = turn.live_inputs();
             let was_sent = !matches!(turn.state, TurnState::Waiting { .. } | TurnState::Withdrawn);
@@ -413,11 +414,10 @@ impl Thread {
             if turn.undone && !ended {
                 return Err(Broken::UndoneOpen(turn.no));
             }
-            if let Some(sending) = &turn.sending {
-                if orders.contains(&sending.order) {
-                    return Err(Broken::SameOrder(turn.no));
-                }
-                orders.push(sending.order);
+            if let Some(sending) = &turn.sending
+                && !orders.insert(sending.order)
+            {
+                return Err(Broken::SameOrder(turn.no));
             }
             if self.gone && matches!(turn.state, TurnState::Waiting { .. } | TurnState::Sent(_)) {
                 return Err(Broken::GoneButOpen(turn.no));
@@ -449,10 +449,9 @@ impl Thread {
                 _ => Vec::new(),
             };
             for input in live.iter().chain(&done) {
-                if seen.contains(&input.id) {
+                if !seen.insert(input.id) {
                     return Err(Broken::DuplicateInput(input.id));
                 }
-                seen.push(input.id);
             }
         }
         Ok(())
