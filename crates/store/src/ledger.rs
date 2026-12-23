@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::StoreError;
 use crate::config::DataRoot;
 use crate::digest;
-use crate::id::Ids;
+use crate::id::{Ids, Ulid};
 use crate::marks::{self, Mark};
 use crate::sealed::{self, Found};
 
@@ -365,5 +365,10 @@ impl Ledger {
 
     pub(crate) fn committed(&mut self) {
         self.unsettled = false;
+    }
+
+    /// 控えに書く、この場所の番号と上限
+    pub(crate) fn place(&self) -> Result<(Ulid, Ceilings), StoreError> {
+        Ok((self.place.id.parse()?, self.ceilings))
     }
 }

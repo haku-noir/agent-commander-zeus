@@ -4,11 +4,12 @@
 //! どこで止まっても、残り得るのは参照のないファイルだけで、ファイルのない参照は残らない。
 //! 参照のないファイルを消すのは、どの控えからも使われていないと確かめられる、控えの部品の仕事。
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use acz_os_platform::{FileLock, sync_dir};
 use flate2::Compression;
@@ -20,15 +21,14 @@ use sha2::{Digest, Sha256};
 
 use crate::config::DataRoot;
 use crate::db::{Reader, WriteTx, Writer};
+use crate::digest;
+use crate::sealed::UNFINISHED;
 use crate::{StoreError, Ulid};
 
 /// これを超えたら、全文をDBの外に置く
 const LIMIT: usize = 16 * 1024;
 /// DBに残す、先頭と末尾の長さの上限
 const EDGE: usize = 4 * 1024;
-
-/// 書きかけのファイルの印
-const UNFINISHED: &str = "part";
 
 /// DBに保存できるようになった、ツールの結果。大きいものは、全文を置き終えている
 #[derive(Debug, Clone)]
@@ -53,11 +53,43 @@ enum Body {
 pub struct ResultStore(Arc<Held>);
 
 struct Held {
+    root: DataRoot,
     files: Results,
     /// 同じ内容を同時に置いても、書きかけの名前が重ならないようにする
     next: AtomicU64,
     placing: Mutex<()>,
+    /// この口で置いた結果。DBがまだ指していなくても、掃除で消さない
+    placed: Mutex<HashSet<[u8; 32]>>,
+    doing: Mutex<Doing>,
     _lock: FileLock,
+}
+
+#[derive(Default)]
+struct Doing {
+    working: usize,
+    sweeping: bool,
+}
+
+/// 控えを作るか、確かめている間の印。捨てると外れる
+pub(crate) struct Working(ResultStore);
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        locked(&self.0.0.doing).working -= 1;
+    }
+}
+
+/// 掃除をしている間の印。捨てると外れる
+pub(crate) struct Sweeping(ResultStore);
+
+impl Drop for Sweeping {
+    fn drop(&mut self) {
+        locked(&self.0.0.doing).sweeping = false;
+    }
+}
+
+fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl ResultStore {
@@ -69,15 +101,70 @@ impl ResultStore {
         sync_dir(&root.sky())?;
         files.clear_unfinished()?;
         Ok(Self(Arc::new(Held {
+            root: root.clone(),
             files,
             next: AtomicU64::new(0),
             placing: Mutex::new(()),
+            placed: Mutex::default(),
+            doing: Mutex::default(),
             _lock: lock,
         })))
     }
 
     pub(crate) fn files(&self) -> &Results {
         &self.0.files
+    }
+
+    pub(crate) fn root(&self) -> &DataRoot {
+        &self.0.root
+    }
+
+    /// 控えを作るか、確かめる間の印。掃除の間は断る
+    pub(crate) fn start_working(&self) -> Result<Working, StoreError> {
+        let mut doing = locked(&self.0.doing);
+        if doing.sweeping {
+            return Err(StoreError::BackupRunning);
+        }
+        doing.working += 1;
+        Ok(Working(self.clone()))
+    }
+
+    /// 掃除の間の印。作っている控えが指す結果を消さないように、控えを作る間は断る
+    pub(crate) fn start_sweeping(&self) -> Result<Sweeping, StoreError> {
+        let mut doing = locked(&self.0.doing);
+        if doing.sweeping || doing.working > 0 {
+            return Err(StoreError::BackupRunning);
+        }
+        doing.sweeping = true;
+        Ok(Sweeping(self.clone()))
+    }
+
+    /// `used` にも、この口で置いたものにもない結果を消し、数を返す
+    pub(crate) fn sweep(&self, used: &HashSet<String>) -> Result<usize, StoreError> {
+        let mut removed = 0;
+        for folder in fs::read_dir(&self.0.files.0)? {
+            let folder = folder?;
+            if !folder.file_type()?.is_dir() {
+                continue;
+            }
+            for file in fs::read_dir(folder.path())? {
+                let path = file?.path();
+                // 名前が照合値でないものは、ACZが置いたものではない
+                let name = path.file_name().and_then(|name| name.to_str());
+                let name = name.and_then(|name| name.strip_suffix(".gz"));
+                let Some((name, digest)) = name.and_then(|n| Some((n, digest::from_hex(n)?)))
+                else {
+                    continue;
+                };
+                // 消している間に、同じ内容を置き始めないように、鍵を持ったまま消す
+                let placed = locked(&self.0.placed);
+                if !used.contains(name) && !placed.contains(&digest) {
+                    fs::remove_file(&path)?;
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
     }
 
     /// ツールの結果を保存できる形にする。大きければ、ここで全文を置き終える
@@ -97,6 +184,8 @@ impl ResultStore {
     fn place(&self, text: &str) -> Result<[u8; 32], StoreError> {
         let files = &self.0.files;
         let digest = Sha256::digest(text).into();
+        // 前からあるファイルを使うときも、確かめる前に、掃除から外す
+        locked(&self.0.placed).insert(digest);
         let path = files.path(&digest);
         let folder = path.parent().expect("results/ の中");
         // 前に置いたものが読めるなら使う。壊れていれば、正しい内容で置き直す
@@ -109,11 +198,7 @@ impl ResultStore {
             file.finish()?.sync_all()?;
             #[cfg(test)]
             crate::stop::at("result:written");
-            let _one = self
-                .0
-                .placing
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let _one = locked(&self.0.placing);
             // 書いている間に、同じ内容が置かれていることがある
             if files.read(&digest).is_ok() {
                 fs::remove_file(&unfinished)?;
@@ -220,7 +305,7 @@ impl Results {
     }
 
     pub(crate) fn path(&self, digest: &[u8; 32]) -> PathBuf {
-        let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let name = digest::hex(digest);
         self.0.join(&name[..2]).join(format!("{name}.gz"))
     }
 

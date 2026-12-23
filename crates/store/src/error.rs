@@ -29,6 +29,12 @@ pub enum StoreError {
     ResultLost,
     #[error("番号を使い切った")]
     NumbersUsedUp,
+    #[error("控えを作る間は掃除できず、掃除の間は控えを作れない")]
+    BackupRunning,
+    #[error("この番号の控えはない")]
+    NoBackup,
+    #[error("控えを使えない: {0}")]
+    BackupUnusable(#[from] crate::backup::BackupFault),
     #[error("IDを作れない: {0}")]
     Id(#[from] IdError),
     #[error("保存の入出力に失敗した: {0}")]
@@ -43,7 +49,8 @@ impl StoreError {
     /// 製品間の約束の、断る記号
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Busy => "busy",
+            Self::Busy | Self::BackupRunning => "busy",
+            Self::NoBackup => "not_found",
             Self::Missing | Self::OldForm => "unavailable",
             Self::AlreadyExists => "blocked",
             Self::NotAcz | Self::TooNew { .. } | Self::OldSqlite(_) | Self::NoWal => "unsupported",
@@ -51,6 +58,7 @@ impl StoreError {
             Self::Damaged
             | Self::ResultLost
             | Self::NumbersUsedUp
+            | Self::BackupUnusable(_)
             | Self::Id(_)
             | Self::Io(_)
             | Self::Sql(_)
