@@ -55,3 +55,20 @@ sha2 = "0.10"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 getrandom = "0.4"
 tempfile = "3"
+
+# 試験の時間のほとんどは、SQLite、圧縮、照合値の計算。この部品だけを最適化し、ACZのコードは、すぐに作り直せる
+# ままにする
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+[profile.dev.package.rusqlite]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.memchr]
+opt-level = 3
