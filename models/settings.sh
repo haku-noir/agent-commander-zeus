@@ -46,6 +46,7 @@ cfg e1_two             1 0 2 0 1 '{"u1"}'       none Spec     "" 0 1
 cfg e2_two_stop_drop   0 1 2 0 0 '{"u1"}'       none Spec     "" 1 1
 cfg e3_two_live        1 0 2 0 0 '{"u1"}'       none SpecUser "ACZ5 ACZ12" 0 1
 cfg e4_two_self        1 0 2 1 0 '{"u1"}'       none Spec     "" 0 1
+cfg e5_two_stop_resend  0 1 2 0 1 '{"u1"}'       none Spec     "" 0 1
 cfg b13_ack_all        0 0 2 0 0 '{"u1"}'       ack_all Spec  "" 0 1
 cfg b12_steer_when_held 1 0 1 1 0 '{"u1"}'     steer_when_held Spec ""
 cfg b11_carry_requeue  0 0 1 0 0 '{"u1"}'       carry_requeue Spec "" 0 1

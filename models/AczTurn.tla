@@ -192,10 +192,15 @@ Stop(t) ==
   /\ used' = [used EXCEPT !.stop = @ + 1]
   /\ holds' = [holds EXCEPT ![t] = @ \cup {"stopped"}]
   /\ IF Sent(t) = {} THEN turns' = [turns EXCEPT ![t] = NoPrep(@)] /\ UNCHANGED steer
-     ELSE LET n == Min(Sent(t)) IN
-          /\ turns' = [turns EXCEPT ![t][n].st = IF turns[t][n].wrote THEN "interrupted" ELSE "waiting",
-                                    ![t][n].prep = IF turns[t][n].wrote THEN @ ELSE {}]
-          /\ SettleSteer(t, n)
+     ELSE LET n == Min(Sent(t))
+              r == turns[t][n]
+              \* まとめたTurnを、一つも受領しないうちに止めた。どれが読まれたか分からない
+              open == IF r.wrote /\ r.sep /\ ~r.ack THEN r.ins ELSE {} IN
+          /\ turns' = [turns EXCEPT ![t][n].st = IF r.wrote THEN "interrupted" ELSE "waiting",
+                                    ![t][n].prep = IF r.wrote THEN @ ELSE {},
+                                    ![t][n].ins = @ \ open]
+          /\ steer' = [x \in Extra |-> IF x \in open THEN [st |-> "unknown", at |-> n]
+                                       ELSE IF x \in Pending(t, n) THEN [steer[x] EXCEPT !.st = "unknown"] ELSE steer[x]]
   /\ UNCHANGED <<up, pend, wake, got, again, read>>
 
 \* T8 プロセスが何も出さずに終わったと確かめた。一度だけ待ちに戻す（前提 P1）
