@@ -13,6 +13,15 @@ fn ulid(who: ThreadId) -> Ulid {
 }
 
 fn erase(writer: &mut Writer, who: ThreadId, n: u128) -> Result<Once, TurnError> {
+    erase_with(writer, who, n, false)
+}
+
+fn erase_with(
+    writer: &mut Writer,
+    who: ThreadId,
+    n: u128,
+    accept_unsettled: bool,
+) -> Result<Once, TurnError> {
     let input = json!({ "thread": who.0.to_string() });
     let operation = Operation {
         id: Ulid::from_number(1 << 100 | n),
@@ -20,7 +29,7 @@ fn erase(writer: &mut Writer, who: ThreadId, n: u128) -> Result<Once, TurnError>
         caller: PERSON,
         input: &input,
     };
-    writer.erase_talk(&operation, who, Some(PERSON))
+    writer.erase_talk(&operation, who, Some(PERSON), accept_unsettled)
 }
 
 /// 子プロセスで、Bを消す
@@ -184,4 +193,73 @@ fn what_stays_outside_is_shown_and_a_restore_keeps_it_erased() {
         "SELECT count(title) || (SELECT count(*) FROM events WHERE thread_id = printf('%026d', 2))
                 FROM threads WHERE id = printf('%026d', 2)";
     assert_eq!(place.one(left), "00");
+}
+
+/// 結果の分からない送る操作があれば、断って示す。承知の上なら、分からないまま終わりにし、空の中身では送らない
+#[test]
+fn an_unsettled_operation_stops_the_erasure() {
+    let (place, mut writer) = b_has_words();
+    place.raw(
+        "INSERT INTO outbox (op_id, product, command, input, actor, thread_id, state, created_at)
+             VALUES (printf('%026d', 77), 'wmh', 'question answer', '{\"answer\":\"進めてよい\"}', 'wmh:actor/1',
+                 printf('%026d', 2), 'pending', 'x'),
+                (printf('%026d', 78), 'kbp', 'x', '{\"a\":1}', 'wmh:actor/1', printf('%026d', 1), 'pending', 'x')",
+    );
+    let traces = talk_traces(&place.root, ulid(B)).unwrap().unwrap();
+    assert_eq!(traces.unsettled.len(), 1);
+    let refused = erase(&mut writer, B, 1);
+    let Err(TurnError::Unsettled(left)) = &refused else {
+        panic!("断るはず: {refused:?}")
+    };
+    assert_eq!(left, &traces.unsettled);
+    assert_eq!(
+        (left[0].product.as_str(), left[0].command.as_str()),
+        ("wmh", "question answer")
+    );
+    let kept = "SELECT count(title) || (SELECT count(*) FROM changes) FROM threads";
+    assert_eq!(place.one(kept), "10", "何も変えない");
+
+    let done = erase_with(&mut writer, B, 2, true).unwrap();
+    assert!(matches!(done, Once::First(_)));
+    let state =
+        "SELECT group_concat(state || input, ' ') FROM (SELECT * FROM outbox ORDER BY op_id)";
+    assert_eq!(place.one(state), "abandoned{} pending{\"a\":1}");
+    for sql in [
+        "UPDATE outbox SET state = 'pending', finished_at = NULL WHERE state = 'abandoned'",
+        "UPDATE outbox SET input = '{}' WHERE state = 'pending'",
+    ] {
+        let sql = format!(
+            "BEGIN; INSERT INTO erase_gate DEFAULT VALUES; {sql}; DELETE FROM erase_gate; COMMIT"
+        );
+        assert!(place.direct().execute_batch(&sql).is_err(), "{sql}");
+    }
+}
+
+/// 相手の会話も消えたら、やり取りの本文を残す理由がない。どちらを先に消しても同じ
+#[test]
+fn the_words_between_two_erased_talks_are_gone() {
+    for order in [[A, B], [B, A]] {
+        let (place, mut writer) = b_has_words();
+        let words = "SELECT group_concat(length(body)) FROM messages";
+        erase(&mut writer, order[0], 1).unwrap();
+        assert_eq!(place.one(words), "2", "相手の会話に残る");
+        erase(&mut writer, order[1], 2).unwrap();
+        assert_eq!(place.one(words), "0");
+    }
+}
+
+/// 別の会話の入力も指している添付は、そちらが消えるまで残す
+#[test]
+fn an_attachment_used_by_another_talk_stays() {
+    let (place, mut writer) = b_has_words();
+    place.raw(&format!(
+        "INSERT INTO turns (thread_id, number, state, created_at) VALUES (printf('%026d', 3), 1, 'waiting', 'x');
+         INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, created_at)
+             VALUES (printf('%026d', 98), printf('%026d', 3), 1, 'user', 'これを見て', '[\"{FILE}\"]', 'x')"
+    ));
+    let file = place.root.sky().join("attachments").join(FILE);
+    erase(&mut writer, B, 1).unwrap();
+    assert!(file.exists() && place.one("SELECT count(*) FROM attachments") == "1");
+    erase(&mut writer, ThreadId(3), 2).unwrap();
+    assert!(!file.exists() && place.one("SELECT count(*) FROM attachments") == "0");
 }

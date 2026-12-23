@@ -1,7 +1,7 @@
 //! 会話を消す前に、利用者に示すもの（docs/DETAIL.md 11章「会話を消すとき」）。
 //! 消すのは [`crate::Writer::erase_talk`]。WMHとKBPに残るものは、それぞれの製品に聞く。
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::backup::Files;
@@ -17,9 +17,34 @@ pub struct TalkTraces {
     pub open: Vec<Reaching>,
     /// ほかの会話へ送ったもの。相手の会話に残る
     pub sent: Vec<Reaching>,
+    /// ほかの製品へ送って、結果がまだ分からない操作。終わるまで消せない
+    pub unsettled: Vec<Unsettled>,
     /// 会話が残っているかもしれない控えの番号と、作った時刻。控えの期限まで残る。
     /// 使えない控えは、いつのものか分からないので、時刻を `None` にする
     pub backups: Vec<(String, Option<String>)>,
+}
+
+/// 結果の分からない、送る操作。中身は入れない
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unsettled {
+    pub op: String,
+    pub product: String,
+    pub command: String,
+}
+
+/// 会話の、結果の分からない送る操作
+pub(crate) fn unsettled(conn: &Connection, thread: &str) -> Result<Vec<Unsettled>, StoreError> {
+    let sql = "SELECT op_id, product, command FROM outbox
+               WHERE thread_id = ?1 AND state = 'pending' ORDER BY op_id";
+    let mut read = conn.prepare(sql)?;
+    let all = read.query_map([thread], |row| {
+        Ok(Unsettled {
+            op: row.get(0)?,
+            product: row.get(1)?,
+            command: row.get(2)?,
+        })
+    })?;
+    Ok(all.collect::<Result<_, _>>()?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -62,6 +87,7 @@ pub fn talk_traces(root: &DataRoot, thread: Ulid) -> Result<Option<TalkTraces>, 
         sent: reaching(
             "SELECT id, kind, to_thread FROM messages WHERE from_thread = ?1 ORDER BY id",
         )?,
+        unsettled: unsettled(conn, &me)?,
         backups: backups
             .filter(|(_, at)| at.as_ref().is_none_or(|at| *at >= made))
             .collect(),

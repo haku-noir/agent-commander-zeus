@@ -44,6 +44,15 @@ pub(crate) enum Mark {
     Browser { id: String },
     /// 守りに関わる設定が変わった。中身は書けないので、変わったことだけを残す
     Changed { table: String },
+    /// この行の印は、秘密を消した、この操作のもの。その操作で中まで直した控えには、当てない
+    Erasure { op: String },
+    /// 送らない場所を、秘密を含まない上のフォルダへ広げた。元の規則は消した印で消えるので、これがないと、
+    /// 守りがなくなる
+    Path {
+        key: String,
+        path: String,
+        ai: AiValue,
+    },
 }
 
 /// 秘密が入り得る表と、行を指す列、置き換える列。
@@ -303,6 +312,25 @@ pub(crate) fn used(conn: &Connection) -> Result<(u64, u64, bool), StoreError> {
     })?)
 }
 
+/// 秘密を消した操作の番号を、この確定の印に付ける
+pub(crate) fn note_erasure(conn: &Connection, op: &str) -> Result<(), StoreError> {
+    let sql = "INSERT INTO temp.seen VALUES ('erasure', 'erasures', json_array(?1), NULL, NULL)";
+    conn.execute(sql, [op])?;
+    Ok(())
+}
+
+/// 広げた「送らない場所」を、この確定の印に付ける。秘密を含まないことは、呼ぶ側が確かめる
+pub(crate) fn note_path(
+    conn: &Connection,
+    key: &str,
+    path: &str,
+    ai: &AiValue,
+) -> Result<(), StoreError> {
+    let sql = "INSERT INTO temp.seen VALUES ('path', 'path_rules', json_array(?1, ?2), NULL, ?3)";
+    conn.execute(sql, rusqlite::params![key, path, ai])?;
+    Ok(())
+}
+
 struct Seen {
     what: String,
     table: String,
@@ -359,6 +387,14 @@ pub(crate) fn collect(conn: &Connection) -> Result<Vec<Mark>, StoreError> {
             "repository" => marks.extend(repository(conn, s)?),
             "gone" => marks.push(Mark::Gone { thread: id(s)? }),
             "browser" => marks.push(Mark::Browser { id: id(s)? }),
+            "erasure" => marks.push(Mark::Erasure { op: id(s)? }),
+            "path" => {
+                let [key, path]: [String; 2] =
+                    serde_json::from_str(s.row.as_deref().unwrap_or("[]"))?;
+                let ai = s.old.as_deref().and_then(|ai| ai.parse().ok());
+                let ai = ai.unwrap_or_else(AiValue::closed);
+                marks.push(Mark::Path { key, path, ai });
+            }
             _ => marks.push(Mark::Changed {
                 table: s.table.clone(),
             }),

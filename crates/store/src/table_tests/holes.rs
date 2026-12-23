@@ -661,7 +661,7 @@ fn reminder_marks_go_back_only_when_the_turn_passes() {
 fn a_finished_operation_is_not_sent_again() {
     let db = Db::new();
     db.accept(
-        "INSERT INTO outbox VALUES ('#o', 'wmh', 'x', '{}', 'x', NULL, 'done', '{}', '@1', '@2')",
+        "INSERT INTO outbox VALUES ('#o', 'wmh', 'x', '{\"a\":1}', 'x', NULL, 'done', '{}', '@1', '@2')",
     );
     for set in [
         "state = 'pending', finished_at = NULL",

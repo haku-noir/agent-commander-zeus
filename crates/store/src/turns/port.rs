@@ -17,6 +17,7 @@ use super::read::{self, Depth};
 use super::with::{self, NewSession, Records, SessionChange};
 use super::{Ask, Mismatch, Removal, TurnError, Want, With, save, step, time};
 use crate::db::{WriteTx, Writer};
+use crate::talk::unsettled;
 use crate::{Applied, Item, Operation, StoreError, Ulid, reapply, redact};
 
 #[derive(Debug)]
@@ -168,12 +169,14 @@ impl Writer {
     ///
     /// 終わっていない依頼と質問は、規則（M8）を通して終わりにし、相手に知らせる。保管した会話は、保管のときに
     /// 片付けてあるので、中身だけを消す。どちらも、同じ確定で保存する。
-    /// 応答中なら断る。先に止める
+    /// 応答中なら断る。先に止める。ほかの製品へ送って、結果の分からない操作が残っているときも断る。
+    /// `accept_unsettled` は、結果が分からないまま終わりにすることを、利用者が承知したか
     pub fn erase_talk(
         &mut self,
         operation: &Operation<'_>,
         who: ThreadId,
         by: Option<&str>,
+        accept_unsettled: bool,
     ) -> Result<Once, TurnError> {
         let me = id(who.0);
         let mut answer = None;
@@ -181,6 +184,10 @@ impl Writer {
         let applied = self.apply(operation, |tx| -> Result<_, TurnError> {
             let sql = "SELECT 1 FROM threads WHERE id = ?1 AND archived_at IS NOT NULL AND deleted_at IS NULL";
             let archived = tx.conn().prepare(sql)?.exists([&me])?;
+            let left = unsettled(tx.conn(), &me)?;
+            if !left.is_empty() && !accept_unsettled {
+                return Err(TurnError::Unsettled(left));
+            }
             // 題は、口を開ける前に空ける。消した会話の印は、一つで足りる
             let sql = "UPDATE threads SET title = NULL, model = NULL, effort = NULL WHERE id = ?1";
             tx.conn().execute(sql, [&me])?;
@@ -199,13 +206,7 @@ impl Writer {
                     &with,
                 )?)
             };
-            let files = {
-                let mut read = tx
-                    .conn()
-                    .prepare("SELECT id FROM attachments WHERE thread_id = ?1")?;
-                let all = read.query_map([&me], |row| row.get(0))?;
-                all.collect::<Result<Vec<String>, _>>()?
-            };
+            let files = reapply::lone_attachments(tx.conn(), &me)?;
             let at = tx.now();
             let conn = tx.conn();
             conn.execute("INSERT INTO erase_gate DEFAULT VALUES", [])?;

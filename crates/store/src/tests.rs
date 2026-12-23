@@ -29,6 +29,7 @@ mod redact;
 mod restore;
 mod results;
 mod turns;
+mod warded;
 
 const OP: &str = "01JZZZZZZZ0000000000000001";
 const THREAD: &str = "acz:thread/01JZZZZZZZ000000000000000A";

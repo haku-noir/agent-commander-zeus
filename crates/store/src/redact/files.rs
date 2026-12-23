@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use flate2::read::GzDecoder;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
 use super::needle::Secrets;
@@ -89,12 +89,14 @@ pub(super) fn look_at_results(
     Ok(unread)
 }
 
-/// 添付を読んで確かめる。`place` なら、消した後の中身を、書きかけの名前で置く
+/// 添付を読んで確かめる。`place` なら、消した後の中身を、書きかけの名前で置く。`known` は、前の回で文字列の
+/// 見つかった添付。もう置き換えてあれば、控えの中の記録を直す
 pub(super) fn look_at_attachments(
     root: &DataRoot,
     conn: &Connection,
     secrets: &Secrets,
     chosen: &[Ulid],
+    known: &[String],
     place: bool,
 ) -> Result<(BTreeMap<String, Paper>, Vec<OtherAttachment>), StoreError> {
     let (mut papers, mut others) = (BTreeMap::new(), vec![]);
@@ -123,6 +125,11 @@ pub(super) fn look_at_attachments(
             None
         };
         let digest = digest::of(&bytes);
+        let mut read = conn.prepare_cached("SELECT digest FROM attachments WHERE id = ?1")?;
+        let row: Option<[u8; 32]> = read
+            .query_row([id.to_string()], |row| row.get(0))
+            .optional()?;
+        let in_row = row.is_some();
         let paper = match new {
             Some((count, new)) => {
                 if place {
@@ -134,19 +141,19 @@ pub(super) fn look_at_attachments(
                     count,
                     bytes: new.len() as u64,
                     digest: digest::of(&new),
+                    in_row,
                 }
             }
             None => {
                 // 記録と合うものだけ。前に置き換え終えていれば、控えの中の記録が古い
-                let sql = "SELECT 1 FROM attachments WHERE id = ?1 AND digest = ?2";
-                let mut read = conn.prepare_cached(sql)?;
-                if !read.exists(rusqlite::params![id.to_string(), digest])? {
+                if row != Some(digest) && !known.contains(&id.to_string()) {
                     continue;
                 }
                 Paper {
                     count: 0,
                     bytes: bytes.len() as u64,
                     digest,
+                    in_row,
                 }
             }
         };
@@ -370,7 +377,7 @@ impl Check<'_> {
         checked.unread =
             look_at_results(self.store, self.secrets, swaps, self.store.all()?, false)?;
         let root = self.store.root();
-        let (papers, _) = look_at_attachments(root, self.conn, self.secrets, &[], false)?;
+        let (papers, _) = look_at_attachments(root, self.conn, self.secrets, &[], &[], false)?;
         let finder = Finder::new(self.secrets, swaps, &papers);
         let found = finder.scan(self.conn)?;
         for (place, time) in found.with_times(self.conn)? {

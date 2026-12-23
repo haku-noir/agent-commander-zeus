@@ -77,6 +77,9 @@ pub struct BackupInfo {
     /// 印の世代。この世代の、`mark` までの印は、控えの中に入っている
     pub(crate) series: Option<String>,
     pub(crate) mark: u64,
+    /// 秘密を消した操作のうち、この控えの中まで直し終えたもの。後の印のうち、これらの分は当てない
+    #[serde(default)]
+    pub(crate) erased: BTreeSet<String>,
 }
 
 /// 使えない控えの、わけ
@@ -212,12 +215,27 @@ impl Files {
         Ok(same.then_some(info).ok_or(BackupFault::Changed))
     }
 
-    /// 控えを広げて中身を変え、同じ番号のまま置き直す。途中で落ちても、前のものか新しいもののどちらかが残る
-    pub(crate) fn rewrite<T>(
+    /// 控えの中には文字列がなかったので、直し終えたことだけを、記録に足す
+    pub(crate) fn note_erased(
         &self,
         mut info: BackupInfo,
-        change: impl FnOnce(&Connection) -> Result<T, StoreError>,
-    ) -> Result<(BackupInfo, T), StoreError> {
+        ops: &[String],
+    ) -> Result<BackupInfo, StoreError> {
+        info.erased.extend(ops.iter().cloned());
+        let record = self.of(&info.id, RECORD);
+        fs::rename(sealed::prepare(&record, &info)?, &record)?;
+        self.sync()?;
+        Ok(info)
+    }
+
+    /// 控えを広げて、秘密を消す操作 `ops` を中にも行い、同じ番号のまま置き直す。途中で落ちても、前のものか
+    /// 新しいもののどちらかが残る。`change` は、消し切れたら真
+    pub(crate) fn rewrite(
+        &self,
+        mut info: BackupInfo,
+        ops: &[String],
+        change: impl FnOnce(&Connection) -> Result<bool, StoreError>,
+    ) -> Result<(BackupInfo, bool), StoreError> {
         let id = info.id.clone();
         let plain = Plain(self.of(&id, &format!("erase.{UNFINISHED}")));
         self.unpack(&info, &plain.0)?;
@@ -230,6 +248,10 @@ impl Files {
         conn.execute_batch("VACUUM")?;
         if conn.prepare("PRAGMA foreign_key_check")?.exists([])? || !whole(&conn) {
             return Err(BackupFault::NotOpen.into());
+        }
+        // 残りがあれば、済みとしない。戻すときに、印でもう一度消す
+        if done {
+            info.erased.extend(ops.iter().cloned());
         }
         info.form = form(&conn)?;
         info.counts = counts(&conn)?;
@@ -425,6 +447,7 @@ pub(crate) fn begin(
         ceilings,
         series: saved.series,
         mark: saved.mark,
+        erased: BTreeSet::new(),
     };
     Ok(Backup {
         source,

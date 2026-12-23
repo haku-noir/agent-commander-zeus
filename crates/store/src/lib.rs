@@ -75,7 +75,7 @@ pub use restore::{
     DataLack, LostResult, LostTurns, MarksLack, Previous, RestoreFrom, Restored, Unsure, restore,
 };
 pub use results::{Kept, ResultStore};
-pub use talk::{Reaching, TalkTraces, talk_traces};
+pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
     Answer, Checked, Content, Event, Fresh, GivenItem, How, Letter, Mismatch, NewSession, Notice,
     Once, Records, Removal, SendWith, SessionChange, Startable, TurnError, Usage, With,

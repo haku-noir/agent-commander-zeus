@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde::Serialize;
 
-use super::needle::Secrets;
+use super::needle::{Own, Secrets, Shape};
 use crate::StoreError;
 use crate::ai::{Access, AiValue};
 use crate::digest;
@@ -31,6 +31,24 @@ const JSON: &[(&str, &str)] = &[
     ("outbox", "input"),
     ("outbox", "result"),
     ("settings", "value"),
+];
+
+/// 項目の名前をACZが決めた、JSONの列。`events.data` と `approvals.subject` の中には、道具の引数が入る
+const OWN: &[(&str, &str, Own)] = &[
+    ("repositories", "push_refs", Own::All),
+    ("profile_versions", "run", Own::All),
+    ("profile_versions", "permissions", Own::All),
+    ("profile_versions", "skills", Own::All),
+    ("profile_versions", "context", Own::All),
+    ("turn_inputs", "attachments", Own::All),
+    ("events", "data", Own::Top),
+    ("notes", "content", Own::All),
+    ("approvals", "subject", Own::Top),
+    ("approvals", "findings", Own::All),
+    ("outbox", "input", Own::All),
+    ("outbox", "result", Own::All),
+    ("notifications", "body", Own::All),
+    ("settings", "value", Own::All),
 ];
 
 /// 行のThreadとTurnを読む式。Threadに付かない表は、ここにない
@@ -133,6 +151,8 @@ pub(super) struct Paper {
     /// 今の、または置き換えた後の、大きさと照合値
     pub(super) bytes: u64,
     pub(super) digest: [u8; 32],
+    /// 今のDBに行がある
+    pub(super) in_row: bool,
 }
 
 pub(super) struct Finder<'a> {
@@ -173,8 +193,17 @@ fn is_digest(column: &str) -> bool {
     column.ends_with("digest")
 }
 
-fn is_json(table: &str, column: &str) -> bool {
-    JSON.contains(&(table, column))
+fn shape(table: &str, column: &str) -> Shape {
+    let own = OWN.iter().find(|one| (one.0, one.1) == (table, column));
+    Shape {
+        json: JSON.contains(&(table, column)),
+        own: own.map_or(Own::None, |(.., own)| *own),
+    }
+}
+
+/// 照合キーのある、場所の名前
+fn is_path(table: &str, column: &str) -> bool {
+    column == "path" && matches!(table, "workspaces" | "path_rules")
 }
 
 impl Hit {
@@ -413,7 +442,11 @@ impl<'a> Finder<'a> {
                     let Some(text) = text_at(row, 3 + n)? else {
                         continue;
                     };
-                    let count = self.of(column).count(text, is_json(table, column));
+                    let count = if is_path(table, column) {
+                        self.keyed.in_path(text).len() as u64
+                    } else {
+                        self.of(column).count(text, shape(table, column))
+                    };
                     hit(column, count)?;
                 }
                 if *table == "events" {
@@ -451,6 +484,19 @@ impl<'a> Finder<'a> {
                 count += self
                     .secrets
                     .count(text_at(row, 0)?.unwrap_or_default(), false);
+            }
+            if count > 0 {
+                found.push((format!("{table}.{column}"), count));
+            }
+        }
+        // ACZの決めた項目の名前
+        for (table, column, _) in OWN {
+            let mut read = conn.prepare(&format!("SELECT {column} FROM {table}"))?;
+            let mut rows = read.query([])?;
+            let mut count = 0;
+            while let Some(row) = rows.next()? {
+                let text = text_at(row, 0)?.unwrap_or_default();
+                count += self.secrets.count_own(text, shape(table, column));
             }
             if count > 0 {
                 found.push((format!("{table}.{column}"), count));
@@ -523,13 +569,14 @@ impl<'a> Finder<'a> {
     }
 
     fn names_it(&self, rule: &PathRule) -> bool {
-        self.secrets.count(&rule.path, false) > 0 || self.keyed.count(&rule.key, false) > 0
+        !self.keyed.in_path(&rule.path).is_empty() || self.keyed.count(&rule.key, false) > 0
     }
 
     /// 文字列より手前で終わる、いちばん近い上のフォルダと、その照合キー。文字列に区切りが入っていると、
     /// 上のフォルダに、文字列の前半だけが残ることがあるので、含まないだけでは足りない
     fn wider(&self, path: &str) -> Option<(String, String)> {
-        let start = self.secrets.first(path).unwrap_or(path.len());
+        let start = self.keyed.in_path(path);
+        let start = start.first().map_or(path.len(), |hit| hit.start);
         let whole = acz_os_platform::workspace_path_key(path);
         let start_of_key = self.keyed.first(&whole).unwrap_or(whole.len());
         let mut all = std::path::Path::new(path).ancestors().skip(1);
@@ -612,7 +659,7 @@ impl Finder<'_> {
         conn: &Connection,
         found: &Found,
         at: &str,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Vec<Wide>, StoreError> {
         conn.execute(
             "UPDATE requests SET digest = NULL WHERE digest IS NOT NULL",
             [],
@@ -629,6 +676,7 @@ impl Finder<'_> {
                 ("scan_words" | "tool_classes", column) => self.drop_rows(conn, hit, column)?,
                 ("turn_files", _) => _ = files.insert(hit.row.as_str()),
                 ("given_texts", _) => self.given_text(conn, hit)?,
+                ("workspaces", "path" | "path_key") => self.workspace(conn, hit)?,
                 (table, column) => self.cell(conn, table, column, &hit.row)?,
             }
         }
@@ -656,10 +704,7 @@ impl Finder<'_> {
         mut all: Vec<String>,
     ) -> Result<(), StoreError> {
         let here = at("", keys_of(table));
-        if matches!(
-            (table, column),
-            ("workspaces", "path_key") | ("profiles", "name")
-        ) {
+        if (table, column) == ("profiles", "name") {
             // 一意の列。同じになったら、番号を足して分ける
             let id: Vec<String> = serde_json::from_str(row)?;
             let both = |one: String| [one.clone(), format!("{one} {}", id[0])];
@@ -694,12 +739,33 @@ impl Finder<'_> {
             .prepare_cached(&sql)?
             .query_row([row], |row| row.get(0))?;
         let Some(text) = text else { return Ok(()) };
-        let all = self.of(column).erased(&text, is_json(table, column));
+        let shape = shape(table, column);
+        let all = self.of(column).erased(&text, shape);
         // 続いた発言の境目だけに当たったものは、後でまとめて消す
-        if all.is_empty() && self.of(column).count(&text, is_json(table, column)) == 0 {
+        if all.is_empty() && self.of(column).count(&text, shape) == 0 {
             return Ok(());
         }
         self.put(conn, table, column, row, all)
+    }
+
+    /// 作業場所の、場所と照合キー。そろえて変えないと、その場所を引けなくなる
+    fn workspace(&self, conn: &Connection, hit: &Hit) -> Result<(), StoreError> {
+        let id = hit.row_name();
+        let sql = "SELECT path FROM workspaces WHERE id = ?1";
+        let path: String = conn.query_row(sql, [&id], |row| row.get(0))?;
+        let all = self.keyed.erased_path(&path).into_iter();
+        // キーだけに当たったら、場所から作り直す。それでも当たるなら、番号だけの名前にする
+        let own = all.filter(|one| !one.is_empty());
+        let both = own.flat_map(|one| [one.clone(), format!("{one} {id}")]);
+        for one in both.chain([format!("■ {id}"), id.clone()]) {
+            let key = acz_os_platform::workspace_path_key(&one);
+            let clean = self.keyed.count(&key, false) == 0;
+            let sql = "UPDATE workspaces SET path = ?2, path_key = ?3 WHERE id = ?1";
+            if clean && attempt(conn, sql, params![id, one, key])? {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// 名前そのものが秘密なので、行を消す
@@ -815,7 +881,7 @@ impl Finder<'_> {
     ///
     /// 広げた先の値は、そこと、その上と下にある規則のどれよりも緩くしない。重なる規則のうち、近い方、遠い方、
     /// 最も厳しいもののどれを使う読み方でも、前に送れなかった場所が送れるようにはならない
-    fn widen(&self, conn: &Connection, at: &str) -> Result<(), StoreError> {
+    fn widen(&self, conn: &Connection, at: &str) -> Result<Vec<Wide>, StoreError> {
         let rules = self.path_rules(conn)?;
         let mut wider: BTreeMap<String, (String, AiValue)> = BTreeMap::new();
         for rule in rules.iter().filter(|rule| self.names_it(rule)) {
@@ -832,6 +898,7 @@ impl Finder<'_> {
             known.1 = known.1.strictest(&ai);
         }
         let first = ms_of(at).unwrap_or(0);
+        let mut made = vec![];
         for (n, (key, (path, ai))) in wider.into_iter().enumerate() {
             // 消した印は、足した時刻で行を指すので、同じ時刻にしない
             let at = rfc3339(first + n as u64);
@@ -840,9 +907,30 @@ impl Finder<'_> {
                  ON CONFLICT (path_key) DO UPDATE SET ai = excluded.ai",
                 params![key, path, ai, at],
             )?;
+            made.push(Wide { key, path, ai });
         }
-        Ok(())
+        Ok(made)
     }
+
+    /// 控えの後の印に書いた、広げた先。後から消す文字列が、これに当たることもある
+    pub(super) fn in_mark(&self, wide: &Wide) -> bool {
+        !self.keyed.in_path(&wide.path).is_empty() || self.keyed.count(&wide.key, false) > 0
+    }
+
+    /// 印の中の場所を、さらに上へ広げる。広げられなければ `None`
+    pub(super) fn wider_mark(&self, wide: &Wide) -> Option<Wide> {
+        let (path, key) = self.wider(&wide.path)?;
+        let ai = wide.ai.clone();
+        Some(Wide { key, path, ai })
+    }
+}
+
+/// 広げた「送らない場所」。控えから戻した後にも残すため、印にも書く
+#[derive(Debug, Clone)]
+pub(super) struct Wide {
+    pub(super) key: String,
+    pub(super) path: String,
+    pub(super) ai: AiValue,
 }
 
 /// `key` が、`folder` か、その中にあるか

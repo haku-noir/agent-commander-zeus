@@ -131,7 +131,7 @@ impl Saved {
 /// 印のファイルを触る間の鍵。掃除は、確定とは別のスレッドで動く
 pub(crate) type MarksLock = Arc<Mutex<()>>;
 
-fn locked(lock: &MarksLock) -> MutexGuard<'_, ()> {
+pub(crate) fn locked(lock: &MarksLock) -> MutexGuard<'_, ()> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -298,7 +298,8 @@ impl Outside {
     /// 控えに入っていない印
     pub(crate) fn marks(&self, info: &BackupInfo) -> Vec<Mark> {
         let series = info.series.as_deref();
-        self.lines.after(series.map(|series| (series, info.mark)))
+        let backup = series.map(|series| (series, info.mark));
+        self.lines.after(backup, &info.erased)
     }
 }
 
@@ -731,6 +732,20 @@ fn aside(path: &Path, name: &str) -> PathBuf {
 fn new_series(known: impl Iterator<Item = String>, ids: &mut Ids) -> Result<String, StoreError> {
     ids.start_after(known.filter_map(|one| one.parse().ok()).max());
     Ok(ids.next()?.to_string())
+}
+
+/// 印に書いた、広げた「送らない場所」を見る。`change` が真を返したら、直したものに置き換える
+pub(crate) fn change_marks(
+    root: &DataRoot,
+    lock: &MarksLock,
+    change: impl FnMut(&mut Mark) -> bool,
+) -> Result<(), StoreError> {
+    let _one = locked(lock);
+    let file = root.backup().join("marks.jsonl");
+    match Lines::read(&file)?.changed(change) {
+        Some(all) => journal::replace(&file, &all),
+        None => Ok(()),
+    }
 }
 
 /// 残っている控えのどれにも要らない印を捨てる。捨てた行の数を返す。`kept` は、残っている控えのすべて

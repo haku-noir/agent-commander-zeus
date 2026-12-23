@@ -40,6 +40,8 @@ pub(super) struct Entry {
     pub(super) op: String,
     /// DBを確定するのに使う操作。続きを別の操作で行うと、`op` とは違う
     pub(super) by: String,
+    /// これまでに行った操作のすべて。直し終えた控えに、済ませた消去として残す
+    pub(super) ops: Vec<String>,
     pub(super) at: String,
     pub(super) stage: Stage,
     /// DBの中で見つかった
@@ -48,6 +50,8 @@ pub(super) struct Entry {
     pub(super) backups: Vec<(String, String)>,
     /// 文字列の見つかった、大きなツールの結果のファイル
     pub(super) results: Vec<String>,
+    /// 文字列の見つかった添付の番号
+    pub(super) papers: Vec<String>,
     pub(super) unusable: Vec<String>,
     pub(super) broken: Vec<String>,
 }
@@ -70,11 +74,13 @@ pub(super) fn read(root: &DataRoot) -> Result<Vec<Entry>, StoreError> {
         Found::Broken => vec![Entry {
             op: String::new(),
             by: String::new(),
+            ops: vec![],
             at: String::new(),
             stage: Stage::Compacted,
             in_data: false,
             backups: vec![],
             results: vec![],
+            papers: vec![],
             unusable: vec![],
             broken: vec![],
         }],
@@ -252,6 +258,20 @@ pub(crate) fn mark_attachments(root: &DataRoot, ids: &[String]) -> Result<(), St
         acz_os_platform::sync_dir(&folder)?;
     }
     Ok(())
+}
+
+/// 今のDBに行のない添付を消す。前の控えから戻すと、行だけがなくなる。控えが指していれば、消した後の中身に
+/// 置き換え、どこからも指されていなければ、ファイルごと消す
+pub(super) fn settle_rowless(root: &DataRoot, id: &str, keep: bool) -> Result<(), StoreError> {
+    let folder = root.attachments();
+    let (path, ready) = (folder.join(id), folder.join(format!("{id}.{UNFINISHED}")));
+    if keep {
+        fs::rename(ready, path)?;
+    } else {
+        remove(&path)?;
+        remove(&ready)?;
+    }
+    Ok(acz_os_platform::sync_dir(&folder)?)
 }
 
 /// 書きかけの添付は、DBがもうそちらを指していれば置き、そうでなければ捨てる。消した会話の添付を消す

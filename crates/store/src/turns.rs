@@ -19,6 +19,7 @@ use acz_rules::{
 
 use crate::StoreError;
 use crate::db::WriteTx;
+use crate::talk::Unsettled;
 
 pub use port::{Answer, Fresh, Once, Startable};
 pub use with::{
@@ -34,6 +35,9 @@ pub enum TurnError {
     /// DBの中身が、規則か表の決まりと食い違う。直さずに止める
     #[error("DBの中身が食い違っている: {0:?}")]
     Mismatch(Mismatch),
+    /// 結果の分からない送る操作があるので、会話を消せない
+    #[error("ほかの製品へ送る途中の操作が {} 件ある。結果が分かるまで待つか、承知の上で消す", .0.len())]
+    Unsettled(Vec<Unsettled>),
     /// 保存できなかった
     #[error(transparent)]
     Store(StoreError),

@@ -15,6 +15,34 @@ use crate::reapply::{SHORT_SIGN, SIGN};
 const DEPTH: usize = 3;
 /// これより短い文字列は、多くの所に当たるので、件数を見たうえで選んでもらう
 const SHORT: usize = 4;
+/// 数字だけの文字列は、時間や大きさにも当たるので、これより短ければ、短いものとして扱う
+const SHORT_DIGITS: usize = 8;
+
+/// 列の形
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Shape {
+    /// JSONでなければならない
+    pub(crate) json: bool,
+    /// JSONの項目の名前のうち、ACZが決めたもの。変えると読めなくなるので、消さない
+    pub(crate) own: Own,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Own {
+    /// ない。すべて、外から来たもの
+    #[default]
+    None,
+    /// いちばん外側だけ。中には、道具の引数などが入る
+    Top,
+    All,
+}
+
+impl From<bool> for Shape {
+    fn from(json: bool) -> Self {
+        let own = Own::None;
+        Self { json, own }
+    }
+}
 
 /// 消す文字列。書き出せず、捨てると中身を上書きする
 pub struct Secrets(Vec<Vec<u8>>, Given);
@@ -109,7 +137,10 @@ impl Secrets {
 
     /// 件数を見たうえで選んでもらうほど、短いものがあるか
     pub(crate) fn short(&self) -> bool {
-        self.texts().any(|one| one.chars().nth(SHORT - 1).is_none())
+        let digits =
+            |one: &str| one.len() < SHORT_DIGITS && one.bytes().all(|b| b.is_ascii_digit());
+        self.texts()
+            .any(|one| one.chars().nth(SHORT - 1).is_none() || digits(one))
     }
 
     /// 番号や照合値と、偶然に重なり得るか
@@ -228,19 +259,67 @@ impl Secrets {
     }
 
     /// 当たる数
-    pub(crate) fn count(&self, text: &str, json: bool) -> u64 {
-        self.edits(text, json).len() as u64
+    pub(crate) fn count(&self, text: &str, shape: impl Into<Shape>) -> u64 {
+        self.edits(text, shape.into()).len() as u64
+    }
+
+    /// ACZが決めた項目の名前に当たる数。消さないので、別に示す
+    pub(crate) fn count_own(&self, text: &str, shape: Shape) -> u64 {
+        let all = tokens(text);
+        let own = all.iter().filter(|token| token.is_own(text, shape.own));
+        own.map(|token| self.plain(&text[token.at.clone()]).len() as u64)
+            .sum()
+    }
+
+    /// 場所の名前の中で当たる所。照合キーと同じように、大文字と小文字、区切りの違いを見ない。
+    /// [`Self::keyed`] で作ったものに使う
+    pub(crate) fn in_path(&self, path: &str) -> Vec<Range<usize>> {
+        let mut found = self.plain(path);
+        // 照合キーが大文字と小文字を分けるOSでは、書かれたままで足りる
+        if acz_os_platform::workspace_path_key("A") == "a" {
+            let (mut folded, mut from) = (String::new(), vec![]);
+            for (at, c) in path.char_indices() {
+                let c = if c == '\\' { '/' } else { c };
+                let before = folded.len();
+                folded.extend(c.to_lowercase());
+                let whole = at..at + path[at..].chars().next().map_or(1, char::len_utf8);
+                from.resize(from.len() + folded.len() - before, whole);
+            }
+            let hits = self.plain(&folded).into_iter();
+            found.extend(hits.map(|hit| from[hit.start].start..from[hit.end - 1].end));
+        }
+        merged(found)
+    }
+
+    /// 場所の名前を置き換えた候補
+    pub(crate) fn erased_path(&self, path: &str) -> Vec<String> {
+        let mut all = vec![];
+        for sign in self.signs() {
+            let mut now = path.to_owned();
+            for _ in 0..100 {
+                let hits = self.in_path(&now);
+                if hits.is_empty() {
+                    all.push(now);
+                    break;
+                }
+                let how = How::Text;
+                let edits: Vec<_> = hits.into_iter().map(|at| Edit { at, how }).collect();
+                now = applied(&now, &edits, sign);
+            }
+        }
+        all
     }
 
     /// 初めに当たる所
     pub(crate) fn first(&self, text: &str) -> Option<usize> {
-        self.edits(text, false).first().map(|edit| edit.at.start)
+        let edits = self.edits(text, false.into());
+        edits.first().map(|edit| edit.at.start)
     }
 
-    fn edits(&self, text: &str, json: bool) -> Vec<Edit> {
-        if json || is_json(text) {
-            let edits = self.in_json(text);
-            if json || !edits.is_empty() {
+    fn edits(&self, text: &str, shape: Shape) -> Vec<Edit> {
+        if shape.json || is_json(text) {
+            let edits = self.in_json(text, shape.own);
+            if shape.json || shape.own != Own::None || !edits.is_empty() {
                 return edits;
             }
         }
@@ -250,11 +329,14 @@ impl Secrets {
             .collect()
     }
 
-    fn in_json(&self, text: &str) -> Vec<Edit> {
+    fn in_json(&self, text: &str, own: Own) -> Vec<Edit> {
         // 項目の境目をまたぐ文字列は、それぞれの項目の中の分を消す
         let across = merged(self.plain(text));
         let mut edits = vec![];
         for token in tokens(text) {
+            if token.is_own(text, own) {
+                continue;
+            }
             let inside = token.at.clone();
             let mut found: Vec<_> = across
                 .iter()
@@ -294,8 +376,9 @@ impl Secrets {
 
     /// 置き換えた文章の候補。先のものから試す。なければ、消す文字列はない。
     /// 置き換えた後の並びが、また消す文字列になることがあるので、なくなるまで行う
-    pub(crate) fn erased(&self, text: &str, json: bool) -> Vec<String> {
-        if self.edits(text, json).is_empty() {
+    pub(crate) fn erased(&self, text: &str, shape: impl Into<Shape>) -> Vec<String> {
+        let shape = shape.into();
+        if self.edits(text, shape).is_empty() {
             return vec![];
         }
         let mut all = vec![];
@@ -303,7 +386,7 @@ impl Secrets {
             let mut now = text.to_owned();
             // 一回ごとに短くなるか、当たる数が減るので、いつかは終わる。念のため、上限を置く
             for _ in 0..100 {
-                let edits = self.edits(&now, json);
+                let edits = self.edits(&now, shape);
                 if edits.is_empty() {
                     all.push(now);
                     break;
@@ -318,7 +401,7 @@ impl Secrets {
     pub(crate) fn masked(&self, text: &str) -> String {
         let mut all = self.erased(text, false).into_iter();
         all.next().unwrap_or_else(|| {
-            if self.edits(text, false).is_empty() {
+            if self.edits(text, false.into()).is_empty() {
                 text.to_owned()
             } else {
                 String::new()
@@ -520,13 +603,28 @@ struct Token {
     at: Range<usize>,
     key: bool,
     number: bool,
+    /// 囲んでいるオブジェクトと並びの数
+    depth: usize,
+}
+
+impl Token {
+    /// ACZが決めた項目の名前か。英小文字と `_` だけの、短い名前にしてある。そう見えないものは、利用者や
+    /// 道具から来たものなので、消す
+    fn is_own(&self, text: &str, own: Own) -> bool {
+        let name = &text[self.at.clone()];
+        let plain = |byte: u8| byte.is_ascii_lowercase() || byte == b'_';
+        self.key
+            && (own == Own::All || (own == Own::Top && self.depth == 1))
+            && name.len() <= 32
+            && name.bytes().all(plain)
+    }
 }
 
 /// JSONの中の、文字列と数値。形が正しいことは、確かめてある
 fn tokens(text: &str) -> Vec<Token> {
     let bytes = text.as_bytes();
     let mut found = vec![];
-    let mut at = 0;
+    let (mut at, mut depth) = (0, 0_usize);
     while at < bytes.len() {
         let start = at;
         match bytes[at] {
@@ -541,6 +639,7 @@ fn tokens(text: &str) -> Vec<Token> {
                     at: start + 1..at.min(bytes.len()),
                     key: next == Some(&b':'),
                     number: false,
+                    depth,
                 });
                 at += 1;
             }
@@ -551,9 +650,17 @@ fn tokens(text: &str) -> Vec<Token> {
                     at: start..at,
                     key: false,
                     number: true,
+                    depth,
                 });
             }
-            _ => at += 1,
+            byte => {
+                match byte {
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                at += 1;
+            }
         }
     }
     found

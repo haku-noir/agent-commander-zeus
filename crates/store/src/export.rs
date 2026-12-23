@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{BufWriter, ErrorKind, Write};
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -28,6 +28,7 @@ use crate::backup::position;
 use crate::config::DataRoot;
 use crate::db::{Writer, connect_to_read, forms, generation};
 use crate::digest;
+use crate::ledger::{MarksLock, locked};
 use crate::results::{ResultStore, Working};
 use crate::sealed::{self, Found, unfinished};
 use crate::values::Computed;
@@ -436,6 +437,35 @@ impl From<rusqlite::Error> for ExportError {
 pub struct ExportPlace {
     pub place: String,
     pub at: String,
+    /// 書き終えた。偽なら、途中で止まったものが、`.part` の付いた名前で残っているかもしれない
+    #[serde(default)]
+    pub done: bool,
+}
+
+/// 書き終えたことを残す。この後に同じ名前で作られたものを、途中のものと取り違えないため
+fn finished(root: &DataRoot, lock: &MarksLock, place: &str, at: &str) -> Result<(), StoreError> {
+    let _one = locked(lock);
+    let mut all = places(root)?;
+    for one in &mut all {
+        one.done |= one.place == place && one.at == at;
+    }
+    sealed::write(&root.exports(), &all)
+}
+
+/// 途中で止まったもので、こちらが書いたと分かるか。初めの行の時刻が、書き始める前に残した時刻と合うこと
+fn is_ours(part: &Path, at: &str) -> Result<bool, StoreError> {
+    let file = match File::open(part.join("acz.jsonl")) {
+        // フォルダを作ったすぐ後に止まった。何も入っていない
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Ok(fs::read_dir(part)?.next().is_none());
+        }
+        file => file?,
+    };
+    let mut line = String::new();
+    // 自分のものなら、初めの行は短い
+    let read = BufReader::new(file.take(1 << 16)).read_line(&mut line);
+    let head: Option<Value> = read.ok().and_then(|_| serde_json::from_str(&line).ok());
+    Ok(head.is_some_and(|head| head["type"] == "export" && head["data"]["at"] == at))
 }
 
 /// 書き出した場所の一覧。動かしたものと、利用者が消したものも入っている
@@ -447,7 +477,12 @@ pub(crate) fn places(root: &DataRoot) -> Result<Vec<ExportPlace>, StoreError> {
 }
 
 /// 場所の名前に入った秘密を消す
-pub(crate) fn mask(root: &DataRoot, hide: impl Fn(&str) -> String) -> Result<(), StoreError> {
+pub(crate) fn mask(
+    root: &DataRoot,
+    lock: &MarksLock,
+    hide: impl Fn(&str) -> String,
+) -> Result<(), StoreError> {
+    let _one = locked(lock);
     let before = places(root)?;
     let mut all = before.clone();
     for one in &mut all {
@@ -510,10 +545,11 @@ impl Writer {
         let working = store.start_working()?;
         let part = unfinished(&to);
         let shown = to.to_string_lossy().into_owned();
-        let mut known = places(&root)?;
         if part.try_exists()? {
             // 前の回が途中で止まったもの。こちらが書いたと分かるときだけ、消してやり直す
-            if !known.iter().any(|one| one.place == shown) {
+            let mut known = places(&root)?.into_iter();
+            let before = known.find(|one| one.place == shown && !one.done);
+            if !before.map_or(Ok(false), |before| is_ours(&part, &before.at))? {
                 return Err(ExportError::Exists);
             }
             fs::remove_dir_all(&part)?;
@@ -523,12 +559,17 @@ impl Writer {
         // 読み始めた時点の内容が、`source` を閉じるまで見え続ける
         position(&source)?;
         let at = self.ids.now();
-        known.retain(|one| one.place != shown);
-        known.push(ExportPlace {
-            place: shown,
-            at: at.clone(),
-        });
-        sealed::write(&root.exports(), &known)?;
+        {
+            let _one = locked(store.marks_lock());
+            let mut known = places(&root)?;
+            known.retain(|one| one.place != shown);
+            known.push(ExportPlace {
+                place: shown,
+                at: at.clone(),
+                done: false,
+            });
+            sealed::write(&root.exports(), &known)?;
+        }
         fs::create_dir(&part)?;
         #[cfg(test)]
         crate::stop::at("export:noted");
@@ -646,6 +687,9 @@ impl Exporting {
             "notice": EXPORT_NOTICE,
         });
         lines.add(&Line::plain("export", head))?;
+        // 途中で止まったとき、こちらが書いたと分かるように、初めの行だけは先に届ける
+        lines.file.flush()?;
+        lines.file.get_ref().sync_all()?;
         let values = Values::read(conn)?;
         let (mut results, mut attachments) = (BTreeSet::new(), 0);
         let mut lost = BTreeSet::new();
@@ -750,6 +794,11 @@ impl Exporting {
         if let Some(folder) = self.to.parent() {
             acz_os_platform::sync_dir(folder)?;
         }
+        #[cfg(test)]
+        crate::stop::at("export:renamed");
+        let root = self.store.root();
+        let shown = self.to.to_string_lossy();
+        finished(root, self.store.marks_lock(), &shown, &self.at)?;
         Ok(Exported {
             place: self.to,
             at: self.at,

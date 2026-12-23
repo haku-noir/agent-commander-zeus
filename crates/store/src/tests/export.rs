@@ -384,6 +384,44 @@ fn an_export_goes_only_to_a_new_folder_outside() {
     assert!(part.exists() && !place.root.exports().exists());
 }
 
+/// 書き終えた後に同じ名前で作られたものと、ACZが書いた形でないものは、消さない
+#[test]
+fn a_folder_of_someone_else_is_never_removed() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let to = side(&place.root);
+    export(&mut writer, &to).unwrap();
+    fs::rename(&to, to.with_extension("moved")).unwrap();
+    let part = crate::sealed::unfinished(&to);
+    let mine = |make: &dyn Fn()| {
+        fs::create_dir(&part).unwrap();
+        fs::write(part.join("mine.txt"), "自分のファイル").unwrap();
+        make();
+    };
+    mine(&|| ());
+    assert_eq!(export(&mut writer, &to).unwrap_err().code(), "blocked");
+    assert!(part.join("mine.txt").exists());
+    fs::remove_dir_all(&part).unwrap();
+    drop(writer);
+
+    // 途中で落ちた跡でも、中が別の書き出しのものなら、消さない
+    drop(stopped(&place, "export", "export:table"));
+    let mut writer = place.open().unwrap();
+    let old = fs::read_to_string(to.with_extension("moved").join("acz.jsonl")).unwrap();
+    let own = fs::read(part.join("acz.jsonl")).unwrap();
+    for other in ["", &old, "x"] {
+        fs::write(part.join("acz.jsonl"), other).unwrap();
+        assert_eq!(
+            export(&mut writer, &to).unwrap_err().code(),
+            "blocked",
+            "{other}"
+        );
+        assert!(part.exists());
+    }
+    fs::write(part.join("acz.jsonl"), own).unwrap();
+    export(&mut writer, &to).unwrap();
+}
+
 /// 一つの時点の内容を書き、その間も会話を続けられる。掃除と消去は断る
 #[test]
 fn talks_go_on_while_it_is_written() {

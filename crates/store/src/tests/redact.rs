@@ -12,10 +12,10 @@ use crate::{
 };
 
 /// 引用符、逆斜線、日本語が入り、JSONの中では別の書き方になる
-const SECRET: &str = "sk-\"秘密\\9f";
+pub(super) const SECRET: &str = "sk-\"秘密\\9f";
 impl crate::Ready {
     #[track_caller]
-    fn go(self) -> crate::Prepared {
+    pub(super) fn go(self) -> crate::Prepared {
         match self {
             Self::Go(prepared) => *prepared,
             _ => panic!("消すものがあるはず"),
@@ -35,11 +35,11 @@ impl Redacted {
 
 const PERSON: &str = "wmh:actor/1";
 
-fn secrets(all: &[&str]) -> Secrets {
+pub(super) fn secrets(all: &[&str]) -> Secrets {
     Secrets::new(all.iter().map(|one| (*one).to_owned())).unwrap()
 }
 
-fn wish(secret: &str) -> Wish {
+pub(super) fn wish(secret: &str) -> Wish {
     Wish {
         op: Ids::new(SystemSource).next().unwrap(),
         secrets: secrets(&[secret]),
@@ -65,7 +65,7 @@ pub(super) fn again(root: &DataRoot, accept: bool) {
 }
 
 /// 部品を通さずに、`sky/` の全ファイルを見る。圧縮したものは広げる
-fn holding(root: &DataRoot, secret: &str) -> Vec<String> {
+pub(super) fn holding(root: &DataRoot, secret: &str) -> Vec<String> {
     let quoted = |text: &str| {
         let text = Value::from(text).to_string();
         text[1..text.len() - 1].to_owned()
@@ -105,7 +105,7 @@ fn holding(root: &DataRoot, secret: &str) -> Vec<String> {
 }
 
 #[track_caller]
-fn clean(done: &Erased, root: &DataRoot) {
+pub(super) fn clean(done: &Erased, root: &DataRoot) {
     assert_eq!(done.left, [], "{done:?}");
     assert!(
         done.searched.raw_checked && !done.pending && done.unread.is_empty(),
@@ -121,7 +121,7 @@ fn clean(done: &Erased, root: &DataRoot) {
 
 /// どの控えも、いつも使える
 #[track_caller]
-fn usable(root: &DataRoot, writer: &Backups) {
+pub(super) fn usable(root: &DataRoot, writer: &Backups) {
     for one in backups(root).unwrap() {
         assert_eq!(writer.verify(one.id).unwrap(), 0, "{}", one.id);
     }
@@ -189,7 +189,7 @@ fn every_column_is_erased_from_every_file() {
     assert!(matches!(again, Redacted::Nothing(how) if how.raw_checked && !how.trimmed));
 }
 
-fn one<T: rusqlite::types::FromSql>(place: &Place, sql: &str) -> T {
+pub(super) fn one<T: rusqlite::types::FromSql>(place: &Place, sql: &str) -> T {
     place
         .direct()
         .query_row(&fill(sql), [], |row| row.get(0))
@@ -227,7 +227,7 @@ fn a_forgotten_column_is_told() {
 }
 
 /// 切れ目にまたがる秘密のある、大きな結果。先頭の4 KBの境目に掛かる
-fn large(secret: &str) -> String {
+pub(super) fn large(secret: &str) -> String {
     let half = secret.floor_char_boundary(secret.len() / 2);
     let head = "x".repeat(4096 - half);
     let body = "写真の日付\n".repeat(2000);
@@ -236,7 +236,7 @@ fn large(secret: &str) -> String {
 }
 
 /// 会話、控え二つ、外に置いた結果のあるデータ
-fn story() -> Place {
+pub(super) fn story() -> Place {
     let place = talk();
     let mut writer = place.open().unwrap();
     save(&mut writer, &format!("前 {SECRET} 後")).unwrap();
@@ -431,7 +431,7 @@ fn a_backup_of_a_former_form_is_erased_too() {
 }
 
 /// 発言を一つ足す
-fn saying(writer: &mut Writer, kind: &str, text: Option<&str>) {
+pub(super) fn saying(writer: &mut Writer, kind: &str, text: Option<&str>) {
     writer
         .change(|tx| {
             let (id, at) = (tx.new_id()?.to_string(), tx.now());
@@ -542,7 +542,7 @@ fn nothing_is_said_only_when_nothing_is_left() {
 }
 
 /// `point` まで行って、そこで打ち切る
-fn cut(writer: &mut Writer, wish: Wish, point: &'static str) {
+pub(super) fn cut(writer: &mut Writer, wish: Wish, point: &'static str) {
     crate::stop::cut_at(Some(point));
     let run = std::panic::AssertUnwindSafe(|| writer.redact(wish));
     let stopped = std::panic::catch_unwind(run);
@@ -662,6 +662,84 @@ fn cut_off(point: &str, what: &str) {
     assert_eq!(holding(&place.root, SECRET), [""; 0], "{name}");
     assert_eq!(pending_erasures(&place.root).unwrap(), [], "{name}");
     usable(&place.root, &place.open().unwrap().backups());
+}
+
+/// 決めていない順で、書く、控える、戻す、消すを、いろいろな所で打ち切りながら続ける。いつでも控えは使え、
+/// 続きとして消せば、必ず終わって、残らない
+#[test]
+fn any_order_with_cuts_ends_clean() {
+    std::thread::scope(|scope| {
+        for part in 0..8 {
+            scope.spawn(move || (0..2).for_each(|seed| in_any_order(part * 100 + seed + 1)));
+        }
+    });
+}
+
+fn in_any_order(mut seed: u64) {
+    const MORE: [&str; 5] = [
+        "restore:fixed",
+        "restore:noted",
+        "restore:copying",
+        "backup:placed",
+        "commit:appended",
+    ];
+    let name = seed;
+    let mut next = move |below: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % below
+    };
+    let place = story();
+    let goes_on = || {
+        let before = pending_erasures(&place.root).unwrap().pop();
+        Wish {
+            continues: before.and_then(|one| one.op).map(|op| op.parse().unwrap()),
+            ..wish(SECRET)
+        }
+    };
+    for step in 0..14 {
+        let (what, pick) = (next(9), next(50));
+        let all: Vec<_> = POINTS.iter().chain(&MORE).copied().collect();
+        crate::stop::cut_at((next(3) > 0).then(|| all[next(all.len())]));
+        let run = std::panic::AssertUnwindSafe(|| {
+            let mut writer = place.open().unwrap();
+            match what {
+                0 => _ = save(&mut writer, &format!("また {SECRET} {step}")).unwrap(),
+                1 => _ = save(&mut writer, &format!("{}{step}", large(SECRET))).unwrap(),
+                2 => saying(&mut writer, "agent", Some(&format!("発言 {SECRET} {step}"))),
+                3 => _ = take(&mut writer),
+                4 => {
+                    drop(writer);
+                    let all = backups(&place.root).unwrap();
+                    let from = RestoreFrom::Here(all[pick % all.len()].id);
+                    restore(&place.root, SystemSource, &from, None, false).unwrap();
+                }
+                _ => {
+                    if let Redacted::Done(done) = writer.redact(goes_on()).unwrap() {
+                        assert_eq!(done.left, [], "{name} {step}");
+                        assert_eq!(holding(&place.root, SECRET), [""; 0], "{name} {step}");
+                    }
+                }
+            }
+        });
+        let done = std::panic::catch_unwind(run);
+        crate::stop::cut_at(None);
+        if let Err(error) = done
+            && !error.is::<crate::stop::Cut>()
+        {
+            std::panic::resume_unwind(error);
+        }
+        usable(&place.root, &place.open().unwrap().backups());
+    }
+    for _ in 0..8 {
+        place.open().unwrap().redact(goes_on()).unwrap();
+        if pending_erasures(&place.root).unwrap().is_empty() {
+            assert_eq!(holding(&place.root, SECRET), [""; 0], "{name}");
+            return;
+        }
+    }
+    panic!("{name}: 終わらない");
 }
 
 /// ACZ-44、ACZ-46：消した後に、どの控えから戻しても、戻らない
@@ -857,7 +935,13 @@ fn a_string_like_a_number_is_checked_by_columns_only() {
     let mut writer = place.open().unwrap();
     for secret in ["00000", "thread_id"] {
         save(&mut writer, &format!("x {secret} y")).unwrap();
-        let done = writer.redact(wish(secret)).unwrap().done();
+        let done = writer
+            .redact(Wish {
+                shown: Some(99),
+                ..wish(secret)
+            })
+            .unwrap()
+            .done();
         assert!(
             !done.searched.raw_checked && done.left.is_empty() && !done.pending,
             "{done:?}"
@@ -869,7 +953,7 @@ fn a_string_like_a_number_is_checked_by_columns_only() {
     assert!(look.fixed.iter().any(|(column, _)| column == "threads.id"));
 }
 
-fn run(writer: &mut Writer, sql: &str) {
+pub(super) fn run(writer: &mut Writer, sql: &str) {
     let sql = fill(sql);
     writer
         .change(|tx| Ok::<_, StoreError>(tx.conn().execute_batch(&sql)?))
