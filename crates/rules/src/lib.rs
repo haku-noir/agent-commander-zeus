@@ -1,0 +1,75 @@
+//! ACZ の判断の規則（docs/DETAIL.md 13章）。
+//!
+//! どの関数も、受け取った値だけから答えを返す。DB、時刻、ファイル、プロセス、環境変数には触れない。
+//! 時刻とIDは引数で受け取る。`no_std` なので、`std::fs` などを使うとビルドが通らない。
+//!
+//! - [`next_step`]：次の一手（T2、T3の条件）
+//! - [`place`]：入れる先（4章「入力の入れ方」）
+//! - [`decide`]：状態の変更（T1〜T15）。一つのThreadの中だけを見る
+//! - [`decide_in`]：状態の変更に、ほかのThreadへの知らせ（M5、M8）を合わせる。**サーバーはこちらを使う**
+//! - [`decide_message`]：送る、返信する、取り下げる、会話の片付け（M1、M2、M6、M8）
+//! - [`follow_up`]：Turnの後始末（M3、M4）
+//! - [`find_cycles`]：待ちの輪（M7）
+//! - [`combine`]：値の合成。[`Kept`]：元の値の、二つの覚え方
+//! - [`compute`]：値の計算。[`Values::check_switch`]：切替の確認
+//! - [`interest`]、[`to_deliver`]：届ける知らせ
+//! - [`extend_ceiling`]：使ってよい番号の上限。[`numbers_after_restore`]：復元の後の番号
+//! - [`bind_actor`]：担当の結び付け
+//! - [`Permissions`]：権限
+//! - [`proxy_origin`]：代理の記録の発端
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+mod actor;
+mod board;
+mod change;
+mod deliver;
+mod feed;
+mod flow;
+mod follow;
+mod input;
+mod next;
+mod permission;
+mod place;
+mod proxy;
+mod restore;
+mod transition;
+mod turn;
+mod turnset;
+mod visibility;
+
+pub use actor::{ActorChoice, Bind, BindRefusal, BindScene, Chooser, bind_actor, default_choice};
+pub use board::{
+    Board, BoardChange, BoardSave, BrokenBoard, Cycle, Ending, Marks, Message, MessageKind, Nudge,
+    Pair, ROUND_TRIP_LIMIT, Seat, Stage, UserNotice,
+};
+pub use change::{Act, Change, Decision, Opening, Refusal, Rule, Save, WritePermit, WriteTo};
+pub use deliver::{MessageOp, ReplyAs, decide_in, decide_message};
+pub use feed::{
+    About, ActorId, Attachment, DeliveredKey, Delivery, Feed, History, Interest, Listeners, Look,
+    OpId, Operator, Product, Recipient, Ruled, Ruling, Subject, Target, interest, to_deliver,
+};
+pub use flow::{
+    BrokenFlow, CanGive, Clearance, Item, Recomputed, SwitchAnswer, SwitchBy, SwitchCheck,
+    ThreadFlow, TurnFlow, Values, Written, compute, compute_restored,
+};
+pub use follow::{find_cycles, follow_up};
+pub use input::{Input, InputId, Inputs, Mail, MessageId, Own, Source, ThreadId};
+pub use next::{NextStep, Reason, next_step};
+pub use permission::{Denied, Permissions, Permit, Range, StartPlace, needed_to_send};
+pub use place::{Slot, place};
+pub use proxy::{OriginRefusal, proxy_origin};
+pub use restore::{
+    Ceiling, Numbers, NumbersRefusal, Restored, extend_ceiling, numbers_after_restore,
+};
+pub use transition::{
+    Cause, Op, ReleasedBy, ResolveTarget, RestartKind, ReturnProof, SteerResult, Withdrawer, decide,
+};
+pub use turn::{
+    Body, Broken, Hold, Holds, PrepId, Saving, Sending, Sent, Steer, SteerFate, Stopper, Thread,
+    Time, Token, Tokens, Turn, TurnNo, TurnState, Why,
+};
+pub use turnset::TurnSet;
+pub use visibility::{Access, Kept, Provider, Reader, Reread, Updated, Visibility, combine};

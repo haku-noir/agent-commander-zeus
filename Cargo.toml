@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/core-domain",
+    "crates/rules",
     "crates/os-platform",
     "crates/storage",
     "crates/provider-traits",
@@ -24,6 +25,7 @@ authors = ["haku-noir"]
 
 [workspace.dependencies]
 acz-core-domain = { path = "crates/core-domain" }
+acz-rules = { path = "crates/rules" }
 acz-os-platform = { path = "crates/os-platform" }
 acz-storage = { path = "crates/storage" }
 acz-provider-traits = { path = "crates/provider-traits" }

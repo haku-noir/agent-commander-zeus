@@ -1,0 +1,15 @@
+[package]
+name = "acz-rules"
+description = "ACZの判断の規則。DB、時刻、ファイル、プロセス、環境変数に触れない"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# 依存は増やさない。増やすときは tests/purity.rs の一覧も直す。
+[dependencies]
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+serde_json = "1"
