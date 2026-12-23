@@ -856,6 +856,21 @@ fn only_what_follows_the_input_counts_as_having_spoken() {
     let id = talk.send(1);
     talk.hear(&[started(id, "t1")]);
     assert_eq!(steps(&talk.reader.exit(exit()).signals), ["exited U1"]);
+    // こちらが止めたか、中断を求めた。読んだ後に、出す前に止まっただけかもしれない。
+    let mut talk = Talk::new();
+    talk.send(1);
+    let closed = Exit {
+        closed: true,
+        ..exit()
+    };
+    assert_eq!(
+        steps(&talk.reader.exit(closed).signals),
+        ["exited U1 closed"]
+    );
+    let mut talk = Talk::new();
+    talk.send(1);
+    talk.reader.interrupt(talk.now).unwrap();
+    assert_eq!(steps(&talk.reader.exit(exit()).signals), ["exited U1"]);
     // 返事を待つ間に終わった。取っておいた分も、伝えてから終わる。
     let mut talk = Talk::new();
     talk.send(1);

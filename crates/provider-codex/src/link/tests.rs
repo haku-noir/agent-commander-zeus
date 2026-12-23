@@ -79,7 +79,7 @@ impl Trial {
             link,
             signals,
             seen: Vec::new(),
-            _dir: self.dir.clone(),
+            dir: self.dir.clone(),
         })
     }
 
@@ -94,7 +94,7 @@ struct Talking {
     signals: Receiver<Signal>,
     seen: Vec<Signal>,
     /// 台本と記録の置き場。止まるまで残す。
-    _dir: Arc<tempfile::TempDir>,
+    dir: Arc<tempfile::TempDir>,
 }
 
 impl Talking {
@@ -133,6 +133,11 @@ impl Talking {
 
     fn steer(&self, n: u128) -> Wrote {
         self.link.steer(Token(n), &TurnInput::text("more"))
+    }
+
+    /// 台本の `wait` を進める。待つ時間で順番を決めると、混んだときに入れ替わる。
+    fn put(&self, file: &str) {
+        std::fs::write(self.dir.path().join(file), "").unwrap();
     }
 
     fn allow(&self, ask: &Ask) {
@@ -536,7 +541,7 @@ fn a_steer_is_read_or_refused_or_left_unread() {
         .then("await_input")
         .then("ack")
         .then("compact_begin")
-        .with(json!({ "do": "wait", "ms": 300 }))
+        .with(json!({ "do": "wait", "file": "refused" }))
         .then("compact_end")
         .then("await_input")
         .then("complete");
@@ -548,6 +553,7 @@ fn a_steer_is_read_or_refused_or_left_unread() {
     talk.until("compaction Started");
     assert_eq!(talk.steer(3), Wrote::Written);
     talk.until("steer U3 Refused(Compacting)");
+    talk.put("refused");
     talk.until("compaction Completed");
     assert_eq!(talk.steer(4), Wrote::Written);
     talk.until("completed U1+U2");
@@ -570,13 +576,15 @@ fn a_steer_nobody_answers_is_unsure() {
     let script = begin()
         .with(json!({ "do": "steer_policy", "mode": "silent" }))
         .then("await_input")
-        .with(json!({ "do": "wait", "ms": 600 }))
+        .with(json!({ "do": "wait", "file": "unsure" }))
         .then("ack")
         .then("complete");
     let mut talk = Trial::new(&script).quick().open().unwrap();
     talk.send(1);
     talk.until("began U1");
     assert_eq!(talk.steer(2), Wrote::Written);
+    talk.until("steer U2 NoAnswer");
+    talk.put("unsure");
     talk.until("completed U1+U2");
     // 後から読まれたと分かれば、伝える。
     assert_eq!(
