@@ -219,7 +219,7 @@ pub(super) fn filled() -> Db {
          INSERT INTO awaited VALUES ('#aw', '#a', 'wmh:question/1', '@5', NULL);
          INSERT INTO browsers VALUES ('#br', '机', zeroblob(32), '@1', '@1');
          INSERT INTO delivered VALUES ('op', 'wmh:question/1', '#a', 'ruling', '@1');
-         INSERT INTO erasures VALUES ('#er', '[\"events:1\"]', 'x', 'wmh:actor/1', '@1')",
+         INSERT INTO erasures VALUES ('#er', '[\"events:1\"]', 'x', 'wmh:actor/1', '@1', NULL)",
     );
     db
 }
@@ -540,15 +540,19 @@ fn an_erasure_is_recorded_apart_from_changes() {
     db.completed("a", 1);
     let record = |op: &str, places: &str| {
         format!(
-            "INSERT OR REPLACE INTO erasures VALUES ('#{op}', '{places}', NULL, 'wmh:actor/1', '@6')"
+            "INSERT OR REPLACE INTO erasures VALUES ('#{op}', '{places}', NULL, 'wmh:actor/1', '@6', NULL)"
         )
     };
     db.accept(&record("e1", "[\"settings:x\"]"));
     db.refuse("erasures", &record("e1", "[\"other\"]"));
-    for bad in ["[]", "{}", "x"] {
+    for bad in ["{}", "x"] {
         assert!(db.run(&record("e2", bad)).is_err(), "{bad}");
     }
+    db.accept(&record("e3", "[]"));
     db.refuse("erasures", "UPDATE erasures SET at = '@9'");
+    db.accept("UPDATE erasures SET finished_at = '@7'");
+    db.refuse("erasures", "UPDATE erasures SET finished_at = '@8'");
+    db.refuse("erasures", "UPDATE erasures SET finished_at = NULL");
     db.refuse("erasures", "DELETE FROM erasures");
     let change = |kind: &str, turn: &str| {
         format!(

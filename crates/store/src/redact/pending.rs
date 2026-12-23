@@ -8,12 +8,13 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::backup::{Files, broken_dbs};
 use crate::config::DataRoot;
 use crate::db::connect;
+use crate::id::{Ids, SystemSource};
 use crate::sealed::{self, Found, UNFINISHED};
 use crate::{StoreError, Ulid, digest};
 
@@ -153,6 +154,7 @@ pub(crate) fn finish_on_open(root: &DataRoot, conn: &Connection) -> Result<(), S
     let mut kept = vec![];
     for mut entry in all.drain(..) {
         if entry.stage == Stage::Waiting && entry.left(root)?.is_empty() {
+            write_finished(conn, [&entry.op, &entry.by, &entry.by])?;
             continue;
         }
         let stored = entry.stage == Stage::Stored
@@ -166,6 +168,22 @@ pub(crate) fn finish_on_open(root: &DataRoot, conn: &Connection) -> Result<(), S
     if kept != before {
         write(root, &kept)?;
     }
+    Ok(())
+}
+
+/// 消し終え、確かめ終えたと、消した記録に残す。会話の保存とは別の接続で、短く書く
+pub(super) fn finished(root: &DataRoot, ops: [&String; 3]) -> Result<(), StoreError> {
+    write_finished(
+        &connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_WRITE)?,
+        ops,
+    )
+}
+
+fn write_finished(conn: &Connection, ops: [&String; 3]) -> Result<(), StoreError> {
+    let at = Ids::new(SystemSource).now();
+    let sql = "UPDATE erasures SET finished_at = ?4
+               WHERE op_id IN (?1, ?2, ?3) AND finished_at IS NULL";
+    conn.execute(sql, params![ops[0], ops[1], ops[2], at])?;
     Ok(())
 }
 

@@ -332,7 +332,7 @@ fn cut_off_twice(place: &Place, first: &str, second: &str) {
     assert_eq!(pending_erasures(&place.root).unwrap(), [], "{name}");
 }
 
-const POINTS: [&str; 13] = [
+const POINTS: [&str; 14] = [
     "redact:noted",
     "redact:placed",
     "redact:changed",
@@ -346,6 +346,7 @@ const POINTS: [&str; 13] = [
     "redact:backup",
     "redact:discarded",
     "redact:checked",
+    "redact:finished",
 ];
 
 /// 続きも、同じ所で落ちる。控えのある場合
@@ -537,6 +538,51 @@ fn nothing_is_said_only_when_nothing_is_left() {
             assert_eq!(holding(&place.root, left), [""; 0], "{name}");
             assert!(!done.pending && done.left.is_empty(), "{name}: {done:?}");
         }
+    }
+}
+
+/// `point` まで行って、そこで打ち切る
+fn cut(writer: &mut Writer, wish: Wish, point: &'static str) {
+    crate::stop::cut_at(Some(point));
+    let run = std::panic::AssertUnwindSafe(|| writer.redact(wish));
+    let stopped = std::panic::catch_unwind(run);
+    crate::stop::cut_at(None);
+    assert!(stopped.is_err(), "{point} に着かない");
+}
+
+/// 控えに残っているのに、途中の印がないだけで、前に消し終えたと答えない。送り直しは、続きとして行う
+#[test]
+fn an_unfinished_operation_is_not_told_as_finished() {
+    for (how, point) in [
+        ("外した", "redact:compacted"),
+        ("壊れた", "redact:compacted"),
+        ("外した", "redact:committed"),
+        ("外した", "redact:checked"),
+    ] {
+        let place = story();
+        let mut writer = place.open().unwrap();
+        let first = wish(SECRET);
+        let op = first.op;
+        cut(&mut writer, first, point);
+        drop(writer);
+        let mut writer = place.open().unwrap();
+        if how == "外した" {
+            writer.dismiss_erasure(Some(op)).unwrap();
+        } else {
+            fs::write(place.root.erasing(), "{").unwrap();
+        }
+        let same = || Wish { op, ..wish(SECRET) };
+        let done = writer.redact(same()).unwrap().done();
+        assert!(
+            done.before.is_some() && done.left.is_empty(),
+            "{how} {point}: {done:?}"
+        );
+        assert_eq!(holding(&place.root, SECRET), [""; 0], "{how} {point}");
+        let again = writer.redact(same()).unwrap();
+        assert!(
+            matches!(again, Redacted::Before(_)),
+            "{how} {point}: {again:?}"
+        );
     }
 }
 
@@ -1183,7 +1229,7 @@ fn the_same_operation_goes_on_from_where_it_stopped() {
     let same = Wish { op, ..wish(SECRET) };
     clean(&writer.redact(same).unwrap().done(), &place.root);
     let count = |sql: &str| one::<i64>(&place, sql);
-    assert_eq!(count("SELECT count(*) FROM erasures"), 2);
+    assert_eq!(count("SELECT count(finished_at) FROM erasures"), 2);
     assert_eq!(count("SELECT count(DISTINCT op_id) FROM changes"), 2);
     assert_eq!(count("SELECT count(*) FROM requests"), 1);
 }

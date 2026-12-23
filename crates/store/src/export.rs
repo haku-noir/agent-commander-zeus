@@ -283,7 +283,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "erasures",
         "erasure",
         Belongs::Nowhere(None),
-        "op_id places reason actor at",
+        "op_id places reason actor at finished_at",
         "op_id",
     ),
 ];

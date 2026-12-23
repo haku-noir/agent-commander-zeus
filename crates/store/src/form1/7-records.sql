@@ -1,13 +1,15 @@
 -- 記録と設定。
 
--- 秘密を消した記録。places は消した場所で、`events:12` のように表と番号だけを書き、中身は書かない
+-- 秘密を消した記録。places は消した場所で、`events:12` のように表と番号だけを書き、中身は書かない。DBと
+-- 控えのほかだけにあった消去では、空になる。finished_at は、控えを直し、全ファイルを確かめ終えた時刻。
+-- 空なら、まだ残っているかもしれない
 CREATE TABLE erasures (
     op_id  TEXT NOT NULL PRIMARY KEY CHECK (length(op_id) = 26),
-    places TEXT NOT NULL CHECK (json_valid(places) AND json_type(places) = 'array'
-               AND json_array_length(places) >= 1),
+    places TEXT NOT NULL CHECK (json_valid(places) AND json_type(places) = 'array'),
     reason TEXT,
     actor  TEXT NOT NULL,
-    at     TEXT NOT NULL
+    at     TEXT NOT NULL,
+    finished_at TEXT
 ) STRICT, WITHOUT ROWID;
 
 CREATE TRIGGER erasures_no_replace BEFORE INSERT ON erasures
@@ -15,8 +17,10 @@ WHEN EXISTS (SELECT 1 FROM erasures WHERE op_id = NEW.op_id)
 BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は変えられない'); END;
 
 CREATE TRIGGER erasures_no_update BEFORE UPDATE ON erasures
-WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
-     OR (NEW.op_id, NEW.places, NEW.actor, NEW.at) IS NOT (OLD.op_id, OLD.places, OLD.actor, OLD.at)
+WHEN (NEW.op_id, NEW.places, NEW.actor, NEW.at) IS NOT (OLD.op_id, OLD.places, OLD.actor, OLD.at)
+     OR (NEW.reason IS NOT OLD.reason AND NOT EXISTS (SELECT 1 FROM erase_gate))
+     -- 終わったことだけは、後から一度だけ書ける
+     OR (OLD.finished_at IS NOT NULL AND NEW.finished_at IS NOT OLD.finished_at)
 BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は変えられない'); END;
 
 CREATE TRIGGER erasures_no_delete BEFORE DELETE ON erasures
