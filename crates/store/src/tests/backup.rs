@@ -244,8 +244,135 @@ fn a_lost_result_is_counted() {
     save(&mut writer, &long()).unwrap();
     save(&mut writer, &long().repeat(2)).unwrap();
     let info = take(&mut writer);
-    fs::remove_file(&files(&place)[0]).unwrap();
+    let all = files(&place);
+    fs::remove_file(&all[0]).unwrap();
     assert_eq!(writer.backups().verify(id(&info)).unwrap(), 1);
+    // ファイルがあっても、中身が違えば、欠けたのと同じ
+    fs::write(&all[1], "壊れた").unwrap();
+    assert_eq!(writer.backups().verify(id(&info)).unwrap(), 2);
+}
+
+fn deny_and_allow(writer: &mut Writer) {
+    for ai in [r#"{"all":"deny"}"#, r#"{"all":"allow"}"#] {
+        let set = |tx: &mut WriteTx<'_>| {
+            tx.conn().execute("UPDATE threads SET ai = ?1", [ai])?;
+            Ok::<_, StoreError>(())
+        };
+        writer.change(set).unwrap();
+    }
+}
+
+fn mark_lines(place: &Place) -> usize {
+    let text = fs::read_to_string(place.root.backup().join("marks.jsonl")).unwrap();
+    text.lines().count()
+}
+
+/// 残っている控えのどれにも要らない印は、掃除で捨てる。残った控えからは、承知なしで戻せる
+#[test]
+fn marks_older_than_every_backup_are_forgotten() {
+    let place = talk();
+    let mut writer = open_on(&place, 0);
+    let old = take(&mut writer);
+    // 古い方は、ほかの場所にも写しておく
+    let elsewhere = tempfile::tempdir().unwrap();
+    for kind in ["json", "sqlite3.gz"] {
+        let from = path(&place, &old.id, kind);
+        fs::copy(&from, elsewhere.path().join(from.file_name().unwrap())).unwrap();
+    }
+    drop(writer);
+    let mut writer = open_on(&place, 1);
+    (0..5).for_each(|_| deny_and_allow(&mut writer));
+    let next = take(&mut writer);
+    (0..3).for_each(|_| deny_and_allow(&mut writer));
+    assert_eq!(mark_lines(&place), 9);
+    // どちらの控えも残っている間は、捨てない
+    assert_eq!(tidy(&writer, "2030-01-03").marks, 0);
+    drop(writer);
+
+    // 書き直す途中で落ちても、元のまま
+    drop(stopped(&place, "tidy", "marks:written"));
+    assert_eq!(mark_lines(&place), 9);
+    let mut writer = open_on(&place, 2);
+    assert_eq!(left(&place).len(), 2);
+    let done = tidy(&writer, "2040-01-01");
+    assert_eq!(
+        (done.removed, done.marks, mark_lines(&place)),
+        (vec![], 5, 4)
+    );
+    // 掃除の後も、続けて書ける
+    deny_and_allow(&mut writer);
+    drop(writer);
+    drop(open_on(&place, 3));
+    assert_eq!(mark_lines(&place), 5);
+
+    fs::write(place.root.db(), "壊れた").unwrap();
+    let from = |info: &BackupInfo| crate::RestoreFrom::Here(id(info));
+    let done = crate::restore(&place.root, SystemSource, &from(&next), None, false).unwrap();
+    assert!(!done.accepted_loss && !done.reapplied.is_empty());
+    let gone = crate::restore(&place.root, SystemSource, &from(&old), None, true);
+    assert_eq!(code(gone), "not_found");
+    // 写してあった古い控えの後の印は、もう揃っていない
+    fs::write(place.root.db(), "壊れた").unwrap();
+    let old = crate::RestoreFrom::Folder(elsewhere.path().into(), id(&old));
+    let refused = crate::restore(&place.root, SystemSource, &old, None, false);
+    let Err(StoreError::LossNotAccepted(unsure)) = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(unsure.marks, crate::MarksLack::Renewed);
+}
+
+/// 使えない控えか、壊れて移したDBがある間は、印を捨てない
+#[test]
+fn marks_are_not_forgotten_while_something_is_unusable() {
+    let place = talk();
+    let mut writer = open_on(&place, 0);
+    let broken = take(&mut writer);
+    deny_and_allow(&mut writer);
+    drop(writer);
+    let mut writer = open_on(&place, 1);
+    take(&mut writer);
+    fs::write(path(&place, &broken.id, "json"), "壊れた").unwrap();
+    assert_eq!(tidy(&writer, "2030-01-03").marks, 0);
+    let folder = place.root.sky().join(format!("broken-{OP}"));
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("acz.sqlite3"), "x").unwrap();
+    writer.backups().remove_unusable(id(&broken)).unwrap();
+    assert_eq!(tidy(&writer, "2030-01-03").marks, 0);
+    writer.backups().remove_broken(OP.parse().unwrap()).unwrap();
+    assert_eq!(tidy(&writer, "2030-01-03").marks, 1);
+}
+
+/// 使えない控えは、利用者が選べば消せる。使える控えと、ない控えは断る
+#[test]
+fn only_an_unusable_backup_can_be_removed_by_choice() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let kept = take(&mut writer);
+    for (kind, fault) in [
+        ("json", BackupFault::NoRecord),
+        ("sqlite3.gz", BackupFault::NoBody),
+    ] {
+        let info = take(&mut writer);
+        fs::remove_file(path(&place, &info.id, kind)).unwrap();
+        let found = backups(&place.root).unwrap().pop().unwrap();
+        assert_eq!(found.info, Err(fault));
+        writer.backups().remove_unusable(id(&info)).unwrap();
+        assert_eq!(left(&place).len(), 2);
+    }
+    // 大きさの同じまま中身だけが壊れたものも、確かめてから消す
+    let info = take(&mut writer);
+    let body = path(&place, &info.id, "sqlite3.gz");
+    let mut bytes = fs::read(&body).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::write(&body, bytes).unwrap();
+    writer.backups().remove_unusable(id(&info)).unwrap();
+    assert_eq!(code(writer.backups().remove_unusable(id(&kept))), "blocked");
+    assert_eq!(
+        code(writer.backups().remove_unusable(id(&info))),
+        "not_found"
+    );
+    writer.backups().verify(id(&kept)).unwrap();
 }
 
 /// 期限の過ぎた控えと、今のDBとどの控えからも指されていない結果だけを消す

@@ -275,6 +275,14 @@ mod for_tests {
         read::parts(&writer.conn, &Want::default(), read::Depth::Whole).unwrap()
     }
 
+    /// DBの全部を、規則の型で読む。食い違いがあれば落ちる
+    pub(crate) fn whole_board(conn: &rusqlite::Connection) -> Board {
+        let read = read::board(conn, &Want::default(), read::Depth::Whole);
+        let (board, broken) = read.unwrap_or_else(|error| panic!("{error}"));
+        assert!(broken.is_empty(), "{broken:?}");
+        board
+    }
+
     /// 要る分だけを読んだときと、全部を読んだときの、規則の答え
     pub(crate) fn answers(
         writer: &Writer,

@@ -162,10 +162,16 @@ CREATE TABLE lost_turns (
     CHECK (last >= first)
 ) STRICT, WITHOUT ROWID;
 
+-- 使った番号より後の範囲か、一度も送らないまま入力を外した番号の一つだけ。後の方は、控えで待ちだった
+-- Turn。控えの後に送られていれば、その番号を指す参照は、失われた内容を指している。turns に行が残って
+-- いても、ここにある番号は `lost` を返す
 CREATE TRIGGER lost_turns_insert BEFORE INSERT ON lost_turns
-WHEN EXISTS (SELECT 1 FROM lost_turns WHERE thread_id = NEW.thread_id AND last >= NEW.first)
-     OR EXISTS (SELECT 1 FROM turns WHERE thread_id = NEW.thread_id AND number >= NEW.first)
-BEGIN SELECT RAISE(ABORT, 'ACZ-42: 失われた番号は、使った番号より後にある'); END;
+WHEN EXISTS (SELECT 1 FROM lost_turns WHERE thread_id = NEW.thread_id
+        AND last >= NEW.first AND (first <= NEW.last OR NEW.first <> NEW.last))
+     OR (EXISTS (SELECT 1 FROM turns WHERE thread_id = NEW.thread_id AND number >= NEW.first)
+        AND NOT (NEW.first = NEW.last AND EXISTS (SELECT 1 FROM turns
+            WHERE thread_id = NEW.thread_id AND number = NEW.first AND why IS 'withdrawn')))
+BEGIN SELECT RAISE(ABORT, 'ACZ-42: 失われた番号は、使った番号より後か、送らなかった番号だけ'); END;
 
 CREATE TRIGGER lost_turns_no_update BEFORE UPDATE ON lost_turns
 BEGIN SELECT RAISE(ABORT, 'ACZ-42: 失われた番号の記録は変えられない'); END;

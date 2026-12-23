@@ -37,7 +37,7 @@ impl Day {
     }
 
     /// 1970年1月1日からの日数
-    fn number(self) -> i64 {
+    pub(crate) fn number(self) -> i64 {
         // 3月から始まる年で数えると、うるう日が年の最後に来る
         let year = i64::from(self.year) - i64::from(self.month <= 2);
         let month = (i64::from(self.month) + 9) % 12;

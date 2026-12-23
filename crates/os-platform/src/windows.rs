@@ -67,6 +67,15 @@ pub(crate) fn default_data_dir() -> Option<PathBuf> {
         .map(|base| PathBuf::from(base).join("acz"))
 }
 
+pub(crate) fn is_in_use(error: &std::io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    matches!(
+        error.raw_os_error(),
+        Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+    )
+}
+
 pub(crate) fn sync_dir(path: &Path) -> std::io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     // フォルダを開くには、この指定が要る。届けるには、書く権利も要る

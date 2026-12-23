@@ -25,16 +25,16 @@ use crate::{
 #[path = "../../../../rules/tests/common/mod.rs"]
 mod common;
 #[path = "../../../../rules/tests/common/world.rs"]
-mod world;
+pub(super) mod world;
 
-use common::BoardStore;
+pub(super) use common::BoardStore;
 use world::{Asked, Beside};
 
 /// 種ごとに流す列の数。時間がかかるので、規則だけの試験（500本）より少なくする
 const CASES: u32 = 5;
 
 /// 種類ごとの、起きた回数
-type Kinds = Arc<Mutex<BTreeMap<String, u32>>>;
+pub(super) type Kinds = Arc<Mutex<BTreeMap<String, u32>>>;
 
 /// 試験の決めた時刻。乱数は使わないので、IDは一つずつ増える
 #[derive(Clone, Default)]
@@ -59,10 +59,10 @@ enum Outcome {
     Untold,
 }
 
-struct RealDb {
+pub(super) struct RealDb {
     /// 落とす間だけ空く
-    writer: Option<Writer>,
-    place: Place,
+    pub(super) writer: Option<Writer>,
+    pub(super) place: Place,
     now: Now,
     outcome: Option<Outcome>,
     /// 記録した `events`、渡したもの、終わりの知らせの数
@@ -83,7 +83,7 @@ const POINTS: &[&str] = &[
 ];
 
 impl RealDb {
-    fn new(kinds: Kinds, seed: u64) -> Self {
+    pub(super) fn new(kinds: Kinds, seed: u64) -> Self {
         let mut made = Self {
             writer: None,
             place: talk(),
@@ -114,7 +114,7 @@ impl RealDb {
         self.writer = Some(writer);
     }
 
-    fn writer(&mut self) -> &mut Writer {
+    pub(super) fn writer(&mut self) -> &mut Writer {
         self.writer.as_mut().unwrap()
     }
 
@@ -125,7 +125,7 @@ impl RealDb {
         self.dice % sides
     }
 
-    fn saw(&self, what: &str) {
+    pub(super) fn saw(&self, what: &str) {
         *self.kinds.lock().unwrap().entry(what.into()).or_default() += 1;
     }
 
