@@ -61,6 +61,10 @@ pub(crate) fn kill_process_tree(pid: u32) -> Result<(), PlatformError> {
     }
 }
 
+pub(crate) fn cosmos_bases() -> (Option<PathBuf>, Option<PathBuf>) {
+    (crate::place_in("LOCALAPPDATA"), crate::place_in("APPDATA"))
+}
+
 pub(crate) fn default_data_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .filter(|v| !v.is_empty())

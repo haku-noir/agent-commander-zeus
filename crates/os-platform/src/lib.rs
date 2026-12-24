@@ -101,6 +101,20 @@ pub fn find_app_package_location(package_name: &str) -> Option<PathBuf> {
     }
 }
 
+/// 3製品で共通の、OSごとの決まった場所（製品間の約束の2章）。`cosmos` フォルダまでを含む。
+/// データを置く場所と、設定ファイルを置く場所。決められなければ `None`。
+pub fn cosmos_places() -> (Option<PathBuf>, Option<PathBuf>) {
+    let (data, config) = imp::cosmos_bases();
+    let in_cosmos = |base: PathBuf| base.join("cosmos");
+    (data.map(in_cosmos), config.map(in_cosmos))
+}
+
+/// 環境変数に書いた場所。空と、相対の場所は使わない。
+fn place_in(name: &str) -> Option<PathBuf> {
+    let place = std::env::var_os(name).map(PathBuf::from);
+    place.filter(|place| place.is_absolute())
+}
+
 /// アプリのデータを置く既定のディレクトリ。環境変数 `ACZ_DATA_DIR` があればそれを使う。
 pub fn default_data_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("ACZ_DATA_DIR").filter(|v| !v.is_empty()) {
@@ -170,6 +184,15 @@ mod tests {
     fn package_names_with_odd_characters_are_not_looked_up() {
         assert_eq!(find_app_package_location("x'; Remove-Item y"), None);
         assert_eq!(find_app_package_location(""), None);
+    }
+
+    /// 場所を尋ねるだけで、何も作らない。
+    #[test]
+    fn the_shared_places_end_with_the_shared_name() {
+        let (data, config) = cosmos_places();
+        for place in [data, config].into_iter().flatten() {
+            assert!(place.is_absolute() && place.ends_with("cosmos"));
+        }
     }
 
     #[test]

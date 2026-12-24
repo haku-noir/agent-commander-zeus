@@ -49,6 +49,14 @@ impl AiValue {
         self.all
     }
 
+    /// どのプロバイダにも送れる
+    pub(crate) fn open() -> Self {
+        Self {
+            all: Access::Allow,
+            except: BTreeMap::new(),
+        }
+    }
+
     /// どのプロバイダにも送れない
     pub(crate) fn closed() -> Self {
         Self {

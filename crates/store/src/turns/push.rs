@@ -336,7 +336,7 @@ fn last_turn(tx: &WriteTx<'_>, me: &str) -> Result<Option<i64>, TurnError> {
 }
 
 /// リポジトリの行のID。なければ、区分を決めないまま作る（ACZ-34）
-fn repository(tx: &mut WriteTx<'_>, from: &PushFrom) -> Result<String, TurnError> {
+pub(super) fn repository(tx: &mut WriteTx<'_>, from: &PushFrom) -> Result<String, TurnError> {
     let (root, only) = match from {
         PushFrom::Known(id) => return Ok(id.clone()),
         PushFrom::New { root, only } => (root, *only),

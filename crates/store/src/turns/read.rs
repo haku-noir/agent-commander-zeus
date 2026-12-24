@@ -217,7 +217,7 @@ pub(super) fn check(conn: &Connection, all: &[ThreadId]) -> Result<Stopped, Turn
     Ok(broken)
 }
 
-fn rows<T>(
+pub(super) fn rows<T>(
     conn: &Connection,
     sql: &str,
     params: impl rusqlite::Params,

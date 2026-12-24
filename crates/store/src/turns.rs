@@ -7,12 +7,14 @@
 mod limit;
 mod names;
 mod permit;
+mod places;
 mod port;
 mod push;
 mod pushed;
 mod read;
 mod restart;
 mod save;
+mod screen;
 mod session;
 mod time;
 mod view;
@@ -30,10 +32,15 @@ use crate::talk::Unsettled;
 
 pub use limit::Limited;
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
+pub use places::{ChangeError, GitPlace, NewThread, NewWorkspace, Root, ThreadChange};
 pub use port::{Answer, Fresh, Once, Startable};
 pub use push::{Asked, Found, KnownRepository, NewPush, PushFrom, ScanSettings, Unscanned};
 pub use pushed::{Allowing, SendEnd, StoredRef, ToSend, push_step_name};
 pub use restart::Started;
+pub use screen::{
+    ApprovalRow, CutResult, EventRow, GateFacts, HoldRow, InputRow, NoticeRow, Page, PushRow,
+    ThreadRow, TurnRow, WorkspaceRow,
+};
 pub use session::Session;
 pub use view::{InputText, Standing, Watched};
 pub use with::{

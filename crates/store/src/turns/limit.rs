@@ -2,7 +2,7 @@
 //! [`Op::Resume`](acz_rules::Op::Resume) が作る。
 
 use acz_rules::{Hold, NextStep, Reason, ThreadId, Time, TurnNo, after_limit, next_step};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use super::names::id;
@@ -92,10 +92,7 @@ impl Writer {
 
     /// 利用上限が解けたときに、自動で続けるか。決めていなければ続ける。読めない値なら、続けない
     pub fn auto_resume(&self) -> Result<bool, TurnError> {
-        let sql = "SELECT value FROM settings WHERE key = ?1";
-        let mut read = self.conn.prepare_cached(sql)?;
-        let value: Option<String> = read.query_row([AUTO_RESUME], |row| row.get(0)).optional()?;
-        Ok(value.is_none_or(|value| value == "true"))
+        auto_resume(&self.conn)
     }
 
     pub fn set_auto_resume(&mut self, on: bool) -> Result<(), TurnError> {
@@ -109,4 +106,11 @@ impl Writer {
             Ok(())
         })
     }
+}
+
+pub(super) fn auto_resume(conn: &Connection) -> Result<bool, TurnError> {
+    let sql = "SELECT value FROM settings WHERE key = ?1";
+    let mut read = conn.prepare_cached(sql)?;
+    let value: Option<String> = read.query_row([AUTO_RESUME], |row| row.get(0)).optional()?;
+    Ok(value.is_none_or(|value| value == "true"))
 }
