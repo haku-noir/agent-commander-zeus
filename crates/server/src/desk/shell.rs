@@ -12,7 +12,9 @@ use acz_provider_traits::link::{Item, Permission, Shell, ToolAct};
 use acz_tool_rules::{Cwds, EvalContext, FsPathResolver, ShellTransition, shell_after};
 
 /// 移動先のフォルダを確かめるのを待つ上限。過ぎたら、移れたとも移れなかったともしない。
-const LOOK: Duration = Duration::from_millis(250);
+///
+/// ふだんは数ミリ秒で終わる。短くすると、混んだPCで過ぎて、許せるはずのコマンドまで尋ねることになる。
+const LOOK: Duration = Duration::from_secs(3);
 /// 終わりを待つ呼び出しの数の上限。
 const MOST: usize = 128;
 
