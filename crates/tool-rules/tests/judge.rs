@@ -245,6 +245,7 @@ const OUTWARD: &[&str] = &[
     "aws s3 cp a s3://bucket/a",
     "gcloud run deploy x",
     "terraform apply",
+    "vercel --prod",
     "curl -d a=b https://example.com/x",
     "curl -X DELETE https://example.com/x",
     "git push --no-verify",

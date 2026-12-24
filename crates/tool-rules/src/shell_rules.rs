@@ -2233,6 +2233,12 @@ impl<R: PathResolver> Scope<'_, R> {
                 format!("外部への送信: git {sub}"),
             ));
         }
+        if sub == "credential" && rest.contains(&"fill") {
+            hits.push(surely(
+                rule::SECRET_READ,
+                "鍵を画面に出す操作: git credential",
+            ));
+        }
         let reads = rest.iter().any(|a| {
             a.starts_with("--get") || matches!(*a, "--list" | "-l" | "get" | "list" | "--unset")
         });

@@ -106,6 +106,8 @@ pub mod rule {
     pub const WEB_READ: &str = "web_read";
     pub const REMOTE_ACCESS: &str = "remote_access";
     pub const CLOUD_CLI: &str = "cloud_cli";
+    /// 鍵を画面に出す操作。
+    pub const SECRET_READ: &str = "secret_read";
     pub const PACKAGE_PUBLISH: &str = "package_publish";
     pub const AUTH_CHANGE: &str = "auth_change";
     pub const OS_CHANGE: &str = "os_change";
