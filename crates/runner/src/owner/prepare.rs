@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use acz_provider_traits::link::{How, Leftover, OpenSpec, Unwritten, Wrote};
-use acz_rules::{Act, Hold, Op, PrepId, ReturnProof, Spent, TurnNo, WritePermit};
+use acz_rules::{
+    Act, Hold, NextStep, Op, PrepId, ReturnProof, Spent, TurnNo, WritePermit, next_step,
+};
 use acz_store::{NewSession, Records, SendWith, Session, SessionChange, Standing, With};
 
 use super::{Done, Live, Msg, Opened, Owner};
@@ -69,7 +71,10 @@ impl Owner {
             // 待つのをやめた準備は、いつ戻るか分からない。黙って待つと、わけのない待ちに見える
             return match prep.until {
                 Some(_) => Ok(()),
-                None => self.cannot_start("前の準備が、まだ終わっていません"),
+                None if self.is_startable()? => {
+                    self.cannot_start("前の準備が、まだ終わっていません")
+                }
+                None => Ok(()),
             };
         }
         let none = With::default();
@@ -83,6 +88,16 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// 探す係の合図は、重なることも、遅れて届くこともある。今も始めてよいかを、DBで確かめ直す。
+    fn is_startable(&self) -> Result<bool, End> {
+        self.shared.db.with(|writer| {
+            let now = writer.now()?;
+            let thread = writer.thread(self.who)?;
+            let next = thread.map(|thread| next_step(&thread, now));
+            Ok(matches!(next, Some(NextStep::Prepare(_))))
+        })
     }
 
     fn think(&mut self, turn: TurnNo, id: PrepId) -> Result<(), End> {
