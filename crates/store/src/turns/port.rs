@@ -12,7 +12,7 @@ use acz_rules::{
 };
 use rusqlite::params;
 
-use super::names::id;
+use super::names::{self, id};
 use super::read::{self, Depth};
 use super::with::{self, NewSession, Records, SessionChange};
 use super::{Ask, Mismatch, Removal, TurnError, Want, With, step, time};
@@ -296,6 +296,23 @@ impl Writer {
     /// 判断に要る部分だけのThread。終わったTurnは、最後に送ったもののほかは入らない
     pub fn thread(&self, who: ThreadId) -> Result<Option<Thread>, TurnError> {
         read::thread(&self.conn, who, &Want::default(), Depth::Needed)
+    }
+
+    /// 今止めている理由のうち、画面に出した名前（[`HoldRow`](crate::HoldRow) の `reason` と `peer`）のもの
+    pub fn hold_named(
+        &self,
+        who: ThreadId,
+        reason: &str,
+        peer: Option<&str>,
+    ) -> Result<Option<Hold>, TurnError> {
+        let thread = self.thread(who)?;
+        for hold in thread.iter().flat_map(|thread| thread.holds().as_slice()) {
+            let (name, with, ..) = names::hold(*hold)?;
+            if name == reason && with.as_deref() == peer {
+                return Ok(Some(*hold));
+            }
+        }
+        Ok(None)
     }
 
     /// 記録だけを足す。状態を読まず、変えない。足した `events` のIDを返す

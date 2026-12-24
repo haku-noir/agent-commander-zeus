@@ -117,6 +117,25 @@ fn place_in(name: &str) -> Option<PathBuf> {
     place.filter(|place| place.is_absolute())
 }
 
+/// リンクと `..` をたどった、本当の場所。ふだん見る形で返す。なければ誤り。
+pub fn real_place(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().map(imp::plain_place)
+}
+
+/// 利用者の決めたブラウザで開く。開き始めたら返る。
+pub fn open_in_browser(url: &str) -> std::io::Result<()> {
+    let mut command = imp::browser_command(url);
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    configure_background(&mut command);
+    match command.status()?.success() {
+        true => Ok(()),
+        false => Err(std::io::Error::other("ブラウザを開けない")),
+    }
+}
+
 /// 鍵を入れるファイルを、ほかの利用者に読めない形で作り直す。書き終えてから名前を変えるので、途中は見えない。
 pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     let mut unfinished = path.as_os_str().to_owned();
@@ -266,6 +285,16 @@ fn workspace_keys_preserve_roots() {
     }
     #[cfg(unix)]
     assert_ne!(workspace_path_key("Repo"), workspace_path_key("repo"));
+}
+
+#[test]
+fn a_real_place_is_shown_in_the_usual_form() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
+    let real = real_place(&dir.path().join("a/b/../b/.")).unwrap();
+    assert!(real.is_absolute() && real.ends_with("a/b"), "{real:?}");
+    assert!(!real.to_string_lossy().starts_with(r"\\?\"), "{real:?}");
+    assert!(real_place(&dir.path().join("none")).is_err());
 }
 
 /// 検索範囲の判定に使う利用者のホーム。

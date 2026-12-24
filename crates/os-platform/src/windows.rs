@@ -156,3 +156,23 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
 
 mod stop;
 pub(crate) use stop::on_stop_request;
+
+/// `\\?\` で始まる形を、ふだんの形に戻す。戻せない長さのものは、そのまま。
+pub(crate) fn plain_place(real: PathBuf) -> PathBuf {
+    const LONGEST: usize = 259;
+    let Some(text) = real.to_str().filter(|text| text.len() <= LONGEST) else {
+        return real;
+    };
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.starts_with(r"UNC\") => format!(r"\\{}", &rest[4..]).into(),
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.into(),
+        _ => real,
+    }
+}
+
+/// シェルを通さない。URLの中の記号を、コマンドとして読ませないため。
+pub(crate) fn browser_command(url: &str) -> Command {
+    let mut command = Command::new("rundll32");
+    command.args(["url.dll,FileProtocolHandler", url]);
+    command
+}
