@@ -764,3 +764,28 @@ fn writable_places_are_passed_as_given() {
     let args = trial.records.of("start")[1]["args"].to_string();
     assert!(args.contains("writable_roots") && args.contains("scratch"));
 }
+
+/// 枠は、会話を開かず、AIも呼ばずに読む。起動したものは残さない
+#[test]
+fn the_quota_is_read_without_opening_a_talk() {
+    let trial = Trial::new(&Script::new());
+    let aside = Aside {
+        cwd: trial.spec.cwd.clone(),
+        env: trial.spec.env.clone(),
+    };
+    let connector = CodexConnector::new(Some(binary("fake-codex")), Limits::default());
+    let read = connector.read_quota(&aside).unwrap().unwrap();
+    assert_eq!(read.windows.len(), 1);
+    assert_eq!(read.windows[0].used_percent, Some(42.0));
+    let asked = trial.records.of("stdin");
+    let methods: Vec<_> = asked.iter().map(|r| &r["line"]["method"]).collect();
+    assert_eq!(
+        methods,
+        ["initialize", "initialized", "account/rateLimits/read"]
+    );
+    let pid = trial.records.of("start")[0]["pid"].as_u64().unwrap();
+    assert!(!acz_os_platform::is_process_alive(pid as u32));
+    // 動かせなければ、わけを返す
+    let connector = CodexConnector::new(Some("<ない場所>".into()), Limits::default());
+    assert!(connector.read_quota(&aside).unwrap().is_err());
+}

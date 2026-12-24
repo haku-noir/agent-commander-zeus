@@ -444,7 +444,7 @@ fn a_planned_stop_is_taken_up_with_each_provider() {
     });
 }
 
-/// 裏の処理か予約が残るClaudeは閉じず、なくなってから閉じる。数を知らせないものは閉じない
+/// 裏の処理か予約が残るClaudeは閉じず、なくなってから閉じる。何も残っていなければ、どれも閉じる
 #[test]
 fn an_unused_process_is_closed_only_when_nothing_is_inside() {
     each(|kind| {
@@ -495,11 +495,7 @@ fn an_unused_process_is_closed_only_when_nothing_is_inside() {
                 place.until("SELECT count(pid) FROM sessions", "0");
                 assert!(!runner.links().contains_key(&A));
             }
-            Codex | Agy => {
-                until(Some(Some(Kept::Unknown)));
-                std::thread::sleep(Duration::from_millis(800));
-                until(Some(Some(Kept::Unknown)));
-            }
+            Codex | Agy => place.until("SELECT count(pid) FROM sessions", "0"),
         }
         finish(&place, runner);
     });

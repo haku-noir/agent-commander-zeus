@@ -1,7 +1,7 @@
 //! 利用者かエージェントが頼む操作の、頼み方と結果。
 
 use acz_provider_traits::link::NoSteer;
-use acz_store::{Item, Operation, Ulid};
+use acz_store::{Item, Operation, TurnError, Ulid};
 use serde_json::Value;
 
 /// 操作IDの付いた頼み。同じ頼みは、一度だけ行う。
@@ -38,6 +38,15 @@ pub enum Steered {
     Unsure(Vec<Item>),
     /// 前に受けた頼みの送り直し。何も変えていない。
     Again(Vec<Item>),
+}
+
+/// CLIを閉じなかったわけ。何も変えていない。
+#[derive(Debug, thiserror::Error)]
+pub enum NotClosed {
+    #[error("応答しているか、始めている途中です。先に止めてください")]
+    Busy,
+    #[error(transparent)]
+    Store(TurnError),
 }
 
 /// 差し込まなかったわけ。

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use acz_provider_traits::link::{Connector, EnvVars};
+use acz_provider_traits::link::{Aside, Connector, EnvVars};
 use acz_rules::{Input, Op, Source, ThreadId, TurnNo, TurnSet};
 use acz_runner::{
     AskAlways, Gate, News, OpenAs, Parts, PrepareError, Ready, Runner, Scene, ToPrepare, Waits,
@@ -30,6 +30,7 @@ pub const QUICK: Waits = Waits {
     prepare: Duration::from_secs(60),
     keep: Duration::ZERO,
     unused: Duration::from_secs(600),
+    vague: Duration::from_secs(600),
 };
 
 /// 三つの会話が入ったデータ。
@@ -220,6 +221,13 @@ impl Scene for Plain {
             profile: None,
             shared: None,
             local: None,
+        })
+    }
+
+    fn aside(&self, _: &str) -> Option<Aside> {
+        Some(Aside {
+            cwd: self.open.cwd.clone(),
+            env: self.open.env.clone(),
         })
     }
 

@@ -7,9 +7,9 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    Ask, AskId, Asked, Asks, Break, Dropped, EnvVars, Exit, Got, Item, NewToken, Out, Question,
-    Reader, Rpc, RpcError, Signal, SteerAnswer, SteerRefusal, Token, ToolAct, Unwritten, Verdict,
-    clip, token_of, token_text,
+    Ask, AskId, Asked, Asks, Break, Dropped, EnvVars, Exit, Got, Item, Leftover, NewToken, Out,
+    Question, Reader, Rpc, RpcError, Signal, SteerAnswer, SteerRefusal, Token, ToolAct, Unwritten,
+    Verdict, clip, token_of, token_text,
 };
 use acz_provider_traits::{CompactionPhase, QuotaStatus};
 use serde_json::{Value, json};
@@ -62,6 +62,53 @@ const QUIET: [&str; 17] = [
 
 /// 知っていて、伝えることのない項目。
 const QUIET_ITEMS: [&str; 3] = ["userMessage", "reasoning", "plan"];
+
+/// 応答の外で動いているもの。
+///
+/// 裏に回したコマンドは、応答が終わっても `item/completed` が届かず、終わったときに、前の応答の番号のまま届く。
+/// 別のエージェントは、自分の会話の応答として見える。**コマンドが自分で切り離したプロセスは、見えない。**
+#[derive(Default)]
+struct Work {
+    /// 始まって、終わりの知らせがまだない道具。
+    tools: HashMap<String, Tool>,
+    /// 別のエージェントの、続いている応答。
+    others: HashSet<String>,
+    /// 最後に伝えた、残っているもの。
+    told: Option<Leftover>,
+}
+
+struct Tool {
+    /// どの応答のものか。
+    turn: String,
+    command: bool,
+    /// 動いているか分からない。応答が途中で終わったか、裏に回せない道具なのに、終わりの知らせがない。
+    lost: bool,
+}
+
+impl Work {
+    fn turn_ended(&mut self, turn: &str, whole: bool) {
+        self.others.remove(turn);
+        for tool in self.tools.values_mut().filter(|tool| tool.turn == turn) {
+            tool.lost = !(whole && tool.command);
+        }
+    }
+
+    /// `now` は、この会話の今の応答。その中の道具は数えない。
+    fn left(&self, now: Option<&str>) -> Leftover {
+        let going =
+            |tool: &&Tool| now == Some(tool.turn.as_str()) || self.others.contains(&tool.turn);
+        let behind = self.tools.values().filter(|tool| !going(tool));
+        let running = match self.tools.values().any(|tool| tool.lost) {
+            true => None,
+            false => u32::try_from(behind.count() + self.others.len()).ok(),
+        };
+        Leftover {
+            running,
+            // 後で始める予約の道具は、ない
+            booked: false,
+        }
+    }
+}
 
 /// こちらからの要求。
 pub(super) enum Call {
@@ -159,6 +206,7 @@ pub(super) struct CodexReader {
     asks: Asks<Door>,
     /// 進んでいる道具。問い合わせには中身が入っていないものがあるので、ここから引く。
     items: HashMap<String, Value>,
+    work: Work,
     /// 差分で渡した文章。
     streamed: HashSet<String>,
     totals: HashMap<String, Totals>,
@@ -265,6 +313,7 @@ impl CodexReader {
             hold: None,
             spoke: false,
             items: HashMap::new(),
+            work: Work::default(),
             streamed: HashSet::new(),
             totals: HashMap::new(),
             error: Value::Null,
@@ -774,9 +823,18 @@ impl CodexReader {
 
     fn notice(&mut self, method: &str, params: &Value, now: Instant, out: &mut Out) {
         match method {
-            "turn/started" if self.elsewhere(params) => {}
+            "turn/started" if self.elsewhere(params) => {
+                let turn = Self::items_of(&params["threadId"], &params["turn"]["id"]);
+                self.work.others.insert(turn);
+            }
             "turn/started" => self.meet(params["turn"]["id"].as_str().unwrap_or_default(), out),
-            "turn/completed" => self.turn_completed(params, now, out),
+            "turn/completed" => {
+                let end = &params["turn"];
+                let turn = Self::items_of(&params["threadId"], &end["id"]);
+                let whole = end["status"] == "completed" && end["error"].is_null();
+                self.work.turn_ended(&turn, whole);
+                self.turn_completed(params, now, out);
+            }
             "item/started" => self.item(params, false, out),
             "item/completed" => self.item(params, true, out),
             "item/agentMessage/delta" => {
@@ -845,6 +903,23 @@ impl CodexReader {
         }
     }
 
+    /// 会話を開いた。新しいプロセスなので、まだ何も残っていない。
+    pub(super) fn begin_left(&mut self) -> Out {
+        let mut out = Out::default();
+        self.tell_left(&mut out);
+        out
+    }
+
+    /// 残っているものが、前に伝えたときと違えば伝える。会話を開くまでは伝えない。
+    fn tell_left(&mut self, out: &mut Out) {
+        let now = self.turn.as_ref();
+        let now = now.map(|turn| Self::items_of(&json!(self.thread), &json!(turn.id)));
+        let left = self.work.left(now.as_deref());
+        if self.work.told.replace(left) != Some(left) {
+            out.tell(Signal::Background(left));
+        }
+    }
+
     fn items_of(thread: &Value, turn: &Value) -> String {
         format!("{thread}/{turn}/")
     }
@@ -893,6 +968,12 @@ impl CodexReader {
                 let key = Self::item_key(params, &id);
                 let item = match done {
                     false => {
+                        let tool = Tool {
+                            turn: Self::item_key(params, ""),
+                            command: kind == "commandExecution",
+                            lost: false,
+                        };
+                        self.work.tools.insert(key.clone(), tool);
                         self.items.insert(key, item.clone());
                         Item::ToolCall {
                             call_id: id,
@@ -903,6 +984,7 @@ impl CodexReader {
                     }
                     true => {
                         self.items.remove(&key);
+                        self.work.tools.remove(&key);
                         Item::ToolResult {
                             permission: self.asks.settle(&id),
                             call_id: id,
@@ -1098,6 +1180,9 @@ impl Reader for CodexReader {
                 self.unknown("text", &json!(text), &mut out);
             }
         }
+        if self.work.told.is_some() {
+            self.tell_left(&mut out);
+        }
         out
     }
 
@@ -1138,6 +1223,9 @@ impl Reader for CodexReader {
                 message: "中断の結果が届かないので、プロセスを止めます".into(),
             });
             out.close = true;
+        }
+        if self.work.told.is_some() {
+            self.tell_left(&mut out);
         }
         out
     }

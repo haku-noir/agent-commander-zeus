@@ -30,7 +30,7 @@ pub use signal::{
 pub use talk::{Inner, Out, Reader, Talk, why_not_opened};
 pub use unwrap::{Outer, Unwrapped, unwrap_shell};
 
-use crate::{ProviderError, ShellOrigin, TurnInput};
+use crate::{ProviderError, ProviderQuotaSnapshot, ShellOrigin, TurnInput};
 
 /// 会話の開き方。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +206,13 @@ pub enum Shell {
     Unstated,
 }
 
+/// 会話のためでない起動の、場所と環境変数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Aside {
+    pub cwd: PathBuf,
+    pub env: EnvVars,
+}
+
 /// プロバイダ 1 種類ぶんの接続。
 pub trait Connector: Send + Sync {
     /// CLI を起動して、会話を開く。設定が効いていることを確かめられなければ、始めずに誤りを返す。
@@ -213,6 +220,11 @@ pub trait Connector: Send + Sync {
 
     /// 中断を求めてから、結果が届かないときに CLI を止めるまで。呼ぶ側の備えは、これより長くする。
     fn interrupt_limit(&self) -> Duration;
+
+    /// AI を呼ばずに、利用枠を読む。読む手段がなければ `None`。
+    ///
+    /// CLI を起動して待つので、専用のスレッドで呼ぶ。返す枠は、どれも今の値。
+    fn read_quota(&self, aside: &Aside) -> Option<Result<ProviderQuotaSnapshot, ProviderError>>;
 }
 
 /// 開いた会話。

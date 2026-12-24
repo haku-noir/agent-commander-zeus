@@ -18,10 +18,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, ProcessId, Signal, Talk,
-    Token, Unwritten, Verdict, Wrote, why_not_opened,
+    Aside, AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, ProcessId, Signal,
+    Talk, Token, Unwritten, Verdict, Wrote, why_not_opened,
 };
-use acz_provider_traits::{ProviderError, TurnInput};
+use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::{Value, json};
 
 use crate::{
@@ -175,10 +175,8 @@ fn call(talk: &Talk<CodexReader>, method: &str, params: Value) -> Result<Value, 
     }
 }
 
-/// 挨拶をして、効いている設定を読む。返すのは、利用者の設定、作業フォルダの設定、引数を重ねた後の値。
-///
-/// 鍵が入っていることがあるので、記録にも誤りの文にも残さない。
-fn read_config(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Value, String> {
+/// 挨拶をする。ほかの要求は、この後でなければ断られる。
+fn hello(talk: &Talk<CodexReader>) -> Result<(), String> {
     call(
         talk,
         "initialize",
@@ -186,9 +184,17 @@ fn read_config(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Value, Strin
                 "capabilities": { "experimentalApi": true } }),
     )?;
     let greeted = talk.lock().rpc.notify("initialized", Value::Null);
-    if talk.write(&greeted) != Wrote::Written {
-        return Err("initialized を書けません".into());
+    match talk.write(&greeted) {
+        Wrote::Written => Ok(()),
+        other => Err(format!("initialized を書けません: {other:?}")),
     }
+}
+
+/// 挨拶をして、効いている設定を読む。返すのは、利用者の設定、作業フォルダの設定、引数を重ねた後の値。
+///
+/// 鍵が入っていることがあるので、記録にも誤りの文にも残さない。
+fn read_config(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Value, String> {
+    hello(talk)?;
     let read = json!({ "cwd": spec.cwd, "includeLayers": false });
     let mut reply = call(talk, "config/read", read)?;
     Ok(reply["config"].take())
@@ -253,6 +259,41 @@ impl CodexConnector {
         Ok(Talk::start(process, lines, reader))
     }
 
+    fn program(&self) -> Result<String, ProviderError> {
+        resolve_program(
+            &CodexConfig {
+                program: self.program.clone(),
+                ..CodexConfig::default()
+            },
+            on_path("codex"),
+            acz_os_platform::find_app_package_location,
+        )
+    }
+
+    /// 会話を開かずに一度起動し、枠を尋ねる。
+    fn ask_quota(&self, aside: &Aside) -> Result<ProviderQuotaSnapshot, ProviderError> {
+        let spec = OpenSpec {
+            how: How::New,
+            cwd: aside.cwd.clone(),
+            model: None,
+            effort: None,
+            instructions: None,
+            env: aside.env.clone(),
+            writable: Vec::new(),
+            web_search: false,
+            // 応答は始まらない
+            new_token: Arc::new(|| Token(0)),
+        };
+        let (talk, signals) = self.launch(&self.program()?, &spec, &settings::args(&spec, &[]))?;
+        let read = hello(&talk).and_then(|()| call(&talk, RATE_LIMITS_READ, json!({})));
+        talk.close();
+        let read = read.map_err(|why| ProviderError::Transport(why_not_opened(&why, &signals)))?;
+        let snapshot = self
+            .quota
+            .absorb(&read["rateLimits"], RATE_LIMITS_READ, true);
+        snapshot.ok_or_else(|| ProviderError::Protocol("利用枠の値がありません".into()))
+    }
+
     /// 会話を開く前に、同じ引数で一度起動し、利用者の設定にある MCP の名前を調べる。
     fn servers(&self, program: &str, spec: &OpenSpec) -> Result<Vec<Server>, ProviderError> {
         let (talk, signals) = self.launch(program, spec, &settings::args(spec, &[]))?;
@@ -267,15 +308,12 @@ impl Connector for CodexConnector {
         self.limits.interrupt
     }
 
+    fn read_quota(&self, aside: &Aside) -> Option<Result<ProviderQuotaSnapshot, ProviderError>> {
+        Some(self.ask_quota(aside))
+    }
+
     fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError> {
-        let program = resolve_program(
-            &CodexConfig {
-                program: self.program.clone(),
-                ..CodexConfig::default()
-            },
-            on_path("codex"),
-            acz_os_platform::find_app_package_location,
-        )?;
+        let program = self.program()?;
         // 使い回すと、後から足された MCP を見落とす。毎回調べる。
         let servers = self.servers(&program, &spec)?;
         let (talk, signals) = self.launch(&program, &spec, &settings::args(&spec, &servers))?;
@@ -284,7 +322,10 @@ impl Connector for CodexConnector {
             sending: Mutex::default(),
         };
         match greet(&talk, &spec) {
-            Ok(opened) => talk.tell(opened),
+            Ok(opened) => {
+                talk.tell(opened);
+                talk.act(CodexReader::begin_left);
+            }
             Err(why) => {
                 talk.close();
                 return Err(ProviderError::Spawn(why_not_opened(&why, &signals)));

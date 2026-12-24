@@ -351,3 +351,30 @@ fn a_usage_limit_carries_its_end() {
     let until = Some(1_900_000_000_000);
     assert!(matches!(end, Signal::Broken { why: Break::Limit { until: u, .. }, .. } if u == until));
 }
+
+/// 枠は、会話を開かず、AIも呼ばずに読む。渡していない環境変数は届かない
+#[test]
+fn the_quota_is_read_by_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let aside = Aside {
+        cwd: dir.path().into(),
+        env: EnvVars::default(),
+    };
+    let connector = AgyConnector::new(binary("fake-acp"), Limits::default());
+    let read = connector.read_quota(&aside).unwrap().unwrap();
+    let shown = read
+        .windows
+        .iter()
+        .map(|w| (w.label.as_str(), w.used_percent));
+    assert_eq!(
+        shown.collect::<Vec<_>>(),
+        [
+            ("Group A / weekly", Some(25.0)),
+            ("Group A / 5h", Some(50.0)),
+            ("Group B / weekly", Some(0.0)),
+            ("Group B / 5h", None),
+        ]
+    );
+    let connector = AgyConnector::new("<ない場所>", Limits::default());
+    assert!(connector.read_quota(&aside).unwrap().is_err());
+}

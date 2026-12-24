@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{Break, How, Leftover, Signal, Token};
 use acz_provider_traits::{ProviderQuotaSnapshot, QuotaStatus, QuotaWindow, TurnInput};
-use acz_rules::{Hold, Op, ReleasedBy, Source, Stopper};
-use acz_runner::{Kept, Linked, NotSteered, Request, Steered, Waits};
-use acz_store::{Content, Settings, Ulid, With};
+use acz_rules::{Hold, MessageOp, Op, ReleasedBy, Source, Stopper};
+use acz_runner::{Kept, Linked, NotClosed, NotSteered, Request, Runner, Steered, Waits};
+use acz_store::{Applied, Content, Settings, Ulid, With};
 use serde_json::json;
 
 use common::play::*;
@@ -55,6 +55,8 @@ const INPUTS: &str =
     "SELECT group_concat(turn || kind, ' ') FROM (SELECT * FROM turn_inputs ORDER BY id)";
 const WHY: &str = "SELECT group_concat(body ->> 'why') FROM notifications
                    WHERE kind = 'limit_not_resumed'";
+const UNTIL: &str =
+    "SELECT CAST(round((julianday(until) - 2440587.5) * 86400000) AS INTEGER) FROM thread_holds";
 const RESUME: &str = "[resume]";
 
 struct Limited {
@@ -156,8 +158,7 @@ fn a_spent_week_puts_the_resumption_off() {
     let stage = case.limited(window("weekly", QuotaStatus::Exhausted, WEEK), BOTH);
     case.clock.set(DUE);
     // 時刻は、余裕を足して延びる
-    let hold = "SELECT CAST(round((julianday(until) - 2440587.5) * 86400000) AS INTEGER) FROM thread_holds";
-    case.play.place.until(hold, &(WEEK + 30_000).to_string());
+    case.play.place.until(UNTIL, &(WEEK + 30_000).to_string());
     case.clock.set(WEEK);
     case.assert_still(&stage);
     case.clock.set(WEEK + 30_000);
@@ -271,6 +272,133 @@ fn a_limit_without_a_time_is_told_and_waits_for_one() {
     case.assert_still(&stage);
     stage.tell(Signal::LimitMoved { until: RESET });
     stage.completed(stage.sent(RESUME));
+    case.play.finish();
+}
+
+/// 5時間の枠は戻り、週の枠は `week` と読めた。
+fn read_at_due(week: QuotaWindow) -> ProviderQuotaSnapshot {
+    ProviderQuotaSnapshot {
+        provider: "puppet".into(),
+        windows: vec![window("5h", QuotaStatus::Ok, DUE + 5 * HOUR), week],
+        observed_at_ms: DUE,
+        source: "read".into(),
+    }
+}
+
+const SOON: Duration = Duration::from_secs(20);
+
+/// 枠が分からなければ、一度だけ読みに行き、空いていれば続ける。読む間は、待っている入力を先に送らない
+#[test]
+fn an_unknown_window_is_read_before_giving_up() {
+    let case = Limited::new();
+    let (asked, give) = case.play.puppet.quota();
+    let stage = case.limited(QuotaWindow::unknown("weekly", None), &["5h"]);
+    say(&case.play.runner, A, "追加");
+    stage.assert_quiet();
+    assert!(asked.try_recv().is_err(), "解除の時刻までは読まない");
+    case.clock.set(DUE);
+    asked.recv_timeout(SOON).unwrap();
+    stage.assert_quiet();
+    give.send(Ok(read_at_due(open_week()))).unwrap();
+    let token = stage.sent(&format!("追加\n\n{RESUME}"));
+    assert_eq!(case.play.place.one(WHY), "");
+
+    // すぐまた上限になっても、続けては読みに行かない。知らせもせず、間が空くのを待つ
+    stage.began(token);
+    let vague = QuotaWindow::unknown("weekly", None);
+    quota(&stage, DUE + 3 * HOUR, vague, &["5h", "weekly"]);
+    case.clock.set(DUE + 3 * HOUR);
+    let (until, message) = (Some(DUE + 4 * HOUR), None);
+    stage.broken(token, Break::Limit { until, message });
+    case.play
+        .until_states("interrupted:usage_limit interrupted:usage_limit");
+    case.clock.set(DUE + 5 * HOUR);
+    stage.assert_quiet();
+    assert!(asked.try_recv().is_err());
+    assert_eq!(case.play.place.one(WHY), "");
+    case.play.finish();
+}
+
+/// 読めなければ、わけを添えて知らせ、待っている入力だけを送る
+#[test]
+fn a_window_that_cannot_be_read_is_told() {
+    let case = Limited::new();
+    let (asked, give) = case.play.puppet.quota();
+    let stage = case.limited(QuotaWindow::unknown("weekly", None), &["5h"]);
+    say(&case.play.runner, A, "追加");
+    case.clock.set(DUE);
+    asked.recv_timeout(SOON).unwrap();
+    drop(give);
+    stage.completed(stage.sent("追加"));
+    case.play.until_states("interrupted:usage_limit completed");
+    assert_eq!(case.play.place.one(WHY), "unknown");
+    let failed = "SELECT body ->> 'failed' LIKE '%架空の誤り%' FROM notifications
+                  WHERE kind = 'limit_not_resumed'";
+    assert_eq!(case.play.place.one(failed), "1");
+    assert!(asked.try_recv().is_err());
+    case.play.finish();
+}
+
+/// 読んだら使い切っていた。その枠が戻るまで延ばす
+#[test]
+fn a_window_read_as_spent_puts_the_resumption_off() {
+    let case = Limited::new();
+    let (asked, give) = case.play.puppet.quota();
+    let stage = case.limited(QuotaWindow::unknown("weekly", None), &["5h"]);
+    case.clock.set(DUE);
+    asked.recv_timeout(SOON).unwrap();
+    let spent = window("weekly", QuotaStatus::Exhausted, WEEK);
+    give.send(Ok(read_at_due(spent))).unwrap();
+    case.play.place.until(UNTIL, &(WEEK + 30_000).to_string());
+    assert_eq!(case.play.place.one(WHY), "");
+    case.clock.set(WEEK + 30_000);
+    stage.completed(stage.sent(RESUME));
+    case.play.finish();
+}
+
+/// 読んでいる間に、止めた、設定を切った、片付けた。読めた値が空いていても、続けない
+#[test]
+fn what_changes_during_the_reading_decides() {
+    for change in ["stop", "off", "archive"] {
+        let case = Limited::new();
+        let (asked, give) = case.play.puppet.quota();
+        let stage = case.limited(QuotaWindow::unknown("weekly", None), &["5h"]);
+        case.clock.set(DUE);
+        asked.recv_timeout(SOON).unwrap();
+        let runner = &case.play.runner;
+        match change {
+            "stop" => {
+                let stopped = runner.stop(A, Stopper::User, request(1));
+                stopped.unwrap().unwrap();
+            }
+            "off" => runner.save(|w| w.set_auto_resume(false)).unwrap().unwrap(),
+            _ => {
+                let remove = |_: &mut acz_store::Fresh<'_, '_>| MessageOp::Remove { thread: A };
+                let done = runner.save(|w| w.message(remove, &With::default()));
+                done.unwrap().unwrap();
+            }
+        }
+        give.send(Ok(read_at_due(open_week()))).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(case.play.place.one(INPUTS), "1user", "{change}");
+        assert_eq!(case.play.place.one(WHY), "", "{change}");
+        drop(stage);
+        case.play.finish();
+    }
+}
+
+/// 読んでいる間でも止められ、DBをつかんだままにしない
+#[test]
+fn the_runner_ends_while_a_window_is_read() {
+    let case = Limited::new();
+    let (asked, give) = case.play.puppet.quota();
+    case.limited(QuotaWindow::unknown("weekly", None), &["5h"]);
+    case.clock.set(DUE);
+    asked.recv_timeout(SOON).unwrap();
+    let place = case.play.finish();
+    let case = Limited::on(place, DUE);
+    drop(give);
+    case.play.place.until(WHY, "unknown");
     case.play.finish();
 }
 
@@ -405,6 +533,105 @@ fn a_process_with_something_inside_is_kept_and_says_why() {
     let stage = play.answered();
     stage.assert_quiet();
     assert_eq!(play.kept(), Some(Kept::Unknown));
+    play.finish();
+}
+
+/// 残っているか分からないものは、長い期限で閉じ、失われたかもしれないことを残す。残っていると分かるものは閉じない
+#[test]
+fn a_process_nobody_can_tell_about_is_closed_after_a_long_while() {
+    let long = |setup: &mut Setup| {
+        waits(0, 100)(setup);
+        setup.waits.vague = Duration::from_millis(900);
+    };
+    let play = play_with(long);
+    play.puppet.vague();
+    let begun = Instant::now();
+    let stage = play.answered();
+    assert_eq!(stage.did(), Did::Closed);
+    assert!(begun.elapsed() >= Duration::from_millis(900));
+    play.until_linked(None);
+    let lost = "SELECT count(*) FROM events WHERE kind = 'left_behind'";
+    assert_eq!(play.place.one(lost), "1");
+    assert_eq!(
+        play.place.one(NOTICES),
+        "",
+        "あったと分かるときだけ知らせる"
+    );
+    play.finish();
+
+    for left in [
+        Leftover {
+            running: Some(1),
+            booked: false,
+        },
+        Leftover {
+            running: None,
+            booked: true,
+        },
+    ] {
+        let play = play_with(long);
+        let (stage, first) = play.answering();
+        stage.left(left);
+        stage.completed(first);
+        std::thread::sleep(Duration::from_millis(1_200));
+        stage.assert_quiet();
+        play.finish();
+    }
+}
+
+/// 利用者は、残っているものがあっても閉じられる。同じ頼みの送り直しで、開き直した後のものは閉じない
+#[test]
+fn a_person_can_close_what_is_kept() {
+    let play = play_with(waits(700, 600_000));
+    let close = |n| play.runner.close_link(A, request(n)).unwrap();
+    // 開いていなければ、何もしない
+    assert!(matches!(close(1), Ok(Applied::First(_))));
+    let (stage, first) = play.answering();
+    assert!(matches!(close(2), Err(NotClosed::Busy)));
+    stage.left(Leftover {
+        running: Some(1),
+        booked: false,
+    });
+    let ended = Instant::now();
+    stage.completed(first);
+    play.until_linked(Some(Linked::Idle));
+    // 断られた頼みは、同じ操作IDで、もう一度頼める
+    assert!(matches!(close(2), Ok(Applied::First(_))));
+    assert_eq!(play.runner.links()[&A].now, Linked::Closing);
+    // 閉じるまでに届いた入力は、開き直してから送る
+    say(&play.runner, A, "二");
+    assert_eq!(stage.did(), Did::Closed);
+    assert!(ended.elapsed() >= Duration::from_millis(700));
+    let stage = play.stage();
+    let native_id = "n1".into();
+    assert_eq!(stage.how, How::Resume { native_id });
+    stage.completed(stage.sent("二"));
+    play.until_states("completed completed");
+    assert_eq!(play.place.one(NOTICES), "left_behind");
+    play.until_linked(Some(Linked::Idle));
+    assert!(matches!(close(2), Ok(Applied::Again(_))));
+    stage.assert_quiet();
+    assert_eq!(play.runner.links()[&A].now, Linked::Idle);
+    play.finish();
+}
+
+/// 閉じると頼んだ後に、自分から応答が始まったら、終わるのを待ってから閉じる
+#[test]
+fn a_close_waits_for_an_answer_that_began_by_itself() {
+    let play = play_with(waits(500, 600_000));
+    let stage = play.answered();
+    play.until_linked(Some(Linked::Idle));
+    let closed = play.runner.close_link(A, request(1)).unwrap();
+    assert!(matches!(closed, Ok(Applied::First(_))));
+    let own = Token(77);
+    stage.tell(Signal::SelfBegan { token: own });
+    play.until_states("completed sent");
+    std::thread::sleep(Duration::from_millis(500));
+    stage.assert_quiet();
+    stage.completed(own);
+    assert_eq!(stage.did(), Did::Closed);
+    play.until_linked(None);
+    play.until_states("completed completed");
     play.finish();
 }
 
@@ -606,24 +833,51 @@ fn a_planned_stop_before_the_receipt_is_unknown() {
 /// 待つ間に自分から始まった応答は、続けさせずに止め、起動した後に続ける
 #[test]
 fn a_self_started_answer_during_a_planned_stop_is_put_off() {
-    let play = play_with(waits(1_000, 600_000));
+    let play = play_with(waits(3_000, 600_000));
     let stage = play.answered();
+    // 確かめに使う入力で、Turnが始まらないようにする
+    let hold = Hold::Frozen;
+    let save = |runner: &Runner, op: Op| {
+        let done = runner.save(|w| w.turn(A, |_| op, &With::default()));
+        done.unwrap().unwrap();
+    };
+    save(&play.runner, Op::Hold(hold));
     std::thread::scope(|all| {
         let down = all.spawn(|| play.runner.wind_down(Duration::from_secs(30)));
-        std::thread::sleep(Duration::from_millis(200));
+        // 同じ受け箱に入れるので、断られ方が変わった時には、計画した停止がもう届いている
+        for n in 1.. {
+            let content = Content {
+                body: Some("待ち".into()),
+                ..Content::default()
+            };
+            let input = TurnInput::text("待ち");
+            let done = play
+                .runner
+                .steer(A, Source::User, content, input, request(n));
+            let why = NotSteered::Leaving;
+            if matches!(done, Ok(Ok(Steered::Waiting { why: w, .. })) if w == why) {
+                break;
+            }
+        }
         let own = Token(77);
         stage.tell(Signal::SelfBegan { token: own });
         assert_eq!(stage.did(), Did::Interrupted);
-        play.until_states("completed interrupted:planned_stop");
+        play.until_states("completed waiting interrupted:planned_stop");
         stage.broken(own, Break::Interrupted);
         assert_eq!(stage.did(), Did::Closed);
         assert_eq!(down.join().unwrap(), 0);
     });
     play.runner.close();
     let play = play_in(play.place, |_| {});
+    let by = ReleasedBy::Cleared;
+    save(&play.runner, Op::Release { hold, by });
     let stage = play.stage();
-    stage.completed(stage.sent(RESUME));
-    play.until_states("completed interrupted:planned_stop completed");
+    let Did::Sent(token, words) = stage.did() else {
+        panic!()
+    };
+    assert_eq!(words.matches(RESUME).count(), 1);
+    stage.completed(token);
+    play.until_states("completed completed interrupted:planned_stop");
     play.finish();
 }
 

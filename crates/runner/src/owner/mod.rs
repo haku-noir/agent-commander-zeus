@@ -25,11 +25,12 @@ use acz_store::{
 use serde_json::json;
 
 use crate::db::{End, Fault};
+use crate::limits::not_resumed;
 use crate::linked::Running;
 use crate::records::{Pending, said};
-use crate::runner::{Answered, not_resumed};
+use crate::runner::Answered;
 use crate::shared::Shared;
-use crate::{LinkState, Linked, News, OpenAs, PrepareError, Ready, Request, Steered};
+use crate::{LinkState, Linked, News, NotClosed, OpenAs, PrepareError, Ready, Request, Steered};
 pub(crate) use orders::Steer;
 use prepare::Prep;
 pub(crate) use signals::LIMIT_MARGIN;
@@ -62,6 +63,10 @@ pub(crate) enum Msg {
         steer: Box<Steer>,
         request: Request,
         reply: Sender<Result<Steered, TurnError>>,
+    },
+    CloseLink {
+        request: Request,
+        reply: Sender<Result<Applied, NotClosed>>,
     },
     /// 文章と開き方の準備が終わった。
     Ready {
@@ -186,6 +191,8 @@ pub(crate) struct Owner {
     pending: Pending,
     /// 最後に開いた接続に渡した環境変数。鍵を伏せるために使う。
     env: EnvVars,
+    /// 利用者が、CLIを閉じるよう頼んだ。閉じ終わるまで、次を始めない。
+    letting_go: bool,
     /// 計画した停止で、応答を待つ時刻。
     leaving: Option<Instant>,
     /// 切替で会話から抜いてあるTurn。自分から始まる応答にも同じものを使う。
@@ -208,6 +215,7 @@ impl Owner {
             asks: HashMap::new(),
             pending: Pending::default(),
             env: EnvVars::default(),
+            letting_go: false,
             leaving: None,
             left_out: TurnSet::default(),
         }
@@ -253,6 +261,10 @@ impl Owner {
                     let steered = self.on_steer(*steer, &request)?;
                     let _ = reply.send(steered);
                 }
+                Msg::CloseLink { request, reply } => {
+                    let closed = self.on_close_link(&request)?;
+                    let _ = reply.send(closed);
+                }
                 Msg::Ready { prep, result } => self.on_ready(prep, result)?,
                 Msg::Opened { prep, result } => self.on_opened(prep, result)?,
                 Msg::Signal { live, signal } if self.is_live(live) => self.on_signal(signal)?,
@@ -273,6 +285,7 @@ impl Owner {
         let now = self.live.as_ref().map(|live| LinkState {
             now: match live {
                 _ if live.closing.is_some() => Linked::Closing,
+                _ if self.letting_go && live.running.is_empty() => Linked::Closing,
                 _ if live.stopping.is_some() => Linked::Stopping,
                 _ if live.running.is_empty() => Linked::Idle,
                 _ => Linked::Answering,
@@ -357,13 +370,22 @@ impl Owner {
             .rested
             .map_or(live.used, |at| at + self.shared.waits.keep);
         let reopening = self.prep.as_ref().is_some_and(Prep::is_reopening);
-        if reopening || self.leaving.is_some() {
+        if reopening || self.leaving.is_some() || self.letting_go {
             return Some(rested);
         }
-        // 残っているか分からないものは、残っているとみなす
-        let nothing = live.left == Leftover::NOTHING && self.asks.is_empty();
-        let unused = live.used + self.shared.waits.unused;
-        (nothing && self.prep.is_none()).then(|| unused.max(rested))
+        if self.prep.is_some() || !self.asks.is_empty() {
+            return None;
+        }
+        // 残っていると分かっているものは、期限では閉じない。分からないものは、残っているとみなして長く待つ
+        let unused = match live.left {
+            Leftover { booked: true, .. } => return None,
+            Leftover {
+                running: Some(0), ..
+            } => self.shared.waits.unused,
+            Leftover { running: None, .. } => self.shared.waits.vague,
+            Leftover { .. } => return None,
+        };
+        Some((live.used + unused).max(rested))
     }
 
     fn on_quiet(&mut self) -> Result<(), End> {
@@ -661,6 +683,7 @@ impl Owner {
             self.flush(true)?;
         }
         self.tell_lost()?;
+        self.letting_go = false;
         let Some(live) = self.live.take() else {
             return Ok(());
         };

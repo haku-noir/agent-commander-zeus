@@ -3,12 +3,13 @@
 //! agy は、入力を受け取ったことも、どの入力の出力かも知らせない。一度に渡す入力は一つだけとし、
 //! 最初の出力を受領、`session/prompt` の返事を完了とする。
 
+use std::collections::HashSet;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    Ask, AskId, Asked, Asks, Break, Dropped, EnvVars, Exit, Got, Item, Out, Question, Reader, Rpc,
-    RpcError, Signal, Token, Unwritten, Verdict,
+    Ask, AskId, Asked, Asks, Break, Dropped, EnvVars, Exit, Got, Item, Leftover, Out, Question,
+    Reader, Rpc, RpcError, Signal, Token, Unwritten, Verdict,
 };
 use acz_provider_traits::{ContextUsage, Usage};
 use serde_json::{Value, json};
@@ -19,6 +20,8 @@ use crate::{ConfigOptions, ToolCalls, choose_option, intent_in, is_limit_text, t
 /// 尋ねるモード。ほかのモードでは、道具が問い合わせずに動く。
 pub(super) const ASKING: &str = "default";
 const STOPPED: &str = "中断しました";
+/// 後で自分から始める予約を作る、道具と命令の名前。
+const SCHEDULE: &str = "schedule";
 
 /// 入力と関係なく届く知らせ。何か出したことに数えない。
 const NOISE: [&str; 4] = [
@@ -50,6 +53,21 @@ struct Answer {
     produced: bool,
 }
 
+/// 応答の外に残っているもの。
+///
+/// 裏に回したコマンド（`IsDaemon` が偽）は、終わるまで応答が終わらないので、応答が終われば残っていない。
+#[derive(Default)]
+struct Work {
+    /// 始まって、終わりの知らせがまだない道具。
+    tools: HashSet<String>,
+    /// 応答が終わっても動き続け得るものを始めた。終わったことは分からない。
+    daemon: bool,
+    /// 後で自分から始める予約を作った。消えたことは分からない。
+    booked: bool,
+    /// 最後に伝えた、残っているもの。
+    told: Option<Leftover>,
+}
+
 /// 起動の時に決まること。
 pub(super) struct Setup {
     pub env: EnvVars,
@@ -75,6 +93,7 @@ pub(super) struct AcpReader {
     spoke: bool,
     asks: Asks<Door>,
     calls: ToolCalls,
+    work: Work,
     /// 今の応答の、最後の発言の番号。
     point: Option<String>,
     interrupted: Option<Instant>,
@@ -124,6 +143,7 @@ impl AcpReader {
             last: None,
             spoke: false,
             calls: ToolCalls::default(),
+            work: Work::default(),
             point: None,
             interrupted: None,
             stopping: false,
@@ -168,6 +188,13 @@ impl AcpReader {
         });
         self.spoke = false;
         self.point = None;
+        // 予約は、`/schedule` でも作れる
+        let asks = |block: &Value| {
+            let text = block["text"].as_str().unwrap_or_default().trim_start();
+            text.strip_prefix('/')
+                .is_some_and(|rest| rest.starts_with(SCHEDULE))
+        };
+        self.work.booked |= prompt.as_array().is_some_and(|all| all.iter().any(asks));
         let params = json!({ "sessionId": self.session, "prompt": prompt });
         Ok(self
             .rpc
@@ -287,7 +314,7 @@ impl AcpReader {
                         point: self.point.take(),
                         doubt: nothing.then_some(doubt),
                     });
-                    return self.ended(token);
+                    return self.ended(token, out);
                 }
                 Some("cancelled") => Break::Interrupted,
                 Some("max_tokens" | "max_turn_requests") => Break::CutShort,
@@ -298,14 +325,29 @@ impl AcpReader {
             },
         };
         out.tell(Signal::Broken { token, why });
-        self.ended(token);
+        self.ended(token, out);
     }
 
-    fn ended(&mut self, token: Token) {
+    fn ended(&mut self, token: Token, out: &mut Out) {
         self.last = Some(token);
+        if self.work.told.is_some() {
+            self.tell_left(out);
+        }
         self.point = None;
         self.interrupted = None;
         self.stopping = false;
+    }
+
+    /// 残っているものが、前に伝えたときと違えば伝える。
+    pub(super) fn tell_left(&mut self, out: &mut Out) {
+        let unsure = self.work.daemon || !self.work.tools.is_empty();
+        let left = Leftover {
+            running: (!unsure).then_some(0),
+            booked: self.work.booked,
+        };
+        if self.work.told.replace(left) != Some(left) {
+            out.tell(Signal::Background(left));
+        }
     }
 
     // ---- CLI から ----
@@ -428,12 +470,30 @@ impl AcpReader {
         let call_id = text_of(update, "toolCallId").unwrap_or_default();
         self.calls.observe(update);
         let status = update["status"].as_str();
+        let name = name_of(update);
+        // どちらの知らせにも、引数が付く
+        self.work.daemon |= !matches!(
+            update["rawInput"]["IsDaemon"],
+            Value::Null | Value::Bool(false)
+        );
+        match status {
+            Some("completed" | "failed") => {
+                self.work.tools.remove(&call_id);
+                self.work.booked |= name == SCHEDULE && status == Some("completed");
+            }
+            // 終わった後に、状態のない知らせが来ても、また始まったとはしない
+            None if kind != "tool_call" => {}
+            _ => drop(self.work.tools.insert(call_id.clone())),
+        }
+        if self.answer.is_none() && self.work.told.is_some() {
+            self.tell_left(out);
+        }
         if kind == "tool_call" {
             let intent = intent_in(update, Some(&self.setup.cwd));
             self.output(
                 Item::ToolCall {
                     call_id: call_id.clone(),
-                    name: name_of(update),
+                    name,
                     input: update["rawInput"].clone(),
                     act: act_of(update, intent),
                 },
