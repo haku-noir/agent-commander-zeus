@@ -1,0 +1,21 @@
+[package]
+name = "acz-broker"
+description = "pushの仲介。受ける、見分ける、調べる、確認を登録する"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+acz-cli.workspace = true
+acz-guard.workspace = true
+acz-os-platform.workspace = true
+acz-rules.workspace = true
+acz-store.workspace = true
+acz-workspace-git.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+tempfile.workspace = true

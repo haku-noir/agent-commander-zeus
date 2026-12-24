@@ -151,6 +151,16 @@ fn settings_start_from_the_first_values() {
         seconds.map(|d| d.as_secs()),
         [1, 300, 15, 30, 10, 600, 86400, 600]
     );
+    let push = first.push;
+    let waits = [push.ask_remote, push.wait_scan].map(|d| d.as_secs());
+    assert_eq!(waits, [10, 20]);
+    let sizes = [
+        push.scans_at_once,
+        push.file_mb,
+        push.total_mb,
+        push.read_mb,
+    ];
+    assert_eq!(sizes, [2, 5, 50, 2048]);
 }
 
 /// 断ったわけから、どの項目の、どの値が違うかが分かる
@@ -225,7 +235,8 @@ fn written_settings_replace_only_themselves() {
     let read = s
         .settings(&format!(
             "\u{feff}port = 5000\n[programs]\nwmh = {wmh}\n[intervals]\nrescan_seconds = 0.1\n\
-             call_timeout_seconds = 3\n[deadlines]\npush_grant_seconds = 1\n"
+             call_timeout_seconds = 3\n[deadlines]\npush_grant_seconds = 1\n\
+             [push]\nfile_mb = 8\n"
         ))
         .unwrap();
     let mut wanted = Settings {
@@ -236,6 +247,7 @@ fn written_settings_replace_only_themselves() {
     wanted.intervals.rescan = Duration::from_millis(100);
     wanted.intervals.call_timeout = Duration::from_secs(3);
     wanted.deadlines.push_grant = Duration::from_secs(1);
+    wanted.push.file_mb = 8;
     assert_eq!(read, wanted);
 }
 
@@ -256,6 +268,15 @@ fn unknown_or_out_of_range_settings_are_refused() {
         "[intervals]\nrescan_seconds = nan",
         "[intervals]\nrescan_seconds = 3601",
         "[deadlines]\npush_grant_seconds = 28801",
+        "[push]\nwait_scan_seconds = 0",
+        "[push]\nwait_scan_seconds = 61",
+        "[push]\nask_remote_seconds = 61",
+        "[push]\nscans_at_once = 0",
+        "[push]\nfile_mb = 0",
+        "[push]\nfile_mb = 1.5",
+        "[push]\ntotal_mb = 1001",
+        "[push]\nread_mb = 9",
+        "[push]\nlisted = 5",
         "port = ",
     ] {
         let error = s.settings(text).expect_err(text);

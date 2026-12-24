@@ -15,10 +15,10 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 pub use acz_os_platform::{FsCapabilities, detect_capabilities};
-pub use origin::Roots;
+pub use origin::{Roots, is_ref_name};
 pub use outgoing::{Change, Changes, ObjectKind, Objects, Oid, ReadError, Reading};
 pub use parse::{parse_status, parse_worktree_list};
-pub use remote::{BadDestination, Destination, Outside, RemoteError, UserConfig};
+pub use remote::{BadDestination, Destination, Outside, RemoteError, UserConfig, has_hook};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {

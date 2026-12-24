@@ -49,6 +49,8 @@ pub enum RemoteError {
     Unreachable,
     #[error("送り先の返事を読めない")]
     Unreadable,
+    #[error("このPCの中の送り先が、Gitのリポジトリではない")]
+    NotRepository,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -78,6 +80,13 @@ impl Destination {
     /// このPCの中なら `None`。
     pub fn host(&self) -> Option<&str> {
         self.host.as_deref()
+    }
+
+    /// `https` と `ssh://` の、ホストの前に書いた名前。鍵が書いてあることもある。
+    pub fn user(&self) -> Option<&str> {
+        let (_, rest) = self.url.split_once("://")?;
+        let end = rest.find('/').unwrap_or(rest.len());
+        rest[..end].rsplit_once('@').map(|(user, _)| user)
     }
 
     /// `url` は、広げた後のもの。相対の場所は `base` から決める。
@@ -214,6 +223,29 @@ fn host_and_port(text: &str, usual: u16) -> Option<String> {
     })
 }
 
+/// 渡した環境変数で、`event` のときに `hook` という名前のフックが動くか。Gitの版が古いと、動かない。
+///
+/// `room` は、確かめるためだけのリポジトリの場所。なければ作る。
+pub fn has_hook(room: &Path, environment: &[(String, String)], event: &str, hook: &str) -> bool {
+    let git = |args: &[&str]| {
+        let mut command = plain_git();
+        command.args(args);
+        command
+    };
+    let place = room.to_string_lossy();
+    if !room.join("HEAD").is_file()
+        && run(git(&["init", "-q", "--bare", "--template=", &place]), LOCAL).is_err()
+    {
+        return false;
+    }
+    let mut command = git(&["--git-dir", &place, "hook", "list", event]);
+    command.envs(environment.iter().map(|(name, value)| (name, value)));
+    let told = run(command, LOCAL).unwrap_or_default();
+    String::from_utf8_lossy(&told)
+        .lines()
+        .any(|line| line.trim() == hook)
+}
+
 /// 送り先とやり取りする口。
 #[derive(Debug, Clone)]
 pub struct Outside {
@@ -255,6 +287,33 @@ impl Outside {
         let told = run(command, LOCAL).map_err(|_| BadDestination::Unreadable)?;
         let told = String::from_utf8(told).map_err(|_| BadDestination::Unreadable)?;
         Destination::read(told.trim_end_matches(['\r', '\n']), base)
+    }
+
+    /// このPCの中の送り先が、本当に書き込む場所。リンクをたどった後のもの。
+    ///
+    /// `.git` が、ほかの場所を指すファイルかリンクのことがあるので、フォルダの場所だけでは分からない。
+    pub fn places(&self, to: &Destination) -> Result<Vec<PathBuf>, RemoteError> {
+        const PARTS: [&str; 3] = ["objects", "refs", "packed-refs"];
+        let mut command = self.git();
+        command.args(["-C", &to.url, "rev-parse", "--path-format=absolute"]);
+        command.args(["--absolute-git-dir", "--git-common-dir"]);
+        for part in PARTS {
+            command.args(["--git-path", part]);
+        }
+        let told = run(command, LOCAL).map_err(|error| match error {
+            RemoteError::Unreachable => RemoteError::NotRepository,
+            other => other,
+        })?;
+        let told = String::from_utf8(told).map_err(|_| RemoteError::Unreadable)?;
+        let mut places = vec![PathBuf::from(&to.url)];
+        places.extend(told.lines().map(PathBuf::from));
+        let real = places.into_iter().map(|place| {
+            // まだないファイルは、入れるフォルダで見る。
+            std::fs::canonicalize(&place)
+                .or_else(|_| std::fs::canonicalize(place.parent().unwrap_or(&place)))
+        });
+        real.collect::<Result<_, _>>()
+            .map_err(|_| RemoteError::Unreadable)
     }
 
     /// 送り先とやり取りする `git`。画面を出さず、送り先を固定する。
@@ -317,7 +376,7 @@ impl Outside {
 }
 
 /// 通信しない命令を待つ上限。
-const LOCAL: Duration = Duration::from_secs(20);
+const LOCAL: Duration = Duration::from_secs(60);
 
 /// 読む返事の大きさの上限。
 const MOST: u64 = 64 << 20;

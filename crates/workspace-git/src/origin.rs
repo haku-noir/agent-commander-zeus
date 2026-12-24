@@ -3,8 +3,27 @@
 //! リポジトリIDは、最初のコミットの番号。複製とworktreeでも変わらない。
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use crate::outgoing::{Oid, ReadError, Reading};
+use crate::parse_worktree_list;
+
+/// 送り先での名前として使えるか。`refs/` から始まる、Gitの決まりに合うものだけ。
+pub fn is_ref_name(name: &str) -> bool {
+    let part = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && !part.ends_with('.')
+            && !part.ends_with(".lock")
+    };
+    let odd = |c: char| c.is_control() || " ~^:?*[\\".contains(c);
+    name.strip_prefix("refs/")
+        .is_some_and(|rest| rest.contains('/'))
+        && name.split('/').all(part)
+        && !name.contains(odd)
+        && !name.contains("..")
+        && !name.contains("@{")
+}
 
 /// たどり着いた、最初のコミット。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -47,6 +66,13 @@ impl Reading {
         // まだコミットがなければ、指す先もない。
         tips.extend(self.resolve("HEAD").ok());
         Ok(tips.into_iter().collect())
+    }
+
+    /// 本体と、すべてのworktreeの場所。登録した作業場所と照らし合わせる。
+    pub fn homes(&self) -> Result<Vec<PathBuf>, ReadError> {
+        let told = self.ask(&["worktree", "list", "--porcelain"], "worktree")?;
+        let all = parse_worktree_list(&told).into_iter();
+        Ok(all.map(|home| PathBuf::from(home.path)).collect())
     }
 
     /// `tips` からさかのぼって、最初のコミットを全部探す。コミットを指さないものは飛ばす。

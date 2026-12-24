@@ -163,6 +163,17 @@ impl Finder {
         kinds
     }
 
+    /// 鍵か、鍵らしい長い文字列が入っているか。見つける決まりより、広く当てる。`%XX` の書き方も戻して見る。
+    ///
+    /// 送り先のURLの、名前の所に書いた鍵を見つけるために使う。
+    pub fn holds_key(&self, text: &str) -> bool {
+        let plain = decode::unescaped(text);
+        [Some(text), plain.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|text| self.shapes.hides(text))
+    }
+
     /// 出してよい名前にする。見つける決まりより、広く伏せる。
     pub(crate) fn shown(&self, name: &str) -> Name {
         if !self.line(name).is_empty() || self.shapes.hides(name) {
@@ -436,6 +447,18 @@ mod tests {
         let veiled = finder.veil(&text);
         let sign = "［伏せた行］\n";
         assert_eq!(veiled, format!("+a\n{sign}{sign}{sign}{sign} b"));
+    }
+
+    #[test]
+    fn a_key_in_the_place_of_a_name_is_noticed() {
+        let finder = finder(&[]);
+        let key = ["ghp_", &"a1".repeat(18)].concat();
+        for text in [key.as_str(), &key.replace('_', "%5F"), &"q7".repeat(13)] {
+            assert!(finder.holds_key(text));
+        }
+        for text in ["git", "quill", "my-organization", "zorb01"] {
+            assert!(!finder.holds_key(text), "{text}");
+        }
     }
 
     #[test]

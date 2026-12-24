@@ -3,12 +3,32 @@
 version = 4
 
 [[package]]
+name = "acz-broker"
+version = "0.1.0"
+dependencies = [
+ "acz-cli",
+ "acz-guard",
+ "acz-os-platform",
+ "acz-rules",
+ "acz-store",
+ "acz-workspace-git",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "acz-cli"
 version = "0.1.0"
 dependencies = [
+ "acz-broker",
  "acz-core-domain",
+ "acz-rules",
  "acz-server",
  "acz-storage",
+ "acz-store",
+ "acz-workspace-git",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

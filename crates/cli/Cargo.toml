@@ -10,6 +10,11 @@ authors.workspace = true
 name = "acz"
 path = "src/bin/acz.rs"
 
+# Gitが、送り先の読み替え `acz::` から、この名前で探す
+[[bin]]
+name = "git-remote-acz"
+path = "src/bin/git-remote-acz.rs"
+
 [dependencies]
 acz-core-domain.workspace = true
 serde.workspace = true
@@ -18,7 +23,12 @@ thiserror.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+acz-broker.workspace = true
+acz-rules.workspace = true
 acz-server = { path = "../server" }
+acz-store.workspace = true
 acz-storage.workspace = true
+acz-workspace-git.workspace = true
+rusqlite.workspace = true
 tokio.workspace = true
 tempfile.workspace = true

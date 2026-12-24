@@ -201,6 +201,7 @@ pub struct Settings {
     pub intervals: Intervals,
     pub deadlines: Deadlines,
     pub process: Process,
+    pub push: Push,
     /// Tailscaleの口。書いていなければ開かない
     pub remote: Option<Remote>,
 }
@@ -286,6 +287,30 @@ pub struct Process {
     pub planned_stop: Duration,
 }
 
+/// pushを受けて、差分を調べるときの上限
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Push {
+    /// 送り先に、今の番号を尋ねて待つ上限
+    #[serde(rename = "ask_remote_seconds", deserialize_with = "push_wait")]
+    pub ask_remote: Duration,
+    /// `git push` を、検査が終わるまで待たせる上限。過ぎたら断り、裏で続ける
+    #[serde(rename = "wait_scan_seconds", deserialize_with = "push_wait")]
+    pub wait_scan: Duration,
+    /// 同時に行う検査の数
+    #[serde(deserialize_with = "scans")]
+    pub scans_at_once: u64,
+    /// 調べるファイル一つの大きさ
+    #[serde(deserialize_with = "file_mb")]
+    pub file_mb: u64,
+    /// 調べる、加わった行の合計
+    #[serde(deserialize_with = "total_mb")]
+    pub total_mb: u64,
+    /// 加わった行を求めるために読む、ファイルの合計
+    #[serde(deserialize_with = "read_mb")]
+    pub read_mb: u64,
+}
+
 /// 期限。ファイルには秒で書く
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -303,6 +328,7 @@ impl Default for Settings {
             intervals: Intervals::default(),
             deadlines: Deadlines::default(),
             process: Process::default(),
+            push: Push::default(),
             remote: None,
         }
     }
@@ -331,6 +357,19 @@ impl Default for Process {
             close_unused: Duration::from_secs(10 * 60),
             close_unknown: Duration::from_secs(24 * 3600),
             planned_stop: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
+impl Default for Push {
+    fn default() -> Self {
+        Self {
+            ask_remote: Duration::from_secs(10),
+            wait_scan: Duration::from_secs(20),
+            scans_at_once: 2,
+            file_mb: 5,
+            total_mb: 50,
+            read_mb: 2048,
         }
     }
 }
@@ -447,6 +486,38 @@ fn planned_stop<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Erro
 /// 画面で選べる長さの、最も長い8時間まで
 fn push_grant<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
     seconds(input, 1.0, 8.0 * 3600.0)
+}
+
+/// 長くすると、エージェントのコマンドが先に時間切れになる
+fn push_wait<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
+    seconds(input, 0.05, 60.0)
+}
+
+fn scans<'de, D: Deserializer<'de>>(input: D) -> Result<u64, D::Error> {
+    whole(input, 1, 16)
+}
+
+fn file_mb<'de, D: Deserializer<'de>>(input: D) -> Result<u64, D::Error> {
+    whole(input, 1, 100)
+}
+
+fn total_mb<'de, D: Deserializer<'de>>(input: D) -> Result<u64, D::Error> {
+    whole(input, 1, 1000)
+}
+
+fn read_mb<'de, D: Deserializer<'de>>(input: D) -> Result<u64, D::Error> {
+    whole(input, 10, 100_000)
+}
+
+fn whole<'de, D: Deserializer<'de>>(input: D, least: u64, most: u64) -> Result<u64, D::Error> {
+    let value = u64::deserialize(input)?;
+    if (least..=most).contains(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "数は、{least}から{most}までで書く"
+        )))
+    }
 }
 
 fn seconds<'de, D: Deserializer<'de>>(

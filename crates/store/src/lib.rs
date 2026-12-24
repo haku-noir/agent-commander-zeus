@@ -56,7 +56,7 @@ pub use backup::{
 };
 pub use config::{
     ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places, Process,
-    Programs, Remote, Settings, locate, settings,
+    Programs, Push, Remote, Settings, locate, settings,
 };
 pub use db::{Reader, WriteTx, Writer};
 pub use error::StoreError;
@@ -77,8 +77,8 @@ pub use restore::{
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
-    Answer, Approval, ApprovalKind, Checked, Content, Event, Fresh, GivenItem, Handed, How,
-    InputText, Letter, Limited, Mismatch, NewApproval, NewSession, Notice, Once, Records, Removal,
-    SendWith, Session, SessionChange, Standing, Startable, Started, TurnError, Usage, Watched,
-    With,
+    Answer, Approval, ApprovalKind, Asked, Checked, Content, Event, Found, Fresh, GivenItem,
+    Handed, How, InputText, KnownRepository, Letter, Limited, Mismatch, NewApproval, NewPush,
+    NewSession, Notice, Once, PushFrom, Records, Removal, ScanSettings, SendWith, Session,
+    SessionChange, Standing, Startable, Started, TurnError, Unscanned, Usage, Watched, With,
 };
