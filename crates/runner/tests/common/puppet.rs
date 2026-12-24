@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use acz_provider_traits::link::{
-    Ask, AskId, Break, Connector, How, Item, Leftover, Link, NoSteer, OpenSpec, ProcessId, Signal,
-    Token, ToolAct, Verdict, Wrote,
+    Aside, Ask, AskId, Break, Connector, How, Item, Leftover, Link, NoSteer, OpenSpec, ProcessId,
+    Signal, Token, ToolAct, Verdict, Wrote,
 };
-use acz_provider_traits::{ProviderError, TurnInput};
+use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::json;
 
 /// 接続が受けたこと。
@@ -39,7 +39,12 @@ struct Plan {
     refusals: VecDeque<String>,
     /// 次に開くのを、試験が許すまで待たせる。
     opening: Option<(Sender<()>, Receiver<()>)>,
+    /// 枠を読みに来たことの知らせと、返す値。
+    quota: Option<Reads>,
 }
+
+type Reads = Arc<(Sender<()>, Mutex<Receiver<Quota>>)>;
+pub type Quota = Result<ProviderQuotaSnapshot, ProviderError>;
 
 #[derive(Clone)]
 pub struct Puppet {
@@ -110,6 +115,14 @@ impl Puppet {
         self.plan.lock().unwrap().refusals.push_back(why.into());
     }
 
+    /// 枠を読めるようにする。返すのは、読みに来た回数だけ届く口と、値を渡す口。値を渡すまで、読む側は待つ。
+    pub fn quota(&self) -> (Receiver<()>, Sender<Quota>) {
+        let (begun, asked) = channel();
+        let (give, wait) = channel();
+        self.plan.lock().unwrap().quota = Some(Arc::new((begun, Mutex::new(wait))));
+        (asked, give)
+    }
+
     pub fn hold_opening(&self) -> Gate {
         let (begun, opening) = channel();
         let (go, wait) = channel();
@@ -125,6 +138,15 @@ impl Puppet {
 impl Connector for Puppet {
     fn interrupt_limit(&self) -> Duration {
         Duration::ZERO
+    }
+
+    /// 決めていなければ、読む手段がない。
+    fn read_quota(&self, _: &Aside) -> Option<Result<ProviderQuotaSnapshot, ProviderError>> {
+        let read = self.plan.lock().unwrap().quota.clone()?;
+        let (begun, wait) = &*read;
+        begun.send(()).unwrap();
+        let read = wait.lock().unwrap().recv();
+        Some(read.unwrap_or_else(|_| Err(ProviderError::Transport("架空の誤り".into()))))
     }
 
     fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError> {

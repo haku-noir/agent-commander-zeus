@@ -476,3 +476,87 @@ fn only_what_follows_the_input_counts_as_having_spoken() {
     talk.reader.interrupt(talk.now).unwrap();
     assert_eq!(steps(&talk.reader.exit(exit()).signals), ["exited U1"]);
 }
+
+// ---- 応答の外に残っているもの ----
+
+impl Talk {
+    /// 会話を開いたときの知らせまで済ませる。
+    fn watched() -> Self {
+        let mut talk = Self::new();
+        let mut first = Out::default();
+        talk.reader.tell_left(&mut first);
+        assert_eq!(first.signals, [Signal::Background(Leftover::NOTHING)]);
+        talk
+    }
+
+    fn left(&mut self, lines: &[Value]) -> Vec<String> {
+        let shown = self.hear(lines).signals;
+        let shown = shown.iter().map(crate::link::show::show);
+        shown.filter(|s| s.starts_with("background")).collect()
+    }
+}
+
+fn used_tool(name: &str, call: &str, status: &str, raw: Value) -> Value {
+    let kind = if status == "in_progress" {
+        "tool_call"
+    } else {
+        "tool_call_update"
+    };
+    let fields = json!({ "toolCallId": call, "name": name, "kind": "execute", "status": status,
+                         "args": raw, "rawInput": raw });
+    update(kind, fields)
+}
+
+/// 見本の形：`IsDaemon` が偽のコマンドは、終わるまで応答が終わらない。真なら、終わったか分からない
+#[test]
+fn nothing_is_left_after_an_answer_unless_a_daemon_was_started() {
+    for (daemon, told) in [(false, None), (true, Some("background ?"))] {
+        let mut talk = Talk::watched();
+        let id = talk.send(1);
+        let raw = json!({ "CommandLine": "x", "IsDaemon": daemon, "WaitMsBeforeAsync": 500 });
+        let lines = [
+            used_tool("run_command", "c", "in_progress", raw.clone()),
+            used_tool("run_command", "c", "completed", raw),
+        ];
+        assert!(talk.left(&lines).is_empty());
+        let told: Vec<&str> = told.into_iter().collect();
+        assert_eq!(talk.left(&[end(id, "end_turn", None)]), told);
+        // 次の応答が終わっても、分からないまま
+        let id = talk.send(2);
+        assert!(talk.left(&[end(id, "end_turn", None)]).is_empty());
+    }
+}
+
+/// 終わりの知らせが来ないまま応答が終わった道具は、動いているか分からない
+#[test]
+fn a_tool_without_an_end_is_not_taken_for_nothing() {
+    let mut talk = Talk::watched();
+    let id = talk.send(1);
+    let raw = json!({ "CommandLine": "x" });
+    let begin = used_tool("run_command", "c", "in_progress", raw.clone());
+    assert_eq!(
+        talk.left(&[begin, end(id, "cancelled", None)]),
+        ["background ?"]
+    );
+    let done = used_tool("run_command", "c", "failed", raw);
+    assert_eq!(talk.left(&[done]), ["background 0"]);
+}
+
+#[test]
+fn a_schedule_is_a_booking() {
+    let mut talk = Talk::watched();
+    let id = talk.send(1);
+    let raw = json!({ "x": 1 });
+    let lines = [
+        used_tool("schedule", "c", "in_progress", raw.clone()),
+        used_tool("schedule", "c", "completed", raw),
+        end(id, "end_turn", None),
+    ];
+    assert_eq!(talk.left(&lines), ["background 0 booked"]);
+    // 命令として頼んだとき
+    let mut talk = Talk::watched();
+    let prompt = json!([{ "type": "text", "text": "/schedule 毎朝、確かめて" }]);
+    let id = talk.reader.prompt(Token(1), prompt).unwrap().0;
+    let left = talk.left(&[end(id, "end_turn", None)]);
+    assert_eq!(left, ["background 0 booked"]);
+}

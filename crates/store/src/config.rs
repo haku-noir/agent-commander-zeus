@@ -278,6 +278,9 @@ pub struct Process {
     /// 使わないCLIを閉じるまで
     #[serde(rename = "close_unused_seconds", deserialize_with = "close_unused")]
     pub close_unused: Duration,
+    /// 裏の処理が残っているか分からないCLIを、使わないまま閉じるまで
+    #[serde(rename = "close_unknown_seconds", deserialize_with = "close_unused")]
+    pub close_unknown: Duration,
     /// 計画した停止で、応答が終わるのを待つ上限
     #[serde(rename = "planned_stop_seconds", deserialize_with = "planned_stop")]
     pub planned_stop: Duration,
@@ -326,6 +329,7 @@ impl Default for Process {
             exit_limit: Duration::from_secs(30),
             keep_after_answer: Duration::from_secs(10),
             close_unused: Duration::from_secs(10 * 60),
+            close_unknown: Duration::from_secs(24 * 3600),
             planned_stop: Duration::from_secs(10 * 60),
         }
     }
@@ -347,6 +351,7 @@ pub fn settings(config: &Path) -> Result<Settings, ConfigError> {
     let wrong = |text: String| Err(ConfigError::Invalid(ACZ, serde::de::Error::custom(text)));
     let process = &settings.process;
     let (keep, close) = (process.keep_after_answer, process.close_unused);
+    let unknown = process.close_unknown;
     match &settings.remote {
         Some(remote) if remote.port == settings.port => {
             wrong("remote.port は、port と別の番号にする".into())
@@ -355,6 +360,11 @@ pub fn settings(config: &Path) -> Result<Settings, ConfigError> {
             "process.close_unused_seconds（{}）は、process.keep_after_answer_seconds（{}）以上にする",
             close.as_secs_f64(),
             keep.as_secs_f64()
+        )),
+        _ if unknown < close => wrong(format!(
+            "process.close_unknown_seconds（{}）は、process.close_unused_seconds（{}）以上にする",
+            unknown.as_secs_f64(),
+            close.as_secs_f64()
         )),
         _ => Ok(settings),
     }

@@ -23,6 +23,8 @@ pub struct Waits {
     pub keep: Duration,
     /// 使わないCLIを閉じるまで。
     pub unused: Duration,
+    /// 中に残っているか分からないCLIを、使わないまま閉じるまで。
+    pub vague: Duration,
 }
 
 /// 範囲は、設定を読むときに確かめてある。
@@ -37,6 +39,7 @@ impl From<&Settings> for Waits {
             prepare: process.prepare_limit,
             keep: process.keep_after_answer,
             unused: process.close_unused,
+            vague: process.close_unknown,
         }
     }
 }

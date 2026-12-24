@@ -15,17 +15,23 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, ProcessId, Signal, Talk,
-    Token, Unwritten, Verdict, Wrote, why_not_opened,
+    Aside, AskId, Connector, Heard, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, Out,
+    ProcessId, Signal, Talk, Token, Unwritten, Verdict, Wrote, why_not_opened,
 };
-use acz_provider_traits::{ProviderError, TurnInput};
+use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::{Value, json};
 
-use crate::{ConfigOption, ConfigOptions, SUPPORTED_PROTOCOL_VERSIONS, prompt_of, supports_point};
+use crate::{
+    ConfigOption, ConfigOptions, SUPPORTED_PROTOCOL_VERSIONS, prompt_of, quota_windows_of_usage,
+    supports_point,
+};
 use reader::{ASKING, AcpReader, Call, Setup, mode_of};
 
 /// 会話を開くまでの、返事 1 つを待つ上限。
 const OPEN_LIMIT: Duration = Duration::from_secs(60);
+/// 利用枠を出すコマンドの、上限の時間と、出力の大きさ。
+const USAGE_LIMIT: Duration = Duration::from_secs(20);
+const USAGE_BYTES: usize = 256 * 1024;
 
 /// 待つ上限。
 #[derive(Debug, Clone, Copy)]
@@ -285,9 +291,69 @@ fn greet(talk: &Talk<AcpReader>, spec: &OpenSpec) -> Result<Accepts, String> {
     })
 }
 
+/// `agy usage --json` の出力を読む。
+fn usage(
+    program: &str,
+    aside: &Aside,
+    write_limit: Duration,
+) -> Result<ProviderQuotaSnapshot, ProviderError> {
+    let args = ["usage".to_string(), "--json".to_string()];
+    let (process, lines) = LinkProcess::spawn(&Launch {
+        program,
+        args: &args,
+        cwd: &aside.cwd,
+        env: &aside.env,
+        write_limit,
+    })?;
+    let (heard, hearing) = channel();
+    lines.start(move |one| drop(heard.send(one)));
+    let until = Instant::now() + USAGE_LIMIT;
+    let mut text = String::new();
+    let exit = loop {
+        let wait = until.saturating_duration_since(Instant::now());
+        match hearing.recv_timeout(wait) {
+            Ok(Heard::Line(line)) if text.len() + line.len() < USAGE_BYTES => {
+                text.push_str(&line);
+                text.push('\n');
+            }
+            Ok(Heard::Exit(exit)) => break exit,
+            Ok(Heard::Line(_)) => return Err(ProviderError::Protocol("出力が大きすぎます".into())),
+            Err(_) => {
+                let why = "利用枠を出すコマンドが、時間内に終わりません";
+                return Err(ProviderError::Transport(why.into()));
+            }
+        }
+    };
+    drop(process);
+    if exit.code != Some(0) {
+        let why = format!(
+            "利用枠を出すコマンドが失敗しました（{:?}）\n{}",
+            exit.code, exit.stderr
+        );
+        return Err(ProviderError::Transport(why));
+    }
+    let read: Value = serde_json::from_str(&text)
+        .map_err(|error| ProviderError::Protocol(format!("利用枠の出力を読めません: {error}")))?;
+    let windows = quota_windows_of_usage(&read);
+    match windows.is_empty() {
+        true => Err(ProviderError::Protocol("利用枠の値がありません".into())),
+        false => Ok(ProviderQuotaSnapshot {
+            provider: "agy".into(),
+            windows,
+            observed_at_ms: acz_core_domain::now_ms(),
+            source: "usage --json".into(),
+        }),
+    }
+}
+
 impl Connector for AgyConnector {
     fn interrupt_limit(&self) -> Duration {
         self.limits.interrupt
+    }
+
+    /// 枠を出すコマンドを動かす。モデルは呼ばない。
+    fn read_quota(&self, aside: &Aside) -> Option<Result<ProviderQuotaSnapshot, ProviderError>> {
+        Some(usage(&self.program, aside, self.limits.write))
     }
 
     fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError> {
@@ -310,7 +376,15 @@ impl Connector for AgyConnector {
             accepts: Accepts::default(),
         };
         match greet(&talk, &spec) {
-            Ok(accepts) => link.accepts = accepts,
+            Ok(accepts) => {
+                link.accepts = accepts;
+                // 知らせが来るのは、変わったときだけ。始めは何も残っていないことを、先に伝える
+                talk.act(|reader| {
+                    let mut out = Out::default();
+                    reader.tell_left(&mut out);
+                    out
+                });
+            }
             Err(why) => {
                 talk.close();
                 return Err(ProviderError::Spawn(why_not_opened(&why, &signals)));

@@ -16,6 +16,7 @@ use acz_store::{Notice, ResultStore, Source, SystemSource, TurnError, With};
 use serde_json::json;
 
 use crate::db::{Db, End, Fault};
+use crate::limits::QuotaRead;
 use crate::owner::{Msg, Owner};
 use crate::quota::Quotas;
 use crate::{Gate, LinkState, News, Scene, Waits};
@@ -23,6 +24,11 @@ use crate::{Gate, LinkState, News, Scene, Waits};
 /// 探す係への合図。取りこぼしても、次に探すときに見つかる。
 pub(crate) enum Wake {
     Look,
+    /// 利用枠を読み終えた。
+    Quota {
+        provider: String,
+        read: QuotaRead,
+    },
     Stop,
 }
 

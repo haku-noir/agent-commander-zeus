@@ -1,6 +1,6 @@
 //! 実行係の始まり、終わりと、探す係。
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
@@ -9,20 +9,14 @@ use std::time::{Duration, Instant};
 use acz_os_platform::{ProcessId, stop_same_process};
 use acz_provider_traits::TurnInput;
 use acz_provider_traits::link::Connector;
-use acz_rules::{
-    AfterLimit, NoResume, Op, QuotaSeen, Source, Stopper, ThreadId, Time, TurnNo,
-    after_limit_is_lifted,
-};
-use acz_store::{
-    Applied, Content, Handed, Limited, Notice, Startable, Started, TurnError, Ulid, With, Writer,
-};
-use serde_json::json;
+use acz_rules::{Source, Stopper, ThreadId};
+use acz_store::{Applied, Content, Handed, Startable, Started, TurnError, Ulid, Writer};
 
 use crate::db::{Db, End, Fault};
-use crate::owner::{LIMIT_MARGIN, Msg, Steer};
-use crate::quota;
+use crate::limits::Limits;
+use crate::owner::{Msg, Steer};
 use crate::shared::{Made, Shared, Wake};
-use crate::{Gate, LinkState, News, Request, Scene, Steered, Waits};
+use crate::{Gate, LinkState, News, NotClosed, Request, Scene, Steered, Waits};
 
 /// 外から渡すもの。
 pub struct Parts {
@@ -163,6 +157,18 @@ impl Runner {
         })
     }
 
+    /// 使っていないCLIを閉じる。裏の処理と予約は失われるので、呼ぶ前に [`LinkState::kept`] を示す。次の入力は、
+    /// 同じ会話の続きから開き直して送る。
+    ///
+    /// 応答の直後なら、最後の発言が保存されるのを少し待ってから閉じる。
+    pub fn close_link(
+        &self,
+        who: ThreadId,
+        request: Request,
+    ) -> Result<Result<Applied, NotClosed>, Stopped> {
+        self.ask(who, |reply| Msg::CloseLink { request, reply })
+    }
+
     /// 開いているCLIの、今の様子。ない会話は、開いていない。
     pub fn links(&self) -> HashMap<ThreadId, LinkState> {
         self.shared.links()
@@ -261,12 +267,12 @@ fn look(shared: &Arc<Shared>, waking: &Receiver<Wake>) {
 fn looking(shared: &Arc<Shared>, waking: &Receiver<Wake>) -> Result<(), End> {
     let rescan = shared.waits.rescan;
     let mut watched = Instant::now();
-    let mut told = HashSet::new();
+    let mut limits = Limits::default();
     loop {
         // 計画した停止の間は、催促も、次のTurnも始めない
         let ready = match shared.leaving() {
             Some(_) => vec![],
-            None => find(shared, &mut told)?.ready,
+            None => find(shared, &mut limits)?.ready,
         };
         for (who, _) in &ready {
             shared.tell(*who, Msg::Start);
@@ -283,14 +289,17 @@ fn looking(shared: &Arc<Shared>, waking: &Receiver<Wake>) -> Result<(), End> {
             }
         }
         // 時刻だけで外れる理由も、間隔を超えて遅れない
-        match waking.recv_timeout(rescan) {
-            Ok(Wake::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-            Ok(Wake::Look) | Err(RecvTimeoutError::Timeout) => {}
-        }
+        let first = match waking.recv_timeout(rescan) {
+            Ok(wake) => Some(wake),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        };
         // たまった合図は、一度にまとめて応える
-        while let Ok(more) = waking.try_recv() {
-            if matches!(more, Wake::Stop) {
-                return Ok(());
+        for wake in first.into_iter().chain(waking.try_iter()) {
+            match wake {
+                Wake::Stop => return Ok(()),
+                Wake::Look => {}
+                Wake::Quota { provider, read } => limits.heard(shared, provider, read),
             }
         }
         if shared.is_over() {
@@ -299,81 +308,23 @@ fn looking(shared: &Arc<Shared>, waking: &Receiver<Wake>) -> Result<(), End> {
     }
 }
 
-/// 自動では続けないと、もう知らせたTurn。
-type Told = HashSet<(ThreadId, TurnNo, &'static str)>;
-
-/// 利用上限の解除の時刻が来たTurnを、続けるか、待ち直すか、利用者に任せる。
-///
-/// 時刻は、毎回、今の時計と比べる。PCが眠っていても、起きて次に探すときに動く。続きを作ると止める理由が外れるので、
-/// 時計が戻っても、二度は作らない。
-fn go_on(
-    writer: &mut Writer,
-    one: &Limited,
-    windows: &[QuotaSeen],
-    told: &mut Told,
-) -> Result<(), TurnError> {
-    let now = writer.now()?;
-    if now < one.until {
-        return Ok(());
-    }
-    let none = With::default();
-    let op = match after_limit_is_lifted(windows, one.limited_at, one.in_a_row, now) {
-        AfterLimit::Resume => Op::Resume { switched: false },
-        AfterLimit::Wait(until) => Op::MoveLimit {
-            until: Some(Time(until.0.saturating_add(LIMIT_MARGIN))),
-        },
-        AfterLimit::Stop(why) => {
-            let why = match why {
-                NoResume::InARow => "in_a_row",
-                NoResume::Unknown => "unknown",
-            };
-            if told.insert((one.thread, one.turn, why)) {
-                writer.tell_user(&not_resumed(one.thread, one.turn, why))?;
-            }
-            return Ok(());
-        }
-    };
-    match writer.turn(one.thread, |_| op, &none) {
-        // 読んでから、ほかの操作で変わった。次に探すときに見直す
-        Ok(_) | Err(TurnError::Refused(..)) => Ok(()),
-        // この会話だけの食い違い。操作したときに分かる
-        Err(TurnError::Mismatch(_)) => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-/// 上限の後に、自動では続けない知らせ。同じわけでは一度だけ。
-pub(crate) fn not_resumed(who: ThreadId, turn: TurnNo, why: &str) -> Notice {
-    Notice {
-        kind: "limit_not_resumed".into(),
-        thread: Some(who),
-        body: json!({ "turn": turn.0, "why": why }),
-        once: Some(format!("limit_not_resumed:{:032x}/{}:{why}", who.0, turn.0)),
-    }
-}
-
 /// 催促（M3、M4、M7）もここで行う。Turnの終わりだけで見ると、後から待ちが取り下げられたときに漏れる。
 ///
 /// 上限の続きを、次のTurnより先に見る。後にすると、待っている入力が先に送られ、続きを作れなくなる。
-fn find(shared: &Shared, told: &mut Told) -> Result<Startable, End> {
+fn find(shared: &Shared, limits: &mut Limits) -> Result<Startable, End> {
     // 鍵を二つ同時に持たないよう、先に写す
     let quotas = shared.quotas();
     let found = shared.db.ask(|writer| {
         while writer.tend()? {}
-        // 設定も、同じ鍵の中で読む。先に読むと、切った後に続けることがある
-        let limited = match writer.auto_resume()? {
-            true => writer.limited()?,
-            false => vec![],
-        };
-        for one in &limited {
-            let provider = one.provider.as_deref().unwrap_or_default();
-            let windows = quota::merged(one.quota.as_ref(), quotas.of(provider));
-            go_on(writer, one, &windows, told)?;
-        }
+        limits.go_on(writer, &quotas)?;
         writer.startable()
     });
+    limits.read_wanted(shared);
     match found {
-        Ok(found) => Ok(found),
+        Ok(mut found) => {
+            limits.hold_back(&mut found);
+            Ok(found)
+        }
         Err(Fault::End(end)) => Err(end),
         // 読んでから書くまで、同じ鍵の中にいるので、断られることはない
         Err(Fault::Refused(rule, why)) => Err(End::Fatal(format!("{rule:?} で断られた: {why:?}"))),

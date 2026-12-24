@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, Out, ProcessId, Signal,
-    Talk, Token, Unwritten, Verdict, Wrote, token_text, why_not_opened,
+    Aside, AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, Out, ProcessId,
+    Signal, Talk, Token, Unwritten, Verdict, Wrote, token_text, why_not_opened,
 };
 use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::{Value, json};
@@ -230,6 +230,11 @@ impl Link for ClaudeLink {
 impl Connector for ClaudeConnector {
     fn interrupt_limit(&self) -> Duration {
         self.limits.interrupt
+    }
+
+    /// CLI に、枠だけを読む口がない。
+    fn read_quota(&self, _: &Aside) -> Option<Result<ProviderQuotaSnapshot, ProviderError>> {
+        None
     }
 
     fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError> {

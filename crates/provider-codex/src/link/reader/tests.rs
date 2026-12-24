@@ -880,3 +880,77 @@ fn only_what_follows_the_input_counts_as_having_spoken() {
         ["U1: text a", "completed U1", "exited -"]
     );
 }
+
+// ---- 応答の外に残っているもの ----
+
+impl Talk {
+    fn left(&mut self, lines: &[Value]) -> Vec<String> {
+        let shown = self.hear(lines).signals;
+        let shown = shown.iter().map(crate::link::show::show);
+        shown.filter(|s| s.starts_with("background")).collect()
+    }
+
+    fn watched() -> Self {
+        let mut talk = Self::started();
+        let first = talk.reader.begin_left();
+        assert_eq!(first.signals, [Signal::Background(Leftover::NOTHING)]);
+        talk
+    }
+}
+
+/// 見本の順番：裏に回したコマンドは、応答が終わっても続き、前の応答の番号のまま終わる
+#[test]
+fn a_command_left_running_is_counted_until_it_ends() {
+    let mut talk = Talk::watched();
+    let begin = |id: &str| item_in("main", "started", "t1", command(id, "inProgress"));
+    let end = |id: &str| item_in("main", "completed", "t1", command(id, "completed"));
+    // 応答の中の道具は数えない
+    let lines = [begin("a"), end("a"), begin("b"), begin("c")];
+    assert!(talk.left(&lines).is_empty());
+    assert_eq!(talk.left(&[done("t1")]), ["background 2"]);
+    assert_eq!(
+        talk.left(&[end("b"), end("c")]),
+        ["background 1", "background 0"]
+    );
+}
+
+/// 途中で終わった応答のコマンドと、裏に回せない道具は、動いているか分からない
+#[test]
+fn what_never_said_it_ended_is_not_taken_for_nothing() {
+    let mcp = json!({ "type": "mcpToolCall", "id": "m", "server": "stock", "tool": "read",
+                      "status": "inProgress" });
+    for (item, status) in [
+        (command("a", "inProgress"), "interrupted"),
+        (mcp.clone(), "completed"),
+    ] {
+        let mut talk = Talk::watched();
+        let begin = item_in("main", "started", "t1", item.clone());
+        assert!(talk.left(&[begin]).is_empty());
+        assert_eq!(
+            talk.left(&[turn("completed", "t1", status)]),
+            ["background ?"]
+        );
+        let end = item_in("main", "completed", "t1", item);
+        assert_eq!(talk.left(&[end]), ["background 0"]);
+    }
+}
+
+/// 別のエージェントは、応答が終わっても、自分の会話で続く
+#[test]
+fn another_agent_that_goes_on_is_counted() {
+    let mut talk = Talk::watched();
+    let lines = [
+        turn_in("child", "started", "k1", ""),
+        item_in("child", "started", "k1", command("c1", "inProgress")),
+    ];
+    assert_eq!(
+        talk.left(&lines),
+        ["background 1"],
+        "中の道具は、重ねて数えない"
+    );
+    assert!(talk.left(&[done("t1")]).is_empty());
+    let end = turn_in("child", "completed", "k1", "completed");
+    assert!(talk.left(&[end]).is_empty(), "裏に回したコマンドが残る");
+    let last = item_in("child", "completed", "k1", command("c1", "completed"));
+    assert_eq!(talk.left(&[last]), ["background 0"]);
+}

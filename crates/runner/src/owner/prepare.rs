@@ -57,7 +57,7 @@ impl Owner {
     /// T2。始めてよいかは、規則がもう一度確かめる。
     pub(super) fn start(&mut self) -> Result<(), End> {
         // 計画した停止の前に見つかった分が、後から届くことがある
-        if self.leaving.is_some() {
+        if self.leaving.is_some() || self.letting_go {
             return Ok(());
         }
         let busy = |live: &Live| !live.running.is_empty() || live.closing.is_some();

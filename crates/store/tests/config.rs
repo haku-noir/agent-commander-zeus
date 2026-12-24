@@ -144,9 +144,13 @@ fn settings_start_from_the_first_values() {
         process.exit_limit,
         process.keep_after_answer,
         process.close_unused,
+        process.close_unknown,
         process.planned_stop,
     ];
-    assert_eq!(seconds.map(|d| d.as_secs()), [1, 300, 15, 30, 10, 600, 600]);
+    assert_eq!(
+        seconds.map(|d| d.as_secs()),
+        [1, 300, 15, 30, 10, 600, 86400, 600]
+    );
 }
 
 /// 断ったわけから、どの項目の、どの値が違うかが分かる
@@ -179,6 +183,17 @@ fn a_refusal_names_the_item_and_its_value() {
         (
             "planned_stop_seconds = -1",
             &["planned_stop_seconds = -1", "0から86400"],
+        ),
+        (
+            "close_unknown_seconds = 604801",
+            &["close_unknown_seconds = 604801"],
+        ),
+        (
+            "close_unknown_seconds = 599",
+            &[
+                "close_unknown_seconds（599）",
+                "close_unused_seconds（600）",
+            ],
         ),
         (
             "planned_stop_seconds = '1分'",

@@ -9,11 +9,12 @@ use acz_rules::{Act, InputId, Op, Refusal, Source, SteerResult, Stopper, TurnNo}
 use acz_store::{Answer, Applied, Content, Fresh, Notice, Once, Records, TurnError, With};
 use serde_json::json;
 
-use super::{Done, Owner};
+use super::prepare::Prep;
+use super::{Done, Live, Owner};
 use crate::News;
 use crate::db::End;
 use crate::records::said;
-use crate::{NotSteered, Request, Steered};
+use crate::{NotClosed, NotSteered, Request, Steered};
 
 /// 差し込むもの。
 pub(crate) struct Steer {
@@ -148,6 +149,34 @@ impl Owner {
         Ok(())
     }
 
+    // ── 閉じる ──
+
+    /// 閉じると決めたら、届いた入力も待たせ、終わりが届いてから開き直す。
+    pub(super) fn on_close_link(
+        &mut self,
+        request: &Request,
+    ) -> Result<Result<Applied, NotClosed>, End> {
+        let answering = |live: &Live| !live.running.is_empty();
+        let starting = |prep: &Prep| !prep.is_reopening();
+        let busy =
+            self.live.as_ref().is_some_and(answering) || self.prep.as_ref().is_some_and(starting);
+        if busy {
+            return Ok(Err(NotClosed::Busy));
+        }
+        // DBは変わらないが、送り直された頼みで、開き直した後のものを閉じないよう、受けたことを残す
+        let ask = |w: &mut acz_store::Writer| {
+            w.apply(&request.operation(), |_| Ok::<_, TurnError>(vec![]))
+        };
+        Ok(match self.shared.db.requested(ask)? {
+            Ok(applied) => {
+                self.letting_go = matches!(applied, Applied::First(_)) && self.live.is_some();
+                self.show_link();
+                Ok(applied)
+            }
+            Err(why) => Err(NotClosed::Store(why)),
+        })
+    }
+
     // ── 差し込み ──
 
     /// 差し込めなければ、同じ操作IDで、待ちに入れる。どちらかで必ず一度だけ残る。
@@ -166,7 +195,8 @@ impl Owner {
             input: Some(content),
             ..With::default()
         };
-        let open = self.live.as_ref().filter(|live| live.closing.is_none());
+        let open = self.live.as_ref();
+        let open = open.filter(|live| live.closing.is_none() && !self.letting_go);
         let why = match open.map(|live| live.link.no_steer()) {
             _ if self.leaving.is_some() => Some(NotSteered::Leaving),
             None => Some(NotSteered::NotAnswering),
