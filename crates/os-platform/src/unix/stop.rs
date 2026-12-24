@@ -1,27 +1,28 @@
-use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::runtime::Builder;
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::StopRequest;
 
-pub(crate) struct StopRequests {
-    interrupt: Signal,
-    terminate: Signal,
-    hang_up: Signal,
-}
+type Tell = Box<dyn Fn(StopRequest) + Send + Sync>;
 
-impl StopRequests {
-    pub(crate) fn listen() -> std::io::Result<Self> {
-        Ok(Self {
-            interrupt: signal(SignalKind::interrupt())?,
-            terminate: signal(SignalKind::terminate())?,
-            hang_up: signal(SignalKind::hangup())?,
+pub(crate) fn on_stop_request(tell: Tell) -> std::io::Result<()> {
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    let inside = runtime.enter();
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hang_up = signal(SignalKind::hangup())?;
+    drop(inside);
+    let wait = move || {
+        runtime.block_on(async move {
+            loop {
+                tell(tokio::select! {
+                    _ = interrupt.recv() => StopRequest::Asked,
+                    _ = terminate.recv() => StopRequest::Asked,
+                    _ = hang_up.recv() => StopRequest::Ending,
+                });
+            }
         })
-    }
-
-    pub(crate) async fn next(&mut self) -> StopRequest {
-        tokio::select! {
-            _ = self.interrupt.recv() => StopRequest::Asked,
-            _ = self.terminate.recv() => StopRequest::Asked,
-            _ = self.hang_up.recv() => StopRequest::Ending,
-        }
-    }
+    };
+    let made = std::thread::Builder::new().name("acz-stop".into());
+    made.spawn(wait).map(|_| ())
 }

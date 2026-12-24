@@ -1,4 +1,4 @@
-//! 止めるよう求められるのを待つ口。
+//! 止めるよう求められたのを、受ける口。
 
 use crate::imp;
 
@@ -10,16 +10,9 @@ pub enum StopRequest {
     Ending,
 }
 
-/// 作った後の求めは、受け取るまで残る。作る前は、OSがすぐにプロセスを止める。
-pub struct StopRequests(imp::StopRequests);
-
-impl StopRequests {
-    /// Tokioの中で呼ぶ。
-    pub fn listen() -> std::io::Result<Self> {
-        imp::StopRequests::listen().map(Self)
-    }
-
-    pub async fn next(&mut self) -> StopRequest {
-        self.0.next().await
-    }
+/// 求められるたびに `tell` を呼ぶ。別のスレッドで呼ぶので、待たずに返す。プロセスで一度だけ使える。
+///
+/// これを呼ぶまでは、求められると、OSがすぐにプロセスを止める。
+pub fn on_stop_request(tell: impl Fn(StopRequest) + Send + Sync + 'static) -> std::io::Result<()> {
+    imp::on_stop_request(Box::new(tell))
 }

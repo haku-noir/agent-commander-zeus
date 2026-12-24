@@ -19,7 +19,7 @@ acz-rules.workspace = true
 acz-runner.workspace = true
 acz-store.workspace = true
 acz-cli.workspace = true
-acz-os-platform = { workspace = true, features = ["stop-requests"] }
+acz-os-platform.workspace = true
 acz-tool-rules.workspace = true
 acz-workspace-git.workspace = true
 acz-provider-traits.workspace = true

@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use acz_os_platform::{
-    StopRequest, StopRequests, cosmos_places, end_children_with_me, write_private,
+    StopRequest, cosmos_places, end_children_with_me, on_stop_request, write_private,
 };
 use acz_rules::RestartKind;
 use acz_runner::News;
@@ -235,13 +235,9 @@ impl<'a> Server<'a> {
         let not_started = |error: std::io::Error| format!("サーバーを始められない: {error}");
         let runtime = Runtime::new().map_err(not_started)?;
         let (tell, events) = channel();
-        let mut requests = {
-            let _inside = runtime.enter();
-            StopRequests::listen().map_err(not_started)?
-        };
         let asked = tell.clone();
-        runtime
-            .spawn(async move { while asked.send(Event::Stop(requests.next().await)).is_ok() {} });
+        let ask = move |request| drop(asked.send(Event::Stop(request)));
+        on_stop_request(ask).map_err(not_started)?;
 
         let data = places.data.at.clone();
         let own = std::env::current_exe().map_err(not_started)?;

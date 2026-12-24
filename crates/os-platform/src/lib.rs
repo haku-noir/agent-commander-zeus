@@ -13,7 +13,6 @@ pub use agent_path::agent_search_path;
 mod fs_kind;
 mod lock;
 mod process;
-#[cfg(feature = "stop-requests")]
 mod stop;
 
 #[cfg(unix)]
@@ -31,8 +30,7 @@ use std::path::{Path, PathBuf};
 pub use fs_kind::{FsCapabilities, FsKind, fs_name_from_mountinfo};
 pub use lock::FileLock;
 pub use process::kill_process_tree;
-#[cfg(feature = "stop-requests")]
-pub use stop::{StopRequest, StopRequests};
+pub use stop::{StopRequest, on_stop_request};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformError {

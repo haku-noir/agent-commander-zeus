@@ -1,37 +1,40 @@
-use tokio::signal::windows::{
-    CtrlBreak, CtrlC, CtrlClose, CtrlLogoff, CtrlShutdown, ctrl_break, ctrl_c, ctrl_close,
-    ctrl_logoff, ctrl_shutdown,
-};
+use std::io::Error;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 
 use crate::StopRequest;
 
-pub(crate) struct StopRequests {
-    c: CtrlC,
-    // Ctrl-Cが効かない形で起動されていても、これは届く
-    pause: CtrlBreak,
-    close: CtrlClose,
-    logoff: CtrlLogoff,
-    shutdown: CtrlShutdown,
+type Tell = Box<dyn Fn(StopRequest) + Send + Sync>;
+
+static TELL: OnceLock<Tell> = OnceLock::new();
+
+/// OSが、求められるたびに新しいスレッドで呼ぶ。
+unsafe extern "system" fn heard(kind: u32) -> i32 {
+    let Some(tell) = TELL.get() else { return 0 };
+    match kind {
+        // Ctrl-Cが効かない形で起動されていても、Ctrl-Breakは届く
+        CTRL_C_EVENT | CTRL_BREAK_EVENT => {
+            tell(StopRequest::Asked);
+            1
+        }
+        // 端末を閉じた、サインアウト、PCを終える。返ると、OSがすぐにプロセスを止める
+        _ => {
+            tell(StopRequest::Ending);
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+    }
 }
 
-impl StopRequests {
-    pub(crate) fn listen() -> std::io::Result<Self> {
-        Ok(Self {
-            c: ctrl_c()?,
-            pause: ctrl_break()?,
-            close: ctrl_close()?,
-            logoff: ctrl_logoff()?,
-            shutdown: ctrl_shutdown()?,
-        })
-    }
-
-    pub(crate) async fn next(&mut self) -> StopRequest {
-        tokio::select! {
-            _ = self.c.recv() => StopRequest::Asked,
-            _ = self.pause.recv() => StopRequest::Asked,
-            _ = self.close.recv() => StopRequest::Ending,
-            _ = self.logoff.recv() => StopRequest::Ending,
-            _ = self.shutdown.recv() => StopRequest::Ending,
-        }
+pub(crate) fn on_stop_request(tell: Tell) -> std::io::Result<()> {
+    let again = |_| Error::other("止める求めは、もう受けている");
+    TELL.set(tell).map_err(again)?;
+    // SAFETY: 渡すのは、プロセスが終わるまである関数。
+    match unsafe { SetConsoleCtrlHandler(Some(heard), 1) } {
+        0 => Err(Error::last_os_error()),
+        _ => Ok(()),
     }
 }

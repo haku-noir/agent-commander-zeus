@@ -154,7 +154,5 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::create_new(path)
 }
 
-#[cfg(feature = "stop-requests")]
 mod stop;
-#[cfg(feature = "stop-requests")]
-pub(crate) use stop::StopRequests;
+pub(crate) use stop::on_stop_request;
