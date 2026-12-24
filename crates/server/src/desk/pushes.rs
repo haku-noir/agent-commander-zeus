@@ -141,7 +141,8 @@ async fn offer(agent: Agent, Json(offer): Json<PushOffer>) -> Result<Json<PushAn
                     why: why.clone(),
                 })
                 .collect(),
-            say: String::new(),
+            // 仲介役に渡していないので、送っていないと言い切れる
+            ..PushAnswer::default()
         },
     }))
 }
