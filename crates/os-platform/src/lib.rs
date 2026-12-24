@@ -1,7 +1,7 @@
 //! OS ごとに違う処理をここに閉じ込める。
 //!
 //! ほかのクレートは `#[cfg(windows)]` や `#[cfg(unix)]` を書かず、このクレートの関数を呼ぶ。
-//! 対象は、ファイルシステムの種類の判定、プロセスツリーの終了、ファイルロック、データの置き場所。
+//! 対象は、ファイルシステムの種類の判定、プロセスツリーの終了、ファイルロック、データの置き場所、書き込みの拒否。
 
 mod agent;
 mod agent_path;
@@ -10,6 +10,7 @@ pub use agent::{
     stop_same_process,
 };
 pub use agent_path::agent_search_path;
+mod freeze;
 mod fs_kind;
 mod lock;
 mod process;
@@ -26,6 +27,10 @@ use windows as imp;
 
 use std::path::{Path, PathBuf};
 
+pub use freeze::{
+    BanError, BanReport, Unreached, WriteBan, ban_writes, check_write_ban, lift_write_ban,
+    write_ban,
+};
 pub use fs_kind::{FsCapabilities, FsKind, fs_name_from_mountinfo};
 pub use lock::FileLock;
 pub use process::kill_process_tree;

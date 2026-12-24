@@ -440,11 +440,24 @@ fn a_grant_is_renewed_widened_and_revoked_by_the_person() {
     permit(&mut writer, "r", &[(MAIN, "forward")], wide);
     let waiting = "SELECT count(*) FROM approvals WHERE state = 'waiting'";
     assert_eq!(place.one(waiting), "1");
-    place.raw("UPDATE repositories SET frozen_at = 'x'");
+    // 凍結すると、その時に終わり、解除しても戻らない
     let third = id(&list(&now).pop().unwrap().id);
+    place.raw("UPDATE repositories SET frozen_at = 'x'");
+    assert!(list(&now).is_empty());
     assert_eq!(writer.renew_push_grant(third, wide).unwrap(), None);
-    now.0.fetch_add(4 * 3_600_000, Ordering::Relaxed);
     place.raw("UPDATE repositories SET frozen_at = NULL");
-    assert_eq!(writer.renew_push_grant(third, wide).unwrap(), None);
-    assert!(!writer.revoke_push_grant(third).unwrap());
+    assert!(list(&now).is_empty());
+    let asked = writer.ask_push(A, &push, Some(&[])).unwrap();
+    assert!(!matches!(asked, Asked::Sending(_)), "{asked:?}");
+
+    now.0.fetch_add(1, Ordering::Relaxed);
+    let again = push_to("r", &[("refs/heads/c", "new")]);
+    let Asked::New(again) = writer.ask_push(A, &again, Some(&[])).unwrap() else {
+        panic!()
+    };
+    writer.allow_push_together(again, wide).unwrap();
+    let fourth = id(&list(&now).pop().unwrap().id);
+    now.0.fetch_add(4 * 3_600_000, Ordering::Relaxed);
+    assert_eq!(writer.renew_push_grant(fourth, wide).unwrap(), None);
+    assert!(!writer.revoke_push_grant(fourth).unwrap());
 }

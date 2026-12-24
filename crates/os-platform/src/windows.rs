@@ -1,5 +1,7 @@
 mod agent;
+mod freeze;
 pub(crate) use agent::*;
+pub(crate) use freeze::*;
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};

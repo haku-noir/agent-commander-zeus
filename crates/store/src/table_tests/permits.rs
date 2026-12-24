@@ -1,6 +1,6 @@
 //! 許可と確認。
 
-use super::Db;
+use super::{Db, fill};
 
 fn db() -> Db {
     let db = Db::with_request();
@@ -50,6 +50,44 @@ fn pushes_are_permitted_together_only_for_a_while_and_in_private() {
     db.refuse("ACZ-41", "UPDATE push_grants SET revoked_at = NULL");
 }
 
+/// ACZ-41：止める向きに変えたら、その時に許しが終わり、戻しても効かない。ほかの変更と、ほかのリポジトリでは残る
+#[test]
+fn a_grant_ends_when_its_repository_is_tightened() {
+    let changes = [
+        ("audience = 'public'", "audience = 'private'", true),
+        ("audience = NULL", "audience = 'private'", true),
+        (
+            "audience = 'local', push_policy = 'deny'",
+            "audience = 'private', push_policy = 'confirm'",
+            true,
+        ),
+        ("push_policy = 'deny'", "push_policy = 'confirm'", true),
+        ("frozen_at = '@1'", "frozen_at = NULL", true),
+        (
+            "push_policy = 'listed', push_refs = '[]'",
+            "push_policy = NULL, push_refs = NULL",
+            false,
+        ),
+        ("root_commit = 'c'", "root_commit = NULL", false),
+    ];
+    for (change, back, ends) in changes {
+        let db = db();
+        db.accept(&grant("g", "r1", "2030-01-01T08:00:00.000Z"));
+        db.accept("INSERT INTO repositories VALUES ('r5', NULL, 'private', 'confirm', NULL, NULL)");
+        db.accept(&grant("o", "r5", "2030-01-01T08:00:00.000Z"));
+        db.accept(&format!("UPDATE repositories SET {change} WHERE id = 'r1'"));
+        db.accept(&format!("UPDATE repositories SET {back} WHERE id = 'r1'"));
+        let left = |id: &str| {
+            let sql = format!(
+                "SELECT count(*) FROM push_grants WHERE id = '#{id}' AND revoked_at IS NULL"
+            );
+            db.0.query_row(&fill(&sql), [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!((left("g"), left("o")), (i64::from(!ends), 1), "{change}");
+    }
+}
+
 /// ACZ-41：まとめての許しで送った行は、その許しが効いている範囲の外では作れない
 #[test]
 fn a_push_is_recorded_under_a_grant_only_within_it() {
@@ -90,6 +128,8 @@ fn a_push_is_recorded_under_a_grant_only_within_it() {
         "ACZ-41",
         &waiting.replace("'2030-01-01T00:59:59.999Z')", "NULL)"),
     );
+    // 許しが終わるのとは別に、設定も見る
+    db.accept("DROP TRIGGER push_grants_end_when_tightened");
     for (change, back) in [
         ("audience = 'public'", "audience = 'private'"),
         ("frozen_at = '@1'", "frozen_at = NULL"),
