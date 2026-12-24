@@ -161,12 +161,27 @@ fn a_child_that_keeps_the_output_open_does_not_hide_the_exit() {
     assert!(!is_process_alive(child.parse().unwrap()));
 }
 
+/// 読まれない長い行を、別のスレッドで書く。混んだPCではスレッドの始まりが遅れるので、書く直前まで待って返る。
+fn write_too_much<'a>(
+    scope: &'a std::thread::Scope<'a, '_>,
+    process: &'a LinkProcess,
+) -> std::thread::ScopedJoinHandle<'a, Wrote> {
+    let line = "x".repeat(4 << 20);
+    let (tell, begun) = channel();
+    let writing = scope.spawn(move || {
+        tell.send(()).unwrap();
+        process.write(&line)
+    });
+    begun.recv().unwrap();
+    writing
+}
+
 #[test]
 fn closing_ends_a_write_the_cli_never_reads() {
     let dir = tempfile::tempdir().unwrap();
     let (process, heard) = role(dir.path(), "deaf");
     std::thread::scope(|scope| {
-        let writing = scope.spawn(|| process.write(&"x".repeat(4 << 20)));
+        let writing = write_too_much(scope, &process);
         std::thread::sleep(Duration::from_millis(300));
         assert!(!writing.is_finished());
         process.close();
@@ -180,7 +195,7 @@ fn a_cli_that_stops_reading_does_not_hold_the_writer_forever() {
     let dir = tempfile::tempdir().unwrap();
     let (process, heard) = role(dir.path(), "deaf");
     std::thread::scope(|scope| {
-        let first = scope.spawn(|| process.write(&"x".repeat(4 << 20)));
+        let first = write_too_much(scope, &process);
         std::thread::sleep(WRITE_LIMIT / 5);
         // 詰まった書き込みの後ろに並んだものは、書き始めていないと言い切れる。
         let second = scope.spawn(|| process.write("{}"));
