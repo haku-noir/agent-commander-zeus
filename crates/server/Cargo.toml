@@ -13,6 +13,10 @@ path = "src/main.rs"
 [dependencies]
 acz-core-domain.workspace = true
 acz-storage.workspace = true
+acz-guard.workspace = true
+acz-rules.workspace = true
+acz-runner.workspace = true
+acz-store.workspace = true
 acz-cli.workspace = true
 acz-os-platform.workspace = true
 acz-tool-rules.workspace = true
