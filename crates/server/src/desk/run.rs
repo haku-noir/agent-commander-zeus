@@ -14,7 +14,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use acz_os_platform::{StopRequest, StopRequests, cosmos_places, write_private};
+use acz_os_platform::{
+    StopRequest, StopRequests, cosmos_places, end_children_with_me, write_private,
+};
 use acz_rules::RestartKind;
 use acz_runner::News;
 use acz_store::{
@@ -136,6 +138,9 @@ fn listen(port: u16) -> Result<TcpListener, String> {
 }
 
 fn serve(places: Places, settings: &Settings) -> Result<(), String> {
+    if let Err(error) = end_children_with_me() {
+        eprintln!("サーバーが落ちたときに、起動したプロセスが残ることがある: {error}");
+    }
     let data = &places.data.at;
     let writer = Writer::open(data, SystemSource).map_err(|error| unopened(data, &error))?;
     let listener = listen(settings.port)?;

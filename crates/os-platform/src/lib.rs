@@ -6,8 +6,8 @@
 mod agent;
 mod agent_path;
 pub use agent::{
-    AgentGroup, AgentProcess, ProcessId, StopOutcome, process_started_at, spawn_agent,
-    stop_same_process,
+    AgentGroup, AgentProcess, ProcessId, StopOutcome, end_children_with_me, process_started_at,
+    spawn_agent, stop_same_process,
 };
 pub use agent_path::agent_search_path;
 mod fs_kind;
