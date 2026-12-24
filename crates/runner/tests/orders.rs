@@ -46,7 +46,7 @@ impl Play {
     }
 
     fn link(&self) -> Option<Linked> {
-        self.runner.links().get(&A).copied()
+        self.runner.links().get(&A).map(|link| link.now)
     }
 
     #[track_caller]

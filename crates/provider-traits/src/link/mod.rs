@@ -24,7 +24,8 @@ pub use asks::{Asked, Asks, Dropped, Question};
 pub use process::{Exit, Heard, Launch, LineReader, LinkProcess};
 pub use rpc::{Got, Rpc, RpcError};
 pub use signal::{
-    Ask, AskId, BODY_LIMIT, Break, Item, Permission, Signal, SteerAnswer, SteerRefusal, clip,
+    Ask, AskId, BODY_LIMIT, Break, Item, Leftover, Permission, Signal, SteerAnswer, SteerRefusal,
+    clip,
 };
 pub use talk::{Inner, Out, Reader, Talk, why_not_opened};
 pub use unwrap::{Outer, Unwrapped, unwrap_shell};

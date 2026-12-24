@@ -950,7 +950,9 @@ impl CodexReader {
             .iter()
             .filter(|w| w.status == QuotaStatus::Exhausted);
         self.until = spent.filter_map(|w| w.resets_at_ms).max();
-        out.tell(Signal::Quota { snapshot });
+        let fresh = crate::quota_windows_of(limits).into_iter().map(|w| w.label);
+        let fresh = fresh.collect();
+        out.tell(Signal::Quota { snapshot, fresh });
         if let (Some(told), Some(until)) = (self.limited, self.until)
             && told != Some(until)
         {

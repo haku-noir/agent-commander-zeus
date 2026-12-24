@@ -101,6 +101,15 @@ pub enum Action {
         message: Option<String>,
     },
     SelfStart {},
+    /// 裏の処理の一覧が変わった（Claude）。
+    Background {
+        running: u32,
+    },
+    /// 後で自分から始める予約を作る。`cancel` なら、前に作った予約を消す（Claude）。
+    Book {
+        #[serde(default)]
+        cancel: bool,
+    },
     Complete {
         inputs: Option<Vec<usize>>,
         #[serde(default)]
@@ -150,6 +159,9 @@ impl Action {
             }
             Action::SafetyStop { .. } if provider != Codex => {
                 Some("安全の仕組みによる打ち切りは Codex だけです")
+            }
+            Action::Background { .. } | Action::Book { .. } if provider != Claude => {
+                Some("裏の処理の一覧と予約が見えるのは Claude だけです")
             }
             Action::SelfStart {} if provider != Claude => {
                 Some("入力なしで始まる応答が見えるのは Claude だけです")

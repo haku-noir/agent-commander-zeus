@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use acz_provider_traits::link::{
-    Ask, AskId, Break, Connector, How, Item, Link, NoSteer, OpenSpec, ProcessId, Signal, Token,
-    ToolAct, Verdict, Wrote,
+    Ask, AskId, Break, Connector, How, Item, Leftover, Link, NoSteer, OpenSpec, ProcessId, Signal,
+    Token, ToolAct, Verdict, Wrote,
 };
 use acz_provider_traits::{ProviderError, TurnInput};
 use serde_json::json;
@@ -29,6 +29,8 @@ struct Plan {
     /// 次の `interrupt` の結果。
     interrupts: VecDeque<Wrote>,
     no_steer: Option<NoSteer>,
+    /// 応答の外で残っているものを、知らせない。
+    vague: bool,
     /// 次の `answer` の結果。
     answers: VecDeque<Wrote>,
     /// 閉じても、終わりを知らせない。
@@ -96,6 +98,10 @@ impl Puppet {
         self.plan.lock().unwrap().no_steer = why;
     }
 
+    pub fn vague(&self) {
+        self.plan.lock().unwrap().vague = true;
+    }
+
     pub fn next_answer(&self, wrote: Wrote) {
         self.plan.lock().unwrap().answers.push_back(wrote);
     }
@@ -143,6 +149,10 @@ impl Connector for Puppet {
             signals,
             did: done,
         };
+        // 実物と同じく、始めは何も残っていないと知らせる
+        if !self.plan.lock().unwrap().vague {
+            stage.left(Leftover::NOTHING);
+        }
         let _ = self.opened.send(stage);
         Ok((Arc::new(link), received))
     }
@@ -256,6 +266,10 @@ impl Stage {
             model: Some("m1-real".into()),
             effort: None,
         });
+    }
+
+    pub fn left(&self, left: Leftover) {
+        self.tell(Signal::Background(left));
     }
 
     pub fn began(&self, token: Token) {

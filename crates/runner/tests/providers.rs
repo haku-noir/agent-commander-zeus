@@ -13,7 +13,7 @@ use acz_provider_codex::link::CodexConnector;
 use acz_provider_traits::TurnInput;
 use acz_provider_traits::link::Connector;
 use acz_rules::{Source, Stopper};
-use acz_runner::{Answered, Linked, NotSteered, Request, Runner, Steered};
+use acz_runner::{Answered, Kept, Linked, NotSteered, Request, Runner, Steered};
 use acz_store::{Applied, Content, Handed, Ulid};
 use serde_json::{Value, json};
 
@@ -322,7 +322,7 @@ fn a_provider_that_ignores_the_stop_is_ended() {
         records.wait_do("hold");
         place.until("SELECT count(received_at) FROM turns", "1");
         runner.stop(A, Stopper::User, request(1)).unwrap().unwrap();
-        assert_eq!(runner.links()[&A], Linked::Stopping, "{kind:?}");
+        assert_eq!(runner.links()[&A].now, Linked::Stopping, "{kind:?}");
         say(&runner, A, "二番");
         place.until(&states(A), "interrupted:stopped completed");
         let forced = "SELECT count(*) FROM events WHERE kind = 'stop_forced' AND turn = 1";
@@ -411,5 +411,96 @@ fn acz_2_an_unread_steer_is_not_sent_again() {
                 finish(&place, runner);
             });
         }
+    });
+}
+
+/// 計画した停止の上限を過ぎたら、応答をやめさせて閉じ、起動した後に「再開」を一度だけ送る
+#[test]
+fn a_planned_stop_is_taken_up_with_each_provider() {
+    each(|kind| {
+        let place = Place::new();
+        let script = kind
+            .begin(Script::new().with(json!({ "do": "launch", "n": 1 })))
+            .with(text("途中"))
+            .then("hold");
+        let script = script.with(json!({ "do": "launch", "n": 2 }));
+        let script = kind.begin(script).then("complete");
+        let (runner, records) = start(kind, &place, &script);
+        say(&runner, A, "一番");
+        records.wait_do("hold");
+        place.until("SELECT count(received_at) FROM turns", "1");
+        assert_eq!(runner.wind_down(Duration::ZERO), 0, "{kind:?}");
+        assert_eq!(place.states(A), "interrupted:planned_stop", "{kind:?}");
+        let pid = records.of("start").last().unwrap()["pid"].as_u64().unwrap();
+        assert!(!acz_os_platform::is_process_alive(pid as u32), "{kind:?}");
+        runner.close();
+
+        let (runner, _) = start(kind, &place, &script);
+        place.until(&states(A), "interrupted:planned_stop completed");
+        assert_eq!(place.one("SELECT count(*) FROM sessions"), "1", "{kind:?}");
+        let stdin: String = records.of("stdin").iter().map(Value::to_string).collect();
+        assert_eq!(stdin.matches("[resume]").count(), 1, "{kind:?}");
+        finish(&place, runner);
+    });
+}
+
+/// 裏の処理か予約が残るClaudeは閉じず、なくなってから閉じる。数を知らせないものは閉じない
+#[test]
+fn an_unused_process_is_closed_only_when_nothing_is_inside() {
+    each(|kind| {
+        let place = Place::new();
+        let script = kind.begin(Script::new());
+        let wait = |file: &str| json!({ "do": "wait", "file": file });
+        let script = match kind {
+            Claude => script
+                .with(json!({ "do": "background", "running": 1 }))
+                .then("book")
+                .then("complete")
+                .with(wait("task-done"))
+                .with(json!({ "do": "background", "running": 0 }))
+                .with(wait("cancel"))
+                .then("self_start")
+                .with(json!({ "do": "book", "cancel": true }))
+                .then("complete"),
+            Codex | Agy => script.then("complete"),
+        };
+        let (env, _) = script.write(place.dir.path());
+        let scene = Plain::new(open_as(kind.name(), &place, env));
+        let mut setup = Setup::new(kind.name(), kind.connector(), scene);
+        setup.waits.unused = Duration::from_millis(400);
+        let runner = setup.start(&place).0;
+        let until = |want: Option<Option<Kept>>| {
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            let now = || {
+                let link = runner.links().get(&A).copied()?;
+                (link.now == Linked::Idle).then(|| link.kept())
+            };
+            while now() != want {
+                let now = now();
+                assert!(std::time::Instant::now() < end, "{kind:?} {want:?} {now:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        say(&runner, A, "一番");
+        place.until(&states(A), "completed");
+        let put = |file: &str| std::fs::write(place.dir.path().join(file), "").unwrap();
+        match kind {
+            Claude => {
+                until(Some(Some(Kept::Working(1))));
+                put("task-done");
+                until(Some(Some(Kept::Booked)));
+                std::thread::sleep(Duration::from_millis(800));
+                assert!(runner.links().contains_key(&A), "予約があるのに閉じた");
+                put("cancel");
+                place.until("SELECT count(pid) FROM sessions", "0");
+                assert!(!runner.links().contains_key(&A));
+            }
+            Codex | Agy => {
+                until(Some(Some(Kept::Unknown)));
+                std::thread::sleep(Duration::from_millis(800));
+                until(Some(Some(Kept::Unknown)));
+            }
+        }
+        finish(&place, runner);
     });
 }

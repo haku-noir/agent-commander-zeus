@@ -1,6 +1,6 @@
 //! 実行係の始まり、終わりと、探す係。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
@@ -9,13 +9,20 @@ use std::time::{Duration, Instant};
 use acz_os_platform::{ProcessId, stop_same_process};
 use acz_provider_traits::TurnInput;
 use acz_provider_traits::link::Connector;
-use acz_rules::{Source, Stopper, ThreadId};
-use acz_store::{Applied, Content, Handed, Startable, Started, TurnError, Ulid, Writer};
+use acz_rules::{
+    AfterLimit, NoResume, Op, QuotaSeen, Source, Stopper, ThreadId, Time, TurnNo,
+    after_limit_is_lifted,
+};
+use acz_store::{
+    Applied, Content, Handed, Limited, Notice, Startable, Started, TurnError, Ulid, With, Writer,
+};
+use serde_json::json;
 
 use crate::db::{Db, End, Fault};
-use crate::owner::{Msg, Steer};
+use crate::owner::{LIMIT_MARGIN, Msg, Steer};
+use crate::quota;
 use crate::shared::{Made, Shared, Wake};
-use crate::{Gate, Linked, News, Request, Scene, Steered, Waits};
+use crate::{Gate, LinkState, News, Request, Scene, Steered, Waits};
 
 /// 外から渡すもの。
 pub struct Parts {
@@ -123,7 +130,7 @@ impl Runner {
     }
 
     /// 止める（T12、T7）。保存したら返る。プロバイダの応答は、その後で終わる。終わるまでの間は
-    /// [`Linked::Stopping`] で、次は送らない。
+    /// [`Linked::Stopping`](crate::Linked::Stopping) で、次は送らない。
     pub fn stop(
         &self,
         who: ThreadId,
@@ -157,7 +164,7 @@ impl Runner {
     }
 
     /// 開いているCLIの、今の様子。ない会話は、開いていない。
-    pub fn links(&self) -> HashMap<ThreadId, Linked> {
+    pub fn links(&self) -> HashMap<ThreadId, LinkState> {
         self.shared.links()
     }
 
@@ -189,6 +196,19 @@ impl Runner {
     /// 実行係の全部が止まっていれば、そのわけ。
     pub fn failure(&self) -> Option<String> {
         self.shared.fatal_reason().map(str::to_string)
+    }
+
+    /// 計画した停止。新しいものを始めず、応答が終わるのを `limit` まで待って、CLIを閉じる。終わらなければ止め、
+    /// 次に始めるときに「再開」で続ける。この後に [`Runner::close`] を呼ぶ。
+    ///
+    /// 待っている間も、届いた入力は [`Runner::save`] で保存でき、起動した後に送られる。返すのは、待っても
+    /// 閉じ終わらなかった会話の数。
+    pub fn wind_down(&self, limit: Duration) -> usize {
+        let until = Instant::now() + limit;
+        self.shared.leave_all(until);
+        let waits = &self.shared.waits;
+        self.shared
+            .wait_empty(until + waits.stop + waits.keep + waits.exit)
     }
 
     /// 待たずに止める。応答中のTurnは送信済みのまま残り、次に始めるときの後始末（T10）で決まる。
@@ -241,9 +261,14 @@ fn look(shared: &Arc<Shared>, waking: &Receiver<Wake>) {
 fn looking(shared: &Arc<Shared>, waking: &Receiver<Wake>) -> Result<(), End> {
     let rescan = shared.waits.rescan;
     let mut watched = Instant::now();
+    let mut told = HashSet::new();
     loop {
-        let found = find(shared)?;
-        for (who, _) in &found.ready {
+        // 計画した停止の間は、催促も、次のTurnも始めない
+        let ready = match shared.leaving() {
+            Some(_) => vec![],
+            None => find(shared, &mut told)?.ready,
+        };
+        for (who, _) in &ready {
             shared.tell(*who, Msg::Start);
         }
         if watched.elapsed() >= rescan {
@@ -251,6 +276,8 @@ fn looking(shared: &Arc<Shared>, waking: &Receiver<Wake>) -> Result<(), End> {
             // 席のある会話も見る。片付けた会話には、もう待つものがないので、DBからは見つからない
             let watched = shared.db.with(|writer| writer.watched())?;
             let watched = watched.into_iter().map(|one| one.thread);
+            // 閉じていくだけなので、新しい席は作らない
+            let watched = watched.filter(|_| shared.leaving().is_none());
             for who in watched.chain(shared.seated()).collect::<BTreeSet<_>>() {
                 shared.tell(who, Msg::Check);
             }
@@ -272,10 +299,77 @@ fn looking(shared: &Arc<Shared>, waking: &Receiver<Wake>) -> Result<(), End> {
     }
 }
 
+/// 自動では続けないと、もう知らせたTurn。
+type Told = HashSet<(ThreadId, TurnNo, &'static str)>;
+
+/// 利用上限の解除の時刻が来たTurnを、続けるか、待ち直すか、利用者に任せる。
+///
+/// 時刻は、毎回、今の時計と比べる。PCが眠っていても、起きて次に探すときに動く。続きを作ると止める理由が外れるので、
+/// 時計が戻っても、二度は作らない。
+fn go_on(
+    writer: &mut Writer,
+    one: &Limited,
+    windows: &[QuotaSeen],
+    told: &mut Told,
+) -> Result<(), TurnError> {
+    let now = writer.now()?;
+    if now < one.until {
+        return Ok(());
+    }
+    let none = With::default();
+    let op = match after_limit_is_lifted(windows, one.limited_at, one.in_a_row, now) {
+        AfterLimit::Resume => Op::Resume { switched: false },
+        AfterLimit::Wait(until) => Op::MoveLimit {
+            until: Some(Time(until.0.saturating_add(LIMIT_MARGIN))),
+        },
+        AfterLimit::Stop(why) => {
+            let why = match why {
+                NoResume::InARow => "in_a_row",
+                NoResume::Unknown => "unknown",
+            };
+            if told.insert((one.thread, one.turn, why)) {
+                writer.tell_user(&not_resumed(one.thread, one.turn, why))?;
+            }
+            return Ok(());
+        }
+    };
+    match writer.turn(one.thread, |_| op, &none) {
+        // 読んでから、ほかの操作で変わった。次に探すときに見直す
+        Ok(_) | Err(TurnError::Refused(..)) => Ok(()),
+        // この会話だけの食い違い。操作したときに分かる
+        Err(TurnError::Mismatch(_)) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// 上限の後に、自動では続けない知らせ。同じわけでは一度だけ。
+pub(crate) fn not_resumed(who: ThreadId, turn: TurnNo, why: &str) -> Notice {
+    Notice {
+        kind: "limit_not_resumed".into(),
+        thread: Some(who),
+        body: json!({ "turn": turn.0, "why": why }),
+        once: Some(format!("limit_not_resumed:{:032x}/{}:{why}", who.0, turn.0)),
+    }
+}
+
 /// 催促（M3、M4、M7）もここで行う。Turnの終わりだけで見ると、後から待ちが取り下げられたときに漏れる。
-fn find(shared: &Shared) -> Result<Startable, End> {
+///
+/// 上限の続きを、次のTurnより先に見る。後にすると、待っている入力が先に送られ、続きを作れなくなる。
+fn find(shared: &Shared, told: &mut Told) -> Result<Startable, End> {
+    // 鍵を二つ同時に持たないよう、先に写す
+    let quotas = shared.quotas();
     let found = shared.db.ask(|writer| {
         while writer.tend()? {}
+        // 設定も、同じ鍵の中で読む。先に読むと、切った後に続けることがある
+        let limited = match writer.auto_resume()? {
+            true => writer.limited()?,
+            false => vec![],
+        };
+        for one in &limited {
+            let provider = one.provider.as_deref().unwrap_or_default();
+            let windows = quota::merged(one.quota.as_ref(), quotas.of(provider));
+            go_on(writer, one, &windows, told)?;
+        }
         writer.startable()
     });
     match found {

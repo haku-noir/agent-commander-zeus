@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, ProcessId, Signal, Talk,
-    Token, Unwritten, Verdict, Wrote, token_text, why_not_opened,
+    AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, Out, ProcessId, Signal,
+    Talk, Token, Unwritten, Verdict, Wrote, token_text, why_not_opened,
 };
 use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::{Value, json};
@@ -259,6 +259,12 @@ impl Connector for ClaudeConnector {
             talk.close();
             return Err(ProviderError::Spawn(why_not_opened(&why, &signals)));
         }
+        // 知らせが来るのは、変わったときだけ。始めは何も残っていないことを、先に伝える
+        talk.act(|reader| {
+            let mut out = Out::default();
+            reader.tell_left(&mut out);
+            out
+        });
         Ok((Arc::new(link), signals))
     }
 }

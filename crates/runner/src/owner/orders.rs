@@ -76,9 +76,12 @@ impl Owner {
                 return Ok(());
             }
         };
+        self.drop_reopening();
         let turn = self.begin_stopping(&acts);
         let _ = reply.send(Ok(applied));
-        self.stop_provider(turn);
+        if let Some(turn) = turn {
+            self.stop_provider(turn);
+        }
         Ok(())
     }
 
@@ -89,18 +92,19 @@ impl Owner {
             // 捨てた準備は、戻ったときに、もう要らないと分かる
             Act::DropPrep(_) | Act::Prepare { .. } | Act::Write(_) => None,
         })?;
+        self.mark_stopping();
+        Some(turn)
+    }
+
+    pub(super) fn mark_stopping(&mut self) {
         if let Some(live) = &mut self.live {
             live.stopping = Some(Instant::now() + self.shared.waits.stop);
         }
         self.show_link();
-        Some(turn)
     }
 
     /// やめるよう求めてから、裏の許可に拒否を返す。先に返すと、応答が進んでしまう。
-    fn stop_provider(&mut self, turn: Option<TurnNo>) {
-        let Some(turn) = turn else {
-            return;
-        };
+    pub(super) fn stop_provider(&mut self, turn: TurnNo) {
         let asked = match &self.live {
             Some(live) if live.closing.is_none() => live.link.interrupt(),
             _ => Wrote::Written,
@@ -136,8 +140,9 @@ impl Owner {
             ..With::default()
         };
         let unwritten = None;
-        if let Done::Changed(acts) = self.op(|_| Op::Stop { by, unwritten }, &with)? {
-            let turn = self.begin_stopping(&acts);
+        if let Done::Changed(acts) = self.op(|_| Op::Stop { by, unwritten }, &with)?
+            && let Some(turn) = self.begin_stopping(&acts)
+        {
             self.stop_provider(turn);
         }
         Ok(())
@@ -163,6 +168,7 @@ impl Owner {
         };
         let open = self.live.as_ref().filter(|live| live.closing.is_none());
         let why = match open.map(|live| live.link.no_steer()) {
+            _ if self.leaving.is_some() => Some(NotSteered::Leaving),
             None => Some(NotSteered::NotAnswering),
             Some(why) => why.map(NotSteered::from),
         };

@@ -3,6 +3,7 @@
 //! 送信済みのTurnと差し込みを変えるのは、持ち主だけ。だから、読んでから書くまでの間に、ほかの所で
 //! 変わっていることはない。
 
+mod leaving;
 mod orders;
 mod prepare;
 mod signals;
@@ -13,7 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Instant;
 
 use acz_os_platform::stop_same_process;
-use acz_provider_traits::link::{AskId, EnvVars, Link, Signal, Token, Verdict, Wrote};
+use acz_provider_traits::link::{AskId, EnvVars, Leftover, Link, Signal, Token, Verdict, Wrote};
 use acz_rules::{
     Act, Cause, Hold, InputId, Op, Refusal, Sent, SteerFate, Stopper, ThreadId, TurnNo, TurnSet,
 };
@@ -26,11 +27,12 @@ use serde_json::json;
 use crate::db::{End, Fault};
 use crate::linked::Running;
 use crate::records::{Pending, said};
-use crate::runner::Answered;
+use crate::runner::{Answered, not_resumed};
 use crate::shared::Shared;
-use crate::{Linked, News, OpenAs, PrepareError, Ready, Request, Steered};
+use crate::{LinkState, Linked, News, OpenAs, PrepareError, Ready, Request, Steered};
 pub(crate) use orders::Steer;
 use prepare::Prep;
+pub(crate) use signals::LIMIT_MARGIN;
 
 /// 番号とTurnの対応を覚えておく数。終わった後に届く出力を、元のTurnに付けるため。
 const TURNS_KEPT: usize = 256;
@@ -75,6 +77,8 @@ pub(crate) enum Msg {
     Signal { live: u64, signal: Signal },
     /// 合図の列が閉じた。
     Over { live: u64 },
+    /// 計画した停止。待つ時刻は [`Shared::leaving`]。
+    Leave,
     /// 閉じて終わる。
     Close,
 }
@@ -95,6 +99,12 @@ struct Live {
     stopping: Option<Instant>,
     /// CLIを止めた。この時刻までに終わりが届かなければ、こちらで決める。
     closing: Option<Instant>,
+    /// 応答の外で残っているもの。知らされるまでは、分からない。
+    left: Leftover,
+    /// 最後に使った時刻。
+    used: Instant,
+    /// 最後の応答が終わった時刻。
+    rested: Option<Instant>,
     /// 書けたか分からない入力があるなら、そのわけ。
     unsure: Option<String>,
 }
@@ -145,6 +155,8 @@ enum Done {
 enum Next {
     Msg(Box<Msg>),
     Time,
+    /// 使っていないCLIを閉じる。
+    Quiet,
     Leave,
 }
 
@@ -174,6 +186,8 @@ pub(crate) struct Owner {
     pending: Pending,
     /// 最後に開いた接続に渡した環境変数。鍵を伏せるために使う。
     env: EnvVars,
+    /// 計画した停止で、応答を待つ時刻。
+    leaving: Option<Instant>,
     /// 切替で会話から抜いてあるTurn。自分から始まる応答にも同じものを使う。
     left_out: TurnSet,
 }
@@ -194,18 +208,26 @@ impl Owner {
             asks: HashMap::new(),
             pending: Pending::default(),
             env: EnvVars::default(),
+            leaving: None,
             left_out: TurnSet::default(),
         }
     }
 
     pub fn run(mut self) -> Result<(), End> {
         self.refresh()?;
+        if let Some(until) = self.shared.leaving() {
+            self.on_leave(until)?;
+        }
         loop {
             self.show_link();
             let msg = match self.next() {
                 Next::Msg(msg) => *msg,
                 Next::Time => {
                     self.on_time()?;
+                    continue;
+                }
+                Next::Quiet => {
+                    self.on_quiet()?;
                     continue;
                 }
                 Next::Leave => return Ok(()),
@@ -236,6 +258,11 @@ impl Owner {
                 Msg::Signal { live, signal } if self.is_live(live) => self.on_signal(signal)?,
                 Msg::Over { live } if self.is_live(live) => self.force_exit()?,
                 Msg::Signal { .. } | Msg::Over { .. } => {}
+                Msg::Leave => {
+                    if let Some(until) = self.shared.leaving() {
+                        self.on_leave(until)?;
+                    }
+                }
                 Msg::Close => return self.close(),
             }
         }
@@ -243,11 +270,14 @@ impl Owner {
 
     /// 接続の様子を、画面が読める所に置く。
     fn show_link(&self) {
-        let now = self.live.as_ref().map(|live| match live {
-            _ if live.closing.is_some() => Linked::Closing,
-            _ if live.stopping.is_some() => Linked::Stopping,
-            _ if live.running.is_empty() => Linked::Idle,
-            _ => Linked::Answering,
+        let now = self.live.as_ref().map(|live| LinkState {
+            now: match live {
+                _ if live.closing.is_some() => Linked::Closing,
+                _ if live.stopping.is_some() => Linked::Stopping,
+                _ if live.running.is_empty() => Linked::Idle,
+                _ => Linked::Answering,
+            },
+            left: live.left,
         });
         self.shared.show_link(self.who, now);
     }
@@ -279,6 +309,12 @@ impl Owner {
                 None => {}
             }
         }
+        // 届いているものを、先にすべて扱ってから閉じる
+        let quiet = self.quiet_until();
+        if quiet.is_some_and(|quiet| quiet <= Instant::now()) {
+            return Next::Quiet;
+        }
+        let until = until.into_iter().chain(quiet).min();
         // `me` を自分で持っているので、口が閉じることはない
         let got = match until {
             Some(until) => {
@@ -297,7 +333,56 @@ impl Owner {
         let flush = self.pending.since().map(|at| at + self.shared.waits.flush);
         let exit = self.live.as_ref().and_then(Live::until);
         let prep = self.prep.as_ref().and_then(Prep::until);
-        [flush, exit, prep].into_iter().flatten().min()
+        [flush, exit, prep, self.leave_until()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// 計画した停止で、応答をやめさせる時刻。
+    fn leave_until(&self) -> Option<Instant> {
+        let going = |live: &Live| !live.running.is_empty() && live.until().is_none();
+        self.leaving
+            .filter(|_| self.live.as_ref().is_some_and(going))
+    }
+
+    /// 応答していないCLIを閉じる時刻。閉じてはいけなければ `None`。
+    fn quiet_until(&self) -> Option<Instant> {
+        let live = self.live.as_ref()?;
+        if live.closing.is_some() || !live.running.is_empty() {
+            return None;
+        }
+        // 応答の直後は閉じない。最後の発言を、CLIがまだ保存していないことがある
+        let rested = live
+            .rested
+            .map_or(live.used, |at| at + self.shared.waits.keep);
+        let reopening = self.prep.as_ref().is_some_and(Prep::is_reopening);
+        if reopening || self.leaving.is_some() {
+            return Some(rested);
+        }
+        // 残っているか分からないものは、残っているとみなす
+        let nothing = live.left == Leftover::NOTHING && self.asks.is_empty();
+        let unused = live.used + self.shared.waits.unused;
+        (nothing && self.prep.is_none()).then(|| unused.max(rested))
+    }
+
+    fn on_quiet(&mut self) -> Result<(), End> {
+        if self.prep.as_ref().is_some_and(Prep::is_reopening) && !self.still_wanted()? {
+            return self.forget_prep();
+        }
+        self.start_closing();
+        Ok(())
+    }
+
+    /// 開き直すのを待っている準備を捨てる。もう閉じ始めていれば、終わりが届いてから捨てる。
+    fn drop_reopening(&mut self) {
+        let waits = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.closing.is_none());
+        if waits {
+            self.prep.take_if(|prep| prep.is_reopening());
+        }
     }
 
     fn on_time(&mut self) -> Result<(), End> {
@@ -316,6 +401,9 @@ impl Owner {
                 // 停止に応じない
                 false => self.start_closing(),
             }
+        }
+        if over(self.leave_until()) {
+            self.leave_now()?;
         }
         if over(self.prep.as_ref().and_then(Prep::until)) {
             self.prepare_too_long()?;
@@ -506,7 +594,14 @@ impl Owner {
                 true => "unknown",
                 false => "interrupted",
             };
-            with.notices.push(Notice::turn_ended(self.who, no, state));
+            // 計画した停止は、起動した後に続けるので、知らせない
+            if cause != Cause::PlannedStop {
+                with.notices.push(Notice::turn_ended(self.who, no, state));
+            }
+            if cause == (Cause::UsageLimit { until: None }) {
+                // いつ続けられるか分からない。利用者に任せる
+                with.notices.push(not_resumed(self.who, no, "no_time"));
+            }
             with.end_note = note;
         }
         self.op(|_| Op::Interrupt { token, cause }, &with)?;
@@ -565,6 +660,7 @@ impl Owner {
             self.note(token, said("stop_forced", Some(words.into()), None))?;
             self.flush(true)?;
         }
+        self.tell_lost()?;
         let Some(live) = self.live.take() else {
             return Ok(());
         };
@@ -586,7 +682,13 @@ impl Owner {
             (Some((token, _)), _, Some(why)) => {
                 let event = said("write_unclear", Some(why.clone()), None);
                 self.note(Some(token), event)?;
-                self.interrupt(token, Cause::Unsure, Some(why.clone()), stopped)?;
+                let read = self.now.as_ref().is_some_and(|now| now.received);
+                let cause = match self.leaving.is_some() && read {
+                    // 閉じる間に、受領が届いた。起動した後に続けられる
+                    true => Cause::PlannedStop,
+                    false => Cause::Unsure,
+                };
+                self.interrupt(token, cause, Some(why.clone()), stopped)?;
             }
             (Some((_, returned)), Some(token), None) => {
                 let mut with = With {
@@ -624,6 +726,37 @@ impl Owner {
         }
         drop(live);
         self.after_exit()
+    }
+
+    /// 応答の外で残っていたものが、プロセスと一緒に失われた。
+    fn tell_lost(&mut self) -> Result<(), End> {
+        let Some(live) = &self.live else {
+            return Ok(());
+        };
+        let Leftover { running, booked } = live.left;
+        let words = match running {
+            Some(0) if !booked => return Ok(()),
+            // 自分から終わったのなら、こちらが失わせたのではない
+            None if live.closing.is_none() && !booked => return Ok(()),
+            None => "裏で動いていた処理があれば、プロセスと一緒に終わりました",
+            Some(_) => "裏で動いていた処理か、後で始める予約が、プロセスと一緒に終わりました",
+        };
+        let data = json!({ "running": running, "booked": booked });
+        self.note(
+            None,
+            said("left_behind", Some(words.into()), Some(data.clone())),
+        )?;
+        self.flush(true)?;
+        if running.is_some() || booked {
+            let notice = Notice {
+                kind: "left_behind".into(),
+                thread: Some(self.who),
+                body: data,
+                once: None,
+            };
+            self.shared.db.with(|writer| writer.tell_user(&notice))?;
+        }
+        Ok(())
     }
 
     /// 待たずに止める。送信済みのTurnは、次に始めるときの後始末（T10）で決まる。
@@ -697,6 +830,9 @@ impl Owner {
             Standing::Erased => Ok(()),
             Standing::Open | Standing::Archived => w.hand_over(approval, handed),
         })?;
+        if let Some(live) = &mut self.live {
+            live.used = Instant::now();
+        }
         self.ask_gone(approval);
         self.shared.poke();
         Ok(Answered::Saved(handed))

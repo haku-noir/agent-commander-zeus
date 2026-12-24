@@ -28,6 +28,8 @@ pub const QUICK: Waits = Waits {
     exit: Duration::from_secs(20),
     stop: Duration::from_secs(20),
     prepare: Duration::from_secs(60),
+    keep: Duration::ZERO,
+    unused: Duration::from_secs(600),
 };
 
 /// 三つの会話が入ったデータ。
@@ -80,8 +82,11 @@ impl Place {
     #[track_caller]
     pub fn until(&self, sql: &str, want: &str) {
         let end = Instant::now() + LIMIT;
+        // 開くたびに、DBの定義をすべて読み直す。毎回開くと、同時に待つ試験だけでCPUを使い切り、偽のCLIが
+        // 始まるのが遅れて、関係のない所で待ちの上限に達する
+        let conn = look_at(&self.db());
         loop {
-            let got = self.one(sql);
+            let got = value(&conn, sql);
             if got == want {
                 return;
             }
@@ -90,7 +95,7 @@ impl Place {
                 "{sql}\n  ほしい: {want}\n  今: {got}\n{}",
                 self.picture()
             );
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -147,9 +152,17 @@ pub fn states(who: ThreadId) -> String {
     )
 }
 
-fn one(db: &std::path::Path, sql: &str) -> String {
+fn look_at(db: &std::path::Path) -> Connection {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    conn
+}
+
+fn one(db: &std::path::Path, sql: &str) -> String {
+    value(&look_at(db), sql)
+}
+
+fn value(conn: &Connection, sql: &str) -> String {
     let value: rusqlite::types::Value = conn.query_row(sql, [], |row| row.get(0)).unwrap();
     use rusqlite::types::Value;
     match value {
@@ -223,6 +236,8 @@ pub struct Setup {
     pub scene: Plain,
     pub gate: Arc<dyn Gate>,
     pub waits: Waits,
+    /// 決めなければ、OSの時計。
+    pub clock: Option<play::Clock>,
 }
 
 impl Setup {
@@ -232,6 +247,7 @@ impl Setup {
             scene,
             gate: Arc::new(AskAlways),
             waits: QUICK,
+            clock: None,
         }
     }
 
@@ -268,7 +284,11 @@ impl Setup {
             news: Box::new(news),
             waits: self.waits,
         };
-        let (runner, _) = Runner::start(place.writer(), parts).unwrap();
+        let writer = match self.clock {
+            Some(clock) => Writer::open(&place.root, clock).unwrap(),
+            None => place.writer(),
+        };
+        let (runner, _) = Runner::start(writer, parts).unwrap();
         (runner, seen)
     }
 }

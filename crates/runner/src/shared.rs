@@ -1,13 +1,15 @@
 //! スレッドの間で共に使うもの。
 //!
-//! 鍵は、`db` の中、`desk`、`troubles`、`linked` の四つだけ。同時には持たない。持ったまま、接続と、外から渡された口を呼ばない。
+//! 鍵は、`db` の中、`desk`、`troubles`、`linked`、`quotas` の五つだけ。同時には持たない。持ったまま、接続と、外から渡された口を呼ばない。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
+use acz_provider_traits::ProviderQuotaSnapshot;
 use acz_provider_traits::link::{Connector, NewToken, Token};
 use acz_rules::{Hold, Op, ThreadId};
 use acz_store::{Notice, ResultStore, Source, SystemSource, TurnError, With};
@@ -15,7 +17,8 @@ use serde_json::json;
 
 use crate::db::{Db, End, Fault};
 use crate::owner::{Msg, Owner};
-use crate::{Gate, Linked, News, Scene, Waits};
+use crate::quota::Quotas;
+use crate::{Gate, LinkState, News, Scene, Waits};
 
 /// 探す係への合図。取りこぼしても、次に探すときに見つかる。
 pub(crate) enum Wake {
@@ -49,10 +52,15 @@ pub(crate) struct Shared {
     pub new_token: NewToken,
     pub wake: Sender<Wake>,
     desk: Mutex<HashMap<ThreadId, Seat>>,
+    /// 席が空いた。
+    left: Condvar,
     /// 続けて起きたことの回数。持ち主は、接続が閉じると席を外すので、ここで覚える。
     troubles: Mutex<HashMap<ThreadId, Troubles>>,
     /// 接続の今の様子。持ち主が、変わるたびに書く。
-    linked: Mutex<HashMap<ThreadId, Linked>>,
+    linked: Mutex<HashMap<ThreadId, LinkState>>,
+    quotas: Mutex<Quotas>,
+    /// 計画した停止の途中。新しいものを始めない。応答を待つのは、この時刻まで。
+    leaving: OnceLock<Instant>,
     counter: AtomicU64,
     /// 新しい持ち主を作らない。
     over: AtomicBool,
@@ -97,8 +105,11 @@ impl Shared {
             new_token: random_tokens(),
             wake: made.wake,
             desk: Mutex::default(),
+            left: Condvar::new(),
             troubles: Mutex::default(),
             linked: Mutex::default(),
+            quotas: Mutex::default(),
+            leaving: OnceLock::new(),
             counter: AtomicU64::new(0),
             over: AtomicBool::new(false),
             fatal: OnceLock::new(),
@@ -158,6 +169,7 @@ impl Shared {
             return false;
         }
         desk.remove(&who);
+        self.left.notify_all();
         true
     }
 
@@ -188,6 +200,7 @@ impl Shared {
         let mut desk = locked(&self.desk);
         if desk.get(&who).is_some_and(|seat| seat.number == number) {
             desk.remove(&who);
+            self.left.notify_all();
         }
         drop(desk);
         (self.news)(News::OwnerFailed { thread: who, what });
@@ -195,7 +208,7 @@ impl Shared {
     }
 
     /// 接続の様子を、画面が読める所に置く。
-    pub fn show_link(&self, thread: ThreadId, now: Option<Linked>) {
+    pub fn show_link(&self, thread: ThreadId, now: Option<LinkState>) {
         let mut linked = locked(&self.linked);
         let before = match now {
             Some(now) => linked.insert(thread, now),
@@ -207,13 +220,47 @@ impl Shared {
         }
     }
 
-    pub fn links(&self) -> HashMap<ThreadId, Linked> {
+    pub fn links(&self) -> HashMap<ThreadId, LinkState> {
         locked(&self.linked).clone()
     }
 
     /// 席のある会話。
     pub fn seated(&self) -> Vec<ThreadId> {
         locked(&self.desk).keys().copied().collect()
+    }
+
+    pub fn learn_quota(&self, provider: &str, told: &ProviderQuotaSnapshot, fresh: &[String]) {
+        locked(&self.quotas).learn(provider, told, fresh);
+    }
+
+    pub fn quotas(&self) -> Quotas {
+        locked(&self.quotas).clone()
+    }
+
+    /// 計画した停止なら、応答を待つ時刻。
+    pub fn leaving(&self) -> Option<Instant> {
+        self.leaving.get().copied()
+    }
+
+    /// 計画した停止を始め、いる持ち主に伝える。後から席に着く持ち主は、始めに自分で見る。
+    pub fn leave_all(&self, until: Instant) {
+        let _ = self.leaving.set(until);
+        for seat in locked(&self.desk).values() {
+            let _ = seat.inbox.send(Msg::Leave);
+        }
+    }
+
+    /// 席がすべて空くのを待つ。返すのは、`until` を過ぎても残った数。
+    pub fn wait_empty(&self, until: Instant) -> usize {
+        let mut desk = locked(&self.desk);
+        loop {
+            let wait = until.saturating_duration_since(Instant::now());
+            if desk.is_empty() || wait.is_zero() || self.is_over() {
+                return desk.len();
+            }
+            let waited = self.left.wait_timeout(desk, wait);
+            desk = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
     }
 
     fn settle(&self, who: ThreadId, what: &str) -> Result<(), String> {
@@ -283,6 +330,7 @@ impl Shared {
     pub fn close_desk(&self, take: bool) -> Vec<Seat> {
         let mut desk = locked(&self.desk);
         self.over.store(true, Ordering::SeqCst);
+        self.left.notify_all();
         for seat in desk.values() {
             let _ = seat.inbox.send(Msg::Close);
         }

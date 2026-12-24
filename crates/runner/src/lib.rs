@@ -10,6 +10,7 @@ mod linked;
 mod news;
 mod orders;
 mod owner;
+mod quota;
 mod records;
 mod runner;
 mod scene;
@@ -17,7 +18,7 @@ mod shared;
 mod waits;
 
 pub use gate::{AskAlways, Gate, Ruling};
-pub use linked::Linked;
+pub use linked::{Kept, LinkState, Linked};
 pub use news::News;
 pub use orders::{NotSteered, Request, Steered};
 pub use runner::{Answered, Parts, Runner, StartError, Stopped};

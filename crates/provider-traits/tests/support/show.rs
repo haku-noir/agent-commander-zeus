@@ -59,6 +59,11 @@ pub fn show(signal: &Signal) -> String {
         Signal::Ask(ask) => format!("{}: ask {}", of(&ask.of), ask.tool),
         Signal::AskGone { .. } => "ask-gone".into(),
         Signal::Compaction { phase } => format!("compaction {phase:?}"),
+        Signal::Background(left) => {
+            let running = left.running.map_or("?".into(), |n| n.to_string());
+            let booked = if left.booked { " booked" } else { "" };
+            format!("background {running}{booked}")
+        }
         Signal::Quota { .. } => "quota".into(),
         Signal::LimitMoved { until } => format!("limit-moved {until}"),
         Signal::Stray { .. } => "stray".into(),
@@ -77,10 +82,11 @@ pub fn show(signal: &Signal) -> String {
     }
 }
 
-/// 使用量と文脈の大きさは、順番の見比べから外す。
+/// 使用量、文脈の大きさ、裏に残っているものは、順番の見比べから外す。
 pub fn steps(signals: &[Signal]) -> Vec<String> {
     let shown = signals.iter().map(show);
     shown
         .filter(|s| !s.ends_with(": usage") && !s.ends_with(": context"))
+        .filter(|s| !s.starts_with("background "))
         .collect()
 }

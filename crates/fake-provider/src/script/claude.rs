@@ -359,6 +359,41 @@ impl Wire for Claude {
         }
     }
 
+    fn background(&self, state: &mut State, running: u32) {
+        let task = |n| json!({ "task_id": format!("task-{n}"), "task_type": "local_bash" });
+        let tasks: Vec<Value> = (1..=running).map(task).collect();
+        emit(
+            state,
+            json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks }),
+        );
+    }
+
+    /// 実物は、作った後も裏の処理の一覧に出さない。
+    fn book(&self, state: &mut State, cancel: bool) {
+        let (name, input, output) = match cancel {
+            false => (
+                "CronCreate",
+                json!({ "cron": "0 0 1 1 *", "prompt": "x", "recurring": false }),
+                "Scheduled one-shot task fake-job (0 0 1 1 *). Session-only (not written to disk, dies when Claude exits).",
+            ),
+            true => (
+                "CronDelete",
+                json!({ "id": "fake-job" }),
+                "Cancelled job fake-job.",
+            ),
+        };
+        let id = state.next("call");
+        assistant(
+            state,
+            json!({ "type": "tool_use", "id": id, "name": name, "input": input }),
+        );
+        emit(
+            state,
+            json!({ "type": "user", "parent_tool_use_id": null, "message": { "role": "user",
+                "content": [{ "type": "tool_result", "tool_use_id": id, "content": output }] } }),
+        );
+    }
+
     fn self_start(&self, state: &mut State) {
         let task = state.next("task");
         emit(

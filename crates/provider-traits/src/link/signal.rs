@@ -66,8 +66,12 @@ pub enum Signal {
     Compaction {
         phase: CompactionPhase,
     },
+    /// 応答の外で、CLI の中に残っているものが変わった。
+    Background(Leftover),
     Quota {
         snapshot: ProviderQuotaSnapshot,
+        /// この知らせに値のあった枠の名前（`label`）。ほかの枠は、前に知らされたまま。
+        fresh: Vec<String>,
     },
     /// 上限の解除の時刻が変わった（UNIX エポックからのミリ秒）。
     LimitMoved {
@@ -118,6 +122,24 @@ impl Signal {
             body: clip(body, BODY_LIMIT),
         }
     }
+}
+
+/// 応答の外で、CLI の中に残っているもの。CLI を閉じると失われる。
+///
+/// 知らせのない接続では「分からない」。**0 件とみなさない。**
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Leftover {
+    /// 裏で動いている処理の数。分からなければ `None`。
+    pub running: Option<u32>,
+    /// 後で自分から始める予約が、残っているかもしれない。
+    pub booked: bool,
+}
+
+impl Leftover {
+    pub const NOTHING: Self = Self {
+        running: Some(0),
+        booked: false,
+    };
 }
 
 /// 応答が途中で終わったわけ。

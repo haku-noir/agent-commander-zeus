@@ -252,6 +252,8 @@ trait Wire: Send + Sync {
     fn compact_begin(&self, _state: &mut State) {}
     fn compact_end(&self, _state: &mut State, _failed: bool) {}
     fn self_start(&self, _state: &mut State) {}
+    fn background(&self, _state: &mut State, _running: u32) {}
+    fn book(&self, _state: &mut State, _cancel: bool) {}
     fn safety_stop(&self, _state: &mut State, _message: &str) {}
     fn complete(
         &self,
@@ -708,6 +710,8 @@ impl Engine {
                 }
             }
             Action::SteerPolicy { mode, message } => state.steer = (*mode, message.clone()),
+            Action::Background { running } => wire.background(&mut state, *running),
+            Action::Book { cancel } => wire.book(&mut state, *cancel),
             Action::SelfStart {} => {
                 state.open_turn();
                 if let Some(turn) = &mut state.turn {
