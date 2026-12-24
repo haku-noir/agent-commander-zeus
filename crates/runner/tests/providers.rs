@@ -2,68 +2,18 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use acz_fake_provider::binary;
 use acz_fake_provider::harness::{Records, Script};
-use acz_provider_acp::link::AgyConnector;
-use acz_provider_claude::link::ClaudeConnector;
-use acz_provider_codex::link::CodexConnector;
 use acz_provider_traits::TurnInput;
-use acz_provider_traits::link::Connector;
 use acz_rules::{Source, Stopper};
 use acz_runner::{Answered, Kept, Linked, NotSteered, Request, Runner, Steered};
 use acz_store::{Applied, Content, Handed, Ulid};
 use serde_json::{Value, json};
 
+use common::cli::Kind::*;
+use common::cli::{ALL, Kind, text};
 use common::*;
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
-    Claude,
-    Codex,
-    Agy,
-}
-use Kind::*;
-
-const ALL: [Kind; 3] = [Claude, Codex, Agy];
-
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Claude => "claude",
-            Codex => "codex",
-            Agy => "agy",
-        }
-    }
-
-    fn connector(self) -> Arc<dyn Connector> {
-        match self {
-            Claude => Arc::new(ClaudeConnector::new(
-                binary("fake-claude"),
-                Default::default(),
-            )),
-            Codex => Arc::new(CodexConnector::new(
-                Some(binary("fake-codex")),
-                Default::default(),
-            )),
-            Agy => Arc::new(AgyConnector::new(binary("fake-acp"), Default::default())),
-        }
-    }
-
-    /// 入力を受け取り、受領を返す。agyには、受領の知らせがない。
-    fn begin(self, script: Script) -> Script {
-        match self {
-            Agy => script.then("await_input"),
-            _ => script.then("await_input").then("ack"),
-        }
-    }
-}
-
-fn text(words: &str) -> Value {
-    json!({ "do": "say", "text": words })
-}
 
 fn start(kind: Kind, place: &Place, script: &Script) -> (Runner, Records) {
     let (env, records) = script.write(place.dir.path());

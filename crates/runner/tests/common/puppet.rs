@@ -253,6 +253,11 @@ impl Stage {
         got.expect("接続に、何も届かない")
     }
 
+    /// 次に受けたこと。接続がなくなれば `None`。
+    pub fn next(&self) -> Option<Did> {
+        self.did.recv().ok()
+    }
+
     /// 次に差し込まれた入力の番号。
     #[track_caller]
     pub fn steered(&self, want: &str) -> Token {
