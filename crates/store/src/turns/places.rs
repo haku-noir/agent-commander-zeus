@@ -23,6 +23,8 @@ pub enum ChangeError {
     NotThere(&'static str),
     #[error("片付けた会話は、変えられない")]
     Closed,
+    #[error("凍結したリポジトリの作業場所では、新しい会話を始められない")]
+    Frozen,
     /// 渡した内容を、別のプロバイダへ送ってよいかを確かめる所がまだない（9章）
     #[error("最初の入力を送った後は、プロバイダを変えられない")]
     ProviderFixed,
@@ -170,6 +172,11 @@ impl Writer {
                 if !tx.conn().prepare(&sql)?.exists([wanted.to_string()])? {
                     return Err(ChangeError::NotThere(what));
                 }
+            }
+            let sql = "SELECT 1 FROM workspaces AS w JOIN repositories AS r ON r.id = w.repository_id
+                       WHERE w.id = ?1 AND r.frozen_at IS NOT NULL";
+            if tx.conn().prepare(sql)?.exists([new.workspace.to_string()])? {
+                return Err(ChangeError::Frozen);
             }
             let (me, at) = (tx.new_id().map_err(StoreError::from)?.to_string(), tx.now());
             tx.conn().execute(

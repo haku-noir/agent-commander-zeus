@@ -18,6 +18,7 @@
 //! エージェントへの文には、種類と場所だけを書き、見つけた値、探す語、送り先、まとめての許しの中身を入れない。
 
 mod equip;
+mod freeze;
 mod meet;
 mod scan;
 mod send;
@@ -41,6 +42,7 @@ use acz_store::{
 use acz_workspace_git::UserConfig;
 
 pub use equip::{Equipment, agent_environment, check_equipment};
+pub use freeze::{BeforeFreeze, FreezeReport, PlaceBefore};
 
 use meet::Refused;
 
@@ -69,6 +71,7 @@ pub(crate) struct Inner<B> {
     config: UserConfig,
     limits: Push,
     turns: scan::Turnstile,
+    freezing: freeze::Freezing,
     #[cfg(test)]
     stop: tests::Stop,
 }
@@ -96,6 +99,7 @@ impl<B: Books> Broker<B> {
             config: parts.config,
             turns: scan::Turnstile::new(parts.limits.scans_at_once),
             limits: parts.limits,
+            freezing: freeze::Freezing::default(),
             #[cfg(test)]
             stop,
         })))
