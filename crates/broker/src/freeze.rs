@@ -215,6 +215,8 @@ impl<B: Books> Inner<B> {
             let mut report = ban_writes(place, &keep)?;
             if check {
                 // 付ける前から開いていたフォルダに、その後で作られたものも見つける。
+                #[cfg(test)]
+                self.stop.at("banned");
                 let seen = check_write_ban(place)?;
                 let known =
                     |one: &Unreached| report.unreached.iter().any(|two| two.path == one.path);

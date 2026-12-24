@@ -125,6 +125,31 @@ fn acz_35_a_frozen_repository_is_stopped_in_two_steps() {
     assert!(broker.freeze("ない").is_err() && broker.thaw("ない").is_err());
 }
 
+/// 付け終えたすぐ後に全部を見て、付いていない所があれば返す
+#[test]
+fn what_slipped_through_is_told() {
+    let Some((place, id)) = cage() else { return };
+    let (stop, seen, go) = gate("banned");
+    let broker = place.broker_with(patient(), stop);
+    broker.freeze(&id).unwrap();
+    let report = std::thread::scope(|scope| {
+        let ban = scope.spawn(|| broker.ban_frozen(&id).unwrap());
+        seen.recv_timeout(LIMIT).unwrap();
+        // 一か所だけ、付いていないものにする
+        lift_write_ban(&place.at("src/.git/info")).unwrap();
+        drop(go);
+        ban.join().unwrap()
+    });
+    let missed: Vec<_> = report.unreached.iter().map(|one| &one.path).collect();
+    assert!(!missed.is_empty(), "{report:?}");
+    assert!(
+        missed
+            .iter()
+            .all(|path| path.to_string_lossy().contains("info")),
+        "{report:?}"
+    );
+}
+
 /// 場所がなくなっていても、凍結も解除もできる。見つからない場所は、返り値で示す
 #[test]
 fn missing_places_do_not_block_freezing_or_thawing() {
@@ -250,7 +275,9 @@ fn the_last_thing_the_person_did_wins() {
             }
             drop(go);
             assert!(ban.join().unwrap().done);
-            assert_eq!(thaw.join().unwrap().0.done, !again);
+            // やめたなら、どこも外していない
+            let report = thaw.join().unwrap().0;
+            assert_eq!((report.done, report.places.is_empty()), (!again, again));
         });
         let (mark, ban) = match again {
             true => ("1", WriteBan::Whole),
@@ -284,6 +311,7 @@ fn a_kill_leaves_it_frozen_and_the_start_mends_it() {
         seen.recv_timeout(LIMIT).unwrap();
         let refused = denied(PushDenied::Frozen);
         assert_eq!(why(&broker.offer(WHO, &place.main())), refused);
+        assert!(place.can_write("src"), "付け直しを待っていた");
         drop(go);
         until("付け直すの", || Arc::strong_count(&broker.0) == 1);
         assert_eq!(broker.check_frozen(&id).unwrap().unreached, [], "{act}");
