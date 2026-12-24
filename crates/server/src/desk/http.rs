@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use acz_rules::ThreadId;
 use acz_store::{StoreError, TurnError, Ulid};
-use axum::extract::FromRequestParts;
+use axum::body::to_bytes;
+use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header::AUTHORIZATION};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, middleware};
 use serde_json::json;
@@ -20,6 +22,8 @@ use crate::guard;
 /// 始める途中と、始め直す間に、呼び出しを待たせる上限。`git-remote-acz` が、送り先の今の番号を待つ90秒から、
 /// 送り先に尋ねる上限の60秒を引いた残りより、短くする。
 const WAIT: Duration = Duration::from_secs(25);
+/// 受け取る本文の大きさ。
+const MOST: usize = 2 << 20;
 
 /// 今動いているもの。始める前と、始め直す間は、ない。
 #[derive(Clone)]
@@ -53,7 +57,18 @@ pub fn local(hub: Hub) -> Router {
         .merge(pushes::router())
         .merge(talks::router())
         .layer(middleware::from_fn(guard::local_guard))
+        .layer(middleware::from_fn(whole))
         .with_state(hub)
+}
+
+/// 本文を受け取り終えてから、中へ渡す。読まずに断って接続を閉じると、まだ送っている相手には、断った答えが届かず、
+/// つながらなかったように見える。
+async fn whole(request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    match to_bytes(body, MOST).await {
+        Ok(body) => next.run(Request::from_parts(parts, body.into())).await,
+        Err(_) => Refused::too_large().into_response(),
+    }
 }
 
 /// DBとプロセスを待つ仕事。
@@ -135,6 +150,11 @@ impl Refused {
 
     pub fn invalid(say: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "invalid_input", say)
+    }
+
+    fn too_large() -> Self {
+        let say = "本文が大きすぎるか、途中で切れた";
+        Self::new(StatusCode::PAYLOAD_TOO_LARGE, "invalid_input", say)
     }
 
     fn unknown_caller() -> Self {

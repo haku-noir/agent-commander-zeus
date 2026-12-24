@@ -2,6 +2,9 @@
 
 mod common;
 
+use std::io::{Read, Write};
+use std::time::Duration;
+
 use acz_fake_provider::harness::Script;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::json;
@@ -261,4 +264,32 @@ fn acz_53_only_a_known_caller_is_answered() {
     assert_eq!(told.unwrap().status, 409);
     house.until(STATES, "completed");
     house.check();
+}
+
+/// 本文を送り終える前に断ると決まっても、断った答えは、必ず届く
+#[test]
+fn a_refusal_reaches_a_caller_that_is_still_sending() {
+    let house = House::new(Kind::Claude, &answers());
+    let _live = house.start();
+    let port = house.port();
+    for (path, host, status) in [
+        ("/agent/v1/push/list", format!("127.0.0.1:{port}"), "401"),
+        ("/agent/v1/push/list", "example.test".into(), "403"),
+    ] {
+        let mut line = std::net::TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
+        line.set_read_timeout(Some(LIMIT)).unwrap();
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Content-Length: 4\r\nConnection: close\r\n\r\n"
+        );
+        line.write_all(head.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        line.write_all(b"nu").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        line.write_all(b"ll").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let mut told = String::new();
+        line.read_to_string(&mut told).unwrap();
+        assert!(told.starts_with(&format!("HTTP/1.1 {status}")), "{told}");
+    }
 }
