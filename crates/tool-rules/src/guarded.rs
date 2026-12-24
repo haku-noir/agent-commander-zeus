@@ -118,14 +118,24 @@ impl<R: PathResolver> Locator<'_, R> {
         expanded
     }
 
-    /// 絶対の場所が文字列に現れれば、その部分を返す。どの位置にあっても拾う。
+    /// 守るデータ領域の場所が文字列に現れれば、その部分を返す。どの位置にあっても拾う。
     pub fn data_in_text(&self, text: &str) -> Option<String> {
-        if self.data_roots.is_empty() {
+        self.place_in_text(&self.data_roots, text, &|path| self.names_data(path))
+    }
+
+    /// `roots` のどれかの、絶対の場所が文字列に現れるか。`counts` は、その場所を数えるか。
+    pub fn place_in_text(
+        &self,
+        roots: &[PathBuf],
+        text: &str,
+        counts: &dyn Fn(&Path) -> bool,
+    ) -> Option<String> {
+        if roots.is_empty() {
             return None;
         }
         let text = unify(&self.expand(text));
         let lower = text.to_ascii_lowercase();
-        for root in &self.data_roots {
+        for root in roots {
             let shown = unify(&root.to_string_lossy());
             let shown = shown.strip_prefix("/?/").unwrap_or(&shown);
             let shown = shown.trim_end_matches('/').to_ascii_lowercase();
@@ -150,7 +160,7 @@ impl<R: PathResolver> Locator<'_, R> {
                     }
                     let rest = after.split(ends_path).next().unwrap_or_default();
                     let path = format!("{}{rest}", root.to_string_lossy());
-                    if self.names_data(Path::new(&path)) {
+                    if counts(Path::new(&path)) {
                         return Some(format!("{}{rest}", &text[at..end]));
                     }
                 }

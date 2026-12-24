@@ -11,14 +11,20 @@ pub(crate) type Found = (&'static str, String);
 /// 公開の操作を持つ、パッケージの道具。
 const PACKAGE: &str = "npm pnpm yarn bun cargo docker podman buildah gem twine uv poetry pdm hatch flit maturin \
     vsce ovsx lerna changeset jsr deno nuget pod mix oras crane anaconda hf huggingface-cli mvn \
-    mvnw gradle gradlew";
+    mvnw gradle gradlew composer expo dotnet swift conda rattler-build rye pixi sbt mill lein \
+    cabal stack opam luarocks dart flutter nimble conan wasmer wapm wasm-pack snapcraft \
+    charmcraft ansible-galaxy nx rush web-ext dvc jf jfrog xcrun altool setup.py";
 
 /// 動かすこと自体が公開になる道具。
 const RELEASE: &str = "semantic-release release-it np goreleaser surge";
 
 const CLOUD: &str = "aws gcloud gsutil az azcopy kubectl helm eksctl terraform tofu pulumi cdk sam serverless \
     vercel netlify firebase heroku fly flyctl wrangler railway doctl gh glab hub supabase stripe \
-    eas rclone s3cmd ngrok cloudflared";
+    eas rclone s3cmd ngrok cloudflared now sst amplify oci ibmcloud aliyun linode-cli hcloud scw \
+    openstack nomad oc argocd skaffold okteto chalice zappa modal deployctl convex turso neonctl \
+    pscale appwrite clasp shopify sf sfdx twilio sentry-cli codecov datadog-ci terragrunt cdktf \
+    packer bq ossutil b2 skopeo kaggle wandb replicate openai tailscale localtunnel vault op bw \
+    doppler";
 
 const PUBLISH_VERBS: &str = "publish push upload yank unpublish deprecate dist-tag hex.publish deploy release \
     release:perform uploadarchives";
@@ -31,14 +37,23 @@ const LOCAL_VERBS: &str = "run run-script exec x dlx test t start stop restart i
     pack package prune rebuild config cache version why help build b check c clippy fmt doc tree \
     metadata bench nextest fix clean fetch vendor pull ps images logs inspect cp tag save load \
     network volume system kill wait sync lock pip venv tool python env shell develop lint \
-    compile verify task download";
+    compile verify task download sdist bdist_wheel doctor analyze export";
 
 /// クラウドのCLIの、読むだけの操作。
 const READ_VERBS: &str = "list ls describe show get view status diff checks logs log tail top explain search info \
     version help whoami about inspect read stat du cat wait watch validate fmt plan preview \
-    output graph providers init template lint history synth can-i cluster-info api-resources \
+    output graph providers template lint history synth can-i cluster-info api-resources \
     api-versions get-contexts current-context get-value tree size check lsd lsf lsl lsjson \
-    md5sum sha1sum completion clone checkout download dev";
+    md5sum sha1sum completion download";
+
+/// 群の名前を挟まずに使い、手元だけで働く操作。
+const LOCAL_STEPS: &str = "terraform:init tofu:init terragrunt:init sam:init cdk:init serverless:init vercel:dev \
+    vercel:build netlify:dev netlify:build wrangler:dev sam:build now:dev tailscale:ip \
+    tailscale:ping tailscale:netcheck";
+
+/// 文章の中では、ふつうの言葉と見分けられない名前。
+const PLAIN_WORDS: &str = "http https ssh ftp telnet now modal stack surge hub pod mix crane mill flutter dart swift \
+    convex expo vault conan";
 
 /// 文章の中で見つけたときに、書き込みとみなす操作。
 const WRITE_VERBS: &str = "create delete deploy apply publish push upload merge edit close comment destroy run up cp mv \
@@ -116,6 +131,10 @@ pub(crate) fn classify(program: &str, args: &[&str], more: bool) -> Option<Found
         (!args.iter().any(harmless))
             .then(|| (rule::PACKAGE_PUBLISH, format!("外部への公開: {program}")))
     } else if listed(CLOUD, program) {
+        if shows_secret(program, args) {
+            let what = format!("鍵を画面に出す操作: {program}");
+            return Some((rule::SECRET_READ, what));
+        }
         (!cloud_reads(program, args, more)).then(|| {
             let what = format!("クラウド・外部サービスのCLIによる書き込み: {program}");
             (rule::CLOUD_CLI, what)
@@ -138,12 +157,34 @@ fn package(program: &str, args: &[&str], more: bool) -> Option<Found> {
     if matches!(program, "docker" | "podman" | "buildah") && lower.iter().any(pushes) {
         return publish("--push");
     }
-    let java = matches!(program, "mvn" | "mvnw" | "gradle" | "gradlew");
+    let has = |word: &str| lower.iter().any(|a| a.contains(word));
+    match program {
+        // `dotnet publish` は、送り先の指定がなければ、手元に書くだけ。
+        "dotnet" => {
+            let nuget = has("nuget") && lower.iter().any(|a| a == "push" || a == "delete");
+            let sent = nuget
+                || ["publishprofile", "containerregistry"]
+                    .iter()
+                    .any(|w| has(w));
+            return sent.then(|| publish("")).flatten();
+        }
+        "expo" if ["publish", "upload:", "build:"].iter().any(|w| has(w)) => return publish(""),
+        "xcrun" | "altool" => {
+            let sent = has("--upload") || lower.iter().any(|a| a == "submit");
+            return sent.then(|| publish("")).flatten();
+        }
+        _ => {}
+    }
+    let java = listed("mvn mvnw gradle gradlew sbt mill lein", program);
     for arg in lower.iter().filter(|a| !a.starts_with('-')) {
         // `:app:publish` は、gradle の書き方。
         let verb = arg.rsplit(':').next().unwrap_or(arg);
         if java {
             let local = verb.contains("local");
+            // コンテナの像を、そのまま送る。
+            if verb == "jib" || arg.ends_with("jib:build") {
+                return publish("jib");
+            }
             if listed(PUBLISH_VERBS, arg.as_str()) || (verb.starts_with("publish") && !local) {
                 return publish("");
             }
@@ -158,7 +199,7 @@ fn package(program: &str, args: &[&str], more: bool) -> Option<Found> {
         // `deploy` と `release` は、道具によって手元だけの意味になる。
         let known = match arg.as_str() {
             "deploy" => matches!(program, "lerna" | "deno"),
-            "release" => matches!(program, "cargo" | "lerna"),
+            "release" => matches!(program, "cargo" | "lerna" | "nx" | "snapcraft"),
             verb => listed(PUBLISH_VERBS, verb),
         };
         if known {
@@ -181,8 +222,8 @@ fn package(program: &str, args: &[&str], more: bool) -> Option<Found> {
     }
 }
 
-/// クラウドのCLIの操作が、読むだけと分かるか。
-fn cloud_reads(program: &str, args: &[&str], more: bool) -> bool {
+/// 引数のうち、旗とその値を除いた言葉。
+fn cloud_words(args: &[&str]) -> Vec<String> {
     let mut words = Vec::new();
     let mut skip = false;
     for arg in args {
@@ -195,6 +236,52 @@ fn cloud_reads(program: &str, args: &[&str], more: bool) -> bool {
             words.push(arg.to_ascii_lowercase());
         }
     }
+    words
+}
+
+/// 鍵、合言葉、札を、画面に出すか。出たものは、会話に残る。
+fn shows_secret(program: &str, args: &[&str]) -> bool {
+    let words = cloud_words(args);
+    let word = |at: usize| words.get(at).map_or("", String::as_str);
+    let any = |list: &str| words.iter().any(|w| listed(list, w));
+    let flag = |name: &str| args.iter().any(|a| a.starts_with(name));
+    match program {
+        "aws" => {
+            let op = word(1);
+            let named = ["token", "password", "credentials", "secret-value"];
+            (op.starts_with("get-") || op.starts_with("batch-get-") || op.starts_with("export-"))
+                && named.iter().any(|part| op.contains(part))
+                || flag("--with-decryption")
+                || op == "decrypt"
+        }
+        "kubectl" | "oc" => {
+            let secret = |w: &String| {
+                w.split(['/', ',', '.'])
+                    .any(|part| matches!(part, "secret" | "secrets"))
+            };
+            matches!(word(0), "get" | "describe") && words.iter().any(secret)
+                || word(0) == "config" && flag("--raw")
+                || any("token")
+        }
+        "gcloud" => {
+            words.iter().any(|w| w.starts_with("print-")) || word(0) == "secrets" && any("access")
+        }
+        "az" => {
+            let read = any("show download list get");
+            any("get-access-token") || read && any("secret credential keys connection-string")
+        }
+        "gh" | "glab" => word(0) == "auth" && word(1) == "token",
+        "heroku" => word(0) == "config" || word(0) == "config:get",
+        "rclone" => word(0) == "config" && any("show dump"),
+        "vault" | "op" | "bw" => any("get read show item export"),
+        "doppler" => word(0) == "secrets",
+        _ => false,
+    }
+}
+
+/// クラウドのCLIの操作が、読むだけと分かるか。分からなければ、書き込みとみなす。
+fn cloud_reads(program: &str, args: &[&str], more: bool) -> bool {
+    let words = cloud_words(args);
     let flag = |names: &[&str]| {
         args.iter().any(|a| {
             names
@@ -202,19 +289,24 @@ fn cloud_reads(program: &str, args: &[&str], more: bool) -> bool {
                 .any(|n| a == n || a.strip_prefix(n).is_some_and(|rest| rest.starts_with('=')))
         })
     };
-    if words.is_empty() {
-        return !more;
-    }
-    if flag(&["--help"]) || words[0] == "help" {
+    let Some(first) = words.first().map(String::as_str) else {
+        // `vercel` と `vercel --prod` は、言葉がなくても公開する。
+        let about = |a: &&str| matches!(*a, "--version" | "-v" | "-V" | "--help" | "-h");
+        return !more && !args.is_empty() && args.iter().all(about);
+    };
+    if flag(&["--help"]) || args.last() == Some(&"-h") || first == "help" {
         return true;
     }
-    let first = words[0].as_str();
     let second = words.get(1).map(String::as_str);
     let last = words.last().map_or("", String::as_str);
     let remote = |place: &str| {
         // `C:` のような一文字は、手元のドライブ。
         place.contains("://") || place.find(':').is_some_and(|at| at > 1)
     };
+    if listed(LOCAL_STEPS, &format!("{program}:{first}")) {
+        return !flag(&["--remote"]);
+    }
+    let reads = |word: &str| listed(READ_VERBS, word);
     match program {
         "gh" | "glab" if first == "api" => {
             let sends = [
@@ -235,8 +327,11 @@ fn cloud_reads(program: &str, args: &[&str], more: bool) -> bool {
             };
             second != Some("graphql") && !flag(&sends) && !args.iter().any(attached)
         }
-        // `gh auth token` は、鍵を画面に出す。
-        "gh" | "glab" if first == "auth" => second == Some("status"),
+        "gh" | "glab" | "hub" => {
+            // `gh pr view` のように、群の名前の次が操作。
+            matches!(first, "status" | "search" | "version")
+                || second.is_some_and(|op| reads(op) || matches!(op, "clone" | "checkout"))
+        }
         "aws" => {
             let Some(op) = second else {
                 return false;
@@ -244,16 +339,12 @@ fn cloud_reads(program: &str, args: &[&str], more: bool) -> bool {
             if first == "s3" && matches!(op, "cp" | "sync") {
                 return words.len() == 4 && !remote(last) && !flag(&["--delete"]);
             }
-            let secret = ["token", "password", "credentials"]
-                .iter()
-                .any(|part| op.contains(part));
-            let read = ["describe-", "list-", "get-", "head-", "lookup-", "filter-"]
+            ["describe-", "list-", "get-", "head-", "lookup-", "filter-"]
                 .iter()
                 .any(|p| op.starts_with(p))
-                || matches!(op, "ls" | "wait" | "tail" | "help");
-            read && !secret
+                || matches!(op, "ls" | "wait" | "tail" | "help")
         }
-        "gsutil" | "rclone" | "azcopy" | "s3cmd"
+        "gsutil" | "rclone" | "azcopy" | "s3cmd" | "ossutil"
             if matches!(first, "cp" | "copy" | "copyto" | "sync" | "get" | "rsync") =>
         {
             words.len() >= 3 && !remote(last) && !computed(last)
@@ -261,20 +352,29 @@ fn cloud_reads(program: &str, args: &[&str], more: bool) -> bool {
         "terraform" | "tofu" if matches!(first, "state" | "workspace") => {
             second.is_some_and(|op| matches!(op, "list" | "show" | "select" | "pull"))
         }
-        "vercel" | "netlify" | "sam" | "eas" if first == "build" => true,
+        "kubectl" | "oc" => match first {
+            "rollout" | "config" | "auth" => second.is_some_and(reads),
+            _ => reads(first),
+        },
+        "eas" if first == "build" => flag(&["--local"]),
         _ => {
-            // 群の名前は飛ばし、初めに出た操作で決める。
-            for word in &words {
-                let word = word.rsplit(':').next().unwrap_or(word);
-                if listed(READ_VERBS, word) {
+            // 群の名前は飛ばし、初めに出た操作で決める。奥まで探すと、対象の名前を操作と取り違える。
+            let depth = if matches!(program, "gcloud" | "az") {
+                5
+            } else {
+                3
+            };
+            for word in words.iter().take(depth) {
+                if let Some((_, op)) = word.split_once(':') {
+                    return reads(op);
+                }
+                if reads(word) {
                     return true;
                 }
-                if listed(WRITE_VERBS, word) || computed(word) {
-                    // `gh run list` の `run` は、群の名前。
-                    let group = word == "run" || word == "release";
-                    if !(group && matches!(program, "gh" | "glab" | "gcloud")) {
-                        return false;
-                    }
+                // `gcloud run services list` の `run` は、群の名前。
+                let group = word == "run" && program == "gcloud";
+                if (listed(WRITE_VERBS, word) || computed(word)) && !group {
+                    return false;
                 }
             }
             false
@@ -496,8 +596,9 @@ pub(crate) fn mentioned(text: &str) -> Vec<Found> {
         let words = tokens(line);
         for (at, word) in words.iter().enumerate() {
             let program = named(word);
-            // 文章の中の `http` や `np` などは、名前だけでは決められない。
-            if !is_outward(&program) || program.len() < 3 && program != "gh" && program != "az" {
+            let vague = program.len() < 3 && !matches!(program.as_str(), "gh" | "az")
+                || listed(PLAIN_WORDS, &program);
+            if !is_outward(&program) || vague {
                 continue;
             }
             let rest: Vec<&str> = words[at + 1..]
@@ -508,6 +609,12 @@ pub(crate) fn mentioned(text: &str) -> Vec<Found> {
             let hit = if listed(PACKAGE, program.as_str()) {
                 package(&program, &rest, false)
             } else if listed(CLOUD, program.as_str()) {
+                // `vercel --prod` は、言葉がなくても公開する。
+                let bare = program == "vercel"
+                    && match rest.first() {
+                        Some(next) => next.starts_with("--prod"),
+                        None => at == 0,
+                    };
                 let near = rest.iter().filter(|w| !w.starts_with('-')).take(3);
                 let writes = near.map(|w| w.to_ascii_lowercase()).any(|w| {
                     listed(WRITE_VERBS, w.as_str())
@@ -516,12 +623,8 @@ pub(crate) fn mentioned(text: &str) -> Vec<Found> {
                         || w.starts_with("delete-")
                         || w == "api"
                 });
-                writes.then(|| classify(&program, &rest, false)).flatten()
-            } else if matches!(
-                program.as_str(),
-                "http" | "https" | "ssh" | "ftp" | "nc" | "telnet"
-            ) {
-                None
+                classify(&program, &rest, false)
+                    .filter(|(found, _)| writes || bare || *found == rule::SECRET_READ)
             } else {
                 classify(&program, &rest, false)
             };
@@ -616,6 +719,16 @@ mod tests {
             "mvn deploy",
             "npm $SUB",
             "semantic-release",
+            "dotnet nuget push x.nupkg",
+            "dotnet publish -p:PublishProfile=Web",
+            "expo publish",
+            "composer publish",
+            "swift package-registry publish a.b 1.0.0",
+            "sbt publishSigned",
+            "gradlew jib",
+            "dart pub publish",
+            "nx release",
+            "xcrun altool --upload-app -f a.ipa",
         ] {
             assert_eq!(found(command), Some(rule::PACKAGE_PUBLISH), "{command}");
         }
@@ -630,6 +743,12 @@ mod tests {
             "twine check dist",
             "goreleaser build",
             "npm install $PKG",
+            "dotnet publish -c Release",
+            "dotnet build",
+            "swift build",
+            "expo start",
+            "sbt publishLocal",
+            "flutter build apk",
         ] {
             assert_eq!(found(command), None, "{command}");
         }
@@ -647,19 +766,31 @@ mod tests {
             "gh api -XPOST repos/a/b",
             "gh api repos/a/b -f x=1",
             "gh api graphql",
-            "gh auth token",
             "gh something-new list-of",
             "aws s3 cp a s3://bucket/a",
             "aws s3 rm s3://bucket/a",
             "aws ec2 run-instances",
-            "aws sts get-session-token",
             "gcloud run deploy x",
-            "gcloud auth print-access-token",
+            "gcloud sql instances clone a b",
             "kubectl apply -f a.yaml",
             "terraform apply",
             "terraform state rm x",
             "rclone copy a remote:b",
+            // 言葉がなくても公開する。
+            "vercel",
+            "vercel --prod",
+            "vercel ./site",
+            "now",
             "vercel --prod x",
+            "sst deploy",
+            "sst dev",
+            "amplify push",
+            "amplify init",
+            "eas build",
+            "kubectl annotate pod list",
+            "heroku pipelines:promote status",
+            "wrangler dev --remote",
+            "tailscale funnel 8080",
         ] {
             assert_eq!(found(command), Some(rule::CLOUD_CLI), "{command}");
         }
@@ -678,9 +809,43 @@ mod tests {
             "kubectl -n x get pods",
             "terraform plan",
             "rclone copy remote:b C:/tmp",
+            "vercel --version",
+            "vercel ls",
+            "vercel dev",
+            "terraform init",
+            "kubectl rollout status deploy/x",
+            "heroku apps:info",
+            "eas build --local",
+            "tailscale status",
         ] {
             assert_eq!(found(command), None, "{command}");
         }
+    }
+
+    #[test]
+    fn printing_a_key_is_never_only_reading() {
+        for command in [
+            "aws secretsmanager get-secret-value --secret-id x",
+            "aws ssm get-parameter --name x --with-decryption",
+            "aws sts get-session-token",
+            "aws ecr get-login-password",
+            "kubectl get secret x -o yaml",
+            "kubectl -n a get secrets",
+            "kubectl get secret/x",
+            "kubectl config view --raw",
+            "gcloud secrets versions access latest --secret x",
+            "gcloud auth print-access-token",
+            "az keyvault secret show --name x",
+            "az account get-access-token",
+            "gh auth token",
+            "heroku config",
+            "vault kv get x",
+            "op read op://a/b",
+        ] {
+            assert_eq!(found(command), Some(rule::SECRET_READ), "{command}");
+        }
+        let script = "run(['aws', 'secretsmanager', 'get-secret-value'])";
+        assert!(mentioned(script).iter().any(|f| f.0 == rule::SECRET_READ));
     }
 
     #[test]

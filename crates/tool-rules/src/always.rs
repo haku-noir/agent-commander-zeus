@@ -3,6 +3,7 @@
 //! 公開と課金の操作、検査を通らないpush、文として読めないコマンドを見つける。別のプログラムを動かす
 //! ことそのものは数えない。ただし、渡している文の中に当たるものが文字として見えれば、数える。
 
+use crate::products;
 use crate::publish::{self, Found, tokens};
 use crate::shell::Word;
 use crate::{EvalContext, NoPushList, RuleHit, Verdict, ask, hit, rule};
@@ -148,7 +149,14 @@ pub(crate) fn script(ctx: &EvalContext, program: &str, text: &str, hits: &mut Ve
     if ctx.push_broker && broker_variable(text) {
         hits.push(unscanned("台本の中で、pushの検査に使う環境変数に触れる"));
     }
+    if let Some(given) = &ctx.given {
+        hits.extend(products::calls_screen(given, text));
+        hits.extend(products::environment_in_text(text));
+    }
     for line in text.lines() {
+        if let Some(given) = &ctx.given {
+            hits.extend(products::check_text(given, line));
+        }
         let words = tokens(line);
         for (at, word) in words.iter().enumerate() {
             if publish::named(word) == "git" {

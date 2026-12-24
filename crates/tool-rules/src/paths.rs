@@ -81,6 +81,7 @@ pub(crate) struct Locator<'a, R: PathResolver> {
     pub(crate) scratch: Option<(PathBuf, PathBuf)>,
     /// 添付の置き場所。形は `scratch` と同じ。
     pub(crate) attachments: Option<(PathBuf, PathBuf)>,
+    pub(crate) wards: crate::wards::Wards,
     resolver: &'a R,
 }
 
@@ -126,6 +127,7 @@ impl<'a, R: PathResolver> Locator<'a, R> {
             no_push_roots,
             scratch,
             attachments,
+            wards: crate::wards::Wards::new(ctx, resolver),
             resolver,
         }
     }
@@ -406,6 +408,16 @@ impl<'a, R: PathResolver> Locator<'a, R> {
             .data_roots
             .iter()
             .any(|root| is_within(root, path) || is_within(path, root))
+    }
+
+    /// `path` から下をまとめて読むと、守っている場所の中身が入るか。`excluded` は、除いた名前。
+    pub fn reads_guarded(&self, path: &Path, excluded: &[&str]) -> bool {
+        self.data_roots.iter().any(|root| {
+            let below = root.strip_prefix(path).unwrap_or(root).to_string_lossy();
+            let below = below.replace('\\', "/");
+            let name = below.rsplit('/').next().unwrap_or_default();
+            is_within(path, root) && !excluded.iter().any(|e| *e == below || *e == name)
+        })
     }
 
     pub fn search_overlaps_no_push(&self, path: &Path) -> bool {

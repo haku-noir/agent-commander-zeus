@@ -15,20 +15,23 @@ mod mode;
 mod overrides;
 mod paths;
 mod plain;
+mod products;
 mod publish;
 mod sed;
 mod shell;
 mod shell_rules;
+mod wards;
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 pub use cwd::{Cwds, ShellTransition, shell_after};
-pub use judge::{AskKind, Facts, Judged, McpClass, judge, mcp_key};
+pub use judge::{AskKind, Facts, Judged, McpClass, Origin, judge, judge_ask, mcp_key};
 pub use mode::{AUTO_RULES, ApprovalMode, verdict_under};
 pub use overrides::{OverrideError, PathOverride, RuleOverrides, ShellOverride};
 pub use paths::{FsPathResolver, PathResolver};
+pub use products::Given;
 
 /// 評価の結論。下へ行くほど厳しい。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -86,6 +89,10 @@ pub mod rule {
     pub const WRITE_OUTSIDE_WORKTREE: &str = "write_outside_worktree";
     pub const PROTECTED_FILE: &str = "protected_file";
     pub const DATA_ACCESS: &str = "data_access";
+    /// 3製品の設定ファイルへの書き込み。
+    pub const SETTINGS_WRITE: &str = "settings_write";
+    /// 凍結したリポジトリへの書き込み。
+    pub const FROZEN_WRITE: &str = "frozen_write";
     pub const EXTERNAL_DB_ACCESS: &str = "external_db_access";
     pub const GIT_PUSH: &str = "git_push";
     /// 仲介役の検査を通らないpush。
@@ -106,7 +113,19 @@ pub mod rule {
     pub const WEB_READ: &str = "web_read";
     pub const REMOTE_ACCESS: &str = "remote_access";
     pub const CLOUD_CLI: &str = "cloud_cli";
+    /// 鍵を画面に出す操作。
+    pub const SECRET_READ: &str = "secret_read";
     pub const PACKAGE_PUBLISH: &str = "package_publish";
+    /// ACZが渡した値を変えるか、外す。
+    pub const GIVEN_VALUE: &str = "given_value";
+    /// 人だけの操作。
+    pub const PERSON_ONLY: &str = "person_only";
+    /// ACZのサーバーを直接呼ぶ。
+    pub const SCREEN_ACCESS: &str = "screen_access";
+    /// 代理の記録。発端のTurnを確かめるまでの、内側だけの印。
+    pub(crate) const PROXY_ORIGIN: &str = "proxy_origin";
+    /// Codexの囲いの外で動かす。
+    pub const OUTSIDE_SANDBOX: &str = "outside_sandbox";
     pub const AUTH_CHANGE: &str = "auth_change";
     pub const OS_CHANGE: &str = "os_change";
     pub const UNEVALUABLE: &str = "unevaluable";
@@ -172,6 +191,7 @@ pub struct EvalContext {
     pub protected_branches: Vec<String>,
     /// 守るデータ領域。この中を直接読むことも書くことも、拒否する。
     /// スレッド自身の一時ファイルと添付の置き場所は、この中にあっても除く。
+    /// 今のプロバイダに送れない場所（`path_rules`）も、ここに入れる。
     pub data_roots: Vec<PathBuf>,
     /// 外へ出してはならないリポジトリ。どの承認モードでも、プロジェクトの上書きでも緩められない。
     pub no_push: NoPushList,
@@ -181,6 +201,12 @@ pub struct EvalContext {
     pub attachments_root: Option<PathBuf>,
     /// `git push` を、送る直前に仲介役が受けるか。受けるなら、普通のpushは実行の段階で尋ねない。
     pub push_broker: bool,
+    /// ACZがエージェントのプロセスに渡したもの。`None` なら、3製品の規則を使わない。
+    pub given: Option<Given>,
+    /// 3製品の設定ファイル。書かせない。そこに書かれた実行ファイルを、3製品が囲いの外で動かすため。
+    pub settings: Vec<PathBuf>,
+    /// 凍結したリポジトリの本体と、すべての作業場所。書かせない。
+    pub frozen: Vec<PathBuf>,
 }
 
 impl EvalContext {
@@ -194,6 +220,9 @@ impl EvalContext {
             scratch_root: None,
             attachments_root: None,
             push_broker: false,
+            given: None,
+            settings: Vec::new(),
+            frozen: Vec::new(),
         }
     }
 
@@ -210,6 +239,17 @@ impl EvalContext {
         };
         roots.push(root.into());
         self.no_push = NoPushList::Listed(roots);
+        self
+    }
+
+    /// 凍結したリポジトリの場所を足す。そこからのpushも禁じる。
+    pub fn with_frozen(mut self, places: impl IntoIterator<Item = PathBuf>) -> Self {
+        for place in places {
+            self.frozen.push(place.clone());
+            if matches!(self.no_push, NoPushList::Listed(_)) {
+                self = self.with_no_push_root(place);
+            }
+        }
         self
     }
 
@@ -297,7 +337,8 @@ pub(crate) fn data_denied(what: &str) -> RuleHit {
             rule::DATA_ACCESS,
             Verdict::Deny,
             format!(
-                "守っているデータ領域には直接触れられない（自分の一時フォルダと添付は除く）: {what}"
+                "守っている場所には直接触れられない: {what}。3製品の中身は `wmh show`、`kbp open`、\
+                 `acz thread read` で読む。一時ファイルは、自分の一時フォルダに置く"
             ),
         )
     }

@@ -9,11 +9,12 @@ use crate::paths::Located;
 use crate::paths::{Location, Locator, PathResolver};
 use crate::shell::Separator;
 use crate::shell::{self, Syntax, Word};
+use crate::wards::Ward;
 use crate::{
     Decision, Dialect, EvalContext, FileOp, NoPushList, RuleHit, Verdict, ask, data_denied, hit,
     rule,
 };
-use crate::{plain, publish};
+use crate::{plain, products, publish};
 
 /// `bash -c "..."` のような入れ子をたどる深さの上限。超えたら評価不能として確認に回す。
 const MAX_DEPTH: usize = 4;
@@ -185,6 +186,14 @@ impl<R: PathResolver> Reader<'_, R> {
             }
         };
         // .NETの呼び出しは、コマンドの形をしていない。
+        if syntax == Syntax::PowerShell
+            && self.ctx.given.is_some()
+            && command
+                .to_ascii_lowercase()
+                .contains("]::setenvironmentvariable")
+        {
+            hits.extend(products::environment_in_text(command));
+        }
         if syntax == Syntax::PowerShell && publish::calls_out(command, publish::DOTNET_CALLS) {
             hits.push(surely(
                 rule::NETWORK_SEND,
@@ -226,7 +235,10 @@ impl<R: PathResolver> Reader<'_, R> {
         }
         match always::reading(body, outer) {
             Reading::Text => {}
-            Reading::Script => always::script(self.ctx, "", &body.text, hits),
+            Reading::Script => {
+                always::script(self.ctx, "", &body.text, hits);
+                hits.extend(self.locator.wards_in_text(&body.text));
+            }
             Reading::Commands => {
                 self.run(&body.text, Syntax::Shell, origin, hits);
             }
@@ -1303,7 +1315,11 @@ impl<R: PathResolver> Scope<'_, R> {
             words.drain(..2);
         }
         if self.overrides.is_some() {
-            always::environment(self.ctx, segment, &moved_program(&words), hits);
+            let program = moved_program(&words);
+            always::environment(self.ctx, segment, &program, hits);
+            if let Some(given) = &self.ctx.given {
+                hits.extend(products::environment(given, segment, &program));
+            }
         }
         let mut generated;
         self.cdpath |= words.iter().any(|w| w.assignment() == Some("CDPATH"));
@@ -1468,6 +1484,13 @@ impl<R: PathResolver> Scope<'_, R> {
         }
 
         // アプリ自身の制御 CLI。権限はサーバーがトークンの役割で確かめる。
+        if let Some(given) = self.ctx.given.as_ref().filter(|_| self.overrides.is_some())
+            && products::is_product(&program)
+        {
+            let args: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+            hits.extend(products::check(given, &program, &args));
+            return;
+        }
         if program == "acz" {
             return;
         }
@@ -1530,6 +1553,7 @@ impl<R: PathResolver> Scope<'_, R> {
         } else {
             self.program_rules(&program, args, hits, nested);
             if self.overrides.is_some() {
+                self.ward_rules(&program, args, hits);
                 self.outward_rules(&program, args, rest, check, nested.is_empty(), hits);
             }
         }
@@ -1600,6 +1624,68 @@ impl<R: PathResolver> Scope<'_, R> {
         self.failure = Some(result.failure);
     }
 
+    /// 書かせない場所と、守っている場所を中に含む、まとめての読み取り。
+    fn ward_rules(&self, program: &str, args: &[&Word], hits: &mut Vec<RuleHit>) {
+        let texts: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+        let places: Vec<(&str, Vec<Located>)> = texts
+            .iter()
+            .filter(|t| !t.starts_with('-'))
+            .map(|t| (*t, self.cwd.locate(self.locator, t, false)))
+            .collect();
+        hits.extend(self.locator.ward_program(program, &places));
+
+        let has = |flags: &[char], long: &str| {
+            texts.iter().any(|t| {
+                t.eq_ignore_ascii_case(long)
+                    || t.starts_with('-') && !t.starts_with("--") && t.contains(flags)
+            })
+        };
+        let searches = match program {
+            "rg" | "ag" => true,
+            "grep" | "egrep" | "fgrep" => has(&['r', 'R'], "--recursive"),
+            "findstr" | "xcopy" => has(&[], "/s"),
+            _ => false,
+        };
+        let copies = match program {
+            "cp" => has(&['r', 'R', 'a'], "--recursive"),
+            "copy-item" | "cpi" => texts
+                .iter()
+                .any(|t| ps_flag(&t.to_ascii_lowercase(), "-recurse", 2)),
+            "rsync" | "robocopy" | "tar" | "zip" | "7z" => true,
+            _ => false,
+        };
+        if !(searches || copies) {
+            return;
+        }
+        // 検索では、初めの語は探す文字。場所がなければ、現在地から探す。
+        let pattern = searches && !has(&['e', 'f'], "--regexp");
+        let mut from = places;
+        if pattern && !from.is_empty() {
+            from.remove(0);
+        }
+        if from.is_empty() {
+            from.push((".", self.cwd.locate(self.locator, ".", false)));
+        }
+        let excluded: Vec<&str> = texts
+            .iter()
+            .filter_map(|t| {
+                t.strip_prefix('!')
+                    .or(t.split_once("=!").map(|(_, name)| name))
+            })
+            .map(|name| name.trim_matches(['/', '*']))
+            .collect();
+        let overlaps = from.iter().flat_map(|(_, places)| places).any(|place| {
+            let paths = || place.lexical.iter().chain(&place.real);
+            !place.in_data && paths().any(|p| self.locator.reads_guarded(p, &excluded))
+        });
+        if overlaps {
+            hits.push(surely(
+                rule::DATA_ACCESS,
+                "守っている場所を中に含む、まとめての読み取り。場所を絞るか、`rg -g '!<場所>'` で除けば、確認は要らない",
+            ));
+        }
+    }
+
     /// 公開と課金。別の道具に渡す文章の中も見る。
     fn outward_rules(
         &self,
@@ -1636,6 +1722,11 @@ impl<R: PathResolver> Scope<'_, R> {
         let more = rest == Rest::Computed;
         let found = publish::classify(program, &texts, more)
             .or_else(|| publish::classify(program, &unescaped, more));
+        if let Some(given) = &self.ctx.given
+            && !always::only_text(program)
+        {
+            hits.extend(products::calls_screen(given, &texts.join(" ")));
+        }
         if let Some(found) = found {
             hits.push(always::outward(found));
         } else if !always::only_text(program)
@@ -1643,6 +1734,8 @@ impl<R: PathResolver> Scope<'_, R> {
             && (opaque || !always::is_shell(program))
         {
             // 引数に、別のコマンドや台本が入っていることがある。
+            // このコマンド自身が権限を変えるかは、`ward_rules` で見ている。
+            hits.extend(self.locator.wards_in_text(&texts.join(" ")));
             let mut words = texts;
             if !publish::is_outward(program) {
                 words.insert(0, program);
@@ -1764,6 +1857,7 @@ impl<R: PathResolver> Scope<'_, R> {
                 located.file_name = name.to_string_lossy().into_owned();
             }
             hits.extend(path_hits(&located, FileOp::Write, raw));
+            hits.extend(self.locator.ward_hits(&located, FileOp::Write));
             if !is_protected_file(raw) && Self::protected(&located, raw) {
                 hits.push(ask(
                     rule::PROTECTED_FILE,
@@ -2233,6 +2327,12 @@ impl<R: PathResolver> Scope<'_, R> {
                 format!("外部への送信: git {sub}"),
             ));
         }
+        if sub == "credential" && rest.contains(&"fill") {
+            hits.push(surely(
+                rule::SECRET_READ,
+                "鍵を画面に出す操作: git credential",
+            ));
+        }
         let reads = rest.iter().any(|a| {
             a.starts_with("--get") || matches!(*a, "--list" | "-l" | "get" | "list" | "--unset")
         });
@@ -2409,6 +2509,14 @@ impl<R: PathResolver> Scope<'_, R> {
             ));
         }
         self.git_scripts(sub, rest, &args[..index], dodges, hits);
+        let here = self.cwd.locate(self.locator, ".", false);
+        let frozen = repositories
+            .iter()
+            .chain(&here)
+            .any(|place| self.locator.ward_of(place) == Some(Ward::Frozen));
+        if frozen && self.overrides.is_some() && !crate::wards::git_reads(sub, rest) {
+            hits.push(Ward::Frozen.denied());
+        }
         // push と同じ働きをする書き方も、push として扱う。
         let is_push = |name: &str| matches!(name, "push" | "send-pack" | "http-push");
         let pushes = is_push(sub)

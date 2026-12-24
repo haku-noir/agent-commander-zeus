@@ -1,11 +1,12 @@
 //! 道具の呼び出しを、拒否、必ず確認、承認モードに従う、に分ける（docs/DETAIL.md 10章）。
 
 use acz_provider_traits::ShellOrigin;
-use acz_provider_traits::link::{Shell, ToolAct};
+use acz_provider_traits::link::{Ask, Shell, ToolAct};
+use acz_rules::OriginRefusal;
 
 use crate::{
     ApprovalMode, Cwds, Decision, Dialect, EvalContext, FileOp, RuleHit, RuleOverrides,
-    ToolRequest, ToolRuleEngine, Verdict, ask, rule, verdict_under,
+    ToolRequest, ToolRuleEngine, Verdict, ask, products, rule, verdict_under,
 };
 
 /// 利用者に尋ねることの種類。画面の分け方に使う。
@@ -36,10 +37,36 @@ pub struct Facts<'a> {
     pub cwd: Option<&'a Cwds>,
     /// 道具の分類。[`mcp_key`] の値で引く。まだ決めていなければ `None`。
     pub mcp: &'a dyn Fn(&str) -> Option<McpClass>,
+    /// 代理の記録の発端のTurnに、利用者の発言があるか。`acz_rules::proxy_origin` で決める。
+    pub origin: &'a dyn Fn(Origin<'_>) -> Result<(), OriginRefusal>,
+}
+
+/// 代理の記録の発端。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin<'a> {
+    /// 指定がない。問い合わせているTurn。
+    Current,
+    /// `--source acz:thread/<ID>#turn=<番号>`。
+    Turn { thread: &'a str, turn: u64 },
+}
+
+impl<'a> Origin<'a> {
+    fn read(source: &'a str) -> Option<Self> {
+        if source.is_empty() {
+            return Some(Origin::Current);
+        }
+        let (thread, turn) = source.strip_prefix("acz:thread/")?.split_once("#turn=")?;
+        Some(Origin::Turn {
+            thread,
+            turn: turn.parse().ok()?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Judged {
+    /// どのモードでも、尋ねずに許す。3製品の公開操作だけのコマンド。
+    Allow,
     /// どのモードでも拒否する。
     Deny { reasons: Vec<String> },
     /// どのモードでも確認する。
@@ -52,6 +79,7 @@ impl Judged {
     /// 承認モードを当てはめた結論。
     pub fn under(&self, mode: ApprovalMode) -> Verdict {
         match self {
+            Judged::Allow => Verdict::Allow,
             Judged::Deny { .. } => Verdict::Deny,
             Judged::Always { .. } => Verdict::RequireApproval,
             Judged::ByMode(decision) => verdict_under(mode, std::slice::from_ref(decision)),
@@ -107,6 +135,25 @@ pub fn mcp_key(server: &str, tool: &str) -> String {
     format!("{server}/{tool}")
 }
 
+/// 届いた問い合わせを判断する。Codexの囲いの外で動かす求めかどうかも見る。
+///
+/// 3製品の公開操作だけなら、囲いの外でも尋ねずに許す（11章）。ほかは、全体を規則で判断したうえで、
+/// 囲いの外に出ること自体を、承認モードに従う確認として加える。囲いは、書ける場所と通信を狭めて
+/// いるので、外に出れば、規則が文字から見分けられないことも起こせるため。
+pub fn judge_ask(facts: &Facts<'_>, question: &Ask) -> Judged {
+    let judged = judge(facts, &question.act);
+    match judged {
+        Judged::ByMode(mut decision) if question.outside.is_some() => {
+            decision.hits.push(ask(
+                rule::OUTSIDE_SANDBOX,
+                "囲いの外で動かす（ほかの場所に書け、外と通信できる）",
+            ));
+            Judged::ByMode(Decision::from_hits(decision.hits))
+        }
+        judged => judged,
+    }
+}
+
 /// 一つの問い合わせを判断する。読み取れないものは、許してよいことにしない。
 pub fn judge(facts: &Facts<'_>, act: &ToolAct) -> Judged {
     let file = |op, path: &String| {
@@ -121,7 +168,18 @@ pub fn judge(facts: &Facts<'_>, act: &ToolAct) -> Judged {
             command,
             shell,
             cwd,
-        } => Judged::of(self::shell(facts, command, *shell, cwd)),
+        } => {
+            let given = facts.ctx.given.as_ref();
+            let products =
+                given.and_then(|given| products::only_products(given, command, dialect_of(*shell)));
+            match products {
+                Some(hits) => match with_origin(facts, Decision::from_hits(hits)) {
+                    decision if decision.hits.is_empty() => Judged::Allow,
+                    decision => Judged::of(decision),
+                },
+                None => Judged::of(with_origin(facts, self::shell(facts, command, *shell, cwd))),
+            }
+        }
         ToolAct::Read { path } => file(FileOp::Read, path),
         ToolAct::Search { path } => file(FileOp::Search, path),
         ToolAct::Write { path } => file(FileOp::Write, path),
@@ -134,7 +192,14 @@ pub fn judge(facts: &Facts<'_>, act: &ToolAct) -> Judged {
             None => Judged::always(AskKind::Tool, "まだ分類していない道具を使う"),
         },
         // 規則が許したことにはしない。URLや検索の語に、内容を載せて送れる。
-        ToolAct::Web { .. } => {
+        ToolAct::Web { url } => {
+            let given = facts.ctx.given.as_ref();
+            let screen = given
+                .zip(url.as_ref())
+                .and_then(|(given, url)| products::calls_screen(given, url));
+            if let Some(screen) = screen {
+                return Judged::of(Decision::from_hits(vec![screen]));
+            }
             let read = ask(
                 rule::WEB_READ,
                 "外から読む（URLか検索の語が、外へ送られる）",
@@ -172,13 +237,52 @@ fn shell(facts: &Facts<'_>, command: &str, shell: Shell, from: &ShellOrigin) -> 
             cwd
         }
     };
-    let dialect = match shell {
+    engine.shell(&ctx, command, Some(&cwd), dialect_of(shell))
+}
+
+fn dialect_of(shell: Shell) -> Dialect {
+    match shell {
         Shell::Posix => Dialect::Posix,
         Shell::PowerShell => Dialect::PowerShell,
         Shell::Cmd => Dialect::Cmd,
         Shell::Unstated => Dialect::Unstated,
+    }
+}
+
+/// 代理の記録の発端を確かめる。よければ印を外し、だめなら拒否に替える。
+fn with_origin(facts: &Facts<'_>, decision: Decision) -> Decision {
+    let mut hits = decision.hits;
+    let refused = |detail: &str| RuleHit {
+        verdict: Verdict::Deny,
+        hard: true,
+        ..ask(
+            rule::PERSON_ONLY,
+            format!("利用者の判断を代わりに記録できない。{detail}"),
+        )
     };
-    engine.shell(&ctx, command, Some(&cwd), dialect)
+    hits.retain_mut(|hit| {
+        if hit.rule != rule::PROXY_ORIGIN {
+            return true;
+        }
+        let Some(origin) = Origin::read(&hit.detail) else {
+            *hit = refused(
+                "`--source` は、利用者の返事があるTurnを `acz:thread/<ID>#turn=<番号>` の形で直接書く",
+            );
+            return true;
+        };
+        let why = match (facts.origin)(origin) {
+            Ok(()) => return false,
+            Err(OriginRefusal::NoSuchTurn) => "そのTurnが見つからない。番号を確かめる",
+            Err(OriginRefusal::NotDelivered) => "そのTurnは、まだ届いたか分からない",
+            Err(OriginRefusal::Undone) => "そのTurnは、巻き戻しで取り消されている",
+            Err(OriginRefusal::NoUserWords) => {
+                "発端のTurnに、利用者の発言がない。返事が前のTurnにあれば `--source` で示し、なければ `acz ask` で尋ねる"
+            }
+        };
+        *hit = refused(why);
+        true
+    });
+    Decision::from_hits(hits)
 }
 
 /// 二つを合わせた、厳しい方。
@@ -209,6 +313,7 @@ fn stricter(a: Judged, b: Judged) -> Judged {
             Always { kind, reasons: a }
         }
         (always @ Always { .. }, _) | (_, always @ Always { .. }) => always,
+        (Judged::Allow, other) | (other, Judged::Allow) => other,
         (ByMode(mut a), ByMode(b)) => {
             a.hits.extend(b.hits);
             ByMode(Decision::from_hits(a.hits))
