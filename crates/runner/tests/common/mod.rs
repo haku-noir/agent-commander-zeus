@@ -1,10 +1,15 @@
 //! 実行係の試験の土台。データは一時フォルダに置き、DBの中身はSQLで見る。
 #![allow(dead_code)]
 
+pub mod check;
+pub mod cli;
+pub mod halt;
 pub mod play;
 pub mod puppet;
+pub mod watched;
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,18 +38,26 @@ pub const QUICK: Waits = Waits {
     vague: Duration::from_secs(600),
 };
 
-/// 三つの会話が入ったデータ。
+/// データを置くフォルダ。作った側だけが、捨てるときに消す。
+pub struct Dir(PathBuf, Option<tempfile::TempDir>);
+
+impl Dir {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// 会話が入ったデータ。
 pub struct Place {
-    pub dir: tempfile::TempDir,
+    pub dir: Dir,
     root: DataRoot,
 }
 
 impl Place {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = DataRoot::new(dir.path().join("cosmos")).unwrap();
-        drop(Writer::create(&root, SystemSource).unwrap());
-        let place = Self { dir, root };
+        let place = Self::of(Dir(dir.path().into(), Some(dir)));
+        drop(Writer::create(&place.root, SystemSource).unwrap());
         place.raw(
             "INSERT INTO workspaces (id, name, kind, path, path_key, created_at)
                  VALUES (printf('%026d', 1), '写真', 'folder', '<場所>', '<場所>', 'x');
@@ -54,6 +67,16 @@ impl Place {
                         '{\"all\":\"allow\"}', 'x' FROM json_each('[1,2,3,4,5,6,7,8,9]');",
         );
         place
+    }
+
+    /// ほかのプロセスが作ったデータ。捨てても消さない。
+    pub fn at(dir: &Path) -> Self {
+        Self::of(Dir(dir.into(), None))
+    }
+
+    fn of(dir: Dir) -> Self {
+        let root = DataRoot::new(dir.path().join("cosmos")).unwrap();
+        Self { dir, root }
     }
 
     fn db(&self) -> std::path::PathBuf {
@@ -246,6 +269,8 @@ pub struct Setup {
     pub waits: Waits,
     /// 決めなければ、OSの時計。
     pub clock: Option<play::Clock>,
+    /// 知らせのたびに、持ち主のスレッドで呼ぶ。
+    pub on_news: Box<dyn Fn(&News) + Send + Sync>,
 }
 
 impl Setup {
@@ -256,6 +281,7 @@ impl Setup {
             gate: Arc::new(AskAlways),
             waits: QUICK,
             clock: None,
+            on_news: Box::new(|_| {}),
         }
     }
 
@@ -263,7 +289,9 @@ impl Setup {
     pub fn start(self, place: &Place) -> (Runner, Seen) {
         let seen = Seen::default();
         let (db, log) = (place.db(), seen.clone());
+        let on_news = self.on_news;
         let news = move |news: News| {
+            on_news(&news);
             let have =
                 "SELECT group_concat(kind || ifnull(':' || trim(text), ''), ' ') FROM events";
             let what = match &news {

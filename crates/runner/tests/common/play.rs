@@ -4,10 +4,12 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use acz_provider_traits::link::Token;
+use acz_provider_traits::link::{How, Item, Signal, Token};
 use acz_runner::Runner;
 
-use super::puppet::{Puppet, Stage, puppet};
+use super::halt::Halt;
+use super::puppet::{Did, Puppet, Stage, puppet};
+use super::watched::{TALK, Watched};
 use super::*;
 
 pub const EVENTS: &str = "SELECT group_concat(turn || kind || ifnull(':' || trim(text), ''), ' ')
@@ -87,11 +89,16 @@ impl Play {
 
 /// 試験が進める時計。
 #[derive(Clone)]
-pub struct Clock(pub Arc<std::sync::atomic::AtomicU64>);
+pub struct Clock(Arc<std::sync::atomic::AtomicU64>, Option<Halt>);
 
 impl Clock {
     pub fn new(at: i64) -> Self {
-        Self(Arc::new(at.cast_unsigned().into()))
+        Self(Arc::new(at.cast_unsigned().into()), None)
+    }
+
+    /// 保存のたびに読まれるので、そこで待たせられる。保存と保存の間を、もれなく試せる。
+    pub fn halting(at: i64, halt: &Halt) -> Self {
+        Self(Self::new(at).0, Some(halt.clone()))
     }
 
     pub fn set(&self, at: i64) {
@@ -102,10 +109,92 @@ impl Clock {
 
 impl acz_store::Source for Clock {
     fn now_ms(&mut self) -> u64 {
+        if let Some(halt) = &self.1 {
+            halt.at_save();
+        }
         self.0.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn random(&mut self) -> Result<[u8; 10], acz_store::IdError> {
         acz_store::Source::random(&mut acz_store::SystemSource)
+    }
+}
+
+/// 接続を記録で包み、決めた所で待たせられる場面。どのプロセスからでも、同じデータで始められる。
+pub fn play_halting(place: Place, halt: &Halt, at: i64) -> Play {
+    let clock = Clock::halting(at, halt);
+    play_in(place, |setup| {
+        setup.clock = Some(clock);
+        halting(setup, halt, true);
+    })
+}
+
+/// 外から渡す口のすべてで、待たせられるようにする。`bodies` は [`Watched`] のとおり。
+pub fn halting(setup: &mut Setup, halt: &Halt, bodies: bool) {
+    for connector in setup.connectors.values_mut() {
+        *connector = Arc::new(Watched::new(connector.clone(), halt, bodies));
+    }
+    let here = halt.clone();
+    setup.scene.prepare = Box::new(move |turn, mut open| {
+        here.at("prepare");
+        let talk = (TALK.to_string(), turn.thread.0.to_string());
+        let old = open.env.iter().map(|(n, v)| (n.into(), v.into()));
+        open.env = EnvVars::new(old.chain([talk]).collect());
+        Ok(open)
+    });
+    let here = halt.clone();
+    setup.scene.before_write = Box::new(move || {
+        here.at("before_write");
+        Ok(())
+    });
+    let here = halt.clone();
+    setup.on_news = Box::new(move |news| match news {
+        News::Asked { .. } => here.at("asked"),
+        News::Changed { items, .. } => {
+            let turns = items.iter().filter(|i| i.reference.contains("#turn="));
+            for state in turns.filter_map(|i| i.state.as_deref()) {
+                here.at(&format!("saved:{state}"));
+            }
+        }
+        _ => {}
+    });
+}
+
+/// 開いた接続のすべてで、送られた入力に、すぐ最後まで答える。
+pub fn answer_all(stages: Receiver<Stage>) {
+    std::thread::spawn(move || {
+        for stage in stages {
+            std::thread::spawn(move || answer_one(&stage));
+        }
+    });
+}
+
+fn answer_one(stage: &Stage) {
+    // 実行係が止まった後は、合図を渡す先がない
+    let tell = |signal| drop(stage.signals.send(signal));
+    while let Some(did) = stage.next() {
+        let Did::Sent(token, _) = did else { continue };
+        let native_id = match &stage.how {
+            How::New => format!("auto-{:x}", token.0),
+            How::Resume { native_id } | How::Fork { native_id, .. } => native_id.clone(),
+        };
+        let (model, effort) = (None, None);
+        tell(Signal::Opened {
+            native_id,
+            model,
+            effort,
+        });
+        tell(Signal::Began { token });
+        tell(Signal::Output {
+            of: Some(token),
+            late: false,
+            item: Item::Text(format!("返事{:x} ", token.0)),
+        });
+        tell(Signal::Completed {
+            read: vec![token],
+            unread: vec![],
+            point: None,
+            doubt: None,
+        });
     }
 }
