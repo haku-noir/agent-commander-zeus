@@ -615,7 +615,14 @@ fn killed_while(place: &Place, act: &str, at: &str) {
         });
         return;
     }
-    let reached = out.lines().any(|line| line.unwrap() == REACHED);
+    let (tell, told) = channel();
+    std::thread::spawn(move || {
+        let reached = out
+            .lines()
+            .any(|line| line.is_ok_and(|line| line == REACHED));
+        let _ = tell.send(reached);
+    });
+    let reached = told.recv_timeout(LIMIT).expect("その所に着かない");
     assert!(reached, "子プロセスが、合図を出さずに終わった");
 }
 

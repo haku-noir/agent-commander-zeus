@@ -207,29 +207,35 @@ fn a_missing_source_does_not_matter() {
 /// 手元の送り先が別の所へ替わったか、なくなっていれば、そこを見て決めない
 #[test]
 fn a_replaced_destination_is_not_believed() {
-    for replaced in [true, false] {
+    for by in ["link", "pointer", ""] {
         let place = Place::new();
         let broker = place.broker();
         let push = place.asked(&broker, WHO, &place.main());
         close(broker);
         killed_while(&place, "allow", "sent");
-        std::fs::rename(place.at("dst.git"), place.at("old.git")).unwrap();
-        if replaced {
-            // 空の別のリポジトリ。見て決めると「届いていない」になる
-            std::fs::create_dir(place.at("other.git")).unwrap();
-            place.git("other.git", &["init", "-q", "--bare", "-b", "main"]);
-            link(&place.at("dst.git"), &place.at("other.git"));
+        let to = place.at("dst.git");
+        std::fs::rename(&to, place.at("old.git")).unwrap();
+        // 空の別のリポジトリ。見て決めると「届いていない」になる
+        let other = place.at("other.git");
+        std::fs::create_dir(&other).unwrap();
+        place.git("other.git", &["init", "-q", "--bare", "-b", "main"]);
+        match by {
+            "link" => link(&to, &other),
+            "pointer" => {
+                std::fs::create_dir(&to).unwrap();
+                let other = other.to_string_lossy().replace('\\', "/");
+                std::fs::write(to.join(".git"), format!("gitdir: {other}\n")).unwrap();
+            }
+            _ => {}
         }
         let broker = place.recovered();
-        assert_eq!(place.ended(push), "unknown:replaced");
+        assert_eq!(place.ended(push), "unknown:replaced", "{by}");
         place.told_once("1");
         // 元に戻せば、決まる
-        if replaced {
-            std::fs::remove_dir(place.at("dst.git"))
-                .or_else(|_| std::fs::remove_file(place.at("dst.git")))
-                .unwrap();
+        if to.exists() {
+            std::fs::rename(&to, place.at("replaced")).unwrap();
         }
-        std::fs::rename(place.at("old.git"), place.at("dst.git")).unwrap();
+        std::fs::rename(place.at("old.git"), &to).unwrap();
         assert_eq!(broker.look_again(push), Ok(Some(SendEnd::Sent)));
     }
 }
