@@ -5,6 +5,7 @@ pub mod live;
 
 use std::path::{Path, PathBuf};
 
+use acz_fake_provider::harness::Folder;
 use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Ask as Question, AskId, Item, Permission, Shell, ToolAct};
 use acz_rules::{Act, Op, Source, ThreadId, TurnSet};
@@ -26,7 +27,6 @@ pub enum Told {
 
 /// 会話が一つある所。`work` が作業フォルダ、`app-data` がデータの根元。
 pub struct Desk {
-    pub dir: tempfile::TempDir,
     pub work: PathBuf,
     pub data: PathBuf,
     pub who: ThreadId,
@@ -34,6 +34,8 @@ pub struct Desk {
     here: Here,
     gate: RuleGate,
     ops: u128,
+    // DBを開いているものより、後に捨てる
+    pub dir: Folder,
 }
 
 pub fn shown(path: &Path) -> String {
@@ -67,7 +69,7 @@ impl Desk {
     }
 
     pub fn with(change: impl FnOnce(&mut Here)) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Folder::new();
         let (work, data) = (dir.path().join("work"), dir.path().join("app-data"));
         for path in [&work.join("src"), &data, &dir.path().join("elsewhere/deep")] {
             std::fs::create_dir_all(path).unwrap();

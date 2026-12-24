@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use acz_fake_provider::harness::Folder;
 pub use acz_fake_provider::harness::LIMIT;
 use acz_provider_traits::link::{Aside, Connector, EnvVars};
 use acz_rules::{Input, Op, Source, ThreadId, TurnNo, TurnSet};
@@ -39,7 +40,7 @@ pub const QUICK: Waits = Waits {
 };
 
 /// データを置くフォルダ。作った側だけが、捨てるときに消す。
-pub struct Dir(PathBuf, Option<tempfile::TempDir>);
+pub struct Dir(PathBuf, Option<Folder>);
 
 impl Dir {
     pub fn path(&self) -> &Path {
@@ -55,7 +56,7 @@ pub struct Place {
 
 impl Place {
     pub fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Folder::new();
         let place = Self::of(Dir(dir.path().into(), Some(dir)));
         drop(Writer::create(&place.root, SystemSource).unwrap());
         place.raw(

@@ -740,7 +740,8 @@ fn acz_7_a_failed_save_stops_everything() {
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     stage.completed(token);
     assert_eq!(stage.did(), Did::Closed);
-    lock.execute_batch("ROLLBACK").unwrap();
+    // 閉じないと、一時フォルダを消せない
+    drop(lock);
     while play.runner.failure().is_none() {
         std::thread::sleep(Duration::from_millis(5));
     }

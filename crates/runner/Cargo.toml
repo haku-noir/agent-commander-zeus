@@ -22,4 +22,3 @@ acz-provider-acp.workspace = true
 acz-provider-claude.workspace = true
 acz-provider-codex.workspace = true
 rusqlite.workspace = true
-tempfile.workspace = true

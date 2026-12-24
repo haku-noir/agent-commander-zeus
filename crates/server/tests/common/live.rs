@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use acz_fake_provider::harness::LIMIT;
-use acz_fake_provider::harness::{Records, Script};
+use acz_fake_provider::harness::{Folder, Records, Script};
 use acz_fake_provider::{SCRIPT_FILE, binary, binary_of};
 use acz_os_platform::{configure_background, is_process_alive};
 use acz_rules::{Op, ResolveTarget, ThreadId, TurnNo};
@@ -67,7 +67,7 @@ pub fn launch(n: u32) -> Value {
 
 /// 会話が一つあるデータと、gitの作業フォルダ。
 pub struct House {
-    dir: tempfile::TempDir,
+    dir: Folder,
     pub root: DataRoot,
     pub who: ThreadId,
     pub key: String,
@@ -153,7 +153,7 @@ impl House {
         // サーバーは、`git-remote-acz` を隣から見つける
         acz();
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Folder::new();
         let at = |name: &str| dir.path().join(name);
         for name in ["conf", "home", "work", "dst.git", "bin"] {
             std::fs::create_dir_all(at(name)).unwrap();
