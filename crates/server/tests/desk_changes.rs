@@ -251,7 +251,11 @@ fn only_an_idle_cli_is_closed() {
     let link = |wanted: Value| {
         let end = std::time::Instant::now() + LIMIT;
         while house.get(&house.thread(""))["link"]["now"] != wanted {
-            assert!(std::time::Instant::now() < end, "{wanted} にならない");
+            assert!(
+                std::time::Instant::now() < end,
+                "{wanted} にならない: {}",
+                house.picture()
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
     };
@@ -259,6 +263,8 @@ fn only_an_idle_cli_is_closed() {
     link(json!("idle"));
     house.say("二番");
     link(json!("answering"));
+    // 読み始める前に止めると、CLIが聞き逃し、製品がCLIごと止めることがある
+    house.until("SELECT count(received_at) FROM turns", "2");
     assert_eq!(close(), 409);
     house.stop_talk();
     link(json!("idle"));

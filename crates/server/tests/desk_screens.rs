@@ -266,7 +266,7 @@ fn acz_53_no_screen_route_answers_an_agent() {
     let house = House::new(kind, &script);
     let _live = house.start();
     house.say("一番");
-    house.records.wait_do("hold");
+    house.wait_do("hold");
     let opened = house.records.of("command").pop().unwrap().to_string();
     assert!(opened.contains("needs_person"), "{opened}");
     assert!(!opened.contains("#open="), "{opened}");
@@ -438,7 +438,7 @@ fn acz_56_every_change_is_done_once() {
         json!({ "text": "一番" }),
         json!({ "text": "違う" }),
     );
-    house.records.wait_do("hold");
+    house.wait_do("hold");
     let wait = json!({ "text": "二番" });
     twice("POST", &inputs, wait, json!({ "now": true }));
     let turns = house.get(&house.thread("turns"));

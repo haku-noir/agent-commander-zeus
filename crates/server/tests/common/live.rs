@@ -438,6 +438,38 @@ impl House {
         }
     }
 
+    /// 偽のCLIの台本が、その動きに来るまで待つ。来なければ、サーバーの側の様子も見せる。
+    #[track_caller]
+    pub fn wait_do(&self, name: &str) {
+        let waited = std::panic::AssertUnwindSafe(|| self.records.wait_do(name));
+        if let Err(why) = std::panic::catch_unwind(waited) {
+            eprintln!("{:?} {}\n{}", self.kind, self.picture(), self.processes());
+            std::panic::resume_unwind(why);
+        }
+    }
+
+    /// 固まったわけを探すための、gitと、この一時フォルダに関わるプロセスの一覧。
+    fn processes(&self) -> String {
+        let mark = self.dir.path().file_name().unwrap().to_string_lossy();
+        let mut command = if std::env::consts::OS == "windows" {
+            let list = format!(
+                "Get-CimInstance Win32_Process | Where-Object {{ $_.Name -like 'git*' -or \
+                 $_.CommandLine -like '*{mark}*' }} | ForEach-Object {{ \"$($_.ProcessId) \
+                 $($_.ParentProcessId) $($_.CreationDate) $($_.Name) $($_.CommandLine)\" }}"
+            );
+            let mut command = Command::new("powershell");
+            command.args(["-NoProfile", "-NonInteractive", "-Command", &list]);
+            command
+        } else {
+            let mut command = Command::new("ps");
+            command.args(["-eo", "pid,ppid,etime,args"]);
+            command
+        };
+        configure_background(&mut command);
+        let out = command.output().map(|out| out.stdout).unwrap_or_default();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
     pub fn picture(&self) -> String {
         let all = |sql: &str| self.one(&format!("SELECT group_concat(x, char(10)) FROM ({sql})"));
         let mut all = vec![
