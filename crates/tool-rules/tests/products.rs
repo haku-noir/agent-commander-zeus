@@ -12,25 +12,32 @@ const ACTOR: &str = "wmh:actor/01JAAAAAAAAAAAAAAAAAAAAAAA";
 const THREAD: &str = "01JBBBBBBBBBBBBBBBBBBBBBBB";
 
 fn judged_from(shell: Shell, command: &str, outside: bool) -> Judged {
+    judged_with(&["wmh", "kbp"], shell, command, outside)
+}
+
+fn judged_with(connected: &[&'static str], shell: Shell, command: &str, outside: bool) -> Judged {
     let ctx = EvalContext {
         no_push: NoPushList::Listed(Vec::new()),
         push_broker: true,
-        given: Some(Given::new(
-            [
-                ("WMH_ACTOR", ACTOR),
-                ("KBP_ACTOR", ACTOR),
-                ("WMH_FOR", "ai:codex"),
-                ("KBP_FOR", "ai:codex"),
-                ("ACZ_FOR", "ai:codex"),
-                ("WMH_AI", "@run/x/ai.jsonl"),
-                ("WMH_SPACE", "main"),
-                ("WMH_DATA", "D:/made-up"),
-                ("WMH_SOURCE", "@run/x/source"),
-                ("ACZ_URL", "http://127.0.0.1:4310"),
-                ("ACZ_TOKEN", "made-up-token"),
-            ],
-            ["127.0.0.1:4310".into(), "zeus.example.test".into()],
-        )),
+        given: Some(
+            Given::new(
+                [
+                    ("WMH_ACTOR", ACTOR),
+                    ("KBP_ACTOR", ACTOR),
+                    ("WMH_FOR", "ai:codex"),
+                    ("KBP_FOR", "ai:codex"),
+                    ("ACZ_FOR", "ai:codex"),
+                    ("WMH_AI", "@run/x/ai.jsonl"),
+                    ("WMH_SPACE", "main"),
+                    ("WMH_DATA", "D:/made-up"),
+                    ("WMH_SOURCE", "@run/x/source"),
+                    ("ACZ_URL", "http://127.0.0.1:4310"),
+                    ("ACZ_TOKEN", "made-up-token"),
+                ],
+                ["127.0.0.1:4310".into(), "zeus.example.test".into()],
+            )
+            .connected_to(connected.iter().copied()),
+        ),
         ..EvalContext::new(std::env::temp_dir())
     };
     let facts = Facts {
@@ -121,6 +128,50 @@ fn the_three_products_alone_are_never_asked() {
             "{command}"
         );
     }
+}
+
+/// ACZ-49：つないでいない製品は、どう書いても使わせない。`acz` は使える。
+#[test]
+fn a_product_that_is_not_connected_is_refused() {
+    for command in [
+        "wmh show wmh:task/01J",
+        "kbp search x",
+        "acz now; kbp search x",
+        "wmh list task > a.txt",
+        "./bin/wmh list task",
+        "wmh.exe show x",
+        "bash -c 'kbp search x'",
+        "cd src && wmh report --input -",
+    ] {
+        for outside in [false, true] {
+            match judged_with(&[], Shell::Posix, command, outside) {
+                Judged::Deny { reasons } => assert!(
+                    reasons.iter().any(|r| r.contains("まだつないでいない")),
+                    "{command}: {reasons:?}"
+                ),
+                other => panic!("{command}: {other:?}"),
+            }
+        }
+    }
+    // 一つだけつないでいれば、それだけを使える
+    let kbp = |command: &str| judged_with(&["kbp"], Shell::Posix, command, false);
+    assert_eq!(kbp("kbp search x"), Judged::Allow);
+    assert!(matches!(kbp("wmh show x"), Judged::Deny { .. }));
+    assert_eq!(
+        judged_with(&[], Shell::Posix, "acz now", true),
+        Judged::Allow
+    );
+    // 台本の中に見えるだけなら、必ず確認する。文章の中の名前では止めない
+    let script = "python - <<'E'\nrun(['wmh', 'show'])\nE";
+    let judged = judged_with(&[], Shell::Posix, script, false);
+    assert!(matches!(judged, Judged::Always { .. }), "{judged:?}");
+    let commit = "git commit -m 'wmhにつなぐ用意をする'";
+    let judged = judged_with(&[], Shell::Posix, commit, false);
+    assert_eq!(
+        judged.under(ApprovalMode::Default),
+        Verdict::Allow,
+        "{judged:?}"
+    );
 }
 
 /// ほかのものと組み合わせたら、全体を規則で判断する。囲いの外に出ることは、承認モードに従う。

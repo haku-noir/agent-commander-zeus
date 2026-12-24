@@ -20,6 +20,8 @@ pub struct Given {
     env: BTreeMap<String, Option<String>>,
     /// ACZのサーバーの口（`127.0.0.1:4310` や、Tailscaleの口の名前）。
     screens: Vec<String>,
+    /// つないでいる製品（`wmh`、`kbp`）。
+    connected: Vec<&'static str>,
 }
 
 impl Given {
@@ -39,7 +41,19 @@ impl Given {
                 .into_iter()
                 .map(|s| s.to_ascii_lowercase())
                 .collect(),
+            connected: Vec::new(),
         }
+    }
+
+    /// つないでいて、版も合う製品。ここにない `wmh` と `kbp` は、どのモードでも断る。読んだものが会話の値に
+    /// 残らず、書いたものに担当が付かないため（11章）。`acz` は、いつも使える。
+    pub fn connected_to(mut self, products: impl IntoIterator<Item = &'static str>) -> Self {
+        self.connected = products.into_iter().collect();
+        self
+    }
+
+    fn reaches(&self, program: &str) -> bool {
+        program == "acz" || self.connected.contains(&program)
     }
 
     /// 渡した値と同じか。渡した変数そのものを書いたものも、同じとする。
@@ -259,6 +273,15 @@ pub(crate) fn check(given: &Given, program: &str, args: &[&str]) -> Vec<RuleHit>
     let Some(product) = prefix(program) else {
         return Vec::new();
     };
+    if !given.reaches(program) {
+        return vec![denied(
+            rule::NOT_CONNECTED,
+            format!(
+                "ACZは、`{program}` にまだつないでいないので、この会話からは使えない。要ることがあれば、\
+                 利用者に伝える"
+            ),
+        )];
+    }
     let mut hits = Vec::new();
     let mut words: Vec<&str> = Vec::new();
     let (mut decided, mut source, mut to) = (false, None, false);
@@ -443,7 +466,16 @@ pub(crate) fn check_text(given: &Given, line: &str) -> Vec<RuleHit> {
     let mut hits = Vec::new();
     for (at, word) in words.iter().enumerate() {
         let rest: Vec<&str> = words[at + 1..].iter().map(String::as_str).collect();
-        hits.extend(check(given, &publish::named(word), &rest));
+        let found = check(given, &publish::named(word), &rest).into_iter();
+        // 名前が見えるだけでは、呼ぶのかどうか分からない
+        hits.extend(found.map(|hit| match hit.rule {
+            rule::NOT_CONNECTED => RuleHit {
+                hard: true,
+                always: true,
+                ..ask(hit.rule, hit.detail)
+            },
+            _ => hit,
+        }));
     }
     hits
 }
