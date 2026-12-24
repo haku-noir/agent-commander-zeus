@@ -204,17 +204,27 @@ impl Runner {
         self.shared.fatal_reason().map(str::to_string)
     }
 
-    /// 計画した停止。新しいものを始めず、応答が終わるのを `limit` まで待って、CLIを閉じる。終わらなければ止め、
-    /// 次に始めるときに「再開」で続ける。この後に [`Runner::close`] を呼ぶ。
+    /// 計画した停止を始める。新しいものを始めず、応答が終わるのを `limit` まで待って、CLIを閉じる。終わらなければ
+    /// 止め、次に始めるときに「再開」で続ける。[`Runner::left`] で閉じ終わるのを待ち、[`Runner::close`] を呼ぶ。
     ///
-    /// 待っている間も、届いた入力は [`Runner::save`] で保存でき、起動した後に送られる。返すのは、待っても
-    /// 閉じ終わらなかった会話の数。
-    pub fn wind_down(&self, limit: Duration) -> usize {
+    /// 待っている間も、届いた入力は [`Runner::save`] で保存でき、起動した後に送られる。もう一度呼ぶと、待つ上限を
+    /// 縮められる。返すのは、遅くとも閉じ終わるはずの時刻。
+    pub fn leave(&self, limit: Duration) -> Instant {
         let until = Instant::now() + limit;
         self.shared.leave_all(until);
         let waits = &self.shared.waits;
-        self.shared
-            .wait_empty(until + waits.stop + waits.keep + waits.exit)
+        until + waits.stop + waits.keep + waits.exit
+    }
+
+    /// まだ閉じ終わっていない会話の数。なくなるのを `wait` まで待つ。
+    pub fn left(&self, wait: Duration) -> usize {
+        self.shared.wait_empty(Instant::now() + wait)
+    }
+
+    /// 計画した停止を始め、閉じ終わるまで待つ。返すのは、待っても閉じ終わらなかった会話の数。
+    pub fn wind_down(&self, limit: Duration) -> usize {
+        let end = self.leave(limit);
+        self.left(end.saturating_duration_since(Instant::now()))
     }
 
     /// 待たずに止める。応答中のTurnは送信済みのまま残り、次に始めるときの後始末（T10）で決まる。
