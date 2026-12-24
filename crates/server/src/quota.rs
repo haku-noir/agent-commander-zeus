@@ -122,6 +122,8 @@ pub async fn refresh_all(state: &AppState) {
         tasks.spawn(async move { read_one(&state, &name).await });
     }
     while tasks.join_next().await.is_some() {}
+    // 読むのに時間がかかっても、終わった直後の頼みで、もう一度読みに行かない
+    *QuotaHub::lock(&state.quota.last_refresh) = Some(Instant::now());
 }
 
 /// 画面と予約が重なってもプロバイダごとに一度だけ読む。失敗時に旧値を返さない。
