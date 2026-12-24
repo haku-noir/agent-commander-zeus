@@ -136,6 +136,71 @@ fn settings_start_from_the_first_values() {
     assert_eq!(first.intervals.prepare_wait, Duration::from_secs(2));
     assert_eq!(first.intervals.rescan, Duration::from_secs(5));
     assert_eq!(first.deadlines.push_grant, Duration::from_secs(4 * 3600));
+    let process = first.process;
+    let seconds = [
+        process.save_output,
+        process.prepare_limit,
+        process.stop_limit,
+        process.exit_limit,
+        process.keep_after_answer,
+        process.close_unused,
+        process.planned_stop,
+    ];
+    assert_eq!(seconds.map(|d| d.as_secs()), [1, 300, 15, 30, 10, 600, 600]);
+}
+
+/// 断ったわけから、どの項目の、どの値が違うかが分かる
+#[test]
+fn a_refusal_names_the_item_and_its_value() {
+    let s = scene();
+    for (text, wanted) in [
+        (
+            "save_output_seconds = 0",
+            &["save_output_seconds = 0", "0.05から60"][..],
+        ),
+        ("save_output_seconds = 61", &["save_output_seconds = 61"]),
+        (
+            "prepare_limit_seconds = 0.5",
+            &["prepare_limit_seconds = 0.5", "1から3600"],
+        ),
+        (
+            "stop_limit_seconds = 10",
+            &["stop_limit_seconds = 10", "11から600"],
+        ),
+        ("exit_limit_seconds = 3601", &["exit_limit_seconds = 3601"]),
+        (
+            "keep_after_answer_seconds = 0",
+            &["keep_after_answer_seconds = 0"],
+        ),
+        (
+            "close_unused_seconds = 604801",
+            &["close_unused_seconds = 604801"],
+        ),
+        (
+            "planned_stop_seconds = -1",
+            &["planned_stop_seconds = -1", "0から86400"],
+        ),
+        (
+            "planned_stop_seconds = '1分'",
+            &["planned_stop_seconds = '1分'"],
+        ),
+        ("planned_stop = 1", &["planned_stop"]),
+        (
+            "keep_after_answer_seconds = 60\nclose_unused_seconds = 30",
+            &[
+                "close_unused_seconds（30）",
+                "keep_after_answer_seconds（60）",
+            ],
+        ),
+    ] {
+        let error = s.settings(&format!("[process]\n{text}")).expect_err(text);
+        let shown = error.to_string();
+        for part in wanted {
+            assert!(shown.contains(part), "{text}: {shown}");
+        }
+    }
+    let read = s.settings("[process]\nplanned_stop_seconds = 0\nclose_unused_seconds = 10");
+    assert_eq!(read.unwrap().process.planned_stop, Duration::ZERO);
 }
 
 #[test]

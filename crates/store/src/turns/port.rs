@@ -256,6 +256,11 @@ impl Writer {
         })
     }
 
+    /// 保存に使うのと同じ時計の、今の時刻
+    pub fn now(&mut self) -> Result<Time, TurnError> {
+        time::read(&self.ids.now())
+    }
+
     /// 準備を始めてよいThreadを探す（T2の条件）。食い違ったThreadは入らない
     pub fn startable(&mut self) -> Result<Startable, TurnError> {
         let now = time::read(&self.ids.now())?;
