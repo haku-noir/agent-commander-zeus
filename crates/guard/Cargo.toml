@@ -1,0 +1,17 @@
+[package]
+name = "acz-guard"
+description = "送る差分の検査。見つけた値は、どこにも出さない"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+acz-workspace-git.workspace = true
+regex = "1"
+repo-guard = { path = "../../tools/repo-guard" }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+tempfile.workspace = true

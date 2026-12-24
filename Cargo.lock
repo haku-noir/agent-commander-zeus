@@ -42,6 +42,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "acz-guard"
+version = "0.1.0"
+dependencies = [
+ "acz-workspace-git",
+ "proptest",
+ "regex",
+ "repo-guard",
+ "tempfile",
+]
+
+[[package]]
 name = "acz-os-platform"
 version = "0.1.0"
 dependencies = [
