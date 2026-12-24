@@ -3,8 +3,8 @@
 mod common;
 
 use std::sync::mpsc;
-use std::time::Duration;
 
+use acz_fake_provider::harness::LIMIT;
 use acz_provider_acp::{AcpAdapter, AcpLaunchConfig};
 use acz_provider_claude::{ClaudeAdapter, ClaudeConfig};
 use acz_provider_codex::{CodexAdapter, CodexConfig};
@@ -35,7 +35,7 @@ fn drive(adapter: &dyn ProviderAdapter, script: &[Value]) -> Vec<Event> {
     let mut seen = Vec::new();
     loop {
         let event = receiver
-            .recv_timeout(Duration::from_secs(20))
+            .recv_timeout(LIMIT)
             .unwrap_or_else(|e| panic!("{e}: {seen:#?}"));
         if let Event::ApprovalRequest { request_id, .. } = &event {
             adapter

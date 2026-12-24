@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
 
+use acz_provider_traits::ProviderQuotaSnapshot;
 use acz_provider_traits::link::{How, Item, Signal, Token};
 use acz_rules::{Hold, InputId, ReleasedBy, ResolveTarget, Stopper};
 use acz_runner::Runner;
@@ -32,7 +32,13 @@ pub fn play_with(change: impl FnOnce(&mut Setup)) -> Play {
 }
 
 pub fn play_in(place: Place, change: impl FnOnce(&mut Setup)) -> Play {
+    play_as(place, |_| {}, change)
+}
+
+/// `ready` で、実行係を始める前に、接続の答え方を決める。始めた後に決めると、先に読まれることがある。
+fn play_as(place: Place, ready: impl FnOnce(&Puppet), change: impl FnOnce(&mut Setup)) -> Play {
     let (puppet, stages) = puppet();
+    ready(&puppet);
     let scene = Plain::new(open_as("puppet", &place, vec![]));
     let mut setup = Setup::new("puppet", Arc::new(puppet.clone()), scene);
     change(&mut setup);
@@ -53,7 +59,7 @@ pub fn play() -> Play {
 impl Play {
     #[track_caller]
     pub fn stage(&self) -> Stage {
-        let got = self.stages.recv_timeout(Duration::from_secs(20));
+        let got = self.stages.recv_timeout(LIMIT);
         got.unwrap_or_else(|_| panic!("接続が開かない\n{}", self.place.picture()))
     }
 
@@ -127,8 +133,20 @@ impl acz_store::Source for Clock {
 }
 
 /// 接続を記録で包み、決めた所で待たせられる場面。どのプロセスからでも、同じデータで始められる。
-pub fn play_halting(place: Place, halt: &Halt, clock: &Clock) -> Play {
-    play_in(place, |setup| {
+///
+/// `quota` は、枠を読みに来たときの答え。なければ、読む手段がない。
+pub fn play_halting(
+    place: Place,
+    halt: &Halt,
+    clock: &Clock,
+    quota: Option<ProviderQuotaSnapshot>,
+) -> Play {
+    let ready = |puppet: &Puppet| {
+        if let Some(quota) = quota {
+            puppet.quota_is(quota);
+        }
+    };
+    play_as(place, ready, |setup| {
         setup.clock = Some(clock.clone());
         halting(setup, halt, true);
     })

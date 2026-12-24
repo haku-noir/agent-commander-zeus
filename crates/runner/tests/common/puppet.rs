@@ -12,6 +12,8 @@ use acz_provider_traits::link::{
 use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::json;
 
+use super::LIMIT;
+
 /// 接続が受けたこと。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Did {
@@ -61,7 +63,7 @@ pub struct Gate {
 impl Gate {
     #[track_caller]
     pub fn wait_opening(&self) {
-        let got = self.opening.recv_timeout(Duration::from_secs(20));
+        let got = self.opening.recv_timeout(LIMIT);
         got.expect("開き始めない");
     }
 
@@ -259,7 +261,7 @@ pub fn exited(last: Option<Token>, silent: bool) -> Signal {
 impl Stage {
     #[track_caller]
     pub fn did(&self) -> Did {
-        let got = self.did.recv_timeout(Duration::from_secs(20));
+        let got = self.did.recv_timeout(LIMIT);
         got.expect("接続に、何も届かない")
     }
 

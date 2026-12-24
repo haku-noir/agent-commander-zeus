@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 
 use crate::{RECORD_ENV, SCRIPT_ENV};
 
-/// 待つ時間の上限。止まったままになるのを防ぐためだけに使う。
-pub const LIMIT: Duration = Duration::from_secs(20);
+/// 待つ時間の上限。固まったときに落とすためだけに使う。PCが混むと、プロセスの起動だけで20秒を超えることが
+/// あるので、長くする。短いと、遅いだけなのか、固まったのかを、見分けられない。
+pub const LIMIT: Duration = Duration::from_secs(120);
 
 /// 台本。行の番号は 1 から。
 #[derive(Debug, Clone, Default)]

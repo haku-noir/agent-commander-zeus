@@ -285,8 +285,6 @@ fn read_at_due(week: QuotaWindow) -> ProviderQuotaSnapshot {
     }
 }
 
-const SOON: Duration = Duration::from_secs(20);
-
 /// 枠が分からなければ、一度だけ読みに行き、空いていれば続ける。読む間は、待っている入力を先に送らない
 #[test]
 fn an_unknown_window_is_read_before_giving_up() {
@@ -297,7 +295,7 @@ fn an_unknown_window_is_read_before_giving_up() {
     stage.assert_quiet();
     assert!(asked.try_recv().is_err(), "解除の時刻までは読まない");
     case.clock.set(DUE);
-    asked.recv_timeout(SOON).unwrap();
+    asked.recv_timeout(LIMIT).unwrap();
     stage.assert_quiet();
     give.send(Ok(read_at_due(open_week()))).unwrap();
     let token = stage.sent(&format!("追加\n\n{RESUME}"));
@@ -327,7 +325,7 @@ fn a_window_that_cannot_be_read_is_told() {
     let stage = case.limited(QuotaWindow::unknown("weekly", None), &["5h"]);
     say(&case.play.runner, A, "追加");
     case.clock.set(DUE);
-    asked.recv_timeout(SOON).unwrap();
+    asked.recv_timeout(LIMIT).unwrap();
     drop(give);
     stage.completed(stage.sent("追加"));
     case.play.until_states("interrupted:usage_limit completed");
@@ -346,7 +344,7 @@ fn a_window_read_as_spent_puts_the_resumption_off() {
     let (asked, give) = case.play.puppet.quota();
     let stage = case.limited(QuotaWindow::unknown("weekly", None), &["5h"]);
     case.clock.set(DUE);
-    asked.recv_timeout(SOON).unwrap();
+    asked.recv_timeout(LIMIT).unwrap();
     let spent = window("weekly", QuotaStatus::Exhausted, WEEK);
     give.send(Ok(read_at_due(spent))).unwrap();
     case.play.place.until(UNTIL, &(WEEK + 30_000).to_string());
@@ -364,7 +362,7 @@ fn what_changes_during_the_reading_decides() {
         let (asked, give) = case.play.puppet.quota();
         let stage = case.limited(QuotaWindow::unknown("weekly", None), &["5h"]);
         case.clock.set(DUE);
-        asked.recv_timeout(SOON).unwrap();
+        asked.recv_timeout(LIMIT).unwrap();
         let runner = &case.play.runner;
         match change {
             "stop" => {
@@ -394,7 +392,7 @@ fn the_runner_ends_while_a_window_is_read() {
     let (asked, give) = case.play.puppet.quota();
     case.limited(QuotaWindow::unknown("weekly", None), &["5h"]);
     case.clock.set(DUE);
-    asked.recv_timeout(SOON).unwrap();
+    asked.recv_timeout(LIMIT).unwrap();
     let place = case.play.finish();
     let case = Limited::on(place, DUE);
     drop(give);
@@ -418,7 +416,7 @@ impl Play {
 
     #[track_caller]
     fn until_linked(&self, want: Option<Linked>) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + LIMIT;
         let now = || self.runner.links().get(&A).map(|link| link.now);
         while now() != want {
             assert!(Instant::now() < end, "{want:?} のはず: {:?}", now());
@@ -897,7 +895,7 @@ fn a_planned_stop_drops_what_is_being_prepared() {
         });
         let gate = opening.then(|| play.puppet.hold_opening());
         say(&play.runner, A, "一");
-        preparing.recv_timeout(Duration::from_secs(20)).unwrap();
+        preparing.recv_timeout(LIMIT).unwrap();
         if let Some(gate) = &gate {
             go.send(()).unwrap();
             gate.wait_opening();

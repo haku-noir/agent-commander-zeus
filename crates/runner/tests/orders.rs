@@ -51,7 +51,7 @@ impl Play {
 
     #[track_caller]
     fn until_link(&self, want: Option<Linked>) {
-        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let end = std::time::Instant::now() + LIMIT;
         while self.link() != want {
             let now = self.link();
             assert!(std::time::Instant::now() < end, "{want:?} のはず: {now:?}");
@@ -344,7 +344,7 @@ fn a_stop_during_the_preparation_drops_its_words() {
         });
     });
     say(&play.runner, A, "一");
-    preparing.recv_timeout(Duration::from_secs(20)).unwrap();
+    preparing.recv_timeout(LIMIT).unwrap();
     play.stop(1);
     assert_eq!(play.place.one("SELECT count(prep_id) FROM turns"), "0");
     // 止めている間に戻っても、何も始めない

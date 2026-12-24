@@ -488,7 +488,7 @@ fn a_self_started_answer_restarts_the_preparation() {
     stage.completed(first);
     play.until_states("completed");
     say(&play.runner, A, "二");
-    preparing.recv_timeout(Duration::from_secs(20)).unwrap();
+    preparing.recv_timeout(LIMIT).unwrap();
     let own = Token(77);
     stage.tell(Signal::SelfBegan { token: own });
     play.until_states("completed waiting sent");

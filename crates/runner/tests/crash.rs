@@ -40,7 +40,7 @@ fn child() {
             return again(place, &halt);
         }
         let clock = Clock::halting(T0, &halt);
-        let play = play_halting(place, &halt, &clock);
+        let play = play_halting(place, &halt, &clock, None);
         let log = Log::of(&play.place);
         match act {
             "talk" => talk(&play, &log),
@@ -240,8 +240,8 @@ fn close(play: &Play, log: &Log) {
 /// 起動し直して、残ったものを終わりまで進める。
 fn again(place: Place, halt: &Halt) {
     let at = T0 + HOUR;
-    let play = play_halting(place, halt, &Clock::halting(at, halt));
-    play.puppet.quota_is(windows(at, QuotaStatus::Ok));
+    let quota = Some(windows(at, QuotaStatus::Ok));
+    let play = play_halting(place, halt, &Clock::halting(at, halt), quota);
     answer_all(play.stages);
     play.place.until_limits_are_over();
     play.runner.close();
@@ -263,8 +263,8 @@ struct Again {
 fn go_on(place: Place, at: i64, resend: bool) -> Again {
     after_the_kill(&place);
     let halt = Halt::never(&place);
-    let play = play_halting(place, &halt, &Clock::new(at));
-    play.puppet.quota_is(windows(at, QuotaStatus::Ok));
+    let quota = Some(windows(at, QuotaStatus::Ok));
+    let play = play_halting(place, &halt, &Clock::new(at), quota);
     let Play {
         place,
         puppet: _puppet,
@@ -615,7 +615,7 @@ fn with_cli(kind: Kind, what: &str, place: Place, halt: &Halt) {
         _ => std::fs::write(place.dir.path().join("go"), "").unwrap(),
     }
     // 落とす所には、待っている間に着く
-    std::thread::sleep(Duration::from_secs(40));
+    std::thread::sleep(2 * LIMIT);
 }
 
 /// 落とした後、CLIも、CLIが動かした道具も残らないことを見てから、起動し直して、最後まで進める。
@@ -625,7 +625,7 @@ fn crash_cli(kind: Kind, what: &str, point: &str, want: &str) {
     let place = Place::new();
     assert!(crash_at(&place, &case, point), "{case} {point} に着かない");
     let log = Log::of(&place);
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + LIMIT;
     while !all_ended(&log) {
         assert!(Instant::now() < end, "{case} {point}\n{:#?}", log.read());
         std::thread::sleep(Duration::from_millis(5));

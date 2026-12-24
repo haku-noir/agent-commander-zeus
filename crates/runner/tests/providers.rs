@@ -196,7 +196,7 @@ fn acz_7_10_each_provider_is_left_and_taken_up_again() {
         say(&runner, A, "二番");
         runner.close();
         let pid = records.of("start").last().unwrap()["pid"].as_u64().unwrap();
-        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let end = std::time::Instant::now() + LIMIT;
         while acz_os_platform::is_process_alive(pid as u32) {
             assert!(std::time::Instant::now() < end, "{kind:?} が残っている");
             std::thread::sleep(Duration::from_millis(10));
@@ -420,7 +420,7 @@ fn an_unused_process_is_closed_only_when_nothing_is_inside() {
         setup.waits.unused = Duration::from_millis(400);
         let runner = setup.start(&place).0;
         let until = |want: Option<Option<Kept>>| {
-            let end = std::time::Instant::now() + Duration::from_secs(20);
+            let end = std::time::Instant::now() + LIMIT;
             let now = || {
                 let link = runner.links().get(&A).copied()?;
                 (link.now == Linked::Idle).then(|| link.kept())

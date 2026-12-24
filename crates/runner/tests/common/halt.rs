@@ -18,7 +18,8 @@ const DIR: &str = "ACZ_TEST_CRASH_DIR";
 const ACT: &str = "ACZ_TEST_CRASH_ACT";
 const POINT: &str = "ACZ_TEST_CRASH_POINT";
 pub const BODY: &str = "ACZ_TEST_CRASH_BODY";
-const LIMIT: Duration = Duration::from_secs(60);
+/// 子プロセスの中の上限より長くし、先に、子プロセスのわけが出るようにする。
+const LIMIT: Duration = Duration::from_secs(240);
 
 /// プロセスが落ちても残る記録。1行に1つのJSON。
 #[derive(Clone)]

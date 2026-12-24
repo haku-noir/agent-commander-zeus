@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub use acz_fake_provider::harness::LIMIT;
 use acz_provider_traits::link::{Aside, Connector, EnvVars};
 use acz_rules::{Input, Op, Source, ThreadId, TurnNo, TurnSet};
 use acz_runner::{
@@ -25,8 +26,6 @@ use rusqlite::{Connection, OpenFlags};
 
 pub const A: ThreadId = ThreadId(1);
 pub const B: ThreadId = ThreadId(2);
-/// 固まったときに落とすためだけの上限。
-const LIMIT: Duration = Duration::from_secs(40);
 
 pub const QUICK: Waits = Waits {
     rescan: Duration::from_millis(200),
