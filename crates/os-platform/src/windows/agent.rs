@@ -17,9 +17,9 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, GetProcessTimes, OpenProcess, OpenThread,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ResumeThread,
-    THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, GetProcessTimes, OpenProcess,
+    OpenThread, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
 };
 
 use crate::PlatformError;
@@ -68,6 +68,16 @@ impl Group {
         // SAFETY: ハンドルは、この値が生きている間は有効。
         check(unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) })
     }
+}
+
+/// 自分をジョブに入れる。起動するものは、できた時から同じジョブに入る。
+pub(crate) fn end_children_with_me() -> Result<(), PlatformError> {
+    let job = Group::new()?;
+    // SAFETY: 自分のプロセスを指す、閉じなくてよいハンドルと、有効なジョブ。
+    check(unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), GetCurrentProcess()) })?;
+    // 閉じると、自分も止まる。プロセスが終わるときに、OS が閉じる。
+    std::mem::forget(job);
+    Ok(())
 }
 
 pub(crate) fn spawn_agent(

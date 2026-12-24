@@ -49,6 +49,14 @@ pub fn spawn_agent(command: &mut Command) -> Result<AgentProcess, PlatformError>
     })
 }
 
+/// このプロセスが落ちたら、これから起動するプロセスも、すべて OS に止めさせる。サーバーを始めるときに一度呼ぶ。
+///
+/// Windows だけで働く。[`spawn_agent`] の組だけでは、起動してから組に入れるまでに落ちたとき、止めた状態の
+/// プロセスが残る。ほかの OS では、何もしない。
+pub fn end_children_with_me() -> Result<(), PlatformError> {
+    imp::end_children_with_me()
+}
+
 /// OS の返す開始時刻。動いていないか、調べられなければ `None`。
 pub fn process_started_at(pid: u32) -> Option<i64> {
     imp::process_started_at(pid)
@@ -135,6 +143,18 @@ mod tests {
         let depth: u32 = std::env::var(DEPTH).unwrap().parse().unwrap();
         let _server;
         let mut next = None;
+        #[cfg(windows)]
+        if depth == 101 {
+            // 止めた状態で起動し、組に入れる前に落ちる、サーバーの役。
+            use std::os::windows::process::CommandExt;
+            const CREATE_SUSPENDED: u32 = 4;
+            end_children_with_me().unwrap();
+            let mut child = member(&dir, 0);
+            let mut child = child.creation_flags(CREATE_SUSPENDED).spawn().unwrap();
+            std::fs::write(dir.join("0.tmp"), child.id().to_string()).unwrap();
+            std::fs::rename(dir.join("0.tmp"), dir.join("0.pid")).unwrap();
+            return drop(child.wait());
+        }
         if depth == 100 {
             // サーバーの役。持っている組は、落ちたときに OS が止める。
             _server = spawn_agent(&mut member(&dir, 2)).unwrap();
@@ -210,6 +230,28 @@ mod tests {
         agent.group.stop().unwrap();
         agent.child.wait().unwrap();
         assert_all_gone(dir.path());
+    }
+
+    /// ACZ-10：組に入れる前に持ち主が落ちても、止めた状態のプロセスを残さない。
+    #[cfg(windows)]
+    #[test]
+    fn acz_10_a_process_not_yet_in_its_group_is_not_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = member(dir.path(), 101).spawn().unwrap();
+        until("起動するの", || pids(dir.path()).len() == 1);
+        let pid = pids(dir.path())[0];
+        assert!(is_process_alive(pid));
+        server.kill().unwrap();
+        server.wait().unwrap();
+        let end = Instant::now() + LIMIT;
+        while is_process_alive(pid) {
+            if Instant::now() > end {
+                // 残すと、試験の出力をつかんだままになり、流している側が終わらない
+                let _ = crate::kill_process_tree(pid);
+                panic!("止めた状態のプロセスが残った");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// ACZ-10：持ち主が強制終了されると、起動したプロセスも、その子孫も止まる。

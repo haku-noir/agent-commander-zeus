@@ -128,3 +128,12 @@ pub(crate) fn is_process_alive(pid: u32) -> bool {
 pub(crate) fn find_app_package_location(_: &str) -> Option<PathBuf> {
     None
 }
+
+pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600).open(path)
+}
+
+mod stop;
+pub(crate) use stop::on_stop_request;

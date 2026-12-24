@@ -1,6 +1,6 @@
 //! スレッドの間で共に使うもの。
 //!
-//! 鍵は、`db` の中、`desk`、`troubles`、`linked`、`quotas` の五つだけ。同時には持たない。持ったまま、接続と、外から渡された口を呼ばない。
+//! 鍵は、`db` の中、`desk`、`troubles`、`linked`、`quotas`、`leaving` の六つだけ。同時には持たない。持ったまま、接続と、外から渡された口を呼ばない。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -66,7 +66,7 @@ pub(crate) struct Shared {
     linked: Mutex<HashMap<ThreadId, LinkState>>,
     quotas: Mutex<Quotas>,
     /// 計画した停止の途中。新しいものを始めない。応答を待つのは、この時刻まで。
-    leaving: OnceLock<Instant>,
+    leaving: Mutex<Option<Instant>>,
     counter: AtomicU64,
     /// 新しい持ち主を作らない。
     over: AtomicBool,
@@ -115,7 +115,7 @@ impl Shared {
             troubles: Mutex::default(),
             linked: Mutex::default(),
             quotas: Mutex::default(),
-            leaving: OnceLock::new(),
+            leaving: Mutex::default(),
             counter: AtomicU64::new(0),
             over: AtomicBool::new(false),
             fatal: OnceLock::new(),
@@ -245,12 +245,16 @@ impl Shared {
 
     /// 計画した停止なら、応答を待つ時刻。
     pub fn leaving(&self) -> Option<Instant> {
-        self.leaving.get().copied()
+        *locked(&self.leaving)
     }
 
-    /// 計画した停止を始め、いる持ち主に伝える。後から席に着く持ち主は、始めに自分で見る。
+    /// 計画した停止を始め、いる持ち主に伝える。後から席に着く持ち主は、始めに自分で見る。もう始めていれば、
+    /// 早い方の時刻にする。
     pub fn leave_all(&self, until: Instant) {
-        let _ = self.leaving.set(until);
+        {
+            let mut leaving = locked(&self.leaving);
+            *leaving = Some(leaving.map_or(until, |before| before.min(until)));
+        }
         for seat in locked(&self.desk).values() {
             let _ = seat.inbox.send(Msg::Leave);
         }

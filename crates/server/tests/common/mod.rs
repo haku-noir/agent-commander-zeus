@@ -1,5 +1,7 @@
-//! 許可の判断の試験の土台。データはすべて一時フォルダに置く。
+//! 新しいサーバーの試験の土台。`Desk` は許可の判断だけ、`live` は本物の実行ファイル。データはすべて一時フォルダに置く。
 #![allow(dead_code)]
+
+pub mod live;
 
 use std::path::{Path, PathBuf};
 
@@ -53,7 +55,7 @@ pub fn mcp(server: &str, tool: &str) -> ToolAct {
     }
 }
 
-fn made(done: Applied) -> Ulid {
+pub fn made(done: Applied) -> Ulid {
     let (Applied::First(items) | Applied::Again(items)) = done;
     let id = items[0].reference.rsplit('/').next();
     id.unwrap().parse().unwrap()
@@ -255,7 +257,7 @@ fn told(ruling: Ruling) -> Told {
     }
 }
 
-fn operation(number: u128) -> Operation<'static> {
+pub fn operation(number: u128) -> Operation<'static> {
     static INPUT: Value = Value::Null;
     Operation {
         id: Ulid::from_number(number),

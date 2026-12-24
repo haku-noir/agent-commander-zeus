@@ -6,14 +6,15 @@
 mod agent;
 mod agent_path;
 pub use agent::{
-    AgentGroup, AgentProcess, ProcessId, StopOutcome, process_started_at, spawn_agent,
-    stop_same_process,
+    AgentGroup, AgentProcess, ProcessId, StopOutcome, end_children_with_me, process_started_at,
+    spawn_agent, stop_same_process,
 };
 pub use agent_path::agent_search_path;
 mod freeze;
 mod fs_kind;
 mod lock;
 mod process;
+mod stop;
 
 #[cfg(unix)]
 mod unix;
@@ -34,6 +35,7 @@ pub use freeze::{
 pub use fs_kind::{FsCapabilities, FsKind, fs_name_from_mountinfo};
 pub use lock::FileLock;
 pub use process::kill_process_tree;
+pub use stop::{StopRequest, on_stop_request};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformError {
@@ -118,6 +120,22 @@ pub fn cosmos_places() -> (Option<PathBuf>, Option<PathBuf>) {
 fn place_in(name: &str) -> Option<PathBuf> {
     let place = std::env::var_os(name).map(PathBuf::from);
     place.filter(|place| place.is_absolute())
+}
+
+/// 鍵を入れるファイルを、ほかの利用者に読めない形で作り直す。書き終えてから名前を変えるので、途中は見えない。
+pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut unfinished = path.as_os_str().to_owned();
+    unfinished.push(".new");
+    let unfinished = PathBuf::from(unfinished);
+    // 残っているファイルは、許しが広いかもしれないので、使い回さない
+    match std::fs::remove_file(&unfinished) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = imp::create_private(&unfinished)?;
+    std::io::Write::write_all(&mut file, text.as_bytes())?;
+    drop(file);
+    std::fs::rename(&unfinished, path)
 }
 
 /// アプリのデータを置く既定のディレクトリ。環境変数 `ACZ_DATA_DIR` があればそれを使う。

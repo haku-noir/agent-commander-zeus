@@ -193,8 +193,8 @@ fn an_end_that_never_comes_is_decided_after_a_while() {
     play.until_states("unknown");
     let pid = "SELECT count(pid) FROM sessions";
     assert_eq!(play.place.one(pid), "0");
-    // 決めた後に届いたものは、読まない
-    stage.began(token);
+    // 決めた後に届いたものは、読まない。読む側が、もう受け口を閉じていることもある
+    let _ = stage.signals.send(Signal::Began { token });
     stage.assert_quiet();
     play.until_states("unknown");
     play.finish();

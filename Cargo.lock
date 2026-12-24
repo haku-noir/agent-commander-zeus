@@ -79,6 +79,7 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror",
+ "tokio",
  "windows-sys 0.59.0",
 ]
 
@@ -161,6 +162,7 @@ dependencies = [
 name = "acz-server"
 version = "0.1.0"
 dependencies = [
+ "acz-broker",
  "acz-cli",
  "acz-core-domain",
  "acz-fake-provider",
@@ -178,10 +180,12 @@ dependencies = [
  "acz-workspace-git",
  "axum",
  "futures-util",
+ "getrandom 0.4.4",
  "http-body-util",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",
@@ -189,6 +193,7 @@ dependencies = [
  "toml 0.8.23",
  "tower",
  "tower-http",
+ "ureq",
  "uuid",
 ]
 

@@ -38,6 +38,10 @@ fn kill_group(leader: u32) -> Result<bool, PlatformError> {
     Ok(status.success())
 }
 
+pub(crate) fn end_children_with_me() -> Result<(), PlatformError> {
+    Ok(())
+}
+
 pub(crate) fn spawn_agent(
     command: &mut Command,
 ) -> Result<(Child, ProcessId, Group), PlatformError> {
