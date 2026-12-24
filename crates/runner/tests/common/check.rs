@@ -26,7 +26,8 @@ fn str(one: &Value) -> &str {
 /// 強制終了の直後、起動し直す前に呼ぶ。
 ///
 /// CLIを起動してから、その番号を保存するまでに落ちると、番号はDBにない。Windowsでは、OSが組ごと止める
-/// （ACZ-10）。ここではその代わりに止め、**まだ何も書いていない**ことを確かめる。
+/// （ACZ-10）。ここではその代わりに止め、**まだ何も書いていない**ことを確かめる。消した会話の番号も、閉じる前に
+/// DBからなくなるが、その会話は、もう開かない。
 #[track_caller]
 pub fn after_the_kill(place: &Place) {
     let log = Log::of(place);
@@ -44,10 +45,20 @@ pub fn after_the_kill(place: &Place) {
             let put = all[at..]
                 .iter()
                 .find(|later| later.get("put").is_some() && later["talk"] == one["talk"]);
+            let talk = str(&one["talk"]);
+            let erased = place.one(&format!(
+                "SELECT count(*) FROM threads WHERE id = printf('%026d', {talk}) AND deleted_at NOTNULL"
+            ));
+            let put = put.filter(|_| erased == "0");
             assert_eq!(put, None, "番号を保存していないプロセスに書いた\n{all:#?}");
             stop_same_process(ProcessId { pid, started }).unwrap();
         }
     }
+}
+
+/// 入力を見分ける、最初の語。後の語は、秘密を消すと変わる。
+fn name(words: &Value) -> &str {
+    str(words).split(' ').next().unwrap_or_default()
 }
 
 /// すべてが落ち着いた後に呼ぶ。
@@ -68,17 +79,31 @@ fn wrong(place: &Place) -> Vec<String> {
     let log = Log::of(place);
     let mut wrong = vec![];
     let inputs = json(place, INPUTS);
-    let with = |talk: &Value, words: &str| -> Vec<&Value> {
-        let same = |i: &&Value| i["talk"] == *talk && str(&i["words"]) == words;
+    let with = |talk: &str, words: &str| -> Vec<&Value> {
+        let talk = talk.parse::<u64>().unwrap();
+        let same = |i: &&Value| i["talk"] == talk && name(&i["words"]) == words;
         inputs.iter().filter(same).collect()
     };
+    // 消した会話の中身は、残っていないことだけを見る
+    let erased = "SELECT json_group_array(CAST(id AS INTEGER) || '') FROM threads
+                  WHERE deleted_at IS NOT NULL";
+    let erased = json(place, erased);
+    let kept = |one: &Value| !erased.contains(&one["talk"]);
 
     // 受け付けた入力は、一度だけ残っている
-    for said in log.all("said") {
-        let rows = with(&said["talk"], str(&said["said"]));
+    for said in log.all("said").iter().filter(|one| kept(one)) {
+        let rows = with(str(&said["talk"]), name(&said["said"]));
         let first = rows.iter().filter(|i| i["resent"].is_null()).count();
         if first != 1 {
             wrong.push(format!("受け付けた入力が {first} 件: {said}"));
+        }
+    }
+
+    // 返事のなかった頼みは、残っていてもいなくてもよいが、二つにはならない
+    for asked in log.all("asking") {
+        let rows = with(str(&asked["talk"]), name(&asked["asking"]));
+        if rows.iter().filter(|i| i["resent"].is_null()).count() > 1 {
+            wrong.push(format!("同じ頼みを二度保存した: {asked}"));
         }
     }
 
@@ -100,21 +125,21 @@ fn wrong(place: &Place) -> Vec<String> {
             continue;
         }
         for words in str(&put["words"]).split("\n\n") {
-            let key = (put["talk"].to_string(), words.to_string());
+            let key = (str(&put["talk"]).into(), name(&json!(words)).into());
             *got.entry(key).or_default() += 1;
         }
         delivered.push(put);
     }
-    for put in &delivered {
+    for put in delivered.iter().filter(|one| kept(one)) {
         for words in str(&put["words"]).split("\n\n") {
             if words == "[resume]" {
                 continue;
             }
-            let talk = json!(str(&put["talk"]).parse::<u64>().unwrap());
-            let rows = with(&talk, words);
+            let (talk, words) = (str(&put["talk"]), json!(words));
+            let rows = with(talk, name(&words));
             // まだ送っていないものを除いた行（利用者が送り直した分だけ増える）を超えて、届いていない
             let sent = rows.iter().filter(|i| i["state"] != "waiting").count();
-            let times = got[&(put["talk"].to_string(), words.to_string())];
+            let times = got[&(talk.into(), name(&words).into())];
             if times > sent {
                 wrong.push(format!("{words} が {times} 回届いた。送ったのは {sent} 回"));
             }
@@ -122,8 +147,8 @@ fn wrong(place: &Place) -> Vec<String> {
     }
 
     for input in &inputs {
-        let talk = json!(input["talk"].to_string());
-        let times = got.get(&(talk.to_string(), str(&input["words"]).to_string()));
+        let key = (input["talk"].to_string(), name(&input["words"]).into());
+        let times = got.get(&key);
         let steered = !input["steer"].is_null();
         if input["state"] == "completed" && !steered && input["kind"] == "user" && times.is_none() {
             wrong.push(format!("届いていないのに完了した: {input}"));
@@ -149,7 +174,8 @@ fn wrong(place: &Place) -> Vec<String> {
         FROM approvals AS a";
     let approvals = json(place, approvals);
     let asks = log.all("ask");
-    for answer in log.all("answer").iter().filter(|a| a["allow"] == true) {
+    let allowed = |a: &&Value| a["allow"] == true && kept(a);
+    for answer in log.all("answer").iter().filter(allowed) {
         let ask = asks.iter().find(|a| a["ask"] == answer["answer"]).unwrap();
         let allowed = |a: &Value| a["call"] == ask["call"] && a["state"] == "allowed";
         if !approvals.iter().any(allowed) {
@@ -160,18 +186,52 @@ fn wrong(place: &Place) -> Vec<String> {
         wrong.push(format!("尋ねているのに、道具の呼び出しがない: {asked}"));
     }
 
-    // 「再開」は、上限か計画した停止で止めたTurnごとに一度だけ
+    // 止めた会話で、その前に止まっていたTurnの続きを作らない
+    for stop in log.all("stopped") {
+        let (turns, resumes) = resumable(place, str(&stop["stopped"]));
+        let before = (stop["turns"].as_u64(), stop["resumes"].as_u64());
+        let (Some(old_turns), Some(old)) = before else {
+            panic!("{stop}")
+        };
+        if resumes.saturating_sub(old) > turns - old_turns {
+            wrong.push(format!("止めた後に「再開」を作った: {stop}"));
+        }
+    }
+
+    // 「再開」は、上限か計画した停止で止めたTurnごとに一度だけ。「不明」を利用者が送り直した分は数えない
     let resumes = "SELECT group_concat(x) FROM (
-        SELECT CAST(t.thread_id AS INTEGER) || ':' || count(*) AS x FROM threads AS h
-        JOIN turn_inputs AS t ON t.thread_id = h.id AND t.kind = 'resume' GROUP BY h.id
+        SELECT CAST(h.id AS INTEGER) || ':' || count(*) AS x FROM threads AS h
+        JOIN turn_inputs AS t ON t.thread_id = h.id AND t.kind = 'resume' AND t.resent_from IS NULL
+        GROUP BY h.id
         HAVING count(*) > (SELECT count(*) FROM turns AS u WHERE u.thread_id = h.id AND u.resumed = 1))";
     let resumes = place.one(resumes);
     if !resumes.is_empty() {
         wrong.push(format!("「再開」が多すぎる: {resumes}"));
     }
 
+    for (what, sql) in [
+        (
+            "持ち主が異常に終わった",
+            "SELECT count(*) FROM notifications WHERE kind = 'owner_failed'",
+        ),
+        ("消した会話に中身がある", ERASED_ROWS),
+    ] {
+        let count = place.one(sql);
+        if count != "0" {
+            wrong.push(format!("{what}: {count} 件"));
+        }
+    }
+    for bad in log.all("wrong") {
+        wrong.push(bad.to_string());
+    }
+    for gone in log.all("erased") {
+        if !erased.contains(&gone["erased"]) {
+            wrong.push(format!("消したはずの会話が残っている: {gone}"));
+        }
+    }
+
     // 完了したTurnには、完了の前に届いた文章がすべてある
-    for said in log.all("of") {
+    for said in log.all("of").iter().filter(|one| kept(one)) {
         let turn = place.one(&format!(
             "SELECT ifnull(group_concat(text, ''), '') || '/' FROM events AS e JOIN turns AS t
              ON t.thread_id = e.thread_id AND t.number = e.turn
@@ -189,6 +249,30 @@ fn wrong(place: &Place) -> Vec<String> {
         }
     }
     wrong
+}
+
+/// 消した会話に残っている中身。
+const ERASED_ROWS: &str =
+    "SELECT count(*) FROM threads AS t WHERE deleted_at IS NOT NULL AND (title NOTNULL
+    OR EXISTS (SELECT 1 FROM turn_inputs WHERE thread_id = t.id)
+    OR EXISTS (SELECT 1 FROM events WHERE thread_id = t.id)
+    OR EXISTS (SELECT 1 FROM approvals WHERE thread_id = t.id)
+    OR EXISTS (SELECT 1 FROM notifications WHERE thread_id = t.id)
+    OR EXISTS (SELECT 1 FROM thread_holds WHERE thread_id = t.id)
+    OR EXISTS (SELECT 1 FROM turns WHERE thread_id = t.id
+               AND (state NOT IN ('completed', 'interrupted') OR end_note NOTNULL)))";
+
+/// 続きを作り得るTurnの数と、作った「再開」の数。
+pub fn resumable(place: &Place, talk: &str) -> (u64, u64) {
+    let count = |sql: String| place.one(&sql).parse().unwrap();
+    let who = format!("thread_id = printf('%026d', {talk})");
+    let turns = count(format!(
+        "SELECT count(*) FROM turns WHERE why IN ('usage_limit', 'planned_stop') AND {who}"
+    ));
+    let resumes = count(format!(
+        "SELECT count(*) FROM turn_inputs WHERE kind = 'resume' AND resent_from IS NULL AND {who}"
+    ));
+    (turns, resumes)
 }
 
 /// 接続の番号の書き方を、DBの書き方（ULID）に直す。

@@ -51,7 +51,7 @@ impl Play {
 
     #[track_caller]
     fn until_link(&self, want: Option<Linked>) {
-        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let end = std::time::Instant::now() + LIMIT;
         while self.link() != want {
             let now = self.link();
             assert!(std::time::Instant::now() < end, "{want:?} のはず: {now:?}");
@@ -344,7 +344,7 @@ fn a_stop_during_the_preparation_drops_its_words() {
         });
     });
     say(&play.runner, A, "一");
-    preparing.recv_timeout(Duration::from_secs(20)).unwrap();
+    preparing.recv_timeout(LIMIT).unwrap();
     play.stop(1);
     assert_eq!(play.place.one("SELECT count(prep_id) FROM turns"), "0");
     // 止めている間に戻っても、何も始めない
@@ -433,6 +433,55 @@ fn a_preparation_that_never_returns_is_told_again() {
     play.place.until(HOLDS, "cannot_start");
     let last = "SELECT body ->> 'why' FROM notifications ORDER BY id DESC LIMIT 1";
     assert_eq!(play.place.one(last), "前の準備が、まだ終わっていません");
+    drop(go);
+    play.finish();
+}
+
+/// 探す係の合図が重なっても、止めて知らせるのは一度だけ。持ち主が忙しい間に、同じ合図がたまることがある
+#[test]
+fn a_preparation_that_never_returns_is_told_once_each_time() {
+    let (go, wait) = channel::<()>();
+    let wait = Mutex::new(wait);
+    let (reached, stopped) = channel::<()>();
+    let (free, freed) = channel::<()>();
+    let freed = Mutex::new(freed);
+    let place = Place::new();
+    let look = Place::at(place.dir.path());
+    let play = play_in(place, |setup| {
+        setup.waits.prepare = Duration::from_millis(200);
+        setup.scene.prepare = Box::new(move |_, open| {
+            let _ = wait.lock().unwrap().recv();
+            Ok(open)
+        });
+        // 止めたと保存した直後に、持ち主を待たせる
+        setup.on_news = Box::new(move |_| {
+            if std::thread::current().name() == Some("acz-talk") && !look.one(HOLDS).is_empty() {
+                let _ = reached.send(());
+                let _ = freed.lock().unwrap().recv();
+            }
+        });
+    });
+    say(&play.runner, A, "一");
+    stopped.recv_timeout(LIMIT).unwrap();
+    let (hold, by) = (Hold::CannotStart, ReleasedBy::User);
+    let release = |_: &mut acz_store::Fresh<'_, '_>| Op::Release { hold, by };
+    let done = play.runner.save(|w| w.turn(A, release, &With::default()));
+    done.unwrap().unwrap();
+    for _ in 0..10 {
+        play.runner.save(|_| ()).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    drop(free);
+    play.place.until(HOLDS, "cannot_start");
+    // 答えが返れば、その前にたまっていた合図は、すべて済んでいる
+    let request = Request {
+        id: Ulid::from_number(1 << 100),
+        name: "x".into(),
+        caller: "wmh:actor/1".into(),
+        input: json!({}),
+    };
+    let _ = play.runner.close_link(A, request).unwrap();
+    assert_eq!(play.place.one(TOLD), "2", "{}", play.place.picture());
     drop(go);
     play.finish();
 }

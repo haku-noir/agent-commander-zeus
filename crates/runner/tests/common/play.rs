@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
 
+use acz_provider_traits::ProviderQuotaSnapshot;
 use acz_provider_traits::link::{How, Item, Signal, Token};
+use acz_rules::{Hold, InputId, ReleasedBy, ResolveTarget, Stopper};
 use acz_runner::Runner;
 
 use super::halt::Halt;
@@ -31,7 +32,13 @@ pub fn play_with(change: impl FnOnce(&mut Setup)) -> Play {
 }
 
 pub fn play_in(place: Place, change: impl FnOnce(&mut Setup)) -> Play {
+    play_as(place, |_| {}, change)
+}
+
+/// `ready` で、実行係を始める前に、接続の答え方を決める。始めた後に決めると、先に読まれることがある。
+fn play_as(place: Place, ready: impl FnOnce(&Puppet), change: impl FnOnce(&mut Setup)) -> Play {
     let (puppet, stages) = puppet();
+    ready(&puppet);
     let scene = Plain::new(open_as("puppet", &place, vec![]));
     let mut setup = Setup::new("puppet", Arc::new(puppet.clone()), scene);
     change(&mut setup);
@@ -52,7 +59,7 @@ pub fn play() -> Play {
 impl Play {
     #[track_caller]
     pub fn stage(&self) -> Stage {
-        let got = self.stages.recv_timeout(Duration::from_secs(20));
+        let got = self.stages.recv_timeout(LIMIT);
         got.unwrap_or_else(|_| panic!("接続が開かない\n{}", self.place.picture()))
     }
 
@@ -101,6 +108,11 @@ impl Clock {
         Self(Self::new(at).0, Some(halt.clone()))
     }
 
+    /// 同じ時刻の、待たせない写し。
+    pub fn quiet(&self) -> Self {
+        Self(self.0.clone(), None)
+    }
+
     pub fn set(&self, at: i64) {
         let at = at.cast_unsigned();
         self.0.store(at, std::sync::atomic::Ordering::SeqCst);
@@ -121,10 +133,21 @@ impl acz_store::Source for Clock {
 }
 
 /// 接続を記録で包み、決めた所で待たせられる場面。どのプロセスからでも、同じデータで始められる。
-pub fn play_halting(place: Place, halt: &Halt, at: i64) -> Play {
-    let clock = Clock::halting(at, halt);
-    play_in(place, |setup| {
-        setup.clock = Some(clock);
+///
+/// `quota` は、枠を読みに来たときの答え。なければ、読む手段がない。
+pub fn play_halting(
+    place: Place,
+    halt: &Halt,
+    clock: &Clock,
+    quota: Option<ProviderQuotaSnapshot>,
+) -> Play {
+    let ready = |puppet: &Puppet| {
+        if let Some(quota) = quota {
+            puppet.quota_is(quota);
+        }
+    };
+    play_as(place, ready, |setup| {
+        setup.clock = Some(clock.clone());
         halting(setup, halt, true);
     })
 }
@@ -197,4 +220,70 @@ fn answer_one(stage: &Stage) {
             doubt: None,
         });
     }
+}
+
+/// 利用者が、残ったものをすべて決め、止めている理由を外し、どの会話も動かなくなるまで進める。「不明」の
+/// ものは、`resend` が真なら送り直し、でなければ届いたものとする。
+#[track_caller]
+pub fn decide_all(place: &Place, runner: &Runner, mut resend: impl FnMut() -> bool) {
+    loop {
+        place.until_limits_are_over();
+        if !decide_once(place, runner, &mut resend) {
+            let going = "SELECT count(*) FROM turns WHERE state IN ('waiting', 'sent')";
+            return place.until(going, "0");
+        }
+    }
+}
+
+/// 今あるものだけを決める。何もなければ偽。
+#[track_caller]
+pub fn decide_once(place: &Place, runner: &Runner, resend: &mut dyn FnMut() -> bool) -> bool {
+    const LEFT: &str = "SELECT ifnull(group_concat(x, ' '), '') FROM (
+        SELECT CAST(thread_id AS INTEGER) || '/' || number || '/' AS x FROM turns
+            WHERE state = 'unknown'
+        UNION ALL SELECT CAST(thread_id AS INTEGER) || '/' || turn || '/' || id FROM turn_inputs
+            WHERE steer_state = 'unknown'
+        UNION ALL SELECT CAST(h.thread_id AS INTEGER) || '//' || h.reason FROM thread_holds AS h
+            JOIN threads AS t ON t.id = h.thread_id
+            WHERE t.archived_at IS NULL AND h.reason <> 'usage_limit')";
+    let left = place.one(LEFT);
+    for one in left.split(' ').filter(|one| !one.is_empty()) {
+        let [who, turn, what] = one.split('/').collect::<Vec<_>>()[..] else {
+            panic!("{one}")
+        };
+        let who = ThreadId(who.parse().unwrap());
+        let op = match turn.parse().map(TurnNo) {
+            Ok(no) => {
+                let target = match what {
+                    "" => ResolveTarget::Turn(no),
+                    id => {
+                        let id = InputId(id.parse::<Ulid>().unwrap().number());
+                        ResolveTarget::Steer(no, id)
+                    }
+                };
+                // 片付けた会話では、送り直せない
+                let gone = "SELECT count(*) FROM threads WHERE archived_at NOTNULL AND id = ";
+                let gone = place.one(&format!("{gone}printf('%026d', {})", who.0));
+                let resend = resend() && gone == "0";
+                Op::Resolve { target, resend }
+            }
+            Err(_) => {
+                let hold = match what {
+                    "recovery" => Hold::Recovery,
+                    "stopped" => Hold::Stopped(Stopper::User),
+                    "cannot_start" => Hold::CannotStart,
+                    other => panic!("起きないはずの理由: {other}\n{}", place.picture()),
+                };
+                let by = ReleasedBy::User;
+                Op::Release { hold, by }
+            }
+        };
+        let done = runner.save(|w| w.turn(who, |_| op, &With::default()));
+        match done.unwrap() {
+            // 先に、ほかで決まった
+            Ok(_) | Err(acz_store::TurnError::Refused(..)) => {}
+            Err(error) => panic!("{one}: {error:?}\n{}", place.picture()),
+        }
+    }
+    !left.is_empty()
 }

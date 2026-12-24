@@ -100,7 +100,9 @@ impl Connector for Watched {
             let id = ProcessId { pid, started };
             Body { id, child }
         });
-        let id = body.as_ref().map_or(inner.process(), |body| body.id);
+        let id = body
+            .as_ref()
+            .map_or_else(|| inner.process(), |body| body.id);
         let opened = json!({ "open": how, "talk": talk, "pid": id.pid, "started": id.started });
         self.log.add(&opened);
         let around = Around {
@@ -156,10 +158,12 @@ impl Around {
     fn relay(&self, signals: Receiver<Signal>) -> Receiver<Signal> {
         let (pass, passed) = channel();
         let (halt, log, body) = (self.halt.clone(), self.log.clone(), self.body.clone());
+        let talk = self.talk.clone();
         std::thread::spawn(move || {
             for signal in signals {
                 let (name, note) = heard(&signal);
-                if let Some(note) = note {
+                if let Some(mut note) = note {
+                    note["talk"] = json!(talk);
                     log.add(&note);
                 }
                 if matches!(signal, Signal::Exited { .. }) {
@@ -208,7 +212,8 @@ impl Link for Around {
     fn answer(&self, ask: &AskId, verdict: Verdict) -> Wrote {
         self.halt.at("answer:before");
         let allow = verdict == Verdict::Allow;
-        self.log.add(&json!({ "answer": ask.0, "allow": allow }));
+        self.log
+            .add(&json!({ "answer": ask.0, "allow": allow, "talk": self.talk }));
         let wrote = self.inner.answer(ask, verdict);
         self.halt.at("answer:after");
         wrote

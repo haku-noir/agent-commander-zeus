@@ -1,6 +1,7 @@
 //! 実行係の試験の土台。データは一時フォルダに置き、DBの中身はSQLで見る。
 #![allow(dead_code)]
 
+pub mod actor;
 pub mod check;
 pub mod cli;
 pub mod halt;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub use acz_fake_provider::harness::LIMIT;
 use acz_provider_traits::link::{Aside, Connector, EnvVars};
 use acz_rules::{Input, Op, Source, ThreadId, TurnNo, TurnSet};
 use acz_runner::{
@@ -24,8 +26,6 @@ use rusqlite::{Connection, OpenFlags};
 
 pub const A: ThreadId = ThreadId(1);
 pub const B: ThreadId = ThreadId(2);
-/// 固まったときに落とすためだけの上限。
-const LIMIT: Duration = Duration::from_secs(40);
 
 pub const QUICK: Waits = Waits {
     rescan: Duration::from_millis(200),
@@ -129,7 +129,8 @@ impl Place {
         [
             all(
                 "SELECT CAST(thread_id AS INTEGER) || '#' || number || ' ' || state || ' '
-                     || ifnull(why, '') || ' ' || ifnull(end_note, '') AS x FROM turns",
+                     || ifnull(why, '') || ' ' || ifnull(end_note, '') || iif(prep_id IS NULL, '', ' 準備中')
+                     AS x FROM turns",
             ),
             all("SELECT CAST(thread_id AS INTEGER) || ' hold ' || reason AS x FROM thread_holds"),
             all("SELECT 'approval ' || turn || state || ifnull(handed, '') AS x FROM approvals"),
@@ -154,6 +155,25 @@ impl Place {
         let waiting = "SELECT count(*) FROM approvals WHERE state = 'waiting'";
         assert_eq!(self.one(waiting), "0", "{}", self.picture());
         self.assert_no_rescue();
+    }
+
+    /// 解除の時刻を過ぎた上限が、続きを作るか、続けないと知らせるまで待つ。その前は、待ちがあっても、わけの
+    /// ある待ちに見えるので、「固まっていない」だけを見ると早すぎる。
+    #[track_caller]
+    pub fn until_limits_are_over(&self) {
+        let left =
+            "SELECT count(*) FROM thread_holds AS h JOIN turns AS t ON t.thread_id = h.thread_id
+            WHERE h.reason = 'usage_limit' AND t.why = 'usage_limit' AND t.resumed = 0
+            AND t.answer_order = (SELECT max(answer_order) FROM turns WHERE thread_id = t.thread_id)
+            AND NOT EXISTS (SELECT 1 FROM threads WHERE id = t.thread_id AND archived_at NOTNULL)
+            AND NOT EXISTS (SELECT 1 FROM thread_holds AS o WHERE o.thread_id = t.thread_id
+                            AND o.reason <> 'usage_limit')
+            AND NOT EXISTS (SELECT 1 FROM turns AS u WHERE u.thread_id = t.thread_id
+                            AND u.state = 'unknown')
+            AND NOT EXISTS (SELECT 1 FROM notifications AS n WHERE n.thread_id = t.thread_id
+                            AND n.kind = 'limit_not_resumed' AND n.body ->> 'turn' = t.number)";
+        self.until(left, "0");
+        self.assert_nothing_is_stuck();
     }
 
     #[track_caller]
@@ -292,6 +312,10 @@ impl Setup {
         let on_news = self.on_news;
         let news = move |news: News| {
             on_news(&news);
+            // 待っている側は、固まったとしか分からないので、わけを出す
+            if let News::Fatal { why } | News::OwnerFailed { what: why, .. } = &news {
+                eprintln!("実行係か持ち主が止まった: {why}");
+            }
             let have =
                 "SELECT group_concat(kind || ifnull(':' || trim(text), ''), ' ') FROM events";
             let what = match &news {

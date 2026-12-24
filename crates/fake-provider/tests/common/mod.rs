@@ -7,9 +7,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
 
-use acz_fake_provider::harness::{Records, Script};
+use acz_fake_provider::harness::{LIMIT, Records, Script};
 use serde_json::{Value, json};
 
 pub const CLAUDE: &str = env!("CARGO_BIN_EXE_fake-claude");
@@ -64,7 +63,7 @@ impl Fake {
         loop {
             let line = self
                 .lines
-                .recv_timeout(Duration::from_secs(20))
+                .recv_timeout(LIMIT)
                 .unwrap_or_else(|e| panic!("{e}: ここまでの出力 {seen:#?}"));
             let done = wanted(&line);
             seen.push(line);
