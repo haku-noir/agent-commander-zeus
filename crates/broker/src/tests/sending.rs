@@ -9,11 +9,11 @@ const STATE: &str = "SELECT send_state || ifnull(':' || send_why, '') FROM appro
 
 impl Place {
     /// 最後の確認の番号。
-    fn last(&self) -> Ulid {
+    pub(super) fn last(&self) -> Ulid {
         self.one("SELECT max(id) FROM approvals").parse().unwrap()
     }
 
-    fn state(&self, push: Ulid) -> String {
+    pub(super) fn state(&self, push: Ulid) -> String {
         self.one(&format!("{STATE}'{push}'"))
     }
 
@@ -23,29 +23,29 @@ impl Place {
     }
 
     /// 確認を求める。番号を返す。
-    fn asked(&self, broker: &Broker<Shelf>, who: ThreadId, offer: &PushOffer) -> Ulid {
+    pub(super) fn asked(&self, broker: &Broker<Shelf>, who: ThreadId, offer: &PushOffer) -> Ulid {
         assert_eq!(why(&broker.offer(who, offer)), ASKED);
         self.private();
         self.last()
     }
 
     /// 許可して、終わるまで待つ。
-    fn allowed(&self, broker: &Broker<Shelf>, push: Ulid) -> String {
+    pub(super) fn allowed(&self, broker: &Broker<Shelf>, push: Ulid) -> String {
         assert_eq!(broker.allow(push), Ok(Allowed::Sending));
         self.ended(push)
     }
 
-    fn ended(&self, push: Ulid) -> String {
+    pub(super) fn ended(&self, push: Ulid) -> String {
         until("送り終えるの", || self.state(push) != "sending");
         self.state(push)
     }
 
-    fn oid(&self, at: &str, name: &str) -> String {
+    pub(super) fn oid(&self, at: &str, name: &str) -> String {
         self.git(at, &["rev-parse", name])
     }
 
-    /// `Work:<場所>` で届く送り先。命令は `mode` のファイルで変える。
-    fn ssh(&self) {
+    /// `Work:<場所>` で届く送り先。命令は `mode` のファイルで変える。受け取りを始めた数を `received` に残す。
+    pub(super) fn ssh(&self) {
         let root = self.0.to_string_lossy().replace('\\', "/");
         let script = r#"#!/bin/sh
 for last; do :; done
@@ -53,7 +53,13 @@ cd "ROOT" || exit 9
 mode=$(cat mode)
 unset $(git rev-parse --local-env-vars)
 export GIT_CONFIG_GLOBAL="ROOT/none"
+# フォルダがなくなったら、待つのをやめる
+hold() { : > reached; while [ -e mode ] && [ ! -e go ]; do sleep 0.1; done; }
+case "$last" in git-receive-pack*) echo x >> received ;; esac
 case "$mode:$last" in
+  hold:git-receive-pack*) hold; exit 255 ;;
+  after:git-receive-pack*) eval "git ${last#git-}"; hold; exit 255 ;;
+  slow:git-upload-pack*) hold ;;
   down:*|lost:git-receive-pack*) exit 255 ;;
   half:git-receive-pack*) git --git-dir dst.git update-ref refs/heads/main "$(cat put)"; exit 255 ;;
 esac
@@ -66,21 +72,21 @@ eval "git ${last#git-}"
         std::fs::write(self.at("user"), config).unwrap();
     }
 
-    fn mode(&self, mode: &str) {
+    pub(super) fn mode(&self, mode: &str) {
         std::fs::write(self.at("mode"), mode).unwrap();
     }
 
-    fn far(&self, refs: &[&str]) -> PushOffer {
+    pub(super) fn far(&self, refs: &[&str]) -> PushOffer {
         self.offer("src", "Work:dst.git", refs)
     }
 
-    fn know_work(&self) {
+    pub(super) fn know_work(&self) {
         self.sql("INSERT INTO settings VALUES ('push_hosts', '[\"Work\"]', 'x')");
     }
 }
 
 /// 会話に届いた、最後の文。
-fn told(broker: &Broker<Shelf>, who: ThreadId) -> String {
+pub(super) fn told(broker: &Broker<Shelf>, who: ThreadId) -> String {
     let inputs = broker
         .0
         .books

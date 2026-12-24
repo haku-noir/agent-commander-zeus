@@ -12,6 +12,7 @@ use super::push::{Found, known_repositories, settle, tell};
 use super::with::{self, Notice};
 use super::{Standing, TurnError};
 use crate::db::Writer;
+use crate::reapply::SIGN;
 use crate::{StoreError, Ulid};
 
 /// 送る内容。登録したときのまま
@@ -51,6 +52,16 @@ pub enum Allowing {
     Refused(PushDenied),
     /// もう待っていない
     NotWaiting,
+}
+
+/// 送り終えたか、まだ分からないpush
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsettledPush {
+    pub id: Ulid,
+    /// 送り先を見ても決まらなかった。偽なら、送っている途中
+    pub unknown: bool,
+    /// 内容を消してあって、送り先を見ても決められなければ `None`
+    pub to: Option<ToSend>,
 }
 
 /// 送った結果
@@ -121,9 +132,10 @@ impl Writer {
         })
     }
 
-    /// 送った結果を保存し、同じ確定で会話に知らせる。変わらなければ偽。
+    /// 送った結果を保存し、同じ確定で会話に知らせる。もう決まっていたか、分からないままなら偽。
     ///
-    /// 分からないときと、会話が片付いているときは、利用者にも知らせる
+    /// 分からないときと、会話が片付いているときは、利用者にも知らせる。分からないままなら、まだ知らせていない
+    /// ときだけ（控えから戻したとき）
     pub fn end_push(&mut self, push: Ulid, end: SendEnd) -> Result<bool, TurnError> {
         let (state, why) = match end {
             SendEnd::Sent => ("sent", None),
@@ -131,18 +143,22 @@ impl Writer {
             SendEnd::Unknown(why) => ("unknown", why),
         };
         self.change(|tx| {
-            let changed = tx.conn().execute(
-                "UPDATE approvals SET send_state = ?2, send_why = ?3
-                 WHERE id = ?1 AND kind = 'push' AND send_state IN ('sending', 'unknown') AND send_state <> ?2",
+            let sql = "SELECT thread_id, send_state <> ?2,
+                           EXISTS (SELECT 1 FROM turn_inputs WHERE approval_id = ?1)
+                       FROM approvals
+                       WHERE id = ?1 AND kind = 'push' AND send_state IN ('sending', 'unknown')";
+            let left = tx
+                .conn()
+                .query_row(sql, params![push.to_string(), state], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+                });
+            let Some((me, changed, told)): Option<(_, bool, bool)> = left.optional()? else {
+                return Ok(false);
+            };
+            tx.conn().execute(
+                "UPDATE approvals SET send_state = ?2, send_why = ?3 WHERE id = ?1",
                 params![push.to_string(), state, why.map(names::send_why)],
             )?;
-            if changed == 0 {
-                return Ok(false);
-            }
-            let sql = "SELECT thread_id FROM approvals WHERE id = ?1";
-            let me: String = tx
-                .conn()
-                .query_row(sql, [push.to_string()], |row| row.get(0))?;
             let who = ThreadId(number(&me)?);
             let open = with::standing(tx.conn(), &me)? == Standing::Open;
             if !open || state == "unknown" {
@@ -150,20 +166,42 @@ impl Writer {
                     kind: "push_ended".into(),
                     thread: Some(who),
                     body: json!({ "approval": push.to_string(), "send_state": state }),
-                    once: None,
+                    once: Some(format!("push_ended:{push}:{state}")),
                 };
                 with::notify(tx, &notice)?;
             }
-            tell(tx, who, push)?;
-            Ok(true)
+            if changed || !told {
+                tell(tx, who, push)?;
+            }
+            Ok(changed)
         })
+    }
+
+    /// 送っている途中か、送れたか分からないもの。古い順
+    pub fn unsettled_pushes(&self) -> Result<Vec<UnsettledPush>, TurnError> {
+        let sql = "SELECT id, send_state = 'unknown', thread_id, remote, subject FROM approvals
+                   WHERE kind = 'push' AND send_state IN ('sending', 'unknown') ORDER BY id";
+        let mut read = self.conn.prepare_cached(sql)?;
+        let mut rows = read.query([])?;
+        let mut found = vec![];
+        while let Some(row) = rows.next()? {
+            let (id, who, subject): (String, String, String) =
+                (row.get(0)?, row.get(2)?, row.get(4)?);
+            found.push(UnsettledPush {
+                id: Ulid::from_number(number(&id)?),
+                unknown: row.get(1)?,
+                // 一つが読めなくても、ほかは決められるようにする
+                to: to_send(&id, &who, row.get(3)?, &subject).ok(),
+            });
+        }
+        Ok(found)
     }
 
     /// 許可の後に、ACZが今の番号を見た送り先。届いたものと、見てから送らないと決めたもの
     pub fn reached_remotes(&self) -> Result<Vec<String>, TurnError> {
         let mut read = self.conn.prepare_cached(
             "SELECT DISTINCT remote FROM approvals WHERE kind = 'push' AND (send_state = 'sent'
-                 OR send_why IN ('moved', 'not_forward', 'foreign', 'refused'))",
+                 OR send_why IN ('moved', 'not_forward', 'foreign', 'refused', 'not_arrived'))",
         )?;
         let found = read.query_map([], |row| row.get(0))?;
         Ok(found.collect::<Result<_, _>>()?)
@@ -171,8 +209,12 @@ impl Writer {
 }
 
 fn to_send(id: &str, who: &str, remote: String, subject: &str) -> Result<ToSend, TurnError> {
-    let subject: Value = serde_json::from_str(subject).map_err(StoreError::from)?;
     let lacking = || unknown("pushの内容", id);
+    // 一部を消した名前や場所は、別のものを指す
+    if subject.contains(SIGN) || remote.contains(SIGN) {
+        return Err(lacking());
+    }
+    let subject: Value = serde_json::from_str(subject).map_err(StoreError::from)?;
     let text = |value: &Value| value.as_str().map(str::to_string);
     let texts = |value: &Value| -> Option<Vec<String>> {
         value

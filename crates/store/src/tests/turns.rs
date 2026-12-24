@@ -12,11 +12,13 @@ use crate::{
 };
 
 mod erased;
+mod pushed;
 mod restored;
 mod running;
 mod same;
 
 pub(super) use erased::erase_b;
+pub(super) use pushed::{allow as allow_push, end as end_push};
 
 const A: ThreadId = ThreadId(1);
 const B: ThreadId = ThreadId(2);

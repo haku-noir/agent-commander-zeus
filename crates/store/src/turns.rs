@@ -32,7 +32,7 @@ pub use limit::Limited;
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
 pub use port::{Answer, Fresh, Once, Startable};
 pub use push::{Asked, Found, KnownRepository, NewPush, PushFrom, ScanSettings, Unscanned};
-pub use pushed::{Allowing, SendEnd, StoredRef, ToSend, push_step_name};
+pub use pushed::{Allowing, SendEnd, StoredRef, ToSend, UnsettledPush, push_step_name};
 pub use restart::Started;
 pub use session::Session;
 pub use view::{InputText, Standing, Watched};

@@ -3,9 +3,10 @@
 //! 1. [`Broker::list`]：送り先の今の番号を返す。初めてのホストには、尋ねずに空を返す。
 //! 2. [`Broker::offer`]：送るコミットを、名前から一度だけ番号に直す。拒否するものは断り、ほかは差分を調べて、
 //!    `approvals` に登録してから断る。調べ終わるのを待つ上限を過ぎたら、「調べている」と登録して断り、裏で続ける。
-//! 3. [`Broker::recover`]：サーバーを始めたときに、調べ終えていない確認の検査をやり直す。
-//!
-//! 4. [`Broker::allow`]：許可と「送信中」を保存してから、登録したコミットを、裏で一度だけ送る。結果は会話に届く。
+//! 3. [`Broker::allow`]：許可と「送信中」を保存してから、登録したコミットを、裏で一度だけ送る。結果は会話に届く。
+//! 4. [`Broker::recover`]：サーバーを始めたときに、調べ終えていない確認の検査をやり直し、送っている途中だったものを、
+//!    送り先を見て決める。送り直すことはない。
+//! 5. [`Broker::look_again`]：届いたか分からないものを、利用者がもう一度確かめる。
 //!
 //! `git push` への答えは、いつも「送っていない」になる。送るのは、許可の後だけ。
 //!
@@ -25,7 +26,9 @@ use acz_rules::{
     Checked, PushDenied, PushFacts, PushNeed, PushRuling, Repositories, RestartKind, ThreadId,
     decide_push,
 };
-use acz_store::{Allowing, Asked, DataRoot, Found, NewPush, Push, TurnError, Ulid, Writer};
+use acz_store::{
+    Allowing, Asked, DataRoot, Found, NewPush, Push, SendEnd, TurnError, Ulid, Writer,
+};
 use acz_workspace_git::UserConfig;
 
 pub use equip::{Equipment, agent_environment, check_equipment};
@@ -138,6 +141,8 @@ impl<B: Books> Broker<B> {
 
     /// 利用者が許可した。保存したら返り、裏で送る。
     pub fn allow(&self, push: Ulid) -> Result<Allowed, String> {
+        #[cfg(test)]
+        self.0.stop.at("allowing");
         let done = self.0.books(|w| w.allow_push(push));
         Ok(match done.map_err(|why| why.to_string())? {
             Allowing::Sending(to) => {
@@ -157,14 +162,32 @@ impl<B: Books> Broker<B> {
         done.map_err(|why| why.to_string())
     }
 
-    /// サーバーを始めたとき、ほかのpushを受ける前に呼ぶ。調べ終えていない確認の検査を、裏でやり直す。
+    /// 届いたか分からないpushを、もう一度確かめる。送り先を見るだけで、送らない。分からないものでなければ `None`。
     ///
-    /// 続けて落ちているなら、検査が原因かもしれないので、やり直さずに取り下げて知らせる。
-    /// 検査をやり直すか、取り下げた数を返す。
+    /// 送り先の返事を待つので、時間がかかる。
+    pub fn look_again(&self, push: Ulid) -> Result<Option<SendEnd>, String> {
+        let all = self.0.books(|w| w.unsettled_pushes());
+        let mut all = all.map_err(|why| why.to_string())?.into_iter();
+        let found = all.find(|left| left.id == push && left.unknown);
+        let end = found.map(|left| self.0.look_again(&left)).transpose();
+        end.map_err(|why| why.to_string())
+    }
+
+    /// サーバーを始めたとき、ほかのpushと許可を受ける前に呼ぶ。始めた後では、送っているものと見分けられない。
+    ///
+    /// 送っている途中だったものは、裏で送り先を見て決める。控えから戻したときは、分からないものも見る。
+    /// 控えの後に届いたかもしれないため。調べ終えていない確認は、裏で検査をやり直す。続けて落ちているなら、
+    /// 検査が原因かもしれないので、やり直さずに取り下げて知らせる。扱った数を返す。
     pub fn recover(&self, kind: RestartKind) -> Result<usize, String> {
+        let sent = self.0.books(|w| w.unsettled_pushes());
+        let mut sent = sent.map_err(|why| why.to_string())?;
+        sent.retain(|left| !left.unknown || kind == RestartKind::Restored);
         let left = self.0.books(|w| w.unscanned_pushes());
         let left = left.map_err(|why| why.to_string())?;
-        let count = left.len();
+        let count = sent.len() + left.len();
+        for push in sent {
+            send::recover(&self.0, push);
+        }
         for push in left {
             if kind == RestartKind::CrashedTwice {
                 let why = "調べている間に、サーバーが続けて落ちた";

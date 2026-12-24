@@ -427,6 +427,15 @@ pub(super) fn tell(tx: &mut WriteTx<'_>, who: ThreadId, push: Ulid) -> Result<()
     if with::standing(tx.conn(), &id(who.0))? != Standing::Open {
         return Ok(());
     }
+    // 文は、渡すときの状態から作る。まだ渡していない知らせがあれば、それが新しい結果を伝える
+    let sql = "SELECT EXISTS (SELECT 1 FROM turn_inputs AS i
+                   JOIN turns AS t ON (t.thread_id, t.number) = (i.thread_id, i.turn)
+               WHERE i.approval_id = ?1 AND i.thread_id = ?2 AND i.withdrawn_at IS NULL
+               AND t.state = 'waiting' AND t.prep_id IS NULL)";
+    let will_tell = params![push.to_string(), id(who.0)];
+    if tx.conn().query_row(sql, will_tell, |row| row.get(0))? {
+        return Ok(());
+    }
     let made = InputId(tx.new_id().map_err(StoreError::from)?.number());
     let source = Source::Acz(Own::Pushed(ApprovalId(push.number())));
     let arrive = Op::Arrive {

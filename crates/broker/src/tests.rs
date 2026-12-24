@@ -12,6 +12,7 @@ use rusqlite::Connection;
 
 use super::*;
 
+mod recovering;
 mod sending;
 
 const WHO: ThreadId = ThreadId(1);
@@ -530,6 +531,7 @@ fn a_scan_never_leaves_a_question_that_cannot_be_answered() {
 // ── 落ちる ──
 
 const ACT: &str = "ACZ_BROKER_TEST_PLACE";
+const DO: &str = "ACZ_BROKER_TEST_DO";
 const AT: &str = "ACZ_BROKER_TEST_STOP_AT";
 const REACHED: &str = "<<reached>>";
 
@@ -542,9 +544,10 @@ fn child() {
     };
     let place = Place(root.into(), None);
     let wanted = std::env::var(AT).unwrap();
+    let act = std::env::var(DO).unwrap();
     // 登録の前に落とすときは、待つ上限が先に来て登録されないようにする
-    let limits = match wanted.as_str() {
-        "scanning" => patient(),
+    let limits = match (act.as_str(), wanted.as_str()) {
+        ("offer", "scanning") | ("allow" | "recover", _) => patient(),
         _ => hurried(),
     };
     let stop = Stop::new(move |at| {
@@ -560,9 +563,15 @@ fn child() {
         }
     });
     let broker = place.broker_with(limits, stop);
-    broker.offer(WHO, &place.main());
-    println!("\n{REACHED}");
-    std::io::stdout().flush().unwrap();
+    match act.as_str() {
+        "allow" => assert_eq!(broker.allow(place.last()), Ok(Allowed::Sending)),
+        "recover" => assert_eq!(broker.recover(RestartKind::Normal), Ok(1)),
+        _ => {
+            broker.offer(WHO, &place.main());
+            println!("\n{REACHED}");
+            std::io::stdout().flush().unwrap();
+        }
+    }
     loop {
         std::thread::park();
     }
@@ -577,8 +586,13 @@ impl Drop for Running {
     }
 }
 
-/// `at` に着いた所で、強制終了する。
+/// pushを受けている間に、`at` に着いた所で、強制終了する。
 fn killed_at(place: &Place, at: &str) {
+    killed_while(place, "offer", at);
+}
+
+/// `act` をしている間に、`at` に着いた所で、強制終了する。`held` なら、送り先の台本が止まった所。
+fn killed_while(place: &Place, act: &str, at: &str) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -587,12 +601,20 @@ fn killed_at(place: &Place, at: &str) {
             "--include-ignored",
         ])
         .env(ACT, &place.0)
+        .env(DO, act)
         .env(AT, at)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let out = BufReader::new(child.stdout.take().unwrap());
-    let _running = Running(child);
+    let mut running = Running(child);
+    if at == "held" {
+        until("台本が止まるの", || {
+            assert_eq!(running.0.try_wait().unwrap(), None, "先に終わった");
+            place.at("reached").exists()
+        });
+        return;
+    }
     let reached = out.lines().any(|line| line.unwrap() == REACHED);
     assert!(reached, "子プロセスが、合図を出さずに終わった");
 }

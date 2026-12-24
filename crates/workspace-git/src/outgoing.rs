@@ -134,13 +134,32 @@ fn text_of(mut command: Command, name: &'static str) -> Result<String, ReadError
     Ok(text.trim_end_matches(['\r', '\n']).to_string())
 }
 
+/// 空の設定ファイル。なければ作る。
+fn nothing(rooms: &Path) -> Result<PathBuf, ReadError> {
+    let nothing = rooms.join("nothing");
+    std::fs::create_dir_all(rooms)
+        .and_then(|()| std::fs::write(&nothing, ""))
+        .map_err(|_| ReadError::Failed("init"))?;
+    Ok(nothing)
+}
+
+/// ACZの空のリポジトリ。なければ作る。`format` は、番号の作り方。
+pub(crate) fn room(rooms: &Path, format: &str) -> Result<PathBuf, ReadError> {
+    let nothing = nothing(rooms)?;
+    let room = rooms.join(format!("{format}.git"));
+    if !room.join("HEAD").is_file() {
+        let mut command = git(&nothing);
+        command.args(["init", "-q", "--bare", "--template=", "-b", "none"]);
+        command.arg(format!("--object-format={format}")).arg(&room);
+        text_of(command, "init")?;
+    }
+    Ok(room)
+}
+
 impl Reading {
     /// `rooms` は、ACZが空のリポジトリを置くフォルダ。なければ作る。
     pub fn open(rooms: &Path, repository: &Path) -> Result<Self, ReadError> {
-        let nothing = rooms.join("nothing");
-        std::fs::create_dir_all(rooms)
-            .and_then(|()| std::fs::write(&nothing, ""))
-            .map_err(|_| ReadError::Failed("init"))?;
+        let nothing = nothing(rooms)?;
         let mut command = git(&nothing);
         command.arg("-C").arg(repository);
         command.args(["rev-parse", "--path-format=absolute"]);
@@ -152,16 +171,9 @@ impl Reading {
             return Err(ReadError::Unreadable("rev-parse"));
         };
         let (objects, shallow) = (PathBuf::from(objects), PathBuf::from(shallow));
-        let room = rooms.join(format!("{format}.git"));
-        if !room.join("HEAD").is_file() {
-            let mut command = git(&nothing);
-            command.args(["init", "-q", "--bare", "--template=", "-b", "none"]);
-            command.arg(format!("--object-format={format}")).arg(&room);
-            text_of(command, "init")?;
-        }
         Ok(Self {
             repository: repository.into(),
-            room,
+            room: room(rooms, format)?,
             objects,
             shallow: shallow.is_file().then_some(shallow),
         })
