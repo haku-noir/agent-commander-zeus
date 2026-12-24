@@ -31,6 +31,15 @@ WHEN (NEW.id, NEW.repository_id, NEW.thread_id, NEW.granted_at, NEW.expires_at)
      OR (OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS NOT OLD.revoked_at)
 BEGIN SELECT RAISE(ABORT, 'ACZ-41: 許した範囲と時間は変えられず、取り消しは戻せない'); END;
 
+-- 非公開でなくなるか、禁止か凍結になったら、効いている許しを終わらせる。元へ戻しても、前の許しは戻らない
+CREATE TRIGGER push_grants_end_when_tightened AFTER UPDATE ON repositories
+WHEN NEW.audience IS NOT 'private' OR NEW.push_policy IS 'deny' OR NEW.frozen_at IS NOT NULL
+BEGIN
+    UPDATE push_grants SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE repository_id = NEW.id AND revoked_at IS NULL
+    AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+END;
+
 -- run は実行の許可、tool は道具の分類、external は公開と課金、ask は会話の中だけの確認（acz ask）。
 -- subject は尋ねた内容。まとめての許しで送ったpushも、grant_id を付けて残す。許しはブランチごとなので、
 -- ブランチごとに一行にする。一度に送ったものは、subject.together に、その全部のIDを持つ

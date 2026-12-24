@@ -44,6 +44,19 @@ fn detect_real(_: &Path) -> FsKind {
     FsKind::Unknown
 }
 
+/// 同じ利用者のプロセスを確かに止める方法を、動かして確かめていないので、付けない。
+pub(crate) fn ban_mark(_: &Path) -> std::io::Result<crate::freeze::Mark> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+pub(crate) fn has_ban(_: &Path) -> std::io::Result<bool> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+pub(crate) fn set_ban_mark(_: &Path, _: crate::freeze::Mark) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 pub(crate) fn kill_process_tree(pid: u32) -> Result<(), PlatformError> {
     // 負の番号はプロセスグループ全体を指す。
     let status = Command::new("kill")
