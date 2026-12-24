@@ -6,13 +6,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use acz_broker::{Books, Broker, Equipment, Parts, agent_environment, check_equipment};
 use acz_cli::push::{LIST_PATH, OFFER_PATH};
 use acz_rules::ThreadId;
-use acz_store::{DataRoot, Push, SystemSource, Writer};
+use acz_store::{DataRoot, Push, SystemSource, Together, Writer};
 use acz_workspace_git::UserConfig;
 use rusqlite::Connection;
 
@@ -32,6 +33,9 @@ struct Place {
     url: String,
     /// 口に届いた、要求の場所
     asked: Arc<Mutex<Vec<String>>>,
+    broker: Broker<Shelf>,
+    /// 真なら、仲介役に渡した後、答えずに切る
+    silent: Arc<AtomicBool>,
 }
 
 struct Pushed {
@@ -55,6 +59,7 @@ impl Place {
             limits: Push {
                 wait_scan: Duration::from_secs(60),
                 ask_remote: Duration::from_secs(60),
+                wait_send: Duration::from_secs(60),
                 ..Push::default()
             },
         })
@@ -62,13 +67,20 @@ impl Place {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(Mutex::new(vec![]));
-        let seen = asked.clone();
+        let silent = Arc::new(AtomicBool::new(false));
+        let (seen, mine, cut) = (asked.clone(), broker.clone(), silent.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let _ = answer(stream.unwrap(), &broker, &seen);
+                let _ = answer(stream.unwrap(), &mine, &seen, &cut);
             }
         });
-        let place = Self { dir, url, asked };
+        let place = Self {
+            dir,
+            url,
+            asked,
+            broker,
+            silent,
+        };
         place.sql(
             "INSERT INTO workspaces (id, name, kind, path, path_key, created_at)
                  VALUES (printf('%026d', 1), 'x', 'folder', 'x', 'x', 'x');
@@ -174,6 +186,7 @@ fn answer(
     stream: TcpStream,
     broker: &Broker<Shelf>,
     seen: &Mutex<Vec<String>>,
+    silent: &AtomicBool,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
     let (mut path, mut length, mut trusted) = (String::new(), 0, false);
@@ -208,6 +221,9 @@ fn answer(
         }
         _ => Err("404 Not Found"),
     };
+    if path == OFFER_PATH && silent.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let (status, body) = match told {
         Ok(body) => ("200 OK", body),
         Err(status) => (status, String::new()),
@@ -333,6 +349,51 @@ fn each_real_push_is_told_to_the_broker_as_it_is() {
     );
     let kept = format!("refs/heads/gone {0}\nrefs/heads/main {0}\n", old.trim());
     assert_eq!(refs.said, kept);
+}
+
+/// まとめて許した範囲なら、本物の `git push` が成功で終わる。答えを聞けなければ、失敗で終わり、
+/// 「断られた」とも「送っていない」とも言わない
+#[test]
+fn a_granted_push_ends_well_and_a_lost_answer_is_unsure() {
+    let place = Place::new();
+    assert!(!place.push(&["../../dst.git", "main"]).ok);
+    place.sql("UPDATE repositories SET audience = 'private', push_policy = 'confirm'");
+    let push = place.one("SELECT id FROM approvals").parse().unwrap();
+    let how = Together {
+        length: Duration::from_secs(3600),
+        every_thread: false,
+    };
+    place.broker.allow_together(push, how).unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(300);
+    while place.one("SELECT send_state FROM approvals") == "sending" {
+        assert!(std::time::Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let there = || place.git("dst.git", &["rev-parse", "main"], &[]).said;
+    let here = || place.git("work/src", &["rev-parse", "main"], &[]).said;
+    assert_eq!(there(), here());
+
+    place.commit("二つ目");
+    let sent = place.push(&["../../dst.git", "main"]);
+    assert!(sent.ok && sent.said.contains("届いた"), "{}", sent.said);
+    assert_eq!(there(), here());
+
+    place.commit("三つ目");
+    place.silent.store(true, Ordering::SeqCst);
+    let lost = place.push(&["../../dst.git", "main"]);
+    assert!(
+        !lost.ok && lost.said.contains("送ったか分からない"),
+        "{}",
+        lost.said
+    );
+    for word in ["送っていない", "rejected"] {
+        assert!(!lost.said.contains(word), "{}", lost.said);
+    }
+    // 実際には届いている。もう一度pushすれば、送るものがないので、成功で終わる
+    place.silent.store(false, Ordering::SeqCst);
+    assert_eq!(there(), here());
+    assert!(place.push(&["../../dst.git", "main"]).ok);
+    assert_eq!(place.one("SELECT count(*) FROM approvals"), "3");
 }
 
 /// `pushurl` は、送り先の読み替えをすり抜ける。フックが受けて止める

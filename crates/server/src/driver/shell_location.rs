@@ -48,7 +48,7 @@ impl ActiveSession {
                 shell_after(&ctx, &before, &command, &FsPathResolver)
             })
         };
-        let transition = match tokio::time::timeout(Duration::from_millis(250), probe).await {
+        let transition = match tokio::time::timeout(Duration::from_secs(3), probe).await {
             Ok(Ok(result)) => result,
             _ => ShellTransition::unconfirmed(&ctx, &before, command),
         };

@@ -6,11 +6,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use acz_guard::{Finder, Push, Scanned, scan};
 use acz_rules::ThreadId;
-use acz_store::{Found, NewPush, Ulid, Unscanned};
+use acz_store::{Found, NewPush, ToSend, Ulid, Unscanned};
 use acz_workspace_git::{Destination, Oid, Outside, Reading};
 
 use crate::meet::{Met, Pushing, Refused};
-use crate::{Books, Inner};
+use crate::{Books, Inner, Registered};
 
 /// 同時に調べる数を抑える。
 pub(crate) struct Turnstile {
@@ -51,6 +51,8 @@ impl Drop for Pass<'_> {
 
 pub(crate) enum Reached {
     Scanned(Vec<Found>),
+    /// 何も見つからず、まとめて許した範囲だった。「送信中」を保存してある。
+    Sending(ToSend),
     StillScanning,
 }
 
@@ -90,21 +92,28 @@ pub(crate) fn start<B: Books>(
         );
         finish(&mine, &slot, done);
     })?;
+    let register = |done: Vec<Found>| {
+        #[cfg(test)]
+        inner.stop.at("scanned");
+        Ok(match inner.register(who, &new, Some(&done))? {
+            Registered::Asked(_) => Reached::Scanned(done),
+            Registered::Sending(to) => Reached::Sending(to),
+        })
+    };
     if let Some(done) = wait(&told, inner.limits.wait_scan)? {
-        inner.register(who, &new, Some(&done))?;
-        return Ok(Reached::Scanned(done));
+        return register(done);
     }
     // 行き先を替える間、係は結果を渡せない。先に渡し終えていれば、それを使う。
     let mut slot = lock(&to);
     if let Ok(done) = told.try_recv() {
         drop(slot);
-        let done = done?;
-        inner.register(who, &new, Some(&done))?;
-        return Ok(Reached::Scanned(done));
+        return register(done?);
     }
     *slot = To::Nobody;
-    let id = inner.register(who, &new, None)?;
-    *slot = To::Registered(id);
+    // 裏に回った検査は、許しがあっても、1回ずつの確認にする。
+    if let Registered::Asked(id) = inner.register(who, &new, None)? {
+        *slot = To::Registered(id);
+    }
     #[cfg(test)]
     inner.stop.at("registered");
     Ok(Reached::StillScanning)

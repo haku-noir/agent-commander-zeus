@@ -50,6 +50,59 @@ fn pushes_are_permitted_together_only_for_a_while_and_in_private() {
     db.refuse("ACZ-41", "UPDATE push_grants SET revoked_at = NULL");
 }
 
+/// ACZ-41：まとめての許しで送った行は、その許しが効いている範囲の外では作れない
+#[test]
+fn a_push_is_recorded_under_a_grant_only_within_it() {
+    let db = db();
+    db.accept(
+        "INSERT INTO repositories VALUES ('r4', NULL, 'private', 'confirm', NULL, NULL);
+         INSERT INTO push_grants VALUES ('#g', 'r1', 'origin', 'refs/heads/main', '#a',
+             '2030-01-01T00:00:00.000Z', '2030-01-01T01:00:00.000Z', NULL)",
+    );
+    let row = |id: &str, change: (&str, &str)| {
+        let sql = format!(
+            "INSERT INTO approvals (id, thread_id, turn, kind, subject, state, repository_id, remote, commits,
+                 findings, grant_id, send_state, created_at, decided_at)
+             VALUES ('#{id}', '#a', 1, 'push', '{{\"refs\":[{{\"name\":\"refs/heads/main\"}}]}}', 'allowed',
+                 'r1', 'origin', '[\"c\"]', '[]', '#g', 'sending', '@5', '2030-01-01T00:59:59.999Z')"
+        );
+        assert!(sql.contains(change.0), "{}", change.0);
+        sql.replace(change.0, change.1)
+    };
+    db.accept(&row("k1", ("", "")));
+    for change in [
+        ("refs/heads/main", "refs/heads/b"),
+        ("[{\"name\"", "[{\"name\":\"refs/heads/b\"},{\"name\""),
+        ("'r1', 'origin'", "'r4', 'origin'"),
+        ("'origin'", "'other'"),
+        (
+            "'[]', '#g'",
+            "'[{\"kind\":\"key\",\"place\":\"a\",\"seen\":true}]', '#g'",
+        ),
+        ("00:59:59.999Z", "01:00:00.000Z"),
+        ("2030-01-01T00:59:59.999Z", "2029-12-31T23:59:59.999Z"),
+    ] {
+        db.refuse("ACZ-41", &row("k2", change));
+    }
+    let waiting = row("k2", ("'allowed'", "'waiting'"));
+    let waiting = waiting.replace("'sending'", "NULL");
+    db.refuse(
+        "ACZ-41",
+        &waiting.replace("'2030-01-01T00:59:59.999Z')", "NULL)"),
+    );
+    for (change, back) in [
+        ("audience = 'public'", "audience = 'private'"),
+        ("frozen_at = '@1'", "frozen_at = NULL"),
+    ] {
+        db.accept(&format!("UPDATE repositories SET {change} WHERE id = 'r1'"));
+        db.refuse("ACZ-41", &row("k2", ("", "")));
+        db.accept(&format!("UPDATE repositories SET {back} WHERE id = 'r1'"));
+    }
+    db.accept(&row("k2", ("", "")));
+    db.accept("UPDATE push_grants SET revoked_at = '@9'");
+    db.refuse("ACZ-41", &row("k3", ("", "")));
+}
+
 fn ask(id: &str, kind: &str, columns: &str, values: &str) -> String {
     format!(
         "INSERT OR REPLACE INTO approvals (id, thread_id, turn, kind, subject, state, created_at{columns})
@@ -240,6 +293,8 @@ fn a_deletion_is_asked_without_commits() {
     let granted =
         delete("d4", "1, NULL").replace("deletes_ref, commits", "deletes_ref, commits, grant_id");
     let granted = granted.replace("1, NULL)", "1, NULL, '#g')");
+    // 範囲の決まりが先に断るので、外して確かめる
+    db.accept("DROP TRIGGER approvals_within_grant");
     db.refuse("deletion_is_asked_each_time", &granted);
 }
 

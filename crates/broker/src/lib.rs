@@ -3,13 +3,19 @@
 //! 1. [`Broker::list`]：送り先の今の番号を返す。初めてのホストには、尋ねずに空を返す。
 //! 2. [`Broker::offer`]：送るコミットを、名前から一度だけ番号に直す。拒否するものは断り、ほかは差分を調べて、
 //!    `approvals` に登録してから断る。調べ終わるのを待つ上限を過ぎたら、「調べている」と登録して断り、裏で続ける。
-//! 3. [`Broker::recover`]：サーバーを始めたときに、調べ終えていない確認の検査をやり直す。
+//! 3. [`Broker::allow`]：許可と「送信中」を保存してから、登録したコミットを、裏で一度だけ送る。結果は会話に届く。
+//! 4. [`Broker::recover`]：サーバーを始めたときに、調べ終えていない確認の検査をやり直し、送っている途中だったものを、
+//!    送り先を見て決める。送り直すことはない。
+//! 5. [`Broker::look_again`]：届いたか分からないものを、利用者がもう一度確かめる。
 //!
-//! 4. [`Broker::allow`]：許可と「送信中」を保存してから、登録したコミットを、裏で一度だけ送る。結果は会話に届く。
+//! 利用者がまとめて許した範囲なら、[`Broker::offer`] の中で送る。検査は毎回行う。範囲の中かは、「送信中」を
+//! 保存する確定の中で、その時の設定から決める（ACZ-41）。
 //!
-//! `git push` への答えは、いつも「送っていない」になる。送るのは、許可の後だけ。
+//! `git push` への答えを成功にするのは、送り先に届いたと確かめたときだけ。届いたか分からなければ、成功とも
+//! 「送っていない」とも言わない。
 //!
-//! エージェントへの文には、種類と場所だけを書き、見つけた値、探す語、送り先を入れない。
+//! エージェントが使うのは [`Broker::list`] と [`Broker::offer`] だけ。ほかは、利用者の画面のためにある。
+//! エージェントへの文には、種類と場所だけを書き、見つけた値、探す語、送り先、まとめての許しの中身を入れない。
 
 mod equip;
 mod meet;
@@ -18,14 +24,20 @@ mod send;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
-use acz_cli::push::{PushAnswer, PushList, PushListed, PushOffer, RefAnswer, RemoteRef};
+use acz_cli::push::{
+    ANSWER_WITHIN, PushAnswer, PushList, PushListed, PushOffer, RefAnswer, RemoteRef,
+};
 use acz_guard::Limits;
 use acz_rules::{
     Checked, PushDenied, PushFacts, PushNeed, PushRuling, Repositories, RestartKind, ThreadId,
     decide_push,
 };
-use acz_store::{Allowing, Asked, DataRoot, Found, NewPush, Push, TurnError, Ulid, Writer};
+use acz_store::{
+    Allowing, Asked, DataRoot, Found, NewPush, Push, SendEnd, ToSend, Together, TurnError, Ulid,
+    Writer, send_why_words,
+};
 use acz_workspace_git::UserConfig;
 
 pub use equip::{Equipment, agent_environment, check_equipment};
@@ -121,24 +133,39 @@ impl<B: Books> Broker<B> {
             Ok(done) => done,
             Err(why) => Told {
                 why: why.to_string(),
-                say: String::new(),
-                up_to_date: vec![],
+                ..Told::default()
             },
         };
         let results = names.map(|to| {
-            let ok = done.up_to_date.contains(&to) || (offer.dry_run && done.why.is_empty());
+            let nothing_wrong = done.why.is_empty() && (offer.dry_run || done.sent);
+            let ok = done.up_to_date.contains(&to) || nothing_wrong;
             let why = if ok { String::new() } else { done.why.clone() };
             RefAnswer { to, ok, why }
         });
         PushAnswer {
             results: results.collect(),
             say: done.say,
+            unsure: done.unsure.then_some(done.why),
         }
     }
 
     /// 利用者が許可した。保存したら返り、裏で送る。
     pub fn allow(&self, push: Ulid) -> Result<Allowed, String> {
-        let done = self.0.books(|w| w.allow_push(push));
+        #[cfg(test)]
+        self.0.stop.at("allowing");
+        self.allowed(|w| w.allow_push(push))
+    }
+
+    /// 利用者が、このpushを許可し、同じリポジトリ、送り先、ブランチへのpushを、しばらくまとめて許した。
+    pub fn allow_together(&self, push: Ulid, how: Together) -> Result<Allowed, String> {
+        self.allowed(|w| w.allow_push_together(push, how))
+    }
+
+    fn allowed(
+        &self,
+        allow: impl FnOnce(&mut Writer) -> Result<Allowing, TurnError>,
+    ) -> Result<Allowed, String> {
+        let done = self.0.books(allow);
         Ok(match done.map_err(|why| why.to_string())? {
             Allowing::Sending(to) => {
                 send::start(&self.0, to);
@@ -146,6 +173,7 @@ impl<B: Books> Broker<B> {
             }
             Allowing::Needs(needs) => Allowed::Needs(needs),
             Allowing::Scanning => Allowed::Scanning,
+            Allowing::NotTogether => Allowed::NotTogether,
             Allowing::Refused(why) => Allowed::Refused(denied(why)),
             Allowing::NotWaiting => Allowed::NotWaiting,
         })
@@ -157,14 +185,32 @@ impl<B: Books> Broker<B> {
         done.map_err(|why| why.to_string())
     }
 
-    /// サーバーを始めたとき、ほかのpushを受ける前に呼ぶ。調べ終えていない確認の検査を、裏でやり直す。
+    /// 届いたか分からないpushを、もう一度確かめる。送り先を見るだけで、送らない。分からないものでなければ `None`。
     ///
-    /// 続けて落ちているなら、検査が原因かもしれないので、やり直さずに取り下げて知らせる。
-    /// 検査をやり直すか、取り下げた数を返す。
+    /// 送り先の返事を待つので、時間がかかる。
+    pub fn look_again(&self, push: Ulid) -> Result<Option<SendEnd>, String> {
+        let all = self.0.books(|w| w.unsettled_pushes());
+        let mut all = all.map_err(|why| why.to_string())?.into_iter();
+        let found = all.find(|left| left.ids.contains(&push) && left.unknown);
+        let end = found.map(|left| self.0.look_again(&left)).transpose();
+        end.map_err(|why| why.to_string())
+    }
+
+    /// サーバーを始めたとき、ほかのpushと許可を受ける前に呼ぶ。始めた後では、送っているものと見分けられない。
+    ///
+    /// 送っている途中だったものは、裏で送り先を見て決める。控えから戻したときは、分からないものも見る。
+    /// 控えの後に届いたかもしれないため。調べ終えていない確認は、裏で検査をやり直す。続けて落ちているなら、
+    /// 検査が原因かもしれないので、やり直さずに取り下げて知らせる。扱った数を返す。
     pub fn recover(&self, kind: RestartKind) -> Result<usize, String> {
+        let sent = self.0.books(|w| w.unsettled_pushes());
+        let mut sent = sent.map_err(|why| why.to_string())?;
+        sent.retain(|left| !left.unknown || kind == RestartKind::Restored);
         let left = self.0.books(|w| w.unscanned_pushes());
         let left = left.map_err(|why| why.to_string())?;
-        let count = left.len();
+        let count = sent.len() + left.len();
+        for push in sent {
+            send::recover(&self.0, push);
+        }
         for push in left {
             if kind == RestartKind::CrashedTwice {
                 let why = "調べている間に、サーバーが続けて落ちた";
@@ -188,21 +234,37 @@ pub enum Allowed {
     Needs(Vec<PushNeed>),
     /// まだ調べている。
     Scanning,
+    /// まとめて許せないpushか、長さが範囲の外。まだ待っている。
+    NotTogether,
     /// 待つ間に設定が変わったので、取り下げた。
     Refused(&'static str),
     NotWaiting,
 }
 
-/// エージェントへの答え。`why` が空でないものは、送っていない。
+/// エージェントへの答え。`why` が空でないものは、送れたと言えない。
+#[derive(Default)]
 struct Told {
     why: String,
     say: String,
     /// 送り先がもう同じ番号のもの。送るものがない。
     up_to_date: Vec<String>,
+    /// まとめての許しで送り、全部が届いた。
+    sent: bool,
+    /// 送り始めたが、届いたか分からない。
+    unsure: bool,
+}
+
+enum Registered {
+    Asked(Ulid),
+    Sending(ToSend),
 }
 
 const ASKED: &str = "確認を求めた。許可されると、ACZが送る";
 const SCANNING: &str = "調べている。終わると、利用者に確認を求める";
+const SENT: &str = "検査で何も見つからなかったので、ACZが送り、届いた";
+const NOT_SENT: &str = "ACZが送ろうとしたが、送らなかった";
+const STILL_SENDING: &str = "ACZが、まだ送っている";
+const NOT_KNOWN: &str = "送り先に届いたかを、確かめられなかった";
 const NO_NEED: &str = "結果は、この会話に届く。同じpushを繰り返さず、ほかの作業を続けてよい";
 
 impl<B: Books> Inner<B> {
@@ -227,12 +289,12 @@ impl<B: Books> Inner<B> {
     }
 
     fn offer(self: &Arc<Self>, who: ThreadId, offer: &PushOffer) -> Result<Told, Refused> {
+        let begun = Instant::now();
         let met = self.meet(&offer.at)?;
         let push = met.push(self, offer)?;
         let mut told = Told {
-            why: String::new(),
-            say: String::new(),
             up_to_date: push.up_to_date.clone(),
+            ..Told::default()
         };
         if push.refs.is_empty() && !told.up_to_date.is_empty() {
             return Ok(told);
@@ -277,6 +339,10 @@ impl<B: Books> Inner<B> {
                 told.why = ASKED.into();
                 told.say = format!("{ASKED}。{NO_NEED}\n{}", shown(&found));
             }
+            scan::Reached::Sending(to) => {
+                let until = (Instant::now() + self.limits.wait_send).min(begun + ANSWER_WITHIN);
+                self.answer(&mut told, send::wait(self, to, until));
+            }
             scan::Reached::StillScanning => {
                 told.why = SCANNING.into();
                 told.say = format!("{SCANNING}。{NO_NEED}");
@@ -285,15 +351,43 @@ impl<B: Books> Inner<B> {
         Ok(told)
     }
 
+    /// まとめての許しで送った結果を、`git push` の答えにする。
+    fn answer(&self, told: &mut Told, end: Option<SendEnd>) {
+        match end {
+            Some(SendEnd::Sent) => {
+                told.sent = true;
+                told.say = SENT.into();
+            }
+            Some(SendEnd::Failed(why)) => {
+                told.why = NOT_SENT.into();
+                told.say = send_why_words(why).into();
+            }
+            Some(SendEnd::Unknown(why)) => {
+                told.unsure = true;
+                told.why = NOT_KNOWN.into();
+                let why = why.map_or("", send_why_words);
+                told.say =
+                    format!("{why}利用者に知らせた。利用者が確かめるまで、もう一度pushしない");
+            }
+            None => {
+                told.unsure = true;
+                told.why = STILL_SENDING.into();
+                told.say = NO_NEED.into();
+            }
+        }
+    }
+
     /// 登録する。会話が片付いていれば断る。
     fn register(
         &self,
         who: ThreadId,
         new: &NewPush,
         found: Option<&[Found]>,
-    ) -> Result<Ulid, Refused> {
+    ) -> Result<Registered, Refused> {
         match self.books(|w| w.ask_push(who, new, found))? {
-            Asked::New(id) | Asked::Same(id) => Ok(id),
+            Asked::New(id) | Asked::Same(id) => Ok(Registered::Asked(id)),
+            Asked::Sending(to) => Ok(Registered::Sending(to)),
+            Asked::Denied(why) => Err(Refused::Rule(why)),
             Asked::NoThread => Err(Refused::NoThread),
         }
     }

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use acz_os_platform::{AgentProcess, spawn_agent};
 
-use crate::outgoing::{Oid, Reading, plain_git};
+use crate::outgoing::{Oid, ReadError, Reading, plain_git, room};
 
 /// 読む設定の場所。`None` なら、Gitの決まった場所。
 #[derive(Debug, Clone, Default)]
@@ -267,6 +267,23 @@ impl Outside {
             room: reading.room.clone(),
             config,
         }
+    }
+
+    /// 送る元を使わずに、送り先を見るだけの口。送る元がなくなっていても使える。
+    ///
+    /// `known` は、送ろうとした番号の一つ。長さから、番号の作り方が分かる。
+    pub fn to_look(
+        rooms: &Path,
+        known: Option<&Oid>,
+        config: UserConfig,
+    ) -> Result<Self, ReadError> {
+        let long = known.is_some_and(|oid| oid.as_str().len() == 64);
+        let room = room(rooms, if long { "sha256" } else { "sha1" })?;
+        Ok(Self {
+            repository: room.clone(),
+            room,
+            config,
+        })
     }
 
     fn git(&self) -> Command {

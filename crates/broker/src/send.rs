@@ -1,18 +1,20 @@
 //! 許可したpushを、一度だけ送る（docs/DETAIL.md 10章、ACZ-31）。
 //!
-//! 「送信中」は、もう保存してある。途中で落ちると「送信中」のまま残り、二度は送らない。
+//! 「送信中」は、もう保存してある。途中で落ちたら、始め直した後に、送り先を見て決める。送るのは
+//! [`start`] だけで、ほかは見るだけ。
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use acz_rules::{Arrival, RefNow, SendWhy, arrival, check_before_send};
-use acz_store::{SendEnd, ToSend};
+use acz_store::{SendEnd, ToSend, Ulid, UnsettledPush};
 use acz_workspace_git::{Destination, Oid, Outside, Pushed, Reading, RemoteError, SendRef};
 
-use crate::meet::lease;
+use crate::meet::{Refused, lease};
 use crate::{Books, Inner, within};
 
 /// 結果を聞けなかったとき、送り先がまだ受け取りの途中かもしれないので、もう一度見るまで待つ時間。
@@ -23,32 +25,55 @@ const SETTLE: Duration = Duration::from_millis(200);
 
 /// 送る。返事は待たせない。
 pub(crate) fn start<B: Books>(inner: &Arc<Inner<B>>, to: ToSend) {
-    in_background(inner, to, |inner, to| {
-        #[cfg(test)]
-        inner.stop.at("allowed");
-        inner.send(to)
+    in_background(inner, to.ids.clone(), move |inner| inner.begin(&to));
+}
+
+/// 送って、`until` まで結果を待つ。待ち切れなければ `None` を返し、裏で続けて、結果を会話に知らせる。
+/// 保存できなかったときも `None` で、始め直した後に決まる。
+pub(crate) fn wait<B: Books>(inner: &Arc<Inner<B>>, to: ToSend, until: Instant) -> Option<SendEnd> {
+    let (tell, told) = channel();
+    let waiting = Arc::new(Mutex::new(true));
+    let (mine, here) = (inner.clone(), waiting.clone());
+    let named = std::thread::Builder::new().name("acz-send".into());
+    let ids = to.ids.clone();
+    let started = named.spawn(move || {
+        // 待つ側が、待つのをやめたかを決めてから保存し、保存し終えるまで、やめさせない。`git push` の答えと
+        // 会話のどちらか一方だけに、必ず届くように。
+        let end = mine.decide(|inner| inner.begin(&to));
+        let waiting = here.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ok(end) = mine.save(&to.ids, end, *waiting) {
+            let _ = tell.send(end);
+        }
     });
+    if started.is_err() {
+        let end = SendEnd::Unknown(None);
+        return inner.save(&ids, end, true).ok();
+    }
+    let left = until.saturating_duration_since(Instant::now());
+    if let Ok(end) = told.recv_timeout(left) {
+        return Some(end);
+    }
+    let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+    *waiting = false;
+    told.try_recv().ok()
+}
+
+/// 落ちる前に送っていたものを、送り先を見て決める。返事は待たせない。
+pub(crate) fn recover<B: Books>(inner: &Arc<Inner<B>>, left: UnsettledPush) {
+    in_background(inner, left.ids.clone(), move |inner| inner.look_at(&left));
 }
 
 fn in_background<B: Books>(
     inner: &Arc<Inner<B>>,
-    to: ToSend,
-    work: impl FnOnce(&Inner<B>, &ToSend) -> SendEnd + Send + 'static,
+    pushes: Vec<Ulid>,
+    work: impl FnOnce(&Inner<B>) -> SendEnd + Send + 'static,
 ) {
-    let mine = inner.clone();
-    let id = to.id;
+    let (mine, ids) = (inner.clone(), pushes.clone());
     let named = std::thread::Builder::new().name("acz-send".into());
-    let started = named.spawn(move || {
-        let end = catch_unwind(AssertUnwindSafe(|| work(&mine, &to)));
-        // 途中で異常に終わったら、どこまで進んだか分からない。
-        let end = end.unwrap_or(SendEnd::Unknown(None));
-        #[cfg(test)]
-        mine.stop.at("ended");
-        // 保存できなければ「送信中」のまま残り、始め直した後に、送り先を見て決める。
-        let _ = mine.books(|w| w.end_push(to.id, end));
-    });
+    // 保存できなければ「送信中」のまま残り、始め直した後に、送り先を見て決める。
+    let started = named.spawn(move || drop(mine.save(&ids, mine.decide(work), false)));
     if started.is_err() {
-        let _ = inner.books(|w| w.end_push(id, SendEnd::Unknown(None)));
+        let _ = inner.save(&pushes, SendEnd::Unknown(None), false);
     }
 }
 
@@ -61,6 +86,43 @@ struct Ready {
 }
 
 impl<B: Books> Inner<B> {
+    /// 途中で異常に終わったら、どこまで進んだか分からない。
+    fn decide(&self, work: impl FnOnce(&Self) -> SendEnd) -> SendEnd {
+        let end = catch_unwind(AssertUnwindSafe(|| work(self)));
+        let end = end.unwrap_or(SendEnd::Unknown(None));
+        #[cfg(test)]
+        self.stop.at("ended");
+        end
+    }
+
+    /// 結果を保存し、知らせる。`answered` なら、`git push` の答えで伝えるので、会話には知らせない。
+    fn save(&self, pushes: &[Ulid], end: SendEnd, answered: bool) -> Result<SendEnd, Refused> {
+        self.books(|w| w.end_push(pushes, end, answered))?;
+        #[cfg(test)]
+        self.stop.at("saved");
+        Ok(end)
+    }
+
+    /// 送れたか分からないものを、もう一度見て決める。
+    pub(crate) fn look_again(&self, left: &UnsettledPush) -> Result<SendEnd, Refused> {
+        self.save(&left.ids, self.decide(|inner| inner.look_at(left)), false)
+    }
+
+    fn look_at(&self, left: &UnsettledPush) -> SendEnd {
+        #[cfg(test)]
+        self.stop.at("looking");
+        match &left.to {
+            Some(to) => self.look(to, None, None),
+            None => SendEnd::Unknown(None),
+        }
+    }
+
+    fn begin(&self, to: &ToSend) -> SendEnd {
+        #[cfg(test)]
+        self.stop.at("allowed");
+        self.send(to)
+    }
+
     fn send(&self, to: &ToSend) -> SendEnd {
         let ready = match self.ready(to) {
             Ok(ready) => ready,
@@ -101,10 +163,7 @@ impl<B: Books> Inner<B> {
     }
 
     /// 送り先を開き直す。登録した後に、別の所へ替わっていれば断る。
-    fn reopen(&self, to: &ToSend) -> Result<(Reading, Outside, Destination), SendWhy> {
-        let reading =
-            Reading::open(&self.rooms, Path::new(&to.place)).map_err(|_| SendWhy::Gone)?;
-        let outside = Outside::new(&reading, self.config.clone());
+    fn reopen(&self, outside: &Outside, to: &ToSend) -> Result<Destination, SendWhy> {
         let found = Destination::read(&to.remote, Path::new("")).map_err(|_| SendWhy::Replaced)?;
         if found.url() != to.remote {
             return Err(SendWhy::Replaced);
@@ -119,11 +178,14 @@ impl<B: Books> Inner<B> {
                 return Err(SendWhy::Replaced);
             }
         }
-        Ok((reading, outside, found))
+        Ok(found)
     }
 
     fn ready(&self, to: &ToSend) -> Result<Ready, SendWhy> {
-        let (reading, outside, found) = self.reopen(to)?;
+        let reading =
+            Reading::open(&self.rooms, Path::new(&to.place)).map_err(|_| SendWhy::Gone)?;
+        let outside = Outside::new(&reading, self.config.clone());
+        let found = self.reopen(&outside, to)?;
         let mut objects = reading.objects().map_err(|_| SendWhy::Gone)?;
         let now = outside
             .refs(&found, self.limits.ask_remote)
@@ -176,9 +238,15 @@ impl<B: Books> Inner<B> {
     }
 
     /// 送れたか分からないとき、送り先を見て決める。`tried` は、送ろうとしたもの。落ちた後なら、登録した内容で見る。
+    /// 送る元は使わないので、なくなっていても決められる。
     fn look(&self, to: &ToSend, tried: Option<&[SendRef]>, why: Option<SendWhy>) -> SendEnd {
+        let mut oids = to.refs.iter().flat_map(|r| [&r.after, &r.before]);
+        let known = oids.find_map(|oid| Oid::new(oid.as_deref()?));
+        let Ok(outside) = Outside::to_look(&self.rooms, known.as_ref(), self.config.clone()) else {
+            return SendEnd::Unknown(why);
+        };
         for last in [false, true] {
-            let now = self.reopen(to).and_then(|(_, outside, found)| {
+            let now = self.reopen(&outside, to).and_then(|found| {
                 outside
                     .refs(&found, self.limits.ask_remote)
                     .map_err(why_not)
@@ -212,7 +280,11 @@ impl<B: Books> Inner<B> {
                 Arrival::NotArrived if last => {
                     return SendEnd::Failed(why.unwrap_or(SendWhy::NotArrived));
                 }
-                Arrival::NotArrived => std::thread::sleep(SETTLE),
+                Arrival::NotArrived => {
+                    #[cfg(test)]
+                    self.stop.at("settling");
+                    std::thread::sleep(SETTLE);
+                }
             }
         }
         SendEnd::Unknown(why)

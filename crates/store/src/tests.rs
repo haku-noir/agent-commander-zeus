@@ -576,6 +576,8 @@ fn child() {
             let mut writer = Writer::open(&root, SystemSource).unwrap();
             turns::restart(&mut writer);
         }
+        "allow_push" => turns::allow_push(&mut Writer::open(&root, SystemSource).unwrap()),
+        "end_push" => turns::end_push(&mut Writer::open(&root, SystemSource).unwrap()),
         // 開けたら持ち続け、開けなければ、断られた記号を出す
         "hold-new" => hold(Writer::create(&root, SystemSource)),
         "hold" => hold(Writer::open(&root, SystemSource)),

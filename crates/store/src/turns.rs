@@ -4,6 +4,7 @@
 //! 読むのも書くのも、書く権利を取った [`WriteTx`] の中で行う。先に読むと、古い状態で判断し得る。
 //! 確定した後に行うこと（`Act`）は、確定した後にだけ、呼ぶ側へ渡す。サーバーが使う口は [`port`] にある。
 
+mod grants;
 mod limit;
 mod names;
 mod permit;
@@ -30,16 +31,19 @@ use crate::StoreError;
 use crate::db::WriteTx;
 use crate::talk::Unsettled;
 
+pub use grants::Together;
 pub use limit::Limited;
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
 pub use places::{ChangeError, GitPlace, NewThread, NewWorkspace, ThreadChange};
 pub use port::{Answer, Fresh, Once, Startable};
 pub use push::{Asked, Found, KnownRepository, NewPush, PushFrom, ScanSettings, Unscanned};
-pub use pushed::{Allowing, SendEnd, StoredRef, ToSend, push_step_name};
+pub use pushed::{
+    Allowing, SendEnd, StoredRef, ToSend, UnsettledPush, push_step_name, send_why_words,
+};
 pub use restart::Started;
 pub use screen::{
-    ApprovalRow, CutResult, EventRow, GateFacts, HoldRow, InputRow, NoticeRow, Page, PushRow,
-    ThreadRow, TurnRow, WorkspaceRow,
+    ApprovalRow, CutResult, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow, InputRow,
+    NoticeRow, Page, PushRow, ThreadRow, TurnRow, WorkspaceRow,
 };
 pub use session::Session;
 pub use view::{InputText, Standing, Watched};

@@ -5,7 +5,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use acz_cli::push::{
-    Ask, LIST_PATH, OFFER_PATH, PushAnswer, PushList, PushListed, PushOffer, Where, helper, hook,
+    ANSWER_WITHIN, Ask, LIST_PATH, OFFER_PATH, PushAnswer, PushList, PushListed, PushOffer,
+    Stopped, Where, helper, hook,
 };
 use acz_cli::{ENV_THREAD_ID, ENV_TOKEN, ENV_URL, HEADER_THREAD_ID, is_loopback_url};
 use serde::Serialize;
@@ -13,8 +14,8 @@ use serde::de::DeserializeOwned;
 
 /// 送り先への問い合わせの上限（60秒まで）より、長く待つ。
 const LIST_LIMIT: Duration = Duration::from_secs(90);
-/// 問い合わせと検査（60秒ずつまで）と、まとめての許しで送る時間より、長く待つ。
-const OFFER_LIMIT: Duration = Duration::from_secs(240);
+/// ACZが答えるまでの上限より、長く待つ。
+const OFFER_LIMIT: Duration = ANSWER_WITHIN.saturating_add(Duration::from_secs(60));
 
 fn env(name: &str) -> Result<String, String> {
     let value = std::env::var(name).ok().filter(|v| !v.is_empty());
@@ -45,7 +46,7 @@ impl Server {
         path: &str,
         body: &impl Serialize,
         limit: Duration,
-    ) -> Result<T, String> {
+    ) -> Result<T, Stopped> {
         // 鍵を、別の所へ回させない。
         let agent = ureq::AgentBuilder::new().redirects(0).build();
         let mut request = agent
@@ -57,22 +58,35 @@ impl Server {
         }
         // 誤りの文に、相手の返した文や、送り先を入れない。
         let answer = request.send_json(body).map_err(|error| match error {
-            ureq::Error::Status(code, _) => format!("ACZが断った（HTTP {code}）"),
-            ureq::Error::Transport(_) => "ACZにつながらないか、返事がない".to_string(),
+            // 受ける前に断った。
+            ureq::Error::Status(code @ 400..=499, _) => {
+                Stopped::NotSent(format!("ACZが断った（HTTP {code}）"))
+            }
+            ureq::Error::Status(code, _) => {
+                Stopped::Unsure(format!("ACZの中で失敗した（HTTP {code}）"))
+            }
+            ureq::Error::Transport(error) if error.kind() == ureq::ErrorKind::ConnectionFailed => {
+                Stopped::NotSent("ACZにつながらない".into())
+            }
+            ureq::Error::Transport(_) => Stopped::Unsure("ACZの返事がない".into()),
         })?;
         match answer.status() {
-            200 => answer.into_json().map_err(|_| "ACZの返事を読めない".into()),
-            code => Err(format!("ACZの返事が違う（HTTP {code}）")),
+            200 => answer
+                .into_json()
+                .map_err(|_| Stopped::Unsure("ACZの返事を読めない".into())),
+            code => Err(Stopped::Unsure(format!("ACZの返事が違う（HTTP {code}）"))),
         }
     }
 }
 
 impl Ask for Server {
     fn list(&self, ask: &PushList) -> Result<PushListed, String> {
+        // 尋ねるだけなので、どう失敗しても、何も送っていない。
         self.call(LIST_PATH, ask, LIST_LIMIT)
+            .map_err(|(Stopped::NotSent(why) | Stopped::Unsure(why))| why)
     }
 
-    fn offer(&self, ask: &PushOffer) -> Result<PushAnswer, String> {
+    fn offer(&self, ask: &PushOffer) -> Result<PushAnswer, Stopped> {
         self.call(OFFER_PATH, ask, OFFER_LIMIT)
     }
 }
@@ -89,7 +103,7 @@ fn say(text: &str) {
 }
 
 /// 真なら、Gitにそのまま続けさせる。
-fn run() -> Result<bool, String> {
+fn run() -> Result<bool, Stopped> {
     let args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().map_err(|_| "引数を読めない"))
@@ -122,7 +136,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(why) => {
-            say(&format!("{why}。送っていない"));
+            say(&why.to_string());
             ExitCode::FAILURE
         }
     }
