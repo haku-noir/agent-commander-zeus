@@ -12,6 +12,7 @@ use rusqlite::Connection;
 
 use super::*;
 
+mod granting;
 mod recovering;
 mod sending;
 
@@ -149,8 +150,8 @@ impl Place {
         self.git(at, &["rev-parse", "HEAD"])
     }
 
-    fn parts(&self, limits: Push) -> Parts<Shelf> {
-        let writer = Writer::open(&self.data(), SystemSource).unwrap();
+    fn parts(&self, limits: Push, clock: impl acz_store::Source + Send + 'static) -> Parts<Shelf> {
+        let writer = Writer::open(&self.data(), clock).unwrap();
         Parts {
             books: Shelf(std::sync::Mutex::new(Some(writer))),
             data: self.data(),
@@ -167,7 +168,15 @@ impl Place {
     }
 
     fn broker_with(&self, limits: Push, stop: Stop) -> Broker<Shelf> {
-        Broker::build(self.parts(limits), stop).unwrap()
+        Broker::build(self.parts(limits, SystemSource), stop).unwrap()
+    }
+
+    fn broker_at(
+        &self,
+        clock: impl acz_store::Source + Send + 'static,
+        stop: Stop,
+    ) -> Broker<Shelf> {
+        Broker::build(self.parts(patient(), clock), stop).unwrap()
     }
 
     fn offer(&self, from: &str, url: &str, refs: &[&str]) -> PushOffer {
@@ -471,6 +480,7 @@ fn patient() -> Push {
     Push {
         wait_scan: LIMIT,
         ask_remote: LIMIT,
+        wait_send: LIMIT,
         ..Push::default()
     }
 }
@@ -547,16 +557,17 @@ fn child() {
     let act = std::env::var(DO).unwrap();
     // 登録の前に落とすときは、待つ上限が先に来て登録されないようにする
     let limits = match (act.as_str(), wanted.as_str()) {
-        ("offer", "scanning") | ("allow" | "recover", _) => patient(),
+        ("offer", "scanning") | ("allow" | "recover" | "granted", _) => patient(),
         _ => hurried(),
     };
+    let stops_scan = act == "offer";
     let stop = Stop::new(move |at| {
         if at == wanted {
             println!("\n{REACHED}");
             std::io::stdout().flush().unwrap();
         }
-        // 検査は、いつも途中で止まる
-        if at == wanted || at == "scanning" {
+        // 受けるだけのときの検査は、いつも途中で止まる
+        if at == wanted || (at == "scanning" && stops_scan) {
             loop {
                 std::thread::park();
             }
@@ -565,6 +576,10 @@ fn child() {
     let broker = place.broker_with(limits, stop);
     match act.as_str() {
         "allow" => assert_eq!(broker.allow(place.last()), Ok(Allowed::Sending)),
+        "granted" => {
+            let refs = ["main:refs/heads/main", "main:refs/heads/second"];
+            broker.offer(WHO, &place.far(&refs));
+        }
         "recover" => assert_eq!(broker.recover(RestartKind::Normal), Ok(1)),
         _ => {
             broker.offer(WHO, &place.main());

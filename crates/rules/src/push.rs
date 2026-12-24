@@ -62,7 +62,7 @@ pub struct PushRef {
     /// 送り先での名前の全体。
     pub name: String,
     pub step: PushStep,
-    /// 今効いているまとめての許しが、この会話、リポジトリ、送り先、ブランチに当たる。
+    /// 今効いているまとめての許しが、この会話、リポジトリ、送り先、ブランチに当たる。送ると保存する前は、偽。
     pub granted: bool,
 }
 
@@ -217,6 +217,26 @@ pub fn decide_push(facts: &PushFacts) -> PushRuling {
     }
 }
 
+/// まとめて許せるpushか。非公開の一つのリポジトリの、普通のブランチへの、置き換えのないものだけ。
+///
+/// 初めてのホストでも、許すことはできる。効くのは、一度送って、知っているホストになってから。
+pub fn may_grant(facts: &PushFacts) -> bool {
+    let Repositories::Found(found) = &facts.repositories else {
+        return false;
+    };
+    // 二つ以上に当たるのは、別のリポジトリの履歴が混じったもの。
+    let [only] = &found[..] else {
+        return false;
+    };
+    let ordinary = |r: &PushRef| {
+        r.name.starts_with("refs/heads/") && matches!(r.step, PushStep::New | PushStep::Forward)
+    };
+    only.audience == Some(Audience::Private)
+        && !facts.refs.is_empty()
+        && facts.refs.iter().all(ordinary)
+        && !(facts.mixed || facts.by_hook)
+}
+
 fn rule(facts: &PushFacts) -> Result<PushRuling, PushDenied> {
     let found = match &facts.repositories {
         Repositories::Unreadable => return Err(PushDenied::Unreadable),
@@ -257,17 +277,10 @@ fn rule(facts: &PushFacts) -> Result<PushRuling, PushDenied> {
         return Ok(PushRuling::Inspect);
     }
 
-    let private = |r: &RepositoryRule| r.audience == Some(Audience::Private);
-    let ordinary = |r: &PushRef| {
-        r.granted
-            && r.name.starts_with("refs/heads/")
-            && matches!(r.step, PushStep::New | PushStep::Forward)
-    };
-    let together = !found.is_empty()
-        && found.iter().all(private)
-        && facts.refs.iter().all(ordinary)
+    let together = may_grant(facts)
+        && facts.refs.iter().all(|r| r.granted)
         && facts.checked == Checked::Clean
-        && !(facts.mixed || facts.by_hook || facts.first_host);
+        && !facts.first_host;
     if together {
         return Ok(PushRuling::Send);
     }
@@ -277,6 +290,7 @@ fn rule(facts: &PushFacts) -> Result<PushRuling, PushDenied> {
         needs.push(PushNeed::ChooseAudience);
     }
     // 非公開と決まったもの以外は、見つけたものを確かめるまで許可できない。
+    let private = |r: &RepositoryRule| r.audience == Some(Audience::Private);
     let open = found.is_empty() || !found.iter().all(private);
     if open && facts.checked == (Checked::Found { seen: false }) {
         needs.push(PushNeed::ConfirmFindings);

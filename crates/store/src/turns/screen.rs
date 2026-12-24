@@ -145,6 +145,36 @@ pub struct PushRow {
     pub findings: Option<Value>,
     pub send_state: Option<String>,
     pub send_why: Option<String>,
+    /// まとめての許しで送ったなら、その許し
+    pub grant: Option<String>,
+}
+
+/// まとめての許し
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GrantRow {
+    pub id: String,
+    pub repository: String,
+    pub remote: String,
+    /// `refs/heads/main` のように、名前の全体
+    pub branch: String,
+    /// `None` なら、どの会話からのpushにも効く
+    pub thread: Option<String>,
+    pub granted_at: String,
+    pub expires_at: String,
+    /// 利用者が取り消したか、新しい許しに替わった時刻
+    pub revoked_at: Option<String>,
+    /// この許しで送ったもの。新しい順。どれも、検査で何も見つからなかった
+    pub pushes: Vec<GrantedPush>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GrantedPush {
+    pub approval: String,
+    pub thread: String,
+    pub commits: Option<Value>,
+    pub at: String,
+    pub send_state: Option<String>,
+    pub send_why: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -430,7 +460,7 @@ impl Reader {
     ) -> Result<Vec<ApprovalRow>, TurnError> {
         let sql = format!(
             "SELECT id, thread_id, turn, kind, subject, state, answer, handed, created_at, decided_at,
-                 repository_id, remote, commits, findings, send_state, send_why
+                 repository_id, remote, commits, findings, send_state, send_why, grant_id
              FROM approvals WHERE {which}"
         );
         let mut read = self.conn.prepare_cached(&sql)?;
@@ -451,6 +481,7 @@ impl Reader {
                     findings: some(13)?,
                     send_state: row.get(14)?,
                     send_why: row.get(15)?,
+                    grant: row.get(16)?,
                 }),
             };
             found.push(ApprovalRow {
@@ -466,6 +497,48 @@ impl Reader {
                 decided_at: row.get(9)?,
                 push,
             });
+        }
+        Ok(found)
+    }
+
+    /// まとめての許しを、新しい順に。`now` があれば、その時刻に効いているものだけ。送ったものは、許しごとに
+    /// `limit` まで
+    pub fn push_grants(&self, now: Option<&str>, limit: usize) -> Result<Vec<GrantRow>, TurnError> {
+        let sql = "SELECT id, repository_id, remote, branch, thread_id, granted_at, expires_at, revoked_at
+                   FROM push_grants WHERE ?1 IS NULL
+                   OR (revoked_at IS NULL AND granted_at <= ?1 AND ?1 < expires_at)
+                   ORDER BY id DESC LIMIT ?2";
+        let mut found = rows(&self.conn, sql, params![now, limit as i64], |row| {
+            Ok(GrantRow {
+                id: row.get(0)?,
+                repository: row.get(1)?,
+                remote: row.get(2)?,
+                branch: row.get(3)?,
+                thread: row.get(4)?,
+                granted_at: row.get(5)?,
+                expires_at: row.get(6)?,
+                revoked_at: row.get(7)?,
+                pushes: vec![],
+            })
+        })?;
+        let sql = "SELECT id, thread_id, commits, decided_at, send_state, send_why FROM approvals
+                   WHERE grant_id = ?1 ORDER BY id DESC LIMIT ?2";
+        for grant in &mut found {
+            let sent = rows(&self.conn, sql, params![grant.id, limit as i64], |row| {
+                let push = GrantedPush {
+                    approval: row.get(0)?,
+                    thread: row.get(1)?,
+                    commits: None,
+                    at: row.get(3)?,
+                    send_state: row.get(4)?,
+                    send_why: row.get(5)?,
+                };
+                Ok((push, row.get::<_, Option<String>>(2)?))
+            })?;
+            for (push, commits) in sent {
+                let commits = commits.as_deref().map(json).transpose()?;
+                grant.pushes.push(GrantedPush { commits, ..push });
+            }
         }
         Ok(found)
     }

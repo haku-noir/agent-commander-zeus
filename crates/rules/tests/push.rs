@@ -161,6 +161,25 @@ fn acz_26_41_only_a_granted_clean_and_ordinary_push_goes_without_asking() {
     assert!(sent > 0);
 }
 
+/// 許せないpushを許しても、効かない。許せるのは、いつか確認なしで送れるものだけ
+#[test]
+fn what_can_be_granted_is_what_a_grant_can_send() {
+    let mut can = 0;
+    each_case(|facts| {
+        let mut later = facts.clone();
+        later.first_host = false;
+        later.checked = Checked::Clean;
+        later.refs.iter_mut().for_each(|r| r.granted = true);
+        let sent = decide_push(&later) == PushRuling::Send;
+        // 禁止と凍結は、許す前に断る
+        if !matches!(decide_push(facts), PushRuling::Deny(_)) {
+            assert_eq!(may_grant(facts), sent, "{facts:?}");
+            can += u32::from(sent);
+        }
+    });
+    assert!(can > 0);
+}
+
 #[test]
 fn acz_34_an_undecided_audience_is_chosen_before_it_is_allowed() {
     each_case(|facts| {
@@ -199,6 +218,9 @@ fn a_grant_falls_back_to_asking_once() {
     assert_eq!(with(|f| f.refs = vec![tag()]), ASK);
     // 一つでも外れれば、全部を戻す
     assert_eq!(with(|f| f.refs.push(tag())), ASK);
+    // 許した範囲でも、登録した別のリポジトリの履歴が混じれば戻す
+    let two = || repository(Some(Audience::Private), Some(PushPolicy::Confirm));
+    assert_eq!(with(|f| f.repositories = found([two(), two()])), ASK);
 }
 
 /// 許可を待つ間に設定が変わったら、その時の設定で決める

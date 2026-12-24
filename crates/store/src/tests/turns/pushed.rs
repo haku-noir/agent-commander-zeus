@@ -18,7 +18,11 @@ pub(in crate::tests) fn allow(writer: &mut Writer) {
 }
 
 pub(in crate::tests) fn end(writer: &mut Writer) {
-    assert!(writer.end_push(push(), SendEnd::Unknown(None)).unwrap());
+    assert!(
+        writer
+            .end_push(&[push()], SendEnd::Unknown(None), false)
+            .unwrap()
+    );
 }
 
 /// Aが応答中で、そのpushが待っている
@@ -58,20 +62,32 @@ fn a_later_result_replaces_the_notice_only_until_it_is_read() {
         let mut writer = place.open().unwrap();
         allow(&mut writer);
         end(&mut writer);
-        assert!(!writer.end_push(push(), SendEnd::Unknown(None)).unwrap());
+        assert!(
+            !writer
+                .end_push(&[push()], SendEnd::Unknown(None), false)
+                .unwrap()
+        );
         assert_eq!(place.one(TOLD), "1");
         if prepared {
             let token = place.one("SELECT tokens ->> 0 FROM turns WHERE state = 'sent'");
             complete(&mut writer, A, Token(number(token.parse().unwrap())));
             prepare(&mut writer, A);
             // 分からないままなら、もう一度は知らせない
-            assert!(!writer.end_push(push(), SendEnd::Unknown(None)).unwrap());
+            assert!(
+                !writer
+                    .end_push(&[push()], SendEnd::Unknown(None), false)
+                    .unwrap()
+            );
             assert_eq!(place.one(TOLD), "1");
         }
-        assert!(writer.end_push(push(), SendEnd::Sent).unwrap());
+        assert!(writer.end_push(&[push()], SendEnd::Sent, false).unwrap());
         assert_eq!(place.one(TOLD), wanted);
         assert_eq!(place.one(NOTICES), "1");
-        assert!(!writer.end_push(push(), SendEnd::Unknown(None)).unwrap());
+        assert!(
+            !writer
+                .end_push(&[push()], SendEnd::Unknown(None), false)
+                .unwrap()
+        );
         assert_eq!(place.one(STATE), "allowed:sent");
     }
 }

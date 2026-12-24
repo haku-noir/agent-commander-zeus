@@ -3,13 +3,15 @@
 //! 見つけた値は受け取らない。種類と場所だけを受け取り、表でも確かめる（ACZ-33）。
 
 use acz_rules::{
-    ApprovalId, Audience, Input, InputId, Op, Own, PushPolicy, RepositoryRule, Source, ThreadId,
+    ApprovalId, Audience, Input, InputId, Op, Own, PushDenied, PushPolicy, PushRuling,
+    RepositoryRule, Source, ThreadId, decide_push,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::names::{id, number, unknown};
+use super::pushed::{self, ToSend};
 use super::with::{self, Notice, With};
 use super::{Ask, Standing, TurnError, step};
 use crate::db::{WriteTx, Writer};
@@ -79,11 +81,15 @@ pub struct NewPush {
     pub deletes: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
     New(Ulid),
     /// 同じ内容の確認が、もう待っている
     Same(Ulid),
+    /// まとめて許した範囲の中。許可と「送信中」を保存した。これから、一度だけ送る
+    Sending(ToSend),
+    /// 調べている間に、禁止か凍結になった。何も保存していない
+    Denied(PushDenied),
     /// 会話を片付けてあるか、まだ応答したことがない。何も保存していない
     NoThread,
 }
@@ -172,6 +178,9 @@ impl Writer {
 
     /// 確認を登録する。`found` が `None` なら、まだ調べている。
     ///
+    /// 今の設定と、今効いているまとめての許しで、規則に聞き直す。範囲の中で、何も見つからなければ、確認を
+    /// 求めずに「送信中」を保存する。調べている間に変わった許し、区分、方針、凍結が、ここで効く（ACZ-41）
+    ///
     /// 同じ会話の、同じ送り先の同じブランチの、前の待ちは取り下げる。古い確認が溜まらないように。
     /// 内容も結果も同じなら、前のものを残す
     pub fn ask_push(
@@ -187,6 +196,17 @@ impl Writer {
                 return Ok(Asked::NoThread);
             };
             let repository = repository(tx, &push.from)?;
+            let at = tx.now();
+            let (facts, grants) =
+                pushed::facts(tx.conn(), who, &push.remote, &push.subject, found, Some(&at))?;
+            match decide_push(&facts) {
+                PushRuling::Deny(why) => return Ok(Asked::Denied(why)),
+                PushRuling::Send => {
+                    return send_together(tx, who, turn, &repository, push, &grants, &at)
+                        .map(Asked::Sending);
+                }
+                PushRuling::Inspect | PushRuling::Ask { .. } => {}
+            }
             for (before, subject, scanned) in waiting(tx, &me, &repository, &push.remote)? {
                 if subject == push.subject && same_result(scanned.as_deref(), found) {
                     return Ok(Asked::Same(before));
@@ -195,7 +215,7 @@ impl Writer {
                     settle(tx, before, "withdrawn", Some("新しいpushに替わった"))?;
                 }
             }
-            let (made, at) = (tx.new_id().map_err(StoreError::from)?, tx.now());
+            let made = tx.new_id().map_err(StoreError::from)?;
             let commits = (!push.commits.is_empty()).then(|| json!(push.commits).to_string());
             tx.conn().execute(
                 "INSERT INTO approvals (id, thread_id, turn, kind, subject, state, repository_id, remote,
@@ -333,6 +353,53 @@ fn last_turn(tx: &WriteTx<'_>, me: &str) -> Result<Option<i64>, TurnError> {
                ORDER BY state = 'sent' DESC, answer_order DESC LIMIT 1";
     let mut read = tx.conn().prepare_cached(sql)?;
     Ok(read.query_row([me], |row| row.get(0)).optional()?)
+}
+
+/// まとめての許しで送ると保存する。許しはブランチごとなので、ブランチごとに一行にする
+fn send_together(
+    tx: &mut WriteTx<'_>,
+    who: ThreadId,
+    turn: i64,
+    repository: &str,
+    push: &NewPush,
+    grants: &[Option<String>],
+    at: &str,
+) -> Result<ToSend, TurnError> {
+    let me = id(who.0);
+    for (before, subject, _) in waiting(tx, &me, repository, &push.remote)? {
+        if share_a_ref(&subject, &push.subject) {
+            settle(tx, before, "withdrawn", Some("新しいpushに替わった"))?;
+        }
+    }
+    let refs = push.subject["refs"].as_array().into_iter().flatten();
+    let refs: Vec<_> = refs.zip(grants).collect();
+    let ids = refs.iter().map(|_| tx.new_id());
+    let ids: Vec<Ulid> = ids.collect::<Result<_, _>>().map_err(StoreError::from)?;
+    let texts: Vec<String> = ids.iter().map(Ulid::to_string).collect();
+    for ((one, grant), made) in refs.iter().zip(&texts) {
+        let mut subject = push.subject.clone();
+        subject["refs"] = json!([one]);
+        if texts.len() > 1 {
+            subject["together"] = json!(texts);
+        }
+        tx.conn().execute(
+            "INSERT INTO approvals (id, thread_id, turn, kind, subject, state, repository_id, remote,
+                 commits, findings, grant_id, send_state, created_at, decided_at)
+             VALUES (?1, ?2, ?3, 'push', ?4, 'allowed', ?5, ?6, ?7, '[]', ?8, 'sending', ?9, ?9)",
+            params![
+                made,
+                me,
+                turn,
+                subject.to_string(),
+                repository,
+                push.remote,
+                json!([one["after"]]).to_string(),
+                grant,
+                at
+            ],
+        )?;
+    }
+    pushed::to_send(ids, who, push.remote.clone(), &push.subject.to_string())
 }
 
 /// リポジトリの行のID。なければ、区分を決めないまま作る（ACZ-34）

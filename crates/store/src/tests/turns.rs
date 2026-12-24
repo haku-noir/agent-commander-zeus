@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod erased;
+mod grants;
 mod places;
 mod pushed;
 mod restored;

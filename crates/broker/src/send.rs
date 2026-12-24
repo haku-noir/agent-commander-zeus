@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use acz_rules::{Arrival, RefNow, SendWhy, arrival, check_before_send};
 use acz_store::{SendEnd, ToSend, Ulid, UnsettledPush};
@@ -24,29 +25,55 @@ const SETTLE: Duration = Duration::from_millis(200);
 
 /// 送る。返事は待たせない。
 pub(crate) fn start<B: Books>(inner: &Arc<Inner<B>>, to: ToSend) {
-    in_background(inner, to.id, move |inner| {
-        #[cfg(test)]
-        inner.stop.at("allowed");
-        inner.send(&to)
+    in_background(inner, to.ids.clone(), move |inner| inner.begin(&to));
+}
+
+/// 送って、`until` まで結果を待つ。待ち切れなければ `None` を返し、裏で続けて、結果を会話に知らせる。
+/// 保存できなかったときも `None` で、始め直した後に決まる。
+pub(crate) fn wait<B: Books>(inner: &Arc<Inner<B>>, to: ToSend, until: Instant) -> Option<SendEnd> {
+    let (tell, told) = channel();
+    let waiting = Arc::new(Mutex::new(true));
+    let (mine, here) = (inner.clone(), waiting.clone());
+    let named = std::thread::Builder::new().name("acz-send".into());
+    let ids = to.ids.clone();
+    let started = named.spawn(move || {
+        // 待つ側が、待つのをやめたかを決めてから保存し、保存し終えるまで、やめさせない。`git push` の答えと
+        // 会話のどちらか一方だけに、必ず届くように。
+        let end = mine.decide(|inner| inner.begin(&to));
+        let waiting = here.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ok(end) = mine.save(&to.ids, end, *waiting) {
+            let _ = tell.send(end);
+        }
     });
+    if started.is_err() {
+        let end = SendEnd::Unknown(None);
+        return inner.save(&ids, end, true).ok();
+    }
+    let left = until.saturating_duration_since(Instant::now());
+    if let Ok(end) = told.recv_timeout(left) {
+        return Some(end);
+    }
+    let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+    *waiting = false;
+    told.try_recv().ok()
 }
 
 /// 落ちる前に送っていたものを、送り先を見て決める。返事は待たせない。
 pub(crate) fn recover<B: Books>(inner: &Arc<Inner<B>>, left: UnsettledPush) {
-    in_background(inner, left.id, move |inner| inner.look_at(&left));
+    in_background(inner, left.ids.clone(), move |inner| inner.look_at(&left));
 }
 
 fn in_background<B: Books>(
     inner: &Arc<Inner<B>>,
-    push: Ulid,
+    pushes: Vec<Ulid>,
     work: impl FnOnce(&Inner<B>) -> SendEnd + Send + 'static,
 ) {
-    let mine = inner.clone();
+    let (mine, ids) = (inner.clone(), pushes.clone());
     let named = std::thread::Builder::new().name("acz-send".into());
     // 保存できなければ「送信中」のまま残り、始め直した後に、送り先を見て決める。
-    let started = named.spawn(move || drop(mine.settle(push, work)));
+    let started = named.spawn(move || drop(mine.save(&ids, mine.decide(work), false)));
     if started.is_err() {
-        let _ = inner.books(|w| w.end_push(push, SendEnd::Unknown(None)));
+        let _ = inner.save(&pushes, SendEnd::Unknown(None), false);
     }
 }
 
@@ -59,14 +86,18 @@ struct Ready {
 }
 
 impl<B: Books> Inner<B> {
-    /// `work` で決めた結果を保存し、知らせる。
-    fn settle(&self, push: Ulid, work: impl FnOnce(&Self) -> SendEnd) -> Result<SendEnd, Refused> {
-        // 途中で異常に終わったら、どこまで進んだか分からない。
+    /// 途中で異常に終わったら、どこまで進んだか分からない。
+    fn decide(&self, work: impl FnOnce(&Self) -> SendEnd) -> SendEnd {
         let end = catch_unwind(AssertUnwindSafe(|| work(self)));
         let end = end.unwrap_or(SendEnd::Unknown(None));
         #[cfg(test)]
         self.stop.at("ended");
-        self.books(|w| w.end_push(push, end))?;
+        end
+    }
+
+    /// 結果を保存し、知らせる。`answered` なら、`git push` の答えで伝えるので、会話には知らせない。
+    fn save(&self, pushes: &[Ulid], end: SendEnd, answered: bool) -> Result<SendEnd, Refused> {
+        self.books(|w| w.end_push(pushes, end, answered))?;
         #[cfg(test)]
         self.stop.at("saved");
         Ok(end)
@@ -74,7 +105,7 @@ impl<B: Books> Inner<B> {
 
     /// 送れたか分からないものを、もう一度見て決める。
     pub(crate) fn look_again(&self, left: &UnsettledPush) -> Result<SendEnd, Refused> {
-        self.settle(left.id, |inner| inner.look_at(left))
+        self.save(&left.ids, self.decide(|inner| inner.look_at(left)), false)
     }
 
     fn look_at(&self, left: &UnsettledPush) -> SendEnd {
@@ -84,6 +115,12 @@ impl<B: Books> Inner<B> {
             Some(to) => self.look(to, None, None),
             None => SendEnd::Unknown(None),
         }
+    }
+
+    fn begin(&self, to: &ToSend) -> SendEnd {
+        #[cfg(test)]
+        self.stop.at("allowed");
+        self.send(to)
     }
 
     fn send(&self, to: &ToSend) -> SendEnd {

@@ -1,6 +1,7 @@
 -- 許可と確認（docs/DETAIL.md 10章）。
 
--- pushをまとめて許した範囲。thread_id がNULLなら、どの会話からのpushにも効く
+-- pushをまとめて許した範囲。branch は、refs/heads/main のように、名前の全体。
+-- thread_id がNULLなら、どの会話からのpushにも効く
 CREATE TABLE push_grants (
     id            TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
     repository_id TEXT NOT NULL REFERENCES repositories (id),
@@ -31,7 +32,8 @@ WHEN (NEW.id, NEW.repository_id, NEW.thread_id, NEW.granted_at, NEW.expires_at)
 BEGIN SELECT RAISE(ABORT, 'ACZ-41: 許した範囲と時間は変えられず、取り消しは戻せない'); END;
 
 -- run は実行の許可、tool は道具の分類、external は公開と課金、ask は会話の中だけの確認（acz ask）。
--- subject は尋ねた内容。まとめての許しで送ったpushも、grant_id を付けて残す。
+-- subject は尋ねた内容。まとめての許しで送ったpushも、grant_id を付けて残す。許しはブランチごとなので、
+-- ブランチごとに一行にする。一度に送ったものは、subject.together に、その全部のIDを持つ
 -- deletes_ref は、ブランチかタグの削除を含むpush。削除だけなら、送るコミットはない。まとめての許しは
 -- 効かず、必ず1回ずつ確かめる。
 -- handed は、決めたことをプロバイダに返せたか。yes なら返した、no なら返せず使われなかった、unknown なら
@@ -85,6 +87,18 @@ CREATE TABLE approvals (
 CREATE TRIGGER approvals_no_replace BEFORE INSERT ON approvals
 WHEN EXISTS (SELECT 1 FROM approvals WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'approvals: 置き換えられない'); END;
+
+-- まとめての許しで送る行は、その許しが効いている範囲の中だけ
+CREATE TRIGGER approvals_within_grant BEFORE INSERT ON approvals
+WHEN NEW.grant_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM push_grants AS g JOIN repositories AS r ON r.id = g.repository_id
+    WHERE g.id = NEW.grant_id AND (g.repository_id, g.remote) = (NEW.repository_id, NEW.remote)
+    AND (g.thread_id IS NULL OR g.thread_id = NEW.thread_id) AND g.revoked_at IS NULL
+    AND g.granted_at <= NEW.decided_at AND NEW.decided_at < g.expires_at
+    AND r.audience = 'private' AND r.frozen_at IS NULL
+    AND NEW.state = 'allowed' AND NEW.findings = '[]'
+    AND json_array_length(NEW.subject, '$.refs') = 1 AND NEW.subject ->> '$.refs[0].name' = g.branch)
+BEGIN SELECT RAISE(ABORT, 'ACZ-41: まとめての許しの範囲の外'); END;
 
 CREATE TRIGGER approvals_not_erased BEFORE INSERT ON approvals
 WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)

@@ -297,6 +297,10 @@ pub struct Push {
     /// `git push` を、検査が終わるまで待たせる上限。過ぎたら断り、裏で続ける
     #[serde(rename = "wait_scan_seconds", deserialize_with = "push_wait")]
     pub wait_scan: Duration,
+    /// まとめての許しで送るとき、`git push` を、送り終えるまで待たせる上限。過ぎたら「まだ分からない」と答え、
+    /// 裏で続ける
+    #[serde(rename = "wait_send_seconds", deserialize_with = "push_wait")]
+    pub wait_send: Duration,
     /// 許可の後に、送り終えるのを待つ上限。過ぎたら止め、送り先を見て決める
     #[serde(rename = "send_limit_seconds", deserialize_with = "send_limit")]
     pub send_limit: Duration,
@@ -369,6 +373,7 @@ impl Default for Push {
         Self {
             ask_remote: Duration::from_secs(10),
             wait_scan: Duration::from_secs(20),
+            wait_send: Duration::from_secs(60),
             send_limit: Duration::from_secs(600),
             scans_at_once: 2,
             file_mb: 5,

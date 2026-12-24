@@ -71,7 +71,7 @@ pub use proxy::{OriginRefusal, proxy_origin};
 pub use push::{
     Arrival, Audience, Checked, PushDenied, PushFacts, PushNeed, PushPolicy, PushRef, PushRuling,
     PushStep, RefNow, Repositories, RepositoryRule, SendWhy, arrival, check_before_send,
-    decide_push,
+    decide_push, may_grant,
 };
 pub use restore::{
     Ceiling, Numbers, NumbersRefusal, Restored, extend_ceiling, numbers_after_restore,

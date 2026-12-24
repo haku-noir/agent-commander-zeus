@@ -6,11 +6,11 @@ use super::sending::told;
 use super::*;
 
 const TOLD: &str = "SELECT count(*) FROM turn_inputs WHERE kind = 'push' AND withdrawn_at IS NULL";
-const NOTICES: &str = "SELECT count(*) FROM notifications WHERE kind = 'push_ended'";
+pub(super) const NOTICES: &str = "SELECT count(*) FROM notifications WHERE kind = 'push_ended'";
 const NOT_ARRIVED: &str = "failed:not_arrived";
 
 /// 裏の係が終わるのを待って、閉じる。別のプロセスが、同じデータを開けるように。
-fn close(broker: Broker<Shelf>) {
+pub(super) fn close(broker: Broker<Shelf>) {
     until("係の終わり", || Arc::strong_count(&broker.0) == 1);
 }
 
