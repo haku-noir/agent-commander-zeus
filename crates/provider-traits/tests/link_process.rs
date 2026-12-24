@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use acz_fake_provider::binary;
-use acz_fake_provider::harness::{Records, Script};
+use acz_fake_provider::harness::{LIMIT, Records, Script};
 use acz_os_platform::is_process_alive;
 use acz_provider_traits::link::{EnvVars, Exit, Heard, Launch, LinkProcess, Unwritten, Wrote};
 use serde_json::json;
@@ -14,7 +14,7 @@ const ROLE: &str = "ACZ_TEST_ROLE";
 const PID_FILE: &str = "ACZ_TEST_PID_FILE";
 const SECRET: &str = "fictional-secret-value";
 
-/// 書き終わらない書き込みを待つ上限。
+/// 書き終わらない書き込みを待つ上限。入力を読まない相手にだけ使う。
 const WRITE_LIMIT: Duration = Duration::from_secs(1);
 
 fn start(
@@ -22,6 +22,7 @@ fn start(
     args: &[String],
     cwd: &Path,
     env: Vec<(String, String)>,
+    write_limit: Duration,
 ) -> (LinkProcess, Receiver<Heard>) {
     let env = EnvVars::new(env);
     let (process, reader) = LinkProcess::spawn(&Launch {
@@ -29,7 +30,7 @@ fn start(
         args,
         cwd,
         env: &env,
-        write_limit: WRITE_LIMIT,
+        write_limit,
     })
     .unwrap();
     let (sender, heard) = channel();
@@ -43,7 +44,7 @@ fn start(
 fn fake(dir: &Path, script: &Script) -> (LinkProcess, Receiver<Heard>, Records) {
     let (mut env, records) = script.write(dir);
     env.push(("ACZ_TOKEN".into(), SECRET.into()));
-    let (process, heard) = start(&binary("fake-claude"), &[], dir, env);
+    let (process, heard) = start(&binary("fake-claude"), &[], dir, env, LIMIT);
     (process, heard, records)
 }
 
@@ -69,7 +70,7 @@ fn role(dir: &Path, role: &str) -> (LinkProcess, Receiver<Heard>) {
     let pid = dir.join("pid").to_str().unwrap().to_string();
     let env = vec![(ROLE.into(), role.into()), (PID_FILE.into(), pid)];
     let program = std::env::current_exe().unwrap();
-    start(program.to_str().unwrap(), &args, dir, env)
+    start(program.to_str().unwrap(), &args, dir, env, WRITE_LIMIT)
 }
 
 #[test]
