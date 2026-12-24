@@ -74,6 +74,8 @@ pub struct House {
     pub records: Records,
     kind: Kind,
     port: AtomicU32,
+    /// Tailscaleの口の番号。設定の `REMOTE_PORT` に入れる
+    remote: AtomicU32,
     starts: AtomicU32,
     said: std::sync::Mutex<Vec<String>>,
 }
@@ -98,7 +100,7 @@ pub fn new_operation() -> String {
     Ulid::from_number(now.as_millis() << 80 | count).to_string()
 }
 
-pub fn free_port() -> u32 {
+fn free_port() -> u32 {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     taken.local_addr().unwrap().port().into()
 }
@@ -191,6 +193,7 @@ impl House {
             records,
             kind,
             port: AtomicU32::new(free_port()),
+            remote: AtomicU32::new(free_port()),
             starts: AtomicU32::new(0),
             said: std::sync::Mutex::default(),
             dir,
@@ -205,6 +208,15 @@ impl House {
         self.port.load(Ordering::Relaxed)
     }
 
+    pub fn remote_port(&self) -> u32 {
+        self.remote.load(Ordering::Relaxed)
+    }
+
+    /// 台本を置き直す。次にCLIを開くときから使う。
+    pub fn set_script(&self, script: &Script) {
+        std::fs::write(self.at("work").join(SCRIPT_FILE), script.to_string()).unwrap();
+    }
+
     pub fn use_port(&self, port: u32) {
         self.port.store(port, Ordering::Relaxed);
     }
@@ -217,6 +229,7 @@ impl House {
     /// 起動する。まだ待たない。
     pub fn spawn(&self) -> Live {
         let rest = std::fs::read_to_string(self.at("conf/rest.toml")).unwrap();
+        let rest = rest.replace("REMOTE_PORT", &self.remote_port().to_string());
         let text = format!("port = {}\n{rest}", self.port());
         std::fs::write(self.at("conf/acz.toml"), text).unwrap();
         self.spawn_with(&["--data", &self.root.path().to_string_lossy()], &[])
@@ -265,6 +278,7 @@ impl House {
                     // 空いていた番号を、ほかのプログラムが先に取った
                     if live.said().contains("待ち受けられない") {
                         self.use_port(free_port());
+                        self.remote.store(free_port(), Ordering::Relaxed);
                         break;
                     }
                     panic!("始まらない: {}", live.said());

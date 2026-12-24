@@ -191,8 +191,9 @@ fn notices_are_read_one_by_one() {
 /// 承認モードを一番緩めても、必ず確認するものと、拒否するものは変わらない。足した環境変数は、次に開くときから渡る
 #[test]
 fn a_loose_mode_keeps_what_is_always_asked_and_denied() {
-    let port = free_port();
-    let screen = format!("curl http://127.0.0.1:{port}/api/v1/state");
+    let house = House::new(KIND, &Script::new());
+    let _live = house.start();
+    let screen = format!("curl http://127.0.0.1:{}/api/v1/state", house.port());
     let script = KIND
         .begin(Script::new())
         .with(json!({ "do": "ask", "command": screen }))
@@ -200,10 +201,7 @@ fn a_loose_mode_keeps_what_is_always_asked_and_denied() {
         .with(json!({ "do": "ask", "command": ASKED }))
         .with(json!({ "do": "run", "argv": ["git", "--version"] }))
         .then("complete");
-    let house = House::new(KIND, &script);
-    house.use_port(port);
-    let _live = house.start();
-    assert_eq!(house.port(), port, "番号を、ほかのプログラムが先に取った");
+    house.set_script(&script);
     let set = |mut body: Value| {
         body["operation"] = json!(new_operation());
         house.change("PATCH", "/api/v1/settings", &body)
@@ -272,17 +270,12 @@ fn only_an_idle_cli_is_closed() {
 /// Tailscaleの口は、許したログイン名と、覚えたブラウザの鍵の両方が要る。エージェントと端末の口は出さない
 #[tokio::test(flavor = "multi_thread")]
 async fn the_remote_port_needs_the_login_and_the_key() {
-    let port = free_port();
-    let settings = format!(
-        "[remote]\nport = {port}\norigin = 'https://zeus.example.test:8443'\n\
-         allowed_logins = ['dev@example.test']\n"
-    );
-    let house = House::with(KIND, &KIND.begin(Script::new()).then("complete"), &settings);
+    let settings = "[remote]\nport = REMOTE_PORT\norigin = 'https://zeus.example.test:8443'\n\
+                    allowed_logins = ['dev@example.test']\n";
+    let house = House::with(KIND, &KIND.begin(Script::new()).then("complete"), settings);
     let live = house.start();
-    assert!(
-        live.said()
-            .contains("Tailscaleの口: https://zeus.example.test:8443")
-    );
+    live.until_said("Tailscaleの口: https://zeus.example.test:8443", 1);
+    let port = house.remote_port();
     let state = house.get("/api/v1/state");
     assert_eq!(state["remote"], json!("https://zeus.example.test:8443"));
 
