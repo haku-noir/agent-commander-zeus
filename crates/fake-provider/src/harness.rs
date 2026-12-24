@@ -45,8 +45,7 @@ impl Script {
     /// `dir` に台本を置く。返すのは、偽の CLI に渡す環境変数と、その記録。
     pub fn write(&self, dir: &Path) -> (Vec<(String, String)>, Records) {
         let script = dir.join("script.jsonl");
-        let lines: Vec<String> = self.0.iter().map(Value::to_string).collect();
-        std::fs::write(&script, lines.join("\n")).expect("台本を置く");
+        std::fs::write(&script, self.to_string()).expect("台本を置く");
         let records = dir.join("records");
         let text = |path: &Path| path.to_str().expect("UTF-8 のパス").to_string();
         let env = vec![
@@ -54,6 +53,13 @@ impl Script {
             (RECORD_ENV.to_string(), text(&records)),
         ];
         (env, Records::new(records))
+    }
+}
+
+/// ファイルに書く形。
+impl std::fmt::Display for Script {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|line| writeln!(f, "{line}"))
     }
 }
 

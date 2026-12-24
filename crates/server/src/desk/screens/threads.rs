@@ -1,0 +1,601 @@
+//! 会話の口。作る、見る、変える、入力する、止める、続けられるようにする。
+
+use acz_provider_traits::TurnInput;
+use acz_rules::Withdrawer;
+use acz_rules::{Hold, InputId, Op, ReleasedBy, ResolveTarget, Source, Stopper, ThreadId, TurnNo};
+use acz_runner::{Kept, LinkState, Linked, Request, Runner, Steered};
+use acz_store::{
+    Content, EventRow, Fresh, NewThread, Operation, Source as _, SystemSource, ThreadChange,
+    ThreadRow, TurnRow, Ulid, With, Writer,
+};
+use axum::Router;
+use axum::extract::Path;
+use axum::routing::{get, post};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
+
+use super::{Done, Range, number, short};
+use crate::desk::PROVIDERS;
+use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
+use crate::desk::talks::settled;
+
+pub(super) fn router() -> Router<Hub> {
+    let one = |rest: &str| format!("/api/v1/threads/{{thread}}{rest}");
+    Router::new()
+        .route("/api/v1/threads", get(list).post(add))
+        .route(&one(""), get(show).patch(change))
+        .route(&one("/turns"), get(turns))
+        .route(&one("/events"), get(events))
+        .route(&one("/results/{event}"), get(result))
+        .route(&one("/inputs"), post(say))
+        .route(&one("/inputs/{input}/withdraw"), post(withdraw))
+        .route(&one("/stop"), post(stop))
+        .route(&one("/release"), post(release))
+        .route(&one("/resolve"), post(resolve))
+}
+
+fn talk(text: &str) -> Result<ThreadId, Refused> {
+    number(text, "会話").map(|id| ThreadId(id.number()))
+}
+
+// ── 読む ──
+
+#[derive(Serialize)]
+struct Shown {
+    #[serde(flatten)]
+    thread: ThreadRow,
+    /// CLIの様子。開いていなければ `null`
+    link: Option<Link>,
+}
+
+/// 停止を保存した後は、`sent` がなくても `stopping` の間は、CLIがまだ動いている。
+#[derive(Serialize)]
+struct Link {
+    now: &'static str,
+    /// 使っていないのに閉じないわけ。`working`、`booked`、`unknown`
+    kept: Option<&'static str>,
+    /// 裏で動いている処理の数。分からなければ `null`
+    running: Option<u32>,
+}
+
+impl From<&LinkState> for Link {
+    fn from(state: &LinkState) -> Self {
+        Self {
+            now: match state.now {
+                Linked::Idle => "idle",
+                Linked::Answering => "answering",
+                Linked::Stopping => "stopping",
+                Linked::Closing => "closing",
+            },
+            kept: state.kept().map(|kept| match kept {
+                Kept::Working(_) => "working",
+                Kept::Booked => "booked",
+                Kept::Unknown => "unknown",
+            }),
+            running: state.left.running,
+        }
+    }
+}
+
+fn shown(screen: &Screen, rows: Vec<ThreadRow>) -> Vec<Shown> {
+    let links = screen.desk.talks.ask(Runner::links).unwrap_or_default();
+    let rows = rows.into_iter().map(|thread| {
+        let who = thread.id.parse().ok().map(|id: Ulid| ThreadId(id.number()));
+        let link = who.and_then(|who| links.get(&who)).map(Link::from);
+        Shown { thread, link }
+    });
+    rows.collect()
+}
+
+#[derive(Serialize)]
+struct All {
+    threads: Vec<Shown>,
+}
+
+/// 最後に入力のあった順。保管したものも入る。
+async fn list(screen: Screen) -> Result<Json<All>, Refused> {
+    let work = move || {
+        let rows = screen.desk.read(|reader| reader.threads())?;
+        let threads = shown(&screen, rows);
+        Ok(Json(All { threads }))
+    };
+    blocking(work).await?
+}
+
+fn row(screen: &Screen, who: ThreadId) -> Result<ThreadRow, Refused> {
+    let found = screen.desk.read(|reader| reader.thread_row(who))?;
+    found.ok_or_else(|| Refused::not_found("その会話はない"))
+}
+
+async fn show(screen: Screen, Path(thread): Path<String>) -> Result<Json<Shown>, Refused> {
+    let who = talk(&thread)?;
+    let work = move || {
+        let row = row(&screen, who)?;
+        let mut found = shown(&screen, vec![row]);
+        found.pop().map(Json).ok_or_else(Refused::internal)
+    };
+    blocking(work).await?
+}
+
+#[derive(Serialize)]
+struct Turns {
+    turns: Vec<TurnRow>,
+    /// まだ先（終わりの方から読むなら、前）がある
+    more: bool,
+}
+
+/// `before` と `after` は、Turnの番号。
+async fn turns(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Params(range): Params<Range>,
+) -> Result<Json<Turns>, Refused> {
+    let (who, (page, limit)) = (talk(&thread)?, range.page()?);
+    let work = move || {
+        row(&screen, who)?;
+        let read = screen
+            .desk
+            .read(|reader| reader.turn_rows(who, page, limit));
+        let (turns, more) = read?;
+        Ok(Json(Turns { turns, more }))
+    };
+    blocking(work).await?
+}
+
+#[derive(Serialize)]
+struct Events {
+    events: Vec<EventRow>,
+    more: bool,
+}
+
+/// `before` と `after` は、記録の `seq`。
+async fn events(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Params(range): Params<Range>,
+) -> Result<Json<Events>, Refused> {
+    let (who, (page, limit)) = (talk(&thread)?, range.page()?);
+    let work = move || {
+        row(&screen, who)?;
+        let read = screen.desk.read(|reader| reader.events(who, page, limit));
+        let (events, more) = read?;
+        Ok(Json(Events { events, more }))
+    };
+    blocking(work).await?
+}
+
+#[derive(Serialize)]
+struct Whole {
+    text: String,
+}
+
+/// 大きな結果の全文。
+async fn result(
+    screen: Screen,
+    Path((thread, event)): Path<(String, String)>,
+) -> Result<Json<Whole>, Refused> {
+    let (who, event) = (talk(&thread)?, number(&event, "記録")?);
+    let work = move || {
+        row(&screen, who)?;
+        let read = |reader: &acz_store::Reader| Ok(reader.full_result(event)?);
+        let text = screen.desk.read(read)?;
+        let text = text.ok_or_else(|| Refused::not_found("その結果はない"))?;
+        Ok(Json(Whole { text }))
+    };
+    blocking(work).await?
+}
+
+// ── 作る、変える ──
+
+fn provider(name: String) -> Result<String, Refused> {
+    match PROVIDERS.contains(&name.as_str()) {
+        true => Ok(name),
+        false => {
+            let say = format!("プロバイダは、{} のどれか", PROVIDERS.join("、"));
+            Err(Refused::invalid(say))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Add {
+    operation: String,
+    workspace: String,
+    provider: String,
+    title: Option<String>,
+    /// 書かなければ、プロバイダの初めの値。
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+async fn add(screen: Screen, Body(add): Body<Add>) -> Result<Json<Done>, Refused> {
+    let id = number(&add.operation, "操作")?;
+    let input = json!({ "workspace": add.workspace, "provider": add.provider, "title": add.title,
+                        "model": add.model, "effort": add.effort });
+    let workspace = number(&add.workspace, "作業場所")?;
+    let provider = provider(add.provider)?;
+    let title = short(add.title.as_deref(), "題")?;
+    let model = short(add.model.as_deref(), "モデル")?;
+    let effort = short(add.effort.as_deref(), "努力度")?;
+    let caller = screen.caller();
+    let work = move || {
+        let operation = Operation {
+            id,
+            name: "thread",
+            caller: &caller,
+            input: &input,
+        };
+        let add = |writer: &mut Writer| {
+            // Profileを選べるようになるまでは、いつも初めの一つ
+            let profile = writer.first_profile("標準")?;
+            let new = NewThread {
+                title,
+                workspace,
+                profile,
+                provider,
+                model,
+                effort,
+            };
+            writer.add_thread(&operation, &new)
+        };
+        settled(screen.desk.talks.ask(|runner| runner.save(add)))
+    };
+    Ok(Json(blocking(work).await??.into()))
+}
+
+/// 書いてあれば `Some`。`null` は「初めの値に戻す」なので、書いていないことと分ける。
+fn written<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(from).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    operation: String,
+    title: Option<String>,
+    /// 最初の入力を送るまで。
+    provider: Option<String>,
+    /// 次の応答から効く。
+    #[serde(default, deserialize_with = "written")]
+    model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "written")]
+    effort: Option<Option<String>>,
+}
+
+async fn change(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Body(ask): Body<Change>,
+) -> Result<Json<Done>, Refused> {
+    let (who, id) = (talk(&thread)?, number(&ask.operation, "操作")?);
+    let mut input = json!({ "thread": thread });
+    let written = [
+        ("title", ask.title.clone().map(Value::from)),
+        ("provider", ask.provider.clone().map(Value::from)),
+        ("model", ask.model.clone().map(Value::from)),
+        ("effort", ask.effort.clone().map(Value::from)),
+    ];
+    for (name, value) in written {
+        if let Some(value) = value {
+            input[name] = value;
+        }
+    }
+    let title = short(ask.title.as_deref(), "題")?;
+    if ask.title.is_some() && title.is_none() {
+        return Err(Refused::invalid("題が空"));
+    }
+    let word = |given: Option<Option<String>>, what| {
+        let given = given.map(|given| short(given.as_deref(), what));
+        given.transpose()
+    };
+    let change = ThreadChange {
+        title,
+        title_if_none: None,
+        provider: ask.provider.map(provider).transpose()?,
+        model: word(ask.model, "モデル")?,
+        effort: word(ask.effort, "努力度")?,
+    };
+    let caller = screen.caller();
+    let work = move || {
+        let operation = Operation {
+            id,
+            name: "change",
+            caller: &caller,
+            input: &input,
+        };
+        let change = |writer: &mut Writer| writer.change_thread(&operation, who, &change);
+        settled(screen.desk.talks.ask(|runner| runner.save(change)))
+    };
+    Ok(Json(blocking(work).await??.into()))
+}
+
+// ── 入力 ──
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Say {
+    operation: String,
+    text: String,
+    /// 応答中なら、今の応答に差し込む。できなければ、次の応答で読む入力になる。
+    #[serde(default)]
+    now: bool,
+}
+
+#[derive(Serialize)]
+struct Said {
+    #[serde(flatten)]
+    done: Done,
+    /// `now` を付けたときの行方。`written`（渡した。読まれたかは後で分かる）、`waiting`、`unsure`
+    steer: Option<&'static str>,
+    /// 差し込まなかったわけ
+    why: Option<String>,
+}
+
+/// 一度に行う操作の、共通の部分。
+fn once(
+    screen: &Screen,
+    (id, name, input): (Ulid, &str, &Value),
+    who: ThreadId,
+    op: impl FnOnce(&mut Fresh<'_, '_>) -> Op,
+    with: &With,
+) -> Result<Done, Refused> {
+    let caller = screen.caller();
+    let operation = Operation {
+        id,
+        name,
+        caller: &caller,
+        input,
+    };
+    let save = |writer: &mut Writer| writer.turn_once(&operation, who, op, with);
+    let done = screen.desk.talks.ask(|runner| runner.save(save));
+    Ok(settled(done)?.into())
+}
+
+/// 入力する（T1）か、差し込む（T13）。題がなければ、最初の入力から付ける。
+async fn say(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Body(say): Body<Say>,
+) -> Result<Json<Said>, Refused> {
+    let (who, id) = (talk(&thread)?, number(&say.operation, "操作")?);
+    if say.text.trim().is_empty() {
+        return Err(Refused::invalid("入力が空"));
+    }
+    let work = move || {
+        let input = json!({ "thread": thread, "text": say.text, "now": say.now });
+        let content = Content {
+            body: Some(say.text.clone()),
+            ..Content::default()
+        };
+        let said = if say.now {
+            let request = Request {
+                id,
+                name: "say".into(),
+                caller: screen.caller(),
+                input,
+            };
+            let text = TurnInput::text(say.text.clone());
+            let steer = |runner: &Runner| runner.steer(who, Source::User, content, text, request);
+            let (items, again, steer, why) = match settled(screen.desk.talks.ask(steer))? {
+                Steered::Written(items) => (items, false, Some("written"), None),
+                Steered::Waiting { items, why } => (items, false, Some("waiting"), Some(why)),
+                Steered::Unsure(items) => (items, false, Some("unsure"), None),
+                Steered::Again(items) => (items, true, None, None),
+            };
+            Said {
+                done: Done { items, again },
+                steer,
+                why: why.map(|why| why.to_string()),
+            }
+        } else {
+            let with = With {
+                input: Some(content),
+                ..With::default()
+            };
+            let arrive = |new: &mut Fresh<'_, '_>| Op::Arrive {
+                input: new.input(Source::User),
+                duplicate: false,
+            };
+            Said {
+                done: once(&screen, (id, "say", &input), who, arrive, &with)?,
+                steer: None,
+                why: None,
+            }
+        };
+        if !said.done.again {
+            name_talk(&screen, who, &say.text);
+        }
+        Ok(Json(said))
+    };
+    blocking(work).await?
+}
+
+/// 題のない会話に、発言から題を付ける。付けられなくても、入力は届いている。
+fn name_talk(screen: &Screen, who: ThreadId, text: &str) {
+    let named = row(screen, who).is_ok_and(|row| row.title.is_some());
+    let Some(title) = title_of(text).filter(|_| !named) else {
+        return;
+    };
+    let mut source = SystemSource;
+    let Ok(random) = source.random() else {
+        return;
+    };
+    let random = random.iter().fold(0, |n, byte| n << 8 | u128::from(*byte));
+    let operation = Operation {
+        id: Ulid::from_number(u128::from(source.now_ms()) << 80 | random),
+        name: "title",
+        caller: &screen.caller(),
+        input: &json!({ "title": title }),
+    };
+    let change = ThreadChange {
+        title_if_none: Some(title),
+        ..ThreadChange::default()
+    };
+    let save = |writer: &mut Writer| writer.change_thread(&operation, who, &change);
+    let _ = screen.desk.talks.ask(|runner| runner.save(save));
+}
+
+/// 最初の、空でない行の初めの部分。
+fn title_of(text: &str) -> Option<String> {
+    const LONGEST: usize = 30;
+    let marks = ['#', '>', '-', '*', ' ', '\t'];
+    let lines = text.lines().map(|line| line.trim_start_matches(marks));
+    let line = lines.map(str::trim).find(|line| !line.is_empty())?;
+    let line = line.replace(char::is_control, " ");
+    let mut title: String = line.chars().take(LONGEST).collect();
+    if line.chars().count() > LONGEST {
+        title.push('…');
+    }
+    Some(title)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Only {
+    operation: String,
+}
+
+/// まだ送っていない入力を取り下げる（T15）。
+async fn withdraw(
+    screen: Screen,
+    Path((thread, input)): Path<(String, String)>,
+    Body(ask): Body<Only>,
+) -> Result<Json<Done>, Refused> {
+    let (who, id) = (talk(&thread)?, number(&ask.operation, "操作")?);
+    let input = InputId(number(&input, "入力")?.number());
+    let work = move || {
+        let asked = json!({ "thread": thread, "input": input.0.to_string() });
+        let withdraw = |_: &mut Fresh<'_, '_>| Op::Withdraw {
+            input,
+            by: Withdrawer::User,
+        };
+        let asked = (id, "withdraw", &asked);
+        once(&screen, asked, who, withdraw, &With::default()).map(Json)
+    };
+    blocking(work).await?
+}
+
+// ── 止める、続けられるようにする ──
+
+/// 応答をやめさせ、次を始めない（T12、T7）。保存したら返る。
+async fn stop(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Body(ask): Body<Only>,
+) -> Result<Json<Done>, Refused> {
+    let who = talk(&thread)?;
+    let request = Request {
+        id: number(&ask.operation, "操作")?,
+        name: "stop".into(),
+        caller: screen.caller(),
+        input: json!({ "thread": thread }),
+    };
+    let work = move || {
+        let stop = |runner: &Runner| runner.stop(who, Stopper::User, request);
+        settled(screen.desk.talks.ask(stop))
+    };
+    Ok(Json(blocking(work).await??.into()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Release {
+    operation: String,
+    /// 会話の `holds` にある名前。
+    reason: String,
+    peer: Option<String>,
+}
+
+/// 止めている理由を外す（T12）。
+async fn release(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Body(ask): Body<Release>,
+) -> Result<Json<Done>, Refused> {
+    let (who, id) = (talk(&thread)?, number(&ask.operation, "操作")?);
+    let work = move || {
+        let input = json!({ "thread": thread, "reason": ask.reason, "peer": ask.peer });
+        let caller = screen.caller();
+        let operation = Operation {
+            id,
+            name: "release",
+            caller: &caller,
+            input: &input,
+        };
+        let save = |writer: &mut Writer| {
+            let found = writer.hold_named(who, &ask.reason, ask.peer.as_deref())?;
+            // もうなければ、利用者には外せない理由を渡す。送り直しなら前の結果が返り、そうでなければ断られる
+            let gone = found.is_none();
+            let hold = found.unwrap_or(Hold::Frozen);
+            let by = ReleasedBy::User;
+            let done = writer.turn_once(
+                &operation,
+                who,
+                |_| Op::Release { hold, by },
+                &With::default(),
+            );
+            done.map_err(|error| match error {
+                acz_store::TurnError::Refused(rule, _) if gone => {
+                    acz_store::TurnError::Refused(rule, acz_rules::Refusal::NoSuchHold)
+                }
+                error => error,
+            })
+        };
+        let done = screen.desk.talks.ask(|runner| runner.save(save));
+        Ok(Json(settled(done)?.into()))
+    };
+    blocking(work).await?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Resolve {
+    operation: String,
+    /// 不明のTurn。
+    turn: u64,
+    /// 不明の差し込みなら、その入力。
+    input: Option<String>,
+    /// 真なら、もう一度送る。偽なら、届いたものとする。
+    resend: bool,
+}
+
+/// 届いたか分からないものを、利用者が決める（T11）。
+async fn resolve(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Body(ask): Body<Resolve>,
+) -> Result<Json<Done>, Refused> {
+    let (who, id) = (talk(&thread)?, number(&ask.operation, "操作")?);
+    let input = ask.input.as_deref().map(|text| number(text, "入力"));
+    let target = match input.transpose()? {
+        None => ResolveTarget::Turn(TurnNo(ask.turn)),
+        Some(input) => ResolveTarget::Steer(TurnNo(ask.turn), InputId(input.number())),
+    };
+    let work = move || {
+        let asked = json!({ "thread": thread, "turn": ask.turn, "input": ask.input,
+                            "resend": ask.resend });
+        let resolve = |_: &mut Fresh<'_, '_>| Op::Resolve {
+            target,
+            resend: ask.resend,
+        };
+        let asked = (id, "resolve", &asked);
+        once(&screen, asked, who, resolve, &With::default()).map(Json)
+    };
+    blocking(work).await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_of;
+
+    #[test]
+    fn a_title_is_the_beginning_of_the_first_words() {
+        let title = |text| title_of(text).unwrap_or_default();
+        assert_eq!(title("\n\n## 撮影日を読む\n次の行"), "撮影日を読む");
+        assert_eq!(title("- a\tb"), "a b");
+        let long = "あ".repeat(31);
+        assert_eq!(title(&long), format!("{}…", "あ".repeat(30)));
+        assert_eq!(title_of(" \n# \n"), None);
+    }
+}

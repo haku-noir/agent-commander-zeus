@@ -238,7 +238,9 @@ fn acz_53_only_a_known_caller_is_answered() {
     let list = json!({ "at": { "place": "p", "base": "b", "url": "u" } });
     let told = house.post(key, "/agent/v1/push/list", &list).unwrap();
     assert_eq!(told.status, 401);
-    let told = house.post_as("example.test", key, &inputs, &say(&id, "一番"));
+    let bearer = format!("Bearer {}", house.key);
+    let headers = [("Host", "example.test"), ("Authorization", bearer.as_str())];
+    let told = house.call("POST", &headers, &inputs, Some(&say(&id, "一番")));
     assert_eq!(told.unwrap().status, 403);
     assert_eq!(house.one("SELECT count(*) FROM turns"), "0");
 
@@ -261,7 +263,7 @@ fn acz_53_only_a_known_caller_is_answered() {
     }
     let nobody = "/api/v1/threads/00000000000000000000000001/inputs";
     let told = house.post(key, nobody, &say(&new_operation(), "一番"));
-    assert_eq!(told.unwrap().status, 409);
+    assert_eq!(told.unwrap().status, 404);
     house.until(STATES, "completed");
     house.check();
 }

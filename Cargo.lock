@@ -23,6 +23,7 @@ version = "0.1.0"
 dependencies = [
  "acz-broker",
  "acz-core-domain",
+ "acz-os-platform",
  "acz-rules",
  "acz-server",
  "acz-storage",

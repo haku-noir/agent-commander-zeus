@@ -1,0 +1,133 @@
+//! 利用者が端末で行う操作（docs/DETAIL.md 11章「画面を開く人の確かめ方」）。
+//!
+//! エージェントのプロセス（`ACZ_TOKEN` がある）からは、どれも `needs_person` で断る。
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use acz_store::{ConfigError, Given, OsPlaces, Places, locate, settings};
+use serde::{Deserialize, Serialize};
+
+use crate::ENV_TOKEN;
+
+/// 開くリンクを作る口。`sky/local.key` の鍵で呼ぶ。
+pub const LINKS_PATH: &str = "/terminal/v1/links";
+/// サーバーが、始める途中の呼び出しを待たせる時間より、長く待つ。
+const LIMIT: Duration = Duration::from_secs(40);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenLink {
+    pub link: String,
+    /// 使える秒数。
+    pub seconds: u64,
+}
+
+/// 断ったわけ。記号と終了コードは、製品間の約束の2章に合わせる。
+struct Refused(&'static str, String);
+
+impl Refused {
+    fn exit(&self) -> u8 {
+        match self.0 {
+            "invalid_input" | "unsupported" => 2,
+            "busy" | "unavailable" => 3,
+            "internal" => 4,
+            _ => 1,
+        }
+    }
+}
+
+impl From<ConfigError> for Refused {
+    fn from(error: ConfigError) -> Self {
+        Self(error.code(), error.to_string())
+    }
+}
+
+/// データの根元と、設定のフォルダを決める。`data` は、引数で渡されたもの。
+pub fn places(data: Option<PathBuf>) -> Result<Places, ConfigError> {
+    let place = |name| {
+        let value = std::env::var_os(name).filter(|value| !value.is_empty());
+        value.map(PathBuf::from)
+    };
+    let (os_data, os_config) = acz_os_platform::cosmos_places();
+    locate(&Given {
+        data_argument: data,
+        data_environment: place("ACZ_DATA"),
+        config_environment: place("ACZ_CONFIG"),
+        os: OsPlaces {
+            data: os_data,
+            config: os_config,
+        },
+    })
+}
+
+/// 画面を開く。`--print` なら、開かずにリンクを出す。
+pub fn open(args: &[String]) -> ExitCode {
+    let made = link(args).and_then(|(link, print)| {
+        if print {
+            println!("{link}");
+            return Ok(());
+        }
+        let opened = acz_os_platform::open_in_browser(&link);
+        opened.map_err(|error| {
+            let say = format!("{error}。`acz open --print` で、リンクを出せる");
+            Refused("unavailable", say)
+        })
+    });
+    match made {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{}: {}", why.0, why.1);
+            why.exit().into()
+        }
+    }
+}
+
+fn link(args: &[String]) -> Result<(String, bool), Refused> {
+    if std::env::var_os(ENV_TOKEN).is_some() {
+        let say = "画面を開けるのは、利用者だけ。利用者が、自分の端末で `acz open` を実行する";
+        return Err(Refused("needs_person", say.into()));
+    }
+    let (mut data, mut print) = (None, false);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match (arg.as_str(), &data) {
+            ("--print", _) => print = true,
+            ("--data", None) => data = args.next().map(PathBuf::from),
+            _ => return Err(usage()),
+        }
+        if arg == "--data" && data.is_none() {
+            return Err(usage());
+        }
+    }
+    let places = places(data)?;
+    let port = settings(&places.config.at)?.port;
+    let not_running = |_| {
+        let say = "サーバーが動いていない。先に `acz-server` を起動する";
+        Refused("unavailable", say.into())
+    };
+    let key = std::fs::read_to_string(places.data.at.sky().join("local.key"));
+    let key = key.map_err(not_running)?;
+    // 鍵を、別の所へ回させない
+    let agent = ureq::AgentBuilder::new().redirects(0).build();
+    let answer = agent
+        .post(&format!("http://127.0.0.1:{port}{LINKS_PATH}"))
+        .timeout(LIMIT)
+        .set("Authorization", &format!("Bearer {}", key.trim()))
+        .call();
+    let answer = answer.map_err(|error| match error {
+        ureq::Error::Status(code, _) => {
+            let say = format!("サーバーが断った（HTTP {code}）。`--data` と `ACZ_CONFIG` が、動いているサーバーと同じかを確かめる");
+            Refused("unavailable", say)
+        }
+        ureq::Error::Transport(_) => not_running(std::io::Error::other("")),
+    })?;
+    let made: Result<OpenLink, _> = answer.into_json();
+    let made = made.map_err(|_| Refused("internal", "サーバーの返事を読めない".into()))?;
+    Ok((made.link, print))
+}
+
+fn usage() -> Refused {
+    let say = "使い方: acz open [--data <データの根元>] [--print]";
+    Refused("invalid_input", say.into())
+}

@@ -1,0 +1,125 @@
+//! 作業場所の一覧と登録。
+
+use std::path::Path;
+
+use acz_store::{GitPlace, NewWorkspace, Operation, WorkspaceRow};
+use acz_workspace_git::{Oid, Reading};
+use axum::Router;
+use axum::routing::get;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{Done, number, short};
+use crate::desk::Desk;
+use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
+use crate::desk::talks::settled;
+
+pub(super) fn router() -> Router<Hub> {
+    Router::new().route("/api/v1/workspaces", get(list).post(add))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Which {
+    #[serde(default)]
+    archived: bool,
+}
+
+#[derive(Serialize)]
+struct All {
+    workspaces: Vec<WorkspaceRow>,
+}
+
+async fn list(screen: Screen, Params(which): Params<Which>) -> Result<Json<All>, Refused> {
+    let read = move || screen.desk.read(|reader| reader.workspaces(which.archived));
+    let workspaces = blocking(read).await??;
+    Ok(Json(All { workspaces }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Add {
+    operation: String,
+    /// 絶対の場所。
+    path: String,
+    /// 書かなければ、フォルダの名前。
+    name: Option<String>,
+}
+
+/// 登録する。もうある場所なら、その行を返す。Gitのリポジトリなら、履歴の最初のコミットから見分ける。
+async fn add(screen: Screen, Body(add): Body<Add>) -> Result<Json<Done>, Refused> {
+    let id = number(&add.operation, "操作")?;
+    let name = short(add.name.as_deref(), "名前")?;
+    let caller = screen.caller();
+    let work = move || {
+        let input = json!({ "path": add.path, "name": add.name });
+        let new = place(&screen.desk, &add.path, name)?;
+        let operation = Operation {
+            id,
+            name: "workspace",
+            caller: &caller,
+            input: &input,
+        };
+        let save = |runner: &acz_runner::Runner| runner.save(|w| w.add_workspace(&operation, &new));
+        settled(screen.desk.talks.ask(save))
+    };
+    Ok(Json(blocking(work).await??.into()))
+}
+
+fn place(desk: &Desk, path: &str, name: Option<String>) -> Result<NewWorkspace, Refused> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err(Refused::invalid("作業場所は、絶対の場所で書く"));
+    }
+    // 別の書き方で、同じ場所を二つに分けない
+    let real = acz_os_platform::real_place(path).ok();
+    let real = real.filter(|real| real.is_dir());
+    let real = real.ok_or_else(|| Refused::invalid("そのフォルダがないか、開けない"))?;
+    let data = acz_os_platform::real_place(desk.here.data.path());
+    if data.is_ok_and(|data| real.starts_with(data)) {
+        return Err(Refused::blocked("3製品のデータの中は、作業場所にできない"));
+    }
+    let git = git_place(&desk.here.data.sky().join("push"), &real)?;
+    let folder = real.file_name().unwrap_or(real.as_os_str());
+    Ok(NewWorkspace {
+        name: name.unwrap_or_else(|| folder.to_string_lossy().into_owned()),
+        path: real.to_string_lossy().into_owned(),
+        git,
+    })
+}
+
+/// リポジトリの中なのに読めなければ、登録しない。普通のフォルダとして登録すると、禁止も凍結も効かなくなる。
+fn git_place(rooms: &Path, place: &Path) -> Result<Option<GitPlace>, Refused> {
+    // 見られないものは、あるとみなす
+    let there = |at: &Path| match at.symlink_metadata() {
+        Ok(_) => true,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    };
+    let bare = |at: &Path| {
+        ["HEAD", "objects", "refs"]
+            .iter()
+            .all(|name| there(&at.join(name)))
+    };
+    let mut above = place.ancestors();
+    let Some(top) = above.find(|at| there(&at.join(".git")) || bare(at)) else {
+        return Ok(None);
+    };
+    let roots = Reading::open(rooms, place)
+        .and_then(|reading| reading.roots(&reading.local_tips()?))
+        .map_err(|why| {
+            Refused::blocked(format!("Gitのリポジトリを読めないので、登録しない：{why}"))
+        })?;
+    Ok(Some(GitPlace {
+        worktree: is_worktree(&top.join(".git")),
+        roots: roots.found.iter().map(Oid::to_string).collect(),
+        cut: roots.cut,
+    }))
+}
+
+/// `git worktree` で足した場所か。印がファイルで、本体の `worktrees` の中を指す。サブモジュールも印はファイルになる。
+fn is_worktree(mark: &Path) -> bool {
+    let told = std::fs::read_to_string(mark).unwrap_or_default();
+    let to = told.trim().strip_prefix("gitdir: ").map(Path::new);
+    let holder = to.and_then(Path::parent).and_then(Path::file_name);
+    holder.is_some_and(|name| name == "worktrees")
+}

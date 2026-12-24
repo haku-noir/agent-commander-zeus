@@ -137,3 +137,16 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
 
 mod stop;
 pub(crate) use stop::on_stop_request;
+
+pub(crate) fn plain_place(real: PathBuf) -> PathBuf {
+    real
+}
+
+pub(crate) fn browser_command(url: &str) -> Command {
+    let mut command = Command::new(match std::env::consts::OS {
+        "macos" => "open",
+        _ => "xdg-open",
+    });
+    command.arg(url);
+    command
+}

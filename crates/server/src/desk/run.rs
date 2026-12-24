@@ -14,14 +14,13 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use acz_os_platform::{
-    StopRequest, cosmos_places, end_children_with_me, on_stop_request, write_private,
-};
+use acz_cli::terminal;
+use acz_os_platform::{StopRequest, end_children_with_me, on_stop_request, write_private};
 use acz_rules::RestartKind;
 use acz_runner::News;
 use acz_store::{
-    DataRoot, Given, Located, Origin, OsPlaces, Places, Settings, Started, StoreError,
-    SystemSource, Writer, locate, settings,
+    DataRoot, Located, Origin, Places, Settings, Started, StoreError, SystemSource, Writer,
+    settings,
 };
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
@@ -82,18 +81,7 @@ pub fn main(args: impl Iterator<Item = OsString>) -> ExitCode {
 
 fn run(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let args = parse(args)?;
-    let place = |name| {
-        let value = std::env::var_os(name).filter(|value| !value.is_empty());
-        value.map(PathBuf::from)
-    };
-    let (data, config) = cosmos_places();
-    let given = Given {
-        data_argument: args.data,
-        data_environment: place("ACZ_DATA"),
-        config_environment: place("ACZ_CONFIG"),
-        os: OsPlaces { data, config },
-    };
-    let places = locate(&given).map_err(|error| error.to_string())?;
+    let places = terminal::places(args.data).map_err(|error| error.to_string())?;
     if args.create {
         return create(&places.data);
     }
@@ -213,9 +201,11 @@ struct Accepting {
 struct LocalKey(PathBuf);
 
 impl LocalKey {
-    fn make(sky: &Path) -> std::io::Result<Self> {
+    fn make(sky: &Path, hub: &Hub) -> std::io::Result<Self> {
         let path = sky.join("local.key");
-        write_private(&path, &new_key().map_err(std::io::Error::other)?)?;
+        let key = new_key().map_err(std::io::Error::other)?;
+        write_private(&path, &key)?;
+        hub.trust(&key);
         Ok(Self(path))
     }
 }
@@ -263,6 +253,7 @@ impl<'a> Server<'a> {
             url: format!("http://{screen}"),
             screens: vec![screen],
             push_broker: equipment.helper,
+            push_hook: equipment.hook,
             connected: vec![],
         };
         Ok(Self {
@@ -303,7 +294,7 @@ impl<'a> Server<'a> {
     fn accept(&self, listener: TcpListener) -> std::io::Result<Accepting> {
         let runtime = self.runtime.as_ref();
         let runtime = runtime.ok_or_else(|| std::io::Error::other("もう終えている"))?;
-        let key = LocalKey::make(&self.here.data.sky())?;
+        let key = LocalKey::make(&self.here.data.sky(), &self.hub)?;
         listener.set_nonblocking(true)?;
         let _inside = runtime.enter();
         let listener = tokio::net::TcpListener::from_std(listener)?;

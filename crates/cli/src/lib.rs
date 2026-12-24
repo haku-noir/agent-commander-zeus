@@ -8,6 +8,7 @@
 mod cli;
 mod permissions;
 pub mod push;
+pub mod terminal;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -112,6 +112,7 @@ pub fn usage_text() -> String {
         }
         text.push('\n');
     }
+    text.push_str("\n利用者が端末で使うもの：\n  open [--data <データの根元>] [--print]\n");
     text.push_str(
         "\n接続先とトークンは環境変数 ACZ_URL、ACZ_TOKEN、ACZ_THREAD_ID から読みます。\n",
     );
