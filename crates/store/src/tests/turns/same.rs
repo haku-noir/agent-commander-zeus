@@ -150,6 +150,23 @@ impl RealDb {
         }
     }
 
+    /// 結果を届けるpush。規則は、確認の中身を見ない
+    fn push(&mut self, who: ThreadId, approval: ApprovalId) {
+        let conn = &self.writer().conn;
+        let id = |n: u128| Ulid::from_number(n).to_string();
+        conn.execute_batch("INSERT INTO repositories (id) SELECT 'r' WHERE NOT EXISTS (SELECT 1 FROM repositories)")
+            .unwrap();
+        conn.execute(
+            "INSERT INTO approvals (id, thread_id, turn, kind, subject, state, repository_id, remote,
+                 commits, created_at, decided_at)
+             SELECT ?1, ?2, min(number), 'push', '{}', 'withdrawn', 'r', 'x', '[\"c\"]', 'x', 'x'
+             FROM turns WHERE thread_id = ?2
+             AND NOT EXISTS (SELECT 1 FROM approvals WHERE id = ?1) HAVING min(number) IS NOT NULL",
+            params![id(approval.0), id(who.0)],
+        )
+        .unwrap();
+    }
+
     /// 何が残ったかを、数で確かめる
     fn count(&mut self) {
         let sql = "SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM given_items),
@@ -267,6 +284,11 @@ impl Beside for RealDb {
         assert_eq!(self.outcome, None);
         self.now.0.store(now.0.cast_unsigned(), Ordering::Relaxed);
         self.follow(before);
+        if let Asked::Op(who, Op::Arrive { input, .. }) = asked
+            && let Source::Acz(Own::Pushed(approval)) = input.source
+        {
+            self.push(who, approval);
+        }
         // これまでのIDと、今の時刻から作るIDの、どちらよりも後から数える
         *ids = (*ids).max((now.0.cast_unsigned() as u128 + 1) << 80);
         let base = *ids;

@@ -499,7 +499,7 @@ fn inputs(
     // 本文は大きいので、索引（turn_inputs_turn）だけで読む
     let sql = "SELECT id, turn, kind, from_thread, CASE kind WHEN 'reply'
                       THEN (SELECT reply_to FROM messages WHERE messages.id = message_id)
-                      ELSE message_id END,
+                      WHEN 'push' THEN approval_id ELSE message_id END,
                       about_turn, token, steer_state, carried, resent_from
                FROM turn_inputs WHERE thread_id = ?1
                AND turn IN (SELECT value FROM json_each(?2)) AND withdrawn_at IS NULL ORDER BY id";

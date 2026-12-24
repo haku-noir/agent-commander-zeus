@@ -746,7 +746,7 @@ fn steer(thread: &Thread, input: Input, token: Token, supported: bool, now: Time
     }
     if matches!(
         input.source,
-        Source::Thread(_, Mail::Reply(_) | Mail::Request(_))
+        Source::Thread(_, Mail::Reply(_) | Mail::Request(_)) | Source::Acz(Own::Pushed(_))
     ) {
         return refuse(Refusal::NotSteerable);
     }

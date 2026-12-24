@@ -1441,6 +1441,35 @@ fn an_allowed_push_is_not_sent_twice() {
     assert_eq!(code(again), "internal");
 }
 
+/// 調べている途中のpushは、取り下げる。まだ読まれていない結果の知らせは、どのpushかを保ったまま移る。
+/// その会話を消すと、知らせも許可も消える
+#[test]
+fn the_result_of_a_push_moves_and_is_erased_with_its_talk() {
+    let (place, _) = story();
+    let mut writer = place.open().unwrap();
+    go(
+        &mut writer,
+        "INSERT INTO approvals (id, thread_id, turn, kind, subject, state, repository_id, remote, commits,
+                 created_at)
+             VALUES ('#k5', '#a', 1, 'push', '{}', 'waiting', 'r1', 'origin', '[\"c5\"]', '@5');
+         INSERT INTO turn_inputs (id, thread_id, turn, kind, approval_id, created_at)
+             VALUES ('#p', '#a', 3, 'push', '#k2', '@5')",
+    );
+    let info = take(&mut writer);
+    drop(writer);
+    back(&place, &info).unwrap();
+    let checking =
+        "SELECT state || ifnull(findings, ' 調べていない') FROM approvals WHERE id = '#k5'";
+    assert_eq!(text(&place, checking), "withdrawn 調べていない");
+    let told = "SELECT count(*) FROM turn_inputs WHERE kind = 'push' AND approval_id = '#k2'
+                AND withdrawn_at IS NULL AND moved_from = '#p'";
+    assert_eq!(numbers(&place, told), [1]);
+    erase_talk(&mut place.open().unwrap(), "#a");
+    let left = "SELECT (SELECT count(*) FROM turn_inputs WHERE thread_id = '#a')
+                + (SELECT count(*) FROM approvals WHERE thread_id = '#a')";
+    assert_eq!(numbers(&place, left), [0]);
+}
+
 /// 何が欠けて止まったかを、型で返す
 #[test]
 fn what_is_lacking_is_told() {

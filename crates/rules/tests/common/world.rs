@@ -1459,8 +1459,13 @@ impl World {
                     return false;
                 }
                 self.s.asking.retain(|a| *a != who);
-                assert!(self.arrive(who, Source::Wmh));
-                let got = self.inputs(who).iter().any(|i| i.source == Source::Wmh);
+                // WMHの回答か、確認したpushの結果
+                let answer = match pick % 2 {
+                    0 => Source::Wmh,
+                    _ => Source::Acz(Own::Pushed(ApprovalId(who.0))),
+                };
+                assert!(self.arrive(who, answer));
+                let got = self.inputs(who).iter().any(|i| i.source == answer);
                 assert!(got, "ACZ-50 利用者の答えが届いていない");
                 true
             }

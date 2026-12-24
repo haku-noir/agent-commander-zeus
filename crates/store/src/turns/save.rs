@@ -441,10 +441,10 @@ impl Saver<'_, '_> {
         self.one(
             "送り直す元の入力",
             "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, from_thread,
-                 message_id, about_turn, origin_ref, source_ai, source_checked_at, enforced_ai,
-                 written_turn, written_reads, resent_from, created_at)
+                 message_id, about_turn, approval_id, origin_ref, source_ai, source_checked_at,
+                 enforced_ai, written_turn, written_reads, resent_from, created_at)
              SELECT ?1, thread_id, ?3, kind, body, attachments, from_thread, message_id, about_turn,
-                 origin_ref, source_ai, source_checked_at, enforced_ai, written_turn, written_reads,
+                 approval_id, origin_ref, source_ai, source_checked_at, enforced_ai, written_turn, written_reads,
                  id, ?5
              FROM turn_inputs WHERE id = ?4 AND thread_id = ?2 AND kind = ?6",
             params![
@@ -485,10 +485,10 @@ impl Saver<'_, '_> {
         self.one(
             "新しい入力",
             "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, from_thread,
-                 message_id, about_turn, origin_ref, source_ai, source_checked_at, enforced_ai,
-                 written_turn, written_reads, delivery, token, steer_state, created_at)
+                 message_id, about_turn, approval_id, origin_ref, source_ai, source_checked_at,
+                 enforced_ai, written_turn, written_reads, delivery, token, steer_state, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                 ?19)",
+                 ?19, ?20)",
             params![
                 id(input.id.0),
                 id(who.0),
@@ -499,6 +499,7 @@ impl Saver<'_, '_> {
                 kind.from.map(|from| id(from.0)),
                 message,
                 kind.about.map(|no| no.0.cast_signed()),
+                kind.approval.map(|a| id(a.0)),
                 content.and_then(|c| c.origin.as_ref()),
                 source,
                 at,

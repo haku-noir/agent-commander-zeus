@@ -91,13 +91,74 @@ fn a_push_sends_the_shown_commits_once() {
     ]);
     db.refuse("ACZ-31", &send("sent"));
     db.accept(&send("sending"));
-    db.accept(&send("unknown"));
+    db.accept(&send("unknown', send_why = 'unreachable"));
     db.refuse("ACZ-31", &send("sending"));
     db.refuse("ACZ-31", "UPDATE approvals SET send_state = NULL");
-    db.accept(&send("sent"));
+    // 届いたと分かったら、分からなかったわけは残さない
+    db.refuse("unsent_has_why", &send("sent"));
+    db.refuse(
+        "unsent_has_why",
+        &send("failed', send_why = NULL, state = 'allowed"),
+    );
+    db.refuse("CHECK", &send("failed', send_why = '相手の返した文"));
+    db.accept("UPDATE approvals SET send_state = 'sent', send_why = NULL");
     for state in ["sending", "failed", "unknown"] {
         db.refuse("ACZ-31", &send(state));
     }
+}
+
+/// 調べ終えるまで、許可できない。決めた後は、見つけたものも、確かめた印も変えられない（ACZ-31、ACZ-32）
+#[test]
+fn a_push_is_allowed_only_after_it_is_scanned() {
+    let db = db();
+    let scanning = |id: &str| push(id, "").replace("''", "NULL");
+    let on = |set: &str, id: &str| format!("UPDATE approvals SET {set} WHERE id = '#{id}'");
+    let allow = "state = 'allowed', decided_at = '@6'";
+    for id in ["k", "d", "w"] {
+        db.accept(&scanning(id));
+    }
+    db.refuse("push_is_whole", &on(allow, "k"));
+    // 調べている間でも、断ることと、取り下げることはできる。その後で調べ終えても、残さない
+    db.accept(&on("state = 'denied', decided_at = '@6'", "d"));
+    db.accept(&on("state = 'withdrawn', decided_at = '@6'", "w"));
+    for id in ["d", "w"] {
+        db.refuse("ACZ-31", &on("findings = '[]'", id));
+    }
+    let found = |seen: bool| {
+        format!("findings = '[{{\"kind\":\"key\",\"place\":\"a:1\",\"seen\":{seen}}}]'")
+    };
+    db.accept(&on(&found(false), "k"));
+    db.accept(&on(&found(true), "k"));
+    db.refuse("ACZ-31", &on("findings = NULL", "k"));
+    db.accept(&on(allow, "k"));
+    db.refuse("ACZ-31", &on(&found(false), "k"));
+}
+
+/// 確認したpushの結果は、pushした会話にだけ届く（ACZ-48）
+#[test]
+fn a_push_result_is_told_only_to_the_thread_that_pushed() {
+    let db = db();
+    db.accept(&push("k", "[]"));
+    db.accept(&ask("r", "run", "", ""));
+    db.waiting("a", 2);
+    db.waiting("b", 2);
+    let tell = |id: &str, to: &str, turn: u32, kind: &str, approval: &str| {
+        format!(
+            "INSERT INTO turn_inputs (id, thread_id, turn, kind, approval_id, created_at)
+             VALUES ('#{id}', '#{to}', {turn}, '{kind}', {approval}, '@6')"
+        )
+    };
+    db.refuse("ACZ-48", &tell("t", "b", 2, "push", "'#k'"));
+    db.refuse("ACZ-48", &tell("t", "a", 2, "push", "'#r'"));
+    db.refuse("input_approval", &tell("t", "a", 2, "push", "NULL"));
+    db.refuse("input_approval", &tell("t", "a", 2, "resume", "'#k'"));
+    db.accept(&tell("t", "a", 2, "push", "'#k'"));
+    // 分からなかったものが、後で分かったときは、もう一度届く
+    db.accept(&tell("t2", "a", 2, "push", "'#k'"));
+    db.refuse(
+        "ACZ-9",
+        "UPDATE turn_inputs SET approval_id = NULL WHERE id = '#t'",
+    );
 }
 
 /// 返せたかは、プロセスが待っている許可を決めた後に、一度だけ残す
