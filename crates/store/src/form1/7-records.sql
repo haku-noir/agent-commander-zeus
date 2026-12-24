@@ -64,6 +64,11 @@ CREATE TRIGGER notifications_insert_once BEFORE INSERT ON notifications
 WHEN EXISTS (SELECT 1 FROM notifications WHERE id = NEW.id OR once = NEW.once)
 BEGIN SELECT RAISE(ABORT, 'notifications: もう一度だけの知らせを出してある'); END;
 
+CREATE TRIGGER notifications_not_erased BEFORE INSERT ON notifications
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
+
 CREATE TRIGGER notifications_keep_once BEFORE UPDATE ON notifications
 WHEN (NEW.id, NEW.once) IS NOT (OLD.id, OLD.once)
 BEGIN SELECT RAISE(ABORT, 'notifications: 一度だけの印は変えられない'); END;
@@ -82,6 +87,11 @@ CREATE TABLE attachments (
     digest     BLOB NOT NULL CHECK (length(digest) = 32),
     at         TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER attachments_not_erased BEFORE INSERT ON attachments
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
 
 CREATE TABLE settings (
     key        TEXT NOT NULL PRIMARY KEY CHECK (key <> ''),

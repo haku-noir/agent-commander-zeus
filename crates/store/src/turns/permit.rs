@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::names::{id, number};
 use super::with::{self, Records};
-use super::{Mismatch, TurnError, time};
+use super::{Mismatch, Standing, TurnError, time};
 use crate::db::{WriteTx, Writer};
 use crate::{StoreError, Ulid};
 
@@ -63,14 +63,19 @@ pub struct Approval {
 
 impl Writer {
     /// 利用者に尋ねる。`before` は、まだ保存していない出力で、同じ確定で先に書く。尋ねているのに、
-    /// その道具の呼び出しが会話にない形を作らないため
+    /// その道具の呼び出しが会話にない形を作らないため。
+    ///
+    /// 保管したか消した会話なら、何も保存せずに `None` を返す。答える人がいないので、プロバイダには拒否を返す
     pub fn ask_person(
         &mut self,
         who: ThreadId,
         new: &NewApproval,
         before: &Records,
-    ) -> Result<Ulid, TurnError> {
+    ) -> Result<Option<Ulid>, TurnError> {
         self.change(|tx| {
+            if with::standing(tx.conn(), &id(who.0))? != Standing::Open {
+                return Ok(None);
+            }
             with::records(tx, who, new.turn, before)?;
             let (made, at) = (tx.new_id().map_err(StoreError::from)?, tx.now());
             tx.conn().execute(
@@ -85,7 +90,7 @@ impl Writer {
                     at
                 ],
             )?;
-            Ok(made)
+            Ok(Some(made))
         })
     }
 

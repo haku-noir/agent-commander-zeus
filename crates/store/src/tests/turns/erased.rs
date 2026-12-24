@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::{
-    BackupReason, DataRoot, Item, Operation, RestoreFrom, backups, restore, talk_traces, turns,
+    ApprovalKind, BackupReason, DataRoot, Item, NewApproval, Notice, Operation, RestoreFrom,
+    Standing, backups, restore, talk_traces, turns,
 };
 
 const PERSON: &str = "wmh:actor/1";
@@ -265,4 +266,71 @@ fn an_attachment_used_by_another_talk_stays() {
     assert!(file.exists() && place.one("SELECT count(*) FROM attachments") == "1");
     erase(&mut writer, ThreadId(3), 2).unwrap();
     assert!(!file.exists() && place.one("SELECT count(*) FROM attachments") == "0");
+}
+
+/// 消した後に届いた出力と問い合わせは、捨てる。書き戻すと、消した中身が残る
+#[test]
+fn what_comes_after_the_erasure_is_not_kept() {
+    let (place, mut writer) = b_has_words();
+    assert_eq!(writer.standing(B).unwrap(), Standing::Open);
+    erase(&mut writer, B, 1).unwrap();
+    assert_eq!(writer.standing(B).unwrap(), Standing::Erased);
+    let all = "SELECT (SELECT count(*) FROM events WHERE thread_id = printf('%026d', 2))
+               || (SELECT count(*) FROM usage_records WHERE thread_id = printf('%026d', 2))
+               || (SELECT count(actual_model) FROM turns WHERE thread_id = printf('%026d', 2))
+               || (SELECT count(*) FROM approvals)
+               || (SELECT count(*) FROM notifications WHERE thread_id = printf('%026d', 2))";
+    assert_eq!(place.one(all), "00000");
+    let said = Event::Said {
+        kind: "agent".into(),
+        text: Some("ひみつの続き".into()),
+        data: None,
+    };
+    let usage = Usage {
+        provider: "claude".into(),
+        ..Usage::default()
+    };
+    let records = Records {
+        events: vec![said],
+        usage: vec![usage],
+        actual_model: Some("m1".into()),
+        ..Records::default()
+    };
+    assert_eq!(writer.record(B, TurnNo(1), &records).unwrap(), []);
+    let ask = NewApproval {
+        turn: TurnNo(1),
+        kind: ApprovalKind::Run,
+        subject: json!({ "command": "ひみつ" }),
+    };
+    assert_eq!(writer.ask_person(B, &ask, &records).unwrap(), None);
+    let notice = Notice::turn_ended(B, TurnNo(1), "interrupted");
+    assert!(!writer.tell_user(&notice).unwrap());
+    assert_eq!(place.one(all), "00000");
+}
+
+/// 保管した会話の問い合わせも、尋ねない。答える人がいない。記録は続ける
+#[test]
+fn an_archived_talk_is_not_asked_about() {
+    let (place, mut writer) = b_has_words();
+    let archive = Ask::Message(MessageOp::Remove { thread: B });
+    run(&mut writer, archive, &With::default()).unwrap();
+    assert_eq!(writer.standing(B).unwrap(), Standing::Archived);
+    let ask = NewApproval {
+        turn: TurnNo(1),
+        kind: ApprovalKind::Run,
+        subject: json!({}),
+    };
+    let none = Records::default();
+    assert_eq!(writer.ask_person(B, &ask, &none).unwrap(), None);
+    assert_eq!(place.one("SELECT count(*) FROM approvals"), "0");
+}
+
+/// 続けて落ちて全部を止めるときも、消した会話はそのままにする
+#[test]
+fn a_restart_leaves_an_erased_talk_alone() {
+    let (place, mut writer) = b_has_words();
+    erase(&mut writer, B, 1).unwrap();
+    assert_eq!(writer.restart(RestartKind::CrashedTwice).unwrap(), []);
+    let held = "SELECT group_concat(CAST(thread_id AS INTEGER)) FROM thread_holds";
+    assert_eq!(place.one(held), "1,3");
 }

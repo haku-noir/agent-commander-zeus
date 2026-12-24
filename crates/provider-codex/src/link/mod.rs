@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    AskId, Connector, How, Launch, Link, LinkProcess, OpenSpec, ProcessId, Signal, Talk, Token,
-    Unwritten, Verdict, Wrote, why_not_opened,
+    AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, ProcessId, Signal, Talk,
+    Token, Unwritten, Verdict, Wrote, why_not_opened,
 };
 use acz_provider_traits::{ProviderError, TurnInput};
 use serde_json::{Value, json};
@@ -116,6 +116,10 @@ impl Link for CodexLink {
         let from = rollout.map_or(0, |path| rollout::length(&path));
         let made = self.talk.lock().start(token, items, from);
         self.write_input(token, made)
+    }
+
+    fn no_steer(&self) -> Option<NoSteer> {
+        self.talk.lock().compacting.then_some(NoSteer::Compacting)
     }
 
     fn steer(&self, token: Token, input: &TurnInput) -> Wrote {
@@ -259,6 +263,10 @@ impl CodexConnector {
 }
 
 impl Connector for CodexConnector {
+    fn interrupt_limit(&self) -> Duration {
+        self.limits.interrupt
+    }
+
     fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError> {
         let program = resolve_program(
             &CodexConfig {

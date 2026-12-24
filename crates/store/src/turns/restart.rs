@@ -8,7 +8,7 @@ use rusqlite::params;
 use super::names::{id, number};
 use super::read::{self, Depth};
 use super::with::{self, Notice};
-use super::{Ask, Mismatch, TurnError, Want, With, save, step, time};
+use super::{Ask, Mismatch, Standing, TurnError, Want, With, save, step, time};
 use crate::Ulid;
 use crate::db::{WriteTx, Writer};
 
@@ -114,6 +114,10 @@ fn restart(
         },
     };
     for who in threads {
+        // 消した会話には、始めるものも、止めるものもない
+        if with::standing(tx.conn(), &id(who.0))? == Standing::Erased {
+            continue;
+        }
         let ask = Ask::Op(who, Op::Restart(kind));
         // 途中まで書いてから食い違いが分かったときも、そのThreadの分だけを戻す
         tx.conn().execute_batch("SAVEPOINT one_thread")?;

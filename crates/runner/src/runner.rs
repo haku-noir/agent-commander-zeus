@@ -1,20 +1,21 @@
 //! 実行係の始まり、終わりと、探す係。
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use acz_os_platform::{ProcessId, stop_same_process};
+use acz_provider_traits::TurnInput;
 use acz_provider_traits::link::Connector;
-use acz_rules::ThreadId;
-use acz_store::{Handed, Startable, Started, TurnError, Ulid, Writer};
+use acz_rules::{Source, Stopper, ThreadId};
+use acz_store::{Applied, Content, Handed, Startable, Started, TurnError, Ulid, Writer};
 
 use crate::db::{Db, End, Fault};
-use crate::owner::Msg;
+use crate::owner::{Msg, Steer};
 use crate::shared::{Made, Shared, Wake};
-use crate::{Gate, News, Scene, Waits};
+use crate::{Gate, Linked, News, Request, Scene, Steered, Waits};
 
 /// 外から渡すもの。
 pub struct Parts {
@@ -33,9 +34,17 @@ pub enum StartError {
     Store(#[from] TurnError),
     #[error("スレッドを作れない: {0}")]
     Thread(std::io::Error),
+    /// 接続が自分で止める前に、CLIごと止めてしまう。
+    #[error("停止を待つ上限（{stop:?}）が、{provider} の接続の上限（{link:?}）より長くない")]
+    StopTooShort {
+        provider: String,
+        stop: Duration,
+        link: Duration,
+    },
 }
 
-/// 実行係は、もう止まっている。
+/// 実行係が止まっているか、会話の持ち主が、答える前に異常に終わった。行われたかは分からないので、同じ操作IDで
+/// もう一度頼む。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("実行係は止まっている")]
 pub struct Stopped;
@@ -57,6 +66,17 @@ pub struct Runner {
 impl Runner {
     /// 残ったプロセスを止め、後始末（T10）をしてから始める。
     pub fn start(mut writer: Writer, parts: Parts) -> Result<(Self, Started), StartError> {
+        for (provider, connector) in &parts.connectors {
+            let (stop, link) = (parts.waits.stop, connector.interrupt_limit());
+            if stop <= link {
+                let provider = provider.clone();
+                return Err(StartError::StopTooShort {
+                    provider,
+                    stop,
+                    link,
+                });
+            }
+        }
         let mut remaining = vec![];
         for session in writer.processes()? {
             let stopped = session.process.map(|(pid, started)| {
@@ -91,8 +111,8 @@ impl Runner {
 
     /// DBを使う。終わったら、始めてよい会話を探し直す。
     ///
-    /// **送信済みのTurnと差し込みを変える操作は、ここで行わない**（T3〜T10、T13、T14と、応答中の停止）。
-    /// 会話の持ち主だけが行う。ほかの操作（T1、T11、T15、止める理由、メッセージ）は、どこから行ってもよい。
+    /// **送信済みのTurnと差し込みを変える操作は、ここで行わない**（T3〜T10、T13、T14）。会話の持ち主だけが行う。
+    /// 停止（`Op::Stop`）は、応答中かどうかが呼ぶ側に分からないので、いつも [`Runner::stop`] で行う。ほかの操作（T1、T11、T15、止める理由、メッセージ）は、どこから行ってもよい。
     pub fn save<T>(&self, work: impl FnOnce(&mut Writer) -> T) -> Result<T, Stopped> {
         if self.shared.is_over() {
             return Err(Stopped);
@@ -100,6 +120,54 @@ impl Runner {
         let done = self.shared.db.raw(work).ok_or(Stopped)?;
         self.shared.poke();
         Ok(done)
+    }
+
+    /// 止める（T12、T7）。保存したら返る。プロバイダの応答は、その後で終わる。終わるまでの間は
+    /// [`Linked::Stopping`] で、次は送らない。
+    pub fn stop(
+        &self,
+        who: ThreadId,
+        by: Stopper,
+        request: Request,
+    ) -> Result<Result<Applied, TurnError>, Stopped> {
+        self.ask(who, |reply| Msg::Stop { by, request, reply })
+    }
+
+    /// 応答中の会話に差し込む（T13）。差し込めなければ、同じ操作IDで待ちに入れ、そのわけを返す。
+    ///
+    /// `content` は保存する中身、`input` はプロバイダに渡す形。送ってよいかは、呼ぶ前に確かめる。
+    pub fn steer(
+        &self,
+        who: ThreadId,
+        source: Source,
+        content: Content,
+        input: TurnInput,
+        request: Request,
+    ) -> Result<Result<Steered, TurnError>, Stopped> {
+        let steer = Box::new(Steer {
+            source,
+            content,
+            input,
+        });
+        self.ask(who, |reply| Msg::Steer {
+            steer,
+            request,
+            reply,
+        })
+    }
+
+    /// 開いているCLIの、今の様子。ない会話は、開いていない。
+    pub fn links(&self) -> HashMap<ThreadId, Linked> {
+        self.shared.links()
+    }
+
+    /// 持ち主に頼み、答えを待つ。
+    fn ask<T>(&self, who: ThreadId, msg: impl FnOnce(Sender<T>) -> Msg) -> Result<T, Stopped> {
+        let (reply, answered) = channel();
+        match self.shared.tell(who, msg(reply)) {
+            true => answered.recv().map_err(|_| Stopped),
+            false => Err(Stopped),
+        }
     }
 
     /// 利用者の答えを保存し、プロバイダに返す。返し終えるまで待つ。
@@ -110,17 +178,12 @@ impl Runner {
         allow: bool,
         text: Option<String>,
     ) -> Result<Answered, Stopped> {
-        let (reply, answered) = channel();
-        let msg = Msg::Answer {
+        self.ask(who, |reply| Msg::Answer {
             approval,
             allow,
             text,
             reply,
-        };
-        match self.shared.tell(who, msg) {
-            true => answered.recv().map_err(|_| Stopped),
-            false => Err(Stopped),
-        }
+        })
     }
 
     /// 実行係の全部が止まっていれば、そのわけ。
@@ -185,8 +248,11 @@ fn looking(shared: &Arc<Shared>, waking: &Receiver<Wake>) -> Result<(), End> {
         }
         if watched.elapsed() >= rescan {
             watched = Instant::now();
-            for one in shared.db.with(|writer| writer.watched())? {
-                shared.tell(one.thread, Msg::Check);
+            // 席のある会話も見る。片付けた会話には、もう待つものがないので、DBからは見つからない
+            let watched = shared.db.with(|writer| writer.watched())?;
+            let watched = watched.into_iter().map(|one| one.thread);
+            for who in watched.chain(shared.seated()).collect::<BTreeSet<_>>() {
+                shared.tell(who, Msg::Check);
             }
         }
         // 時刻だけで外れる理由も、間隔を超えて遅れない

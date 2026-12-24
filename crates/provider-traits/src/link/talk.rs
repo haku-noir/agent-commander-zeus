@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
-use super::{Dropped, Exit, Heard, LineReader, LinkProcess, ProcessId, Signal, Wrote};
+use super::{Dropped, Exit, Heard, LineReader, LinkProcess, ProcessId, Signal, Unwritten, Wrote};
 
 /// 知らせを読んだ結果。
 #[derive(Default)]
@@ -48,6 +48,8 @@ pub struct Inner<R> {
     reader: R,
     signals: Sender<Signal>,
     over: bool,
+    /// もう使わない。何も書かせない。
+    leaving: bool,
 }
 
 impl<R> Deref for Inner<R> {
@@ -84,6 +86,7 @@ impl<R: Reader> Talk<R> {
                 reader,
                 signals,
                 over: false,
+                leaving: false,
             }),
             changed: Condvar::new(),
         });
@@ -115,7 +118,11 @@ impl<R: Reader> Talk<R> {
         self.perform(inner, out);
     }
 
+    /// 止めると決めた後は、書かずに断る。書くと、その入力は CLI と一緒に消え、答えのないまま終わる。
     pub fn write(&self, line: &str) -> Wrote {
+        if self.lock().leaving {
+            return Wrote::NotWritten(Unwritten::Closed("この CLI は、もう使いません".into()));
+        }
         // 期限が増えているかもしれない。
         self.changed.notify_all();
         self.process.write(line)
@@ -127,8 +134,10 @@ impl<R: Reader> Talk<R> {
 
     /// 合図を渡してから鍵を放し、CLI への返事を書く。
     ///
-    /// 鍵を持ったまま渡すので、終わりを伝えた後の差し込みは、必ず断られる。
+    /// 鍵を持ったまま渡すので、終わりを伝えた後の差し込みは、必ず断られる。止めるときの印も、合図より
+    /// 先に付ける。受け取る側が、終わりを読んですぐに書いても、止める CLI には届かない。
     fn perform(&self, mut inner: MutexGuard<'_, Inner<R>>, out: Out) {
+        inner.leaving |= out.close;
         for signal in out.signals {
             inner.over |= matches!(signal, Signal::Exited { .. });
             // 受け取る側がいなくても、読み続ける。

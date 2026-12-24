@@ -23,6 +23,8 @@ CREATE TABLE erase_gate (
 
 -- provider、model、effort は、このThreadだけの一時的な指定。
 -- 消したThreadは、番号と日時を残すために行を残し、題を空ける
+-- 消したThreadには、中身の行を足せない（各表の *_not_erased）。消した後に届いた出力が、書き戻さないため。
+-- どの表に要るかは、消すときに空にする表（reapply.rs の EMPTIED）で決まる
 -- continued_by は、担当を続けるか替えるかして、この続きをする新しいThread（7章）。担当を外すのと同じ
 -- 保存で書く。担当のないThreadにも続きはあるので、thread_actors ではなく、ここに置く
 CREATE TABLE threads (
@@ -421,6 +423,11 @@ CREATE TABLE thread_holds (
 
 CREATE UNIQUE INDEX thread_holds_once ON thread_holds (thread_id, reason, ifnull(peer, ''));
 
+CREATE TRIGGER thread_holds_not_erased BEFORE INSERT ON thread_holds
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
+
 -- 依頼、質問、連絡と、その返信。from_turn は書いたTurn、written_reads はそれまでに読んだものの数。
 -- 約束の状態の accepted は、stage が open で、accepted_at があるもの。
 -- holder は番を持つ側。段階から決まるので、別には持たない
@@ -642,6 +649,11 @@ WHEN EXISTS (SELECT 1 FROM turn_inputs WHERE id = NEW.id OR moved_from = NEW.mov
             AND withdrawn_at IS NULL AND (thread_id, turn) = (NEW.thread_id, NEW.turn)))
 BEGIN SELECT RAISE(ABORT, 'ACZ-3: 同じ入力か、二件目の依頼は入れられない'); END;
 
+CREATE TRIGGER turn_inputs_not_erased BEFORE INSERT ON turn_inputs
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
+
 CREATE TRIGGER turn_inputs_moved BEFORE INSERT ON turn_inputs
 WHEN NEW.moved_from IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM turn_inputs WHERE id = NEW.moved_from AND withdrawn_at IS NOT NULL
@@ -759,6 +771,11 @@ CREATE TRIGGER events_no_replace BEFORE INSERT ON events
 WHEN EXISTS (SELECT 1 FROM events WHERE id = NEW.id OR seq = NEW.seq)
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 会話の記録は追記だけ'); END;
 
+CREATE TRIGGER events_not_erased BEFORE INSERT ON events
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
+
 CREATE TRIGGER events_at_the_end AFTER INSERT ON events
 WHEN NEW.seq < (SELECT max(seq) FROM events)
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 会話の記録は追記だけ'); END;
@@ -793,6 +810,11 @@ CREATE TABLE notes (
 CREATE TRIGGER notes_grow BEFORE INSERT ON notes
 WHEN NEW.version <= (SELECT max(version) FROM notes WHERE thread_id = NEW.thread_id)
 BEGIN SELECT RAISE(ABORT, 'ACZ-21: 現在地の版は増えるだけ'); END;
+
+CREATE TRIGGER notes_not_erased BEFORE INSERT ON notes
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
 
 CREATE TRIGGER notes_no_update BEFORE UPDATE ON notes
 WHEN NOT EXISTS (SELECT 1 FROM erase_gate)

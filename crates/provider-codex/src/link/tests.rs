@@ -551,10 +551,12 @@ fn a_steer_is_read_or_refused_or_left_unread() {
     assert_eq!(talk.steer(2), Wrote::Written);
     talk.until("began U2");
     talk.until("compaction Started");
+    assert_eq!(talk.link.no_steer(), Some(NoSteer::Compacting));
     assert_eq!(talk.steer(3), Wrote::Written);
     talk.until("steer U3 Refused(Compacting)");
     talk.put("refused");
     talk.until("compaction Completed");
+    assert_eq!(talk.link.no_steer(), None);
     assert_eq!(talk.steer(4), Wrote::Written);
     talk.until("completed U1+U2");
     assert_eq!(talk.steer(5), Wrote::NotWritten(Unwritten::NotAnswering));
@@ -569,6 +571,23 @@ fn a_steer_is_read_or_refused_or_left_unread() {
             "exited - closed"
         ]
     );
+}
+
+/// 止める途中の CLI に、次の入力を渡さない。渡すと、答えのないまま消える。
+#[test]
+fn nothing_is_written_to_a_cli_that_is_being_closed() {
+    // 差し込みを読む動きを置かない。読まれると、残る入力がないので、止めずに使い続ける
+    let script = begin().then("hold");
+    let mut talk = Trial::new(&script).open().unwrap();
+    talk.send(1);
+    talk.until("began U1");
+    assert_eq!(talk.steer(2), Wrote::Written);
+    talk.until("steer U2 Accepted");
+    assert_eq!(talk.link.interrupt(), Wrote::Written);
+    talk.until("broken U1 Interrupted");
+    let late = talk.link.send(Token(3), &TurnInput::text("late"));
+    assert!(matches!(late, Wrote::NotWritten(_)), "{late:?}");
+    talk.until("exited - closed");
 }
 
 #[test]
@@ -645,8 +664,14 @@ fn an_interrupt_ends_the_answer_and_its_questions() {
     talk.send(1);
     let ask = talk.asked();
     assert_eq!(talk.link.interrupt(), Wrote::Written);
-    talk.until("ask-gone");
-    talk.until("broken U1 Interrupted");
+    // 取り下げは、中断を書いた後に伝える。終わりの知らせが、その間に届くこともある
+    let both = ["ask-gone", "broken U1 Interrupted"];
+    while !both
+        .iter()
+        .all(|one| steps(&talk.seen).contains(&(*one).into()))
+    {
+        talk.next();
+    }
     assert_eq!(
         talk.link.answer(&ask.id, Verdict::Allow),
         Wrote::NotWritten(Unwritten::NotAsked)

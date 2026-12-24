@@ -837,6 +837,20 @@ impl Fix<'_> {
     }
 }
 
+/// 会話を消すと空にする表。消した後は、表の制約（`*_not_erased`）が、行を足させない。添付は、ほかの会話の
+/// 入力も指していれば残すので、ここには入れないが、足せないのは同じ
+pub(crate) const EMPTIED: [&str; 9] = [
+    "turn_inputs",
+    "events",
+    "notes",
+    "given_items",
+    "turn_files",
+    "clearances",
+    "approvals",
+    "notifications",
+    "thread_holds",
+];
+
 /// 会話の中身を消し、番号と日時だけを残す（docs/DETAIL.md 11章「会話を消すとき」）。
 ///
 /// 口（`erase_gate`）を開けてから呼ぶ。終わっていない依頼と質問は終わりにし、知らせるThreadと
@@ -864,17 +878,7 @@ pub(crate) fn erase_talk(
             "UPDATE turn_inputs SET {column} = NULL WHERE thread_id = ?1 AND {column} IS NOT NULL"
         ))?;
     }
-    for table in [
-        "turn_inputs",
-        "events",
-        "notes",
-        "given_items",
-        "turn_files",
-        "clearances",
-        "approvals",
-        "notifications",
-        "thread_holds",
-    ] {
+    for table in EMPTIED {
         run(&format!("DELETE FROM {table} WHERE thread_id = ?1"))?;
     }
     for file in lone_attachments(conn, thread)? {

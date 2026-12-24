@@ -171,6 +171,8 @@ pub(super) struct CodexReader {
     given_up: Vec<Dropped<Door>>,
     /// 応答の番号が分かったら、すぐ中断する。
     interrupt_next: bool,
+    /// 圧縮の間。差し込みは断られる。
+    pub(super) compacting: bool,
     until: Option<i64>,
     limited: Option<Option<i64>>,
 }
@@ -270,6 +272,7 @@ impl CodexReader {
             stopping: false,
             given_up: Vec::new(),
             interrupt_next: false,
+            compacting: false,
             until: None,
             limited: None,
         }
@@ -585,6 +588,7 @@ impl CodexReader {
             return;
         };
         let token = turn.token;
+        self.compacting = false;
         let broken = self.broken(end, &turn.id);
 
         let mut read = vec![token];
@@ -882,6 +886,7 @@ impl CodexReader {
                 if phase == CompactionPhase::Completed {
                     self.output(params, Item::Context(None), out);
                 }
+                self.compacting = phase == CompactionPhase::Started;
                 out.tell(Signal::Compaction { phase });
             }
             _ if is_tool(item) => {

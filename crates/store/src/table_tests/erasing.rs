@@ -580,3 +580,72 @@ fn a_request_is_recorded_with_its_digest() {
         "INSERT INTO requests VALUES ('#op', 'send', NULL, '[]', '@1')",
     );
 }
+
+/// 消した会話には、どの表にも中身を足せない。消した後に届いた出力や問い合わせが、書き戻さないため。
+/// 消す前と、口を開けた間（消去と、控えから戻すとき）は足せる
+#[test]
+fn nothing_is_added_to_an_erased_talk() {
+    let rows = [
+        (
+            "turn_inputs",
+            "(id, thread_id, turn, kind, body, created_at) VALUES ('#x', '#a', 2, 'user', 'x', '@5')",
+        ),
+        (
+            "events",
+            "(id, thread_id, turn, kind, at, text) VALUES ('#x', '#a', 1, 'agent', '@5', 'x')",
+        ),
+        (
+            "notes",
+            "VALUES ('#a', 1, '{}', 'user', NULL, NULL, 0, '@5')",
+        ),
+        (
+            "given_items",
+            "(thread_id, turn, position, how, ref) VALUES ('#a', 1, 1, 'given', 'x')",
+        ),
+        ("turn_files", "VALUES ('#a', 1, 'x')"),
+        (
+            "clearances",
+            "(id, thread_id, provider, turns, actor, at) VALUES ('#x', '#a', 'claude', '[[1,1]]', 'x', '@5')",
+        ),
+        (
+            "approvals",
+            "(id, thread_id, turn, kind, subject, state, created_at)
+             VALUES ('#x', '#a', 1, 'run', '{}', 'waiting', '@5')",
+        ),
+        (
+            "notifications",
+            "VALUES ('#x', 'x', '#a', '{}', NULL, '@5', NULL)",
+        ),
+        (
+            "thread_holds",
+            "VALUES ('#a', 'stopped', NULL, NULL, NULL, '@5')",
+        ),
+        (
+            "attachments",
+            "VALUES ('#x', '#a', 'x', 'text/plain', 1, zeroblob(32), '@5')",
+        ),
+    ];
+    let tried: BTreeSet<_> = rows.iter().map(|(table, _)| *table).collect();
+    let emptied = crate::reapply::EMPTIED.into_iter().chain(["attachments"]);
+    assert_eq!(tried, emptied.collect(), "消すと空にする表の、すべて");
+    for (table, row) in rows {
+        let add = format!("INSERT INTO {table} {row}");
+        let talk = || {
+            let db = Db::with_request();
+            db.waiting("a", 2);
+            db
+        };
+        talk().accept(&add);
+        let db = talk();
+        db.accept("UPDATE threads SET deleted_at = '@4', title = NULL WHERE id = '#a'");
+        db.refuse("消した会話に、中身は足せない", &add);
+        // ほかの会話には足せる
+        if table == "notifications" {
+            db.accept(&add.replace("'#a'", "NULL").replace("#x", "#z"));
+        }
+        if table != "turn_inputs" {
+            db.accept(&add.replace("#a", "#b").replace("#x", "#y"));
+        }
+        db.accept(&through(&add));
+    }
+}

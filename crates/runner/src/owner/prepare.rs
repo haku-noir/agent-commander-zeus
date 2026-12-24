@@ -10,10 +10,11 @@ use std::time::Instant;
 
 use acz_provider_traits::link::{How, OpenSpec, Unwritten, Wrote};
 use acz_rules::{Act, Hold, Op, PrepId, ReturnProof, Spent, TurnNo, WritePermit};
-use acz_store::{NewSession, Records, SendWith, Session, SessionChange, With};
+use acz_store::{NewSession, Records, SendWith, Session, SessionChange, Standing, With};
 
 use super::{Done, Live, Msg, Opened, Owner};
 use crate::db::End;
+use crate::linked::Running;
 use crate::{PrepareError, Ready, ToPrepare};
 
 /// 続けて書けなかったら、起動できないとして止める回数。
@@ -50,10 +51,17 @@ impl Prep {
 impl Owner {
     /// T2。始めてよいかは、規則がもう一度確かめる。
     pub(super) fn start(&mut self) -> Result<(), End> {
-        let busy = |live: &Live| live.answering || live.closing.is_some();
+        let busy = |live: &Live| !live.running.is_empty() || live.closing.is_some();
         // プロバイダがまだ応答しているか、前の準備が戻っていない。終わったら、探す係を起こす
-        if self.prep.is_some() || self.live.as_ref().is_some_and(busy) {
+        if self.live.as_ref().is_some_and(busy) {
             return Ok(());
+        }
+        if let Some(prep) = &self.prep {
+            // 待つのをやめた準備は、いつ戻るか分からない。黙って待つと、わけのない待ちに見える
+            return match prep.until {
+                Some(_) => Ok(()),
+                None => self.cannot_start("前の準備が、まだ終わっていません"),
+            };
         }
         let none = With::default();
         let done = self.op(|new| Op::Prepare { prep: new.prep() }, &none)?;
@@ -134,7 +142,8 @@ impl Owner {
             return self.not_ready(PrepareError::CannotStart(why));
         }
         match &self.live {
-            Some(live) if live.open == ready.open => self.commit(*ready),
+            // 閉じている途中の接続には、書かない
+            Some(live) if live.open == ready.open && live.closing.is_none() => self.commit(*ready),
             Some(_) => {
                 self.stage(Stage::Closing(ready));
                 self.start_closing();
@@ -197,6 +206,7 @@ impl Owner {
 
     /// 上限を過ぎても戻らない。止めて知らせるが、スレッドが戻るまでは、次の準備を始めない。
     pub(super) fn prepare_too_long(&mut self) -> Result<(), End> {
+        let wanted = self.still_wanted()?;
         let Some(prep) = &mut self.prep else {
             return Ok(());
         };
@@ -204,6 +214,10 @@ impl Owner {
         let (id, away) = (prep.id, prep.is_away());
         if !away {
             self.prep = None;
+        }
+        // 止めたか、やり直しになった。知らせることはない
+        if !wanted {
+            return Ok(());
         }
         let why = "準備が、決めた時間に終わりませんでした".into();
         self.give_up(id, PrepareError::CannotStart(why))
@@ -287,6 +301,10 @@ impl Owner {
         id: PrepId,
         result: Result<Opened, String>,
     ) -> Result<(), End> {
+        if !self.is_mine(id) {
+            return Ok(());
+        }
+        let wanted = self.still_wanted()?;
         // 待つのをやめた準備でも、開いたものは受け持つ。捨てると、次に同じ会話を開くときに重なる
         let Some(prep) = self.prep.take_if(|prep| prep.id == id) else {
             return Ok(());
@@ -296,14 +314,21 @@ impl Owner {
         };
         let (link, signals) = match result {
             Ok(opened) => opened,
-            Err(why) => return self.give_up(id, PrepareError::CannotStart(why)),
+            Err(why) if wanted => return self.give_up(id, PrepareError::CannotStart(why)),
+            // 止めた後に開けなかった。知らせることはない
+            Err(_) => return self.forget_prep(),
         };
+        if self.standing()? != Standing::Open {
+            // 開いている間に片付けた。次に開くことはないので、受け持たない
+            link.close();
+            return self.forget_prep();
+        }
         self.adopt(link, signals, &ready, session.map(|s| *s))?;
         self.prep = Some(Prep {
             stage: Stage::Thinking,
             ..prep
         });
-        match self.still_wanted()? {
+        match wanted {
             true => self.commit(*ready),
             false => self.forget_prep(),
         }
@@ -349,7 +374,8 @@ impl Owner {
             name: session.as_ref().and_then(|s| s.name.clone()),
             needs_context: session.is_none_or(|s| s.needs_context),
             model: None,
-            answering: false,
+            running: Running::default(),
+            stopping: None,
             closing: None,
             unsure: None,
         });
@@ -442,7 +468,7 @@ impl Owner {
         let Some(live) = &mut self.live else {
             return self.put_back(ReturnProof::NotWritten(spent));
         };
-        live.answering = true;
+        live.running.sent(spent.token());
         match live.link.send(spent.token(), input) {
             Wrote::Written => Ok(()),
             Wrote::NotWritten(why) => self.not_written(spent, why),
@@ -462,7 +488,7 @@ impl Owner {
     /// 1バイトも書けなかった。待ちに戻し、続けば止める。
     fn not_written(&mut self, spent: Spent, why: Unwritten) -> Result<(), End> {
         if let Some(live) = &mut self.live {
-            live.answering = false;
+            live.running.unsent(spent.token());
         }
         self.put_back(ReturnProof::NotWritten(spent))?;
         let count = self.shared.not_written(self.who);

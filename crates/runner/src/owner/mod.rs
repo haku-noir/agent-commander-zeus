@@ -3,6 +3,7 @@
 //! 送信済みのTurnと差し込みを変えるのは、持ち主だけ。だから、読んでから書くまでの間に、ほかの所で
 //! 変わっていることはない。
 
+mod orders;
 mod prepare;
 mod signals;
 
@@ -13,19 +14,29 @@ use std::time::Instant;
 
 use acz_os_platform::stop_same_process;
 use acz_provider_traits::link::{AskId, EnvVars, Link, Signal, Token, Verdict, Wrote};
-use acz_rules::{Act, Cause, Hold, InputId, Op, Refusal, Sent, ThreadId, TurnNo, TurnSet};
-use acz_store::{Answer, Event, Fresh, Handed, Notice, Records, SessionChange, Ulid, With};
+use acz_rules::{
+    Act, Cause, Hold, InputId, Op, Refusal, Sent, SteerFate, Stopper, ThreadId, TurnNo, TurnSet,
+};
+use acz_store::{
+    Answer, Applied, Event, Fresh, Handed, Notice, Records, SessionChange, Standing, TurnError,
+    Ulid, With,
+};
 use serde_json::json;
 
 use crate::db::{End, Fault};
+use crate::linked::Running;
 use crate::records::{Pending, said};
 use crate::runner::Answered;
 use crate::shared::Shared;
-use crate::{News, OpenAs, PrepareError, Ready};
+use crate::{Linked, News, OpenAs, PrepareError, Ready, Request, Steered};
+pub(crate) use orders::Steer;
 use prepare::Prep;
 
 /// 番号とTurnの対応を覚えておく数。終わった後に届く出力を、元のTurnに付けるため。
 const TURNS_KEPT: usize = 256;
+
+/// DBの側で先に取り下げられた許可に、接続へ返すわけ。
+const WITHDRAWN: &str = "もう答えを待っていないので、取り下げました";
 
 pub(crate) type Opened = (Arc<dyn Link>, Receiver<Signal>);
 
@@ -39,6 +50,16 @@ pub(crate) enum Msg {
         allow: bool,
         text: Option<String>,
         reply: Sender<Answered>,
+    },
+    Stop {
+        by: Stopper,
+        request: Request,
+        reply: Sender<Result<Applied, TurnError>>,
+    },
+    Steer {
+        steer: Box<Steer>,
+        request: Request,
+        reply: Sender<Result<Steered, TurnError>>,
     },
     /// 文章と開き方の準備が終わった。
     Ready {
@@ -68,12 +89,21 @@ struct Live {
     name: Option<String>,
     needs_context: bool,
     model: Option<String>,
-    /// プロバイダが応答している。DBのTurnが先に終わっていても（停止）、終わりの知らせまでは真。
-    answering: bool,
-    /// 止めた。この時刻までに終わりが届かなければ、こちらで決める。
+    /// プロバイダが、まだ終えていないもの。DBのTurnが先に終わっていても（停止）、終わりの知らせまで残る。
+    running: Running,
+    /// 停止を求めた。この時刻までに応答が終わらなければ、CLIごと止める。
+    stopping: Option<Instant>,
+    /// CLIを止めた。この時刻までに終わりが届かなければ、こちらで決める。
     closing: Option<Instant>,
     /// 書けたか分からない入力があるなら、そのわけ。
     unsure: Option<String>,
+}
+
+impl Live {
+    /// 次に手を打つ時刻。
+    fn until(&self) -> Option<Instant> {
+        self.closing.or(self.stopping)
+    }
 }
 
 /// 送信済みのTurn。DBから読んだ写し。
@@ -82,6 +112,8 @@ struct Now {
     tokens: Vec<Token>,
     /// 結果を待っている差し込み。
     saving: Vec<(Token, InputId)>,
+    /// 結果の決まった差し込み。終わりの知らせは、この番号で届くこともある。
+    steers: Vec<Token>,
     received: bool,
     /// 読まれなかった差し込みを引き継いだ。もう届いている。
     carried: bool,
@@ -91,7 +123,8 @@ struct Now {
 
 impl Now {
     fn has(&self, token: Token) -> bool {
-        self.tokens.contains(&token) || self.saving.iter().any(|s| s.0 == token)
+        let mut all = self.tokens.iter().chain(&self.steers);
+        all.any(|t| *t == token) || self.saving.iter().any(|s| s.0 == token)
     }
 }
 
@@ -132,6 +165,8 @@ pub(crate) struct Owner {
     live: Option<Live>,
     prep: Option<Prep>,
     now: Option<Now>,
+    /// 「停止した」で止まっていれば、止めた人。
+    stopped: Option<Stopper>,
     /// 最後に応答したTurn。
     last: Option<TurnNo>,
     turns: VecDeque<(Token, TurnNo)>,
@@ -153,6 +188,7 @@ impl Owner {
             live: None,
             prep: None,
             now: None,
+            stopped: None,
             last: None,
             turns: VecDeque::new(),
             asks: HashMap::new(),
@@ -165,6 +201,7 @@ impl Owner {
     pub fn run(mut self) -> Result<(), End> {
         self.refresh()?;
         loop {
+            self.show_link();
             let msg = match self.next() {
                 Next::Msg(msg) => *msg,
                 Next::Time => {
@@ -185,6 +222,15 @@ impl Owner {
                     let answered = self.answer(approval, allow, text)?;
                     let _ = reply.send(answered);
                 }
+                Msg::Stop { by, request, reply } => self.on_stop(by, &request, &reply)?,
+                Msg::Steer {
+                    steer,
+                    request,
+                    reply,
+                } => {
+                    let steered = self.on_steer(*steer, &request)?;
+                    let _ = reply.send(steered);
+                }
                 Msg::Ready { prep, result } => self.on_ready(prep, result)?,
                 Msg::Opened { prep, result } => self.on_opened(prep, result)?,
                 Msg::Signal { live, signal } if self.is_live(live) => self.on_signal(signal)?,
@@ -193,6 +239,17 @@ impl Owner {
                 Msg::Close => return self.close(),
             }
         }
+    }
+
+    /// 接続の様子を、画面が読める所に置く。
+    fn show_link(&self) {
+        let now = self.live.as_ref().map(|live| match live {
+            _ if live.closing.is_some() => Linked::Closing,
+            _ if live.stopping.is_some() => Linked::Stopping,
+            _ if live.running.is_empty() => Linked::Idle,
+            _ => Linked::Answering,
+        });
+        self.shared.show_link(self.who, now);
     }
 
     fn is_live(&self, number: u64) -> bool {
@@ -238,7 +295,7 @@ impl Owner {
 
     fn deadline(&self) -> Option<Instant> {
         let flush = self.pending.since().map(|at| at + self.shared.waits.flush);
-        let exit = self.live.as_ref().and_then(|live| live.closing);
+        let exit = self.live.as_ref().and_then(Live::until);
         let prep = self.prep.as_ref().and_then(Prep::until);
         [flush, exit, prep].into_iter().flatten().min()
     }
@@ -249,8 +306,16 @@ impl Owner {
         if over(self.pending.since().map(|at| at + self.shared.waits.flush)) {
             self.flush(false)?;
         }
-        if over(self.live.as_ref().and_then(|live| live.closing)) {
-            self.force_exit()?;
+        if over(self.live.as_ref().and_then(Live::until)) {
+            match self
+                .live
+                .as_ref()
+                .is_some_and(|live| live.closing.is_some())
+            {
+                true => self.force_exit()?,
+                // 停止に応じない
+                false => self.start_closing(),
+            }
         }
         if over(self.prep.as_ref().and_then(Prep::until)) {
             self.prepare_too_long()?;
@@ -263,18 +328,28 @@ impl Owner {
     /// 送信済みのTurnを読み直す。
     fn refresh(&mut self) -> Result<(), End> {
         let thread = self.shared.db.with(|writer| writer.thread(self.who))?;
+        let mut holds = thread.iter().flat_map(|t| t.holds().as_slice());
+        self.stopped = holds.find_map(|hold| match hold {
+            Hold::Stopped(by) => Some(*by),
+            _ => None,
+        });
         self.now = thread.as_ref().and_then(|t| t.sent()).map(|(no, sent)| {
             let mut now = Now {
                 no,
                 tokens: sent.tokens().as_slice().to_vec(),
                 saving: vec![],
+                steers: vec![],
                 received: false,
                 carried: false,
                 returned: false,
             };
             match sent {
-                Sent::Received { saving, .. } => {
+                Sent::Received { body, saving, .. } => {
                     now.received = true;
+                    // 送り直すと決めたものの番号は、もう数えない
+                    let steers = body.steers.iter();
+                    let steers = steers.filter(|s| s.fate != SteerFate::Resent);
+                    now.steers = steers.map(|s| s.token).collect();
                     now.saving = saving.iter().map(|s| (s.token, s.input.id)).collect();
                 }
                 Sent::Unreceived {
@@ -287,8 +362,8 @@ impl Owner {
         let sent = turns.filter_map(|t| Some((t.sending.as_ref()?.order, t.no)));
         self.last = sent.max().map(|(_, no)| no);
         if let Some(now) = &self.now {
-            let saving = now.saving.iter().map(|s| s.0);
-            let tokens: Vec<_> = now.tokens.iter().copied().chain(saving).collect();
+            let steers = now.saving.iter().map(|s| s.0).chain(now.steers.clone());
+            let tokens: Vec<_> = now.tokens.iter().copied().chain(steers).collect();
             let no = now.no;
             tokens
                 .into_iter()
@@ -337,6 +412,18 @@ impl Owner {
         }
         let save = |writer: &mut acz_store::Writer| writer.record(self.who, turn, records);
         self.shared.db.with(save).map(|_| ())
+    }
+
+    fn standing(&self) -> Result<Standing, End> {
+        self.shared.db.with(|writer| writer.standing(self.who))
+    }
+
+    /// 消した会話のSessionは、もう終わらせてあり、変えられない。
+    fn change_session(&self, session: Ulid, change: &SessionChange) -> Result<(), End> {
+        self.shared.db.with(|w| match w.standing(self.who)? {
+            Standing::Erased => Ok(()),
+            Standing::Open | Standing::Archived => w.change_session(session, change),
+        })
     }
 
     fn show(&self, turn: TurnNo, text: String) {
@@ -438,15 +525,7 @@ impl Owner {
             .map(|(id, _)| id.clone())
             .collect();
         for id in gone {
-            let Some(asked) = self.asks.remove(&id) else {
-                continue;
-            };
-            if let Some(live) = &self.live {
-                let reason = "応答が途中で終わったので、取り下げました".into();
-                // もう待っていなければ、それでよい
-                let _ = live.link.answer(&id, Verdict::Deny { reason });
-            }
-            self.ask_gone(asked.approval);
+            self.deny(&id, "応答が途中で終わったので、取り下げました");
         }
     }
 
@@ -455,9 +534,9 @@ impl Owner {
         (self.shared.news)(News::AskGone { thread, approval });
     }
 
-    /// プロセスを止める。決めるのは、残った合図をすべて読み、終わりが届いてから。
+    /// プロセスを止める。決めるのは、残った合図をすべて読み、終わりが届いてから。もう止めていれば、何もしない。
     fn start_closing(&mut self) {
-        if let Some(live) = &mut self.live {
+        if let Some(live) = self.live.as_mut().filter(|live| live.closing.is_none()) {
             live.closing = Some(Instant::now() + self.shared.waits.exit);
             live.link.close();
         }
@@ -479,6 +558,13 @@ impl Owner {
     /// プロセスが終わった。送信済みのTurnが残っていれば、その行き先を決める。
     fn on_gone(&mut self, gone: Gone) -> Result<(), End> {
         self.flush(true)?;
+        if let Some(live) = self.live.as_ref().filter(|live| live.stopping.is_some()) {
+            let words = "停止の後、応答の終わりを聞かないまま、プロセスが終わりました。\
+                         最後の文章が失われていることがあります";
+            let token = live.running.first();
+            self.note(token, said("stop_forced", Some(words.into()), None))?;
+            self.flush(true)?;
+        }
         let Some(live) = self.live.take() else {
             return Ok(());
         };
@@ -494,8 +580,7 @@ impl Owner {
         match (sent, silent, &live.unsure) {
             (None, ..) => {
                 for (session, change) in &stopped {
-                    let save = |w: &mut acz_store::Writer| w.change_session(*session, change);
-                    self.shared.db.with(save)?;
+                    self.change_session(*session, change)?;
                 }
             }
             (Some((token, _)), _, Some(why)) => {
@@ -527,8 +612,15 @@ impl Owner {
             self.shared.db.with(|writer| writer.withdraw_approval(id))?;
             self.ask_gone(id);
         }
-        if gone.remains {
-            self.cannot_start("前のプロセスを止められませんでした")?;
+        const REMAINS: &str = "前のプロセスを止められませんでした";
+        match gone.remains.then(|| self.standing()).transpose()? {
+            None => {}
+            // 消した会話には、止める理由も知らせも残せない
+            Some(Standing::Erased) => {
+                let (thread, text) = (self.who, REMAINS.into());
+                (self.shared.news)(News::Loose { thread, text });
+            }
+            Some(Standing::Open | Standing::Archived) => self.cannot_start(REMAINS)?,
         }
         drop(live);
         self.after_exit()
@@ -544,9 +636,7 @@ impl Owner {
         if let Some(live) = self.live.take() {
             live.link.close();
             if usable && self.now.is_none() {
-                let stopped = SessionChange::Stopped;
-                let save = |w: &mut acz_store::Writer| w.change_session(live.session, &stopped);
-                self.shared.db.with(save)?;
+                self.change_session(live.session, &SessionChange::Stopped)?;
             }
         }
         // 開いている途中のCLIを、残さない
@@ -579,12 +669,14 @@ impl Owner {
         let Some(id) = found.map(|(id, _)| id.clone()) else {
             return Ok(Answered::NotWaiting);
         };
-        self.asks.remove(&id);
         // 保存してから返す。逆だと、道具が動いたのに、許した記録がないことがある
         let save = |w: &mut acz_store::Writer| w.answer_approval(approval, allow, text.as_deref());
         if !self.shared.db.with(save)? {
+            // 会話の片付けなどで、先に取り下げられていた
+            self.deny(&id, WITHDRAWN);
             return Ok(Answered::NotWaiting);
         }
+        self.asks.remove(&id);
         let verdict = match allow {
             true => Verdict::Allow,
             false => Verdict::Deny {
@@ -600,8 +692,11 @@ impl Owner {
             Some(Wrote::NotWritten(_)) | None => Handed::No,
             Some(Wrote::Unclear(_)) => Handed::Unknown,
         };
-        let save = |w: &mut acz_store::Writer| w.hand_over(approval, handed);
-        self.shared.db.with(save)?;
+        self.shared.db.with(|w| match w.standing(self.who)? {
+            // 答えの行も、消えている
+            Standing::Erased => Ok(()),
+            Standing::Open | Standing::Archived => w.hand_over(approval, handed),
+        })?;
         self.ask_gone(approval);
         self.shared.poke();
         Ok(Answered::Saved(handed))
@@ -613,6 +708,10 @@ impl Owner {
     /// 流れの途中を取り違えない。普段は、何も見つからない。
     fn check(&mut self) -> Result<(), End> {
         self.refresh()?;
+        if self.standing()? != Standing::Open {
+            // 使うことは、もうない。裏の処理が残っていても止める
+            self.start_closing();
+        }
         if let Some(now) = self.now.as_ref().filter(|_| self.live.is_none()) {
             let (token, no) = (now.tokens[0], now.no);
             self.rescued(&format!("送信済みのTurn {} に、接続がない", no.0))?;
@@ -628,6 +727,14 @@ impl Owner {
             self.op(|_| Op::AbandonPrep { prep, hold: None }, &With::default())?;
         }
         let waiting = self.shared.db.with(|writer| writer.waiting_approvals())?;
+        // 会話の片付けなどで、先に取り下げられたもの。普段の流れなので、`rescued` には数えない
+        let kept: Vec<Ulid> = waiting.iter().map(|one| one.id).collect();
+        let gone = self
+            .asks
+            .iter()
+            .filter(|(_, a)| !kept.contains(&a.approval));
+        let gone: Vec<AskId> = gone.map(|(id, _)| id.clone()).collect();
+        gone.iter().for_each(|id| self.deny(id, WITHDRAWN));
         for one in waiting.into_iter().filter(|a| a.thread == self.who) {
             if self.asks.values().all(|asked| asked.approval != one.id) {
                 self.rescued("接続が待っていない許可が、答えを待っている")?;
