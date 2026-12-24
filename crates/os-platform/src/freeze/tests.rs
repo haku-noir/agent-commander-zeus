@@ -288,45 +288,33 @@ fn what_is_made_while_banning_is_not_missed() {
 fn places_without_the_ban_are_told() {
     let cage = Cage::new();
     cage.repository();
-    // 権限を変えられないファイル。持ち主の権限も、読むことだけにする
-    let only_read = "icacls (Join-Path $env:ACZ_TEST_AT 'a.txt') /inheritance:r /grant:r '*S-1-1-0:(RX)' /grant:r '*S-1-3-4:(RX)' | Out-Null";
-    cage.powershell("repo", only_read);
+    fs::write(cage.at("repo/z.txt"), "x").unwrap();
+    // 権限を変えられないファイルと、権限を読むこともできないファイル。持ち主の権限も同じにする
+    for (name, rights) in [("a.txt", "RX"), ("z.txt", "RD")] {
+        let script = format!(
+            "icacls (Join-Path $env:ACZ_TEST_AT '{name}') /inheritance:r /grant:r '*S-1-1-0:({rights})' \
+             /grant:r '*S-1-3-4:({rights})' | Out-Null; exit $LASTEXITCODE"
+        );
+        cage.powershell("repo", &script);
+    }
+    let check = || check_write_ban(&cage.at("repo")).unwrap().unreached.len();
     let report = cage.ban("repo");
-    let told: Vec<_> = report
-        .unreached
-        .iter()
-        .map(|one| one.path.clone())
-        .collect();
-    assert_eq!(
-        told,
-        [fs::canonicalize(cage.at("repo/a.txt"))
-            .map(|path| shown(&path))
-            .unwrap()]
-    );
-    assert_eq!(
-        check_write_ban(&cage.at("repo")).unwrap().unreached.len(),
-        1
-    );
+    let mut told: Vec<_> = report.unreached.iter().map(|one| &one.path).collect();
+    told.sort();
+    let root = shown(&fs::canonicalize(cage.at("repo")).unwrap());
+    assert_eq!(told, [&root.join("a.txt"), &root.join("z.txt")]);
+    assert_eq!(check(), 2);
     // もともと付けていないので、外し終えられる
     assert_eq!(lift_write_ban(&cage.at("repo")).unwrap().unreached, []);
     assert_eq!(write_ban(&cage.at("repo")).unwrap(), WriteBan::None);
 
     cage.ban("repo");
     imp::set_ban_mark(&cage.at("repo/d/b.txt"), Mark::None).unwrap();
-    assert_eq!(
-        write_ban(&cage.at("repo")).unwrap(),
-        WriteBan::Whole,
-        "根だけでは分からない"
-    );
-    assert_eq!(
-        check_write_ban(&cage.at("repo")).unwrap().unreached.len(),
-        2
-    );
+    let state = write_ban(&cage.at("repo")).unwrap();
+    assert_eq!(state, WriteBan::Whole, "根だけでは分からない");
+    assert_eq!(check(), 3);
     cage.ban("repo");
-    assert_eq!(
-        check_write_ban(&cage.at("repo")).unwrap().unreached.len(),
-        1
-    );
+    assert_eq!(check(), 2);
 }
 
 /// 広すぎる場所と、守る場所を含むか中にある場所には、付けない。何も変えない
