@@ -4,7 +4,7 @@
 
 ## 使い方
 
-- 環境変数 `ACZ_FAKE_SCRIPT` に台本の場所を渡す。渡さなければ、指示の中の `scenario:<名前>` で動く。
+- 環境変数 `ACZ_FAKE_SCRIPT`（サーバーを通すときは `FAKE_CLI_SCRIPT`）に台本の場所を渡す。渡さなければ、指示の中の `scenario:<名前>` で動く。
 - 記録は `<台本>.records/`（`ACZ_FAKE_RECORD_DIR` で変更）の `launch-001/` から、起動ごとに 1 件 1 ファイルで残る。鍵は伏せる。
 - ほかのクレートの試験では、`binary("fake-claude")` が実行ファイルの場所を返し、`harness` が台本と記録を扱う。
 

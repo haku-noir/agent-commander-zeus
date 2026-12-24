@@ -1,0 +1,414 @@
+//! サーバーの始まりから終わりまで。
+//!
+//! 始める順：設定 → `sky/lock` とDB → 口の番号 → 仲介役の確かめ → 実行係（残ったプロセス、後始末）→ pushの片付け
+//! （裏で）→ `sky/local.key` → 受け付け。口の番号までに断れば、データは変わらず、落ちた回数にも数えない。
+//!
+//! 保存に失敗すると、実行係の全部が止まる（`News::Fatal`）。前のものが全部終わったのを確かめてから、同じプロセスの
+//! 中で始め直す。終わらなければ、プロセスを終える。
+
+use std::ffi::OsString;
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use acz_os_platform::{StopRequest, StopRequests, cosmos_places, write_private};
+use acz_rules::RestartKind;
+use acz_runner::News;
+use acz_store::{
+    DataRoot, Given, Located, Origin, OsPlaces, Places, Settings, Started, StoreError,
+    SystemSource, Writer, locate, settings,
+};
+use tokio::runtime::Runtime;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+use super::http::{self, Hub};
+use super::keys::new_key;
+use super::scene::Shared;
+use super::talks::Users;
+use super::{Desk, Here};
+
+/// この間に、決めた回数まで実行係が止まったら、始め直さずに終える。
+const OFTEN: (Duration, usize) = (Duration::from_secs(10 * 60), 3);
+/// 受け付けを閉じるとき、答えの途中のものを待つ上限。
+const LAST_ANSWERS: Duration = Duration::from_secs(5);
+/// 端末が閉じられたときに、片付けを待つ上限。この後は、OSがプロセスを止める。
+const ENDING: Duration = Duration::from_secs(3);
+
+/// 実行係と、利用者からの知らせ。
+enum Event {
+    Stop(StopRequest),
+    /// 保存できない。実行係の全部が止まった。
+    Fatal(String),
+}
+
+#[derive(Default)]
+struct Args {
+    data: Option<PathBuf>,
+    create: bool,
+}
+
+const USAGE: &str = "使い方: acz-server [--data <データの根元>] [--create]";
+
+fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
+    let (mut parsed, mut args) = (Args::default(), args);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--create") => parsed.create = true,
+            Some("--data") => match args.next() {
+                Some(path) => parsed.data = Some(path.into()),
+                None => return Err(USAGE.into()),
+            },
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok(parsed)
+}
+
+pub fn main(args: impl Iterator<Item = OsString>) -> ExitCode {
+    match run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    let args = parse(args)?;
+    let place = |name| {
+        let value = std::env::var_os(name).filter(|value| !value.is_empty());
+        value.map(PathBuf::from)
+    };
+    let (data, config) = cosmos_places();
+    let given = Given {
+        data_argument: args.data,
+        data_environment: place("ACZ_DATA"),
+        config_environment: place("ACZ_CONFIG"),
+        os: OsPlaces { data, config },
+    };
+    let places = locate(&given).map_err(|error| error.to_string())?;
+    if args.create {
+        return create(&places.data);
+    }
+    let settings = settings(&places.config.at).map_err(|error| error.to_string())?;
+    serve(places, &settings)
+}
+
+/// 新しいデータを作る。もうあれば、何もしない。
+fn create(data: &Located<DataRoot>) -> Result<(), String> {
+    let from = match data.origin {
+        Origin::Argument => "--data",
+        Origin::Environment => "環境変数 ACZ_DATA",
+        Origin::CosmosFile => "cosmos.toml",
+        Origin::Os => "OSごとの決まった場所",
+    };
+    let sky = data.at.sky();
+    println!("データを作る場所: {}（{from}）", sky.display());
+    let made = Writer::create(&data.at, SystemSource).map_err(|error| error.to_string());
+    let made = made.and_then(|mut writer| {
+        let first = writer.first_profile("標準");
+        first.map(|_| ()).map_err(|error| error.to_string())
+    });
+    made.map_err(|why| format!("作れない: {why}"))?;
+    println!("作った");
+    Ok(())
+}
+
+fn unopened(data: &DataRoot, error: &StoreError) -> String {
+    let sky = data.sky();
+    match error {
+        StoreError::Busy => format!("{} は、ほかのACZが使っている", sky.display()),
+        error => format!("{} を開けない: {error}", sky.display()),
+    }
+}
+
+/// 口の番号を取る。まだ受け付けないが、来た接続は待たされる。
+fn listen(port: u16) -> Result<TcpListener, String> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+    listener.map_err(|error| {
+        format!("127.0.0.1:{port} で待ち受けられない。`acz.toml` の `port` で変えられる: {error}")
+    })
+}
+
+fn serve(places: Places, settings: &Settings) -> Result<(), String> {
+    let data = &places.data.at;
+    let writer = Writer::open(data, SystemSource).map_err(|error| unopened(data, &error))?;
+    let listener = listen(settings.port)?;
+    let mut server = Server::prepare(&places, settings, listener)?;
+    let mut writer = Some(writer);
+    let mut failed: Vec<Instant> = vec![];
+    while let Some(ready) = writer.take() {
+        let desk = server.open(ready)?;
+        let why = match server.events.recv() {
+            Ok(Event::Stop(asked)) => return server.stop(desk, asked),
+            Ok(Event::Fatal(why)) => why,
+            Err(_) => return Err("利用者の求めを受けられない".into()),
+        };
+        eprintln!("保存できないので、実行係を止めた: {why}");
+        let users = server.close(desk);
+        let (within, most) = OFTEN;
+        failed.retain(|at| at.elapsed() < within);
+        failed.push(Instant::now());
+        if failed.len() >= most {
+            return Err("続けて保存に失敗したので、終える".into());
+        }
+        writer = Some(reopen(data, &users, settings.process.exit_limit)?);
+    }
+    Ok(())
+}
+
+/// 前の実行係が全部終わり、鍵が外れるのを待って、開き直す。残っていれば、始め直さない。
+fn reopen(data: &DataRoot, before: &Users, limit: Duration) -> Result<Writer, String> {
+    let end = Instant::now() + limit;
+    loop {
+        let why = match before.are_gone() {
+            // 前の接続の写しが残っている間も `Busy` になる
+            true => match Writer::open(data, SystemSource) {
+                Ok(writer) => return Ok(writer),
+                Err(error @ StoreError::Busy) => unopened(data, &error),
+                Err(error) => return Err(unopened(data, &error)),
+            },
+            false => "前のpushの検査か送信が、終わらない".into(),
+        };
+        if Instant::now() >= end {
+            return Err(format!("始め直せないので、終える: {why}"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 始め直しても替わらないもの。
+struct Server<'a> {
+    settings: &'a Settings,
+    here: Here,
+    shared: Shared,
+    hub: Hub,
+    tell: Sender<Event>,
+    events: Receiver<Event>,
+    /// 受け付けを始めるまで、ここに置く。
+    listener: Option<TcpListener>,
+    accepting: Option<Accepting>,
+    // 最後に捨てる。答えの途中のものは待たない
+    runtime: Option<Runtime>,
+}
+
+/// 受け付けと、その間だけ使える `sky/local.key`。
+struct Accepting {
+    stop: oneshot::Sender<()>,
+    serving: JoinHandle<std::io::Result<()>>,
+    _key: LocalKey,
+}
+
+/// 端末から画面を開くときの鍵。起動のたびに作り直し、終えるときに消す（11章）。
+struct LocalKey(PathBuf);
+
+impl LocalKey {
+    fn make(sky: &Path) -> std::io::Result<Self> {
+        let path = sky.join("local.key");
+        write_private(&path, &new_key().map_err(std::io::Error::other)?)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for LocalKey {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl<'a> Server<'a> {
+    fn prepare(
+        places: &Places,
+        settings: &'a Settings,
+        listener: TcpListener,
+    ) -> Result<Self, String> {
+        let not_started = |error: std::io::Error| format!("サーバーを始められない: {error}");
+        let runtime = Runtime::new().map_err(not_started)?;
+        let (tell, events) = channel();
+        let mut requests = {
+            let _inside = runtime.enter();
+            StopRequests::listen().map_err(not_started)?
+        };
+        let asked = tell.clone();
+        runtime
+            .spawn(async move { while asked.send(Event::Stop(requests.next().await)).is_ok() {} });
+
+        let data = places.data.at.clone();
+        let own = std::env::current_exe().map_err(not_started)?;
+        let helper = format!("git-remote-acz{}", std::env::consts::EXE_SUFFIX);
+        let helper = own.with_file_name(helper);
+        // どちらも、ほかのプログラムを動かして待つ
+        let (equipment, shared) = std::thread::scope(|both| {
+            let shared = both.spawn(|| Shared::find(&helper));
+            (acz_broker::check_equipment(&data, &helper), shared.join())
+        });
+        let shared = shared.map_err(|_| "エージェントに渡す `PATH` を決められない")?;
+        if !equipment.helper {
+            eprintln!("git-remote-acz が働かないので、エージェントの `git push` は失敗する");
+        } else if !equipment.hook {
+            eprintln!(
+                "Gitが送る直前のフックを動かせないので、`pushurl` のあるリポジトリのpushを受けられない"
+            );
+        }
+        let screen = format!("127.0.0.1:{}", settings.port);
+        let here = Here {
+            data,
+            config: places.config.at.clone(),
+            url: format!("http://{screen}"),
+            screens: vec![screen],
+            push_broker: equipment.helper,
+            connected: vec![],
+        };
+        Ok(Self {
+            settings,
+            here,
+            shared,
+            hub: Hub::default(),
+            tell,
+            events,
+            listener: Some(listener),
+            accepting: None,
+            runtime: Some(runtime),
+        })
+    }
+
+    /// 実行係を始め、受け付けを開く。
+    fn open(&mut self, writer: Writer) -> Result<Arc<Desk>, String> {
+        let tell = self.tell.clone();
+        let news = move |news: News| {
+            if let News::Fatal { why } = news {
+                let _ = tell.send(Event::Fatal(why));
+            }
+        };
+        let opened = Desk::open(&self.here, &self.shared, self.settings, writer, news);
+        let (desk, started) = opened.map_err(|why| format!("実行係を始められない: {why}"))?;
+        let desk = Arc::new(desk);
+        self.hub.show(Some(desk.clone()));
+        if let Some(listener) = self.listener.take() {
+            let accepting = self.accept(listener);
+            let accepting = accepting.map_err(|error| format!("受け付けを始められない: {error}"));
+            self.accepting = Some(accepting?);
+        }
+        println!("待ち受け: {}", self.here.url);
+        self.tell_how(&started);
+        Ok(desk)
+    }
+
+    fn accept(&self, listener: TcpListener) -> std::io::Result<Accepting> {
+        let runtime = self.runtime.as_ref();
+        let runtime = runtime.ok_or_else(|| std::io::Error::other("もう終えている"))?;
+        let key = LocalKey::make(&self.here.data.sky())?;
+        listener.set_nonblocking(true)?;
+        let _inside = runtime.enter();
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        let (stop, stopped) = oneshot::channel::<()>();
+        let app = http::local(self.hub.clone());
+        let serving = axum::serve(listener, app).with_graceful_shutdown(async move {
+            let _ = stopped.await;
+        });
+        Ok(Accepting {
+            stop,
+            serving: runtime.spawn(async move { serving.await }),
+            _key: key,
+        })
+    }
+
+    fn tell_how(&self, started: &Started) {
+        match started.kind {
+            RestartKind::Normal => {}
+            RestartKind::CrashedTwice => {
+                println!("続けて落ちたので、全部の会話を、利用者が確かめるまで止めている");
+            }
+            RestartKind::Restored => {
+                println!("控えから戻したので、全部の会話を、利用者が確かめるまで止めている");
+            }
+        }
+        if !started.broken.is_empty() {
+            let count = started.broken.len();
+            println!("記録が食い違っている会話が{count}件あるので、止めている");
+        }
+    }
+
+    /// 実行係を終える。返すのは、まだ使っているものを確かめる口。
+    fn close(&self, desk: Arc<Desk>) -> Users {
+        self.hub.show(None);
+        let users = desk.talks.users();
+        desk.talks.close();
+        users
+    }
+
+    /// 計画した停止。新しいpushを断り、応答が終わるのを待ってから、受け付けを閉じる。待つ間に届いた入力は保存し、
+    /// 起動した後に送る。
+    ///
+    /// もう一度求められたら、応答をやめさせる。三度目は、終わるのを待たない。
+    fn stop(mut self, desk: Arc<Desk>, asked: StopRequest) -> Result<(), String> {
+        desk.pushes
+            .close("サーバーを止める準備をしているので、起動した後に、もう一度行う");
+        let leave = |limit| {
+            let now = Instant::now();
+            desk.talks.ask(|runner| runner.leave(limit)).unwrap_or(now)
+        };
+        let mut hurried = asked == StopRequest::Ending;
+        let limit = match hurried {
+            true => Duration::ZERO,
+            false => self.settings.process.planned_stop,
+        };
+        let mut end = leave(limit);
+        if hurried {
+            end = end.min(Instant::now() + ENDING);
+        } else {
+            println!("応答が終わるのを待って止める。もう一度求めると、応答をやめさせて止める");
+        }
+        let mut lost = None;
+        let left = || {
+            let wait = Duration::from_millis(100);
+            desk.talks.ask(|runner| runner.left(wait)).unwrap_or(0)
+        };
+        while left() > 0 && Instant::now() < end {
+            match self.events.try_recv() {
+                Ok(Event::Stop(StopRequest::Ending)) => {
+                    leave(Duration::ZERO);
+                    end = end.min(Instant::now() + ENDING);
+                }
+                Ok(Event::Stop(StopRequest::Asked)) if hurried => break,
+                Ok(Event::Stop(StopRequest::Asked)) => {
+                    hurried = true;
+                    end = leave(Duration::ZERO);
+                }
+                Ok(Event::Fatal(why)) => {
+                    lost = Some(why);
+                    break;
+                }
+                Err(_) => {}
+            }
+        }
+        if let (Some(accepting), Some(runtime)) = (self.accepting.take(), &self.runtime) {
+            let _ = accepting.stop.send(());
+            let waiting = async { tokio::time::timeout(LAST_ANSWERS, accepting.serving).await };
+            let _ = runtime.block_on(waiting);
+        }
+        self.close(desk);
+        // 止める間に失敗したものは、ここまでに届いている
+        let late = self.events.try_iter().find_map(|event| match event {
+            Event::Fatal(why) => Some(why),
+            Event::Stop(_) => None,
+        });
+        match lost.or(late) {
+            None => Ok(()),
+            Some(why) => Err(format!("止める間に、保存できなくなった: {why}")),
+        }
+    }
+}
+
+impl Drop for Server<'_> {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
