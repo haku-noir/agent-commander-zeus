@@ -159,6 +159,7 @@ fn place_1_kinds_choose_the_first_or_the_last_turn() {
         Source::Thread(C, Mail::Notice(M)),
         Source::Acz(Own::Reminder(M)),
         Source::Acz(Own::Silent(M)),
+        Source::Acz(Own::Pushed(ApprovalId(1))),
     ];
     for source in first {
         assert_eq!(
@@ -724,8 +725,10 @@ fn t13_steers_only_into_a_received_turn() {
         Rule::T13,
         Refusal::SteerUnsupported,
     );
-    for kind in [Mail::Reply(M), Mail::Request(M)] {
-        let op = op(mail(20, B, kind), true);
+    let letters = [Mail::Reply(M), Mail::Request(M)].map(|kind| mail(20, B, kind));
+    let pushed = Input::new(InputId(20), Source::Acz(Own::Pushed(ApprovalId(1))));
+    for input in letters.into_iter().chain([pushed]) {
+        let op = op(input, true);
         refused(&s, op, Rule::T13, Refusal::NotSteerable);
     }
     refused(&s, op(user(1), true), Rule::T13, Refusal::DuplicateInput);

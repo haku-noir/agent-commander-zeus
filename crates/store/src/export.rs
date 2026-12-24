@@ -194,7 +194,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "turn_inputs",
         "input",
         Belongs::Turn("thread_id", "turn"),
-        "id thread_id turn kind body attachments from_thread message_id about_turn origin_ref \
+        "id thread_id turn kind body attachments from_thread message_id about_turn approval_id origin_ref \
          source_ai source_checked_at enforced_ai written_turn written_reads delivery steer_state \
          carried resent_from moved_from created_at withdrawn_at",
         "id",
@@ -264,7 +264,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "approval",
         Belongs::Turn("thread_id", "turn"),
         "id thread_id turn kind subject state answer repository_id remote commits deletes_ref \
-         findings grant_id send_state handed created_at decided_at",
+         findings grant_id send_state send_why handed created_at decided_at",
         "id",
     ),
     kind(

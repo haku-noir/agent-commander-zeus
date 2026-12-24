@@ -788,10 +788,10 @@ impl Fix<'_> {
         for from in inputs {
             self.copy.execute(
                 "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, from_thread,
-                     message_id, about_turn, origin_ref, source_ai, source_checked_at, enforced_ai,
-                     written_turn, written_reads, resent_from, moved_from, created_at)
+                     message_id, about_turn, approval_id, origin_ref, source_ai, source_checked_at,
+                     enforced_ai, written_turn, written_reads, resent_from, moved_from, created_at)
                  SELECT ?1, thread_id, ?2, kind, body, attachments, from_thread, message_id, about_turn,
-                     origin_ref, source_ai, source_checked_at, enforced_ai, written_turn, written_reads,
+                     approval_id, origin_ref, source_ai, source_checked_at, enforced_ai, written_turn, written_reads,
                      resent_from, id, created_at FROM turn_inputs WHERE id = ?3",
                 params![self.ids.next()?.to_string(), number as i64, from],
             )?;

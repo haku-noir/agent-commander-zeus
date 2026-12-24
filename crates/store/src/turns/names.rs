@@ -1,8 +1,8 @@
 //! 規則の型と、DBの名前の対応。書くときと読むときで、同じ表を使う。
 
 use acz_rules::{
-    Cycle, Ending, Hold, Mail, MessageId, Own, ReplyAs, Source, SteerFate, Stopper, ThreadId,
-    TurnNo, Why,
+    ApprovalId, Cycle, Ending, Hold, Mail, MessageId, Own, ReplyAs, Source, SteerFate, Stopper,
+    ThreadId, TurnNo, Why,
 };
 
 use super::{Mismatch, TurnError, time};
@@ -163,6 +163,8 @@ pub(super) struct Kind {
     /// 返信では、返した先の依頼か質問。DBの `message_id` は、返信の行を指す
     pub message: Option<MessageId>,
     pub about: Option<TurnNo>,
+    /// 結果を知らせるpush
+    pub approval: Option<ApprovalId>,
 }
 
 pub(super) fn kind(source: Source) -> Kind {
@@ -187,25 +189,33 @@ pub(super) fn kind(source: Source) -> Kind {
             Own::Halted(m, turn) => ("halted", None, Some(m), Some(turn)),
             Own::Closed(m) => ("closed", None, Some(m), None),
             Own::Undelivered(m) => ("undelivered", None, Some(m), None),
+            Own::Pushed(_) => ("push", None, None, None),
         },
+    };
+    let approval = match source {
+        Source::Acz(Own::Pushed(id)) => Some(id),
+        _ => None,
     };
     Kind {
         name,
         from,
         message,
         about,
+        approval,
     }
 }
 
+/// `subject` は、`message_id` か `approval_id`。返信では、返した先
 pub(super) fn read_source(
     kind: &str,
     from: Option<&str>,
-    message: Option<&str>,
+    subject: Option<&str>,
     about: Option<u64>,
 ) -> Result<Source, TurnError> {
     let lacking = || unknown("入力", kind);
     let from = || Ok::<_, TurnError>(ThreadId(number(from.ok_or_else(lacking)?)?));
-    let m = || Ok::<_, TurnError>(MessageId(number(message.ok_or_else(lacking)?)?));
+    let subject = || number(subject.ok_or_else(lacking)?);
+    let m = || Ok::<_, TurnError>(MessageId(subject()?));
     Ok(match kind {
         "user" => Source::User,
         "wmh" => Source::Wmh,
@@ -221,6 +231,7 @@ pub(super) fn read_source(
         "halted" => Source::Acz(Own::Halted(m()?, TurnNo(about.ok_or_else(lacking)?))),
         "closed" => Source::Acz(Own::Closed(m()?)),
         "undelivered" => Source::Acz(Own::Undelivered(m()?)),
+        "push" => Source::Acz(Own::Pushed(ApprovalId(subject()?))),
         _ => return Err(lacking()),
     })
 }

@@ -1,0 +1,387 @@
+//! 送る元の見分けと、送り先とのやり取り。一時フォルダの架空のリポジトリの間だけで行い、通信しない。
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::slice::from_ref;
+use std::time::{Duration, Instant};
+
+use acz_workspace_git::{
+    BadDestination, Destination, Oid, Outside, ReadError, Reading, RemoteError, Roots, UserConfig,
+};
+
+const LIMIT: Duration = Duration::from_secs(60);
+
+struct Place(tempfile::TempDir);
+
+impl Place {
+    fn new() -> Self {
+        let place = Self(tempfile::tempdir().unwrap());
+        std::fs::write(place.at("user"), "").unwrap();
+        place
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn git(&self, at: &str, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(self.at(at))
+            .args(["-c", "user.name=Dev", "-c", "user.email=dev@example.test"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.at("none"))
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn repository(&self, name: &str) {
+        std::fs::create_dir_all(self.at(name)).unwrap();
+        self.git(name, &["init", "-q", "-b", "main"]);
+    }
+
+    fn commit(&self, at: &str, text: &str) -> Oid {
+        self.git(at, &["commit", "-q", "--allow-empty", "-m", text]);
+        self.oid(at, "HEAD")
+    }
+
+    fn oid(&self, at: &str, name: &str) -> Oid {
+        Oid::new(&self.git(at, &["rev-parse", name])).unwrap()
+    }
+
+    fn reading(&self, name: &str) -> Reading {
+        Reading::open(&self.at("rooms"), &self.at(name)).unwrap()
+    }
+
+    /// 利用者の設定を、架空のファイルに替えた口。
+    fn outside(&self, name: &str) -> Outside {
+        let config = UserConfig {
+            global: Some(self.at("user")),
+            system: Some(self.at("none")),
+        };
+        Outside::new(&self.reading(name), config)
+    }
+
+    fn user_config(&self, text: &str) {
+        std::fs::write(self.at("user"), text).unwrap();
+    }
+}
+
+fn slashes(path: &Path) -> String {
+    let real = std::fs::canonicalize(path).unwrap();
+    let real = real.to_str().unwrap();
+    real.strip_prefix(r"\\?\")
+        .unwrap_or(real)
+        .replace('\\', "/")
+}
+
+fn roots(found: &[&Oid], cut: bool) -> Roots {
+    let found = found.iter().map(|oid| (*oid).clone()).collect();
+    Roots { found, cut }
+}
+
+/// ACZ-25：複製、worktree、履歴を混ぜたもの、別の根だけのブランチのどれでも、元のリポジトリの根が見つかる
+#[test]
+fn acz_25_the_first_commits_are_found_wherever_the_history_goes() {
+    let place = Place::new();
+    place.repository("a");
+    let first = place.commit("a", "1");
+    let tip = place.commit("a", "2");
+    place.repository("b");
+    let other = place.commit("b", "別の最初");
+
+    let reading = place.reading("a");
+    assert_eq!(
+        reading.roots(from_ref(&tip)).unwrap(),
+        roots(&[&first], false)
+    );
+    assert_eq!(reading.roots(&[]).unwrap(), Roots::default());
+    place.git("a", &["worktree", "add", "-q", "../wt", "-b", "side"]);
+    let worktree = place.reading("wt");
+    let tips = worktree.local_tips().unwrap();
+    assert_eq!(worktree.roots(&tips).unwrap(), roots(&[&first], false));
+
+    // Aの履歴を、Bに混ぜる
+    place.git("b", &["fetch", "-q", "../a", "main"]);
+    let merge = [
+        "merge",
+        "-q",
+        "--allow-unrelated-histories",
+        "-m",
+        "m",
+        "FETCH_HEAD",
+    ];
+    place.git("b", &merge);
+    let merged = place.oid("b", "HEAD");
+    let both = roots(&[&first, &other], false);
+    assert_eq!(place.reading("b").roots(&[merged]).unwrap(), both);
+
+    // 根の違うブランチ。送るものだけを見ると、元のリポジトリが分からない
+    place.git("a", &["checkout", "-q", "--orphan", "pages"]);
+    let pages = place.commit("a", "3");
+    let reading = place.reading("a");
+    assert_eq!(
+        reading.roots(from_ref(&pages)).unwrap(),
+        roots(&[&pages], false)
+    );
+    let tips = reading.local_tips().unwrap();
+    assert_eq!(
+        reading.roots(&tips).unwrap(),
+        roots(&[&first, &pages], false)
+    );
+
+    // コミットを指さないタグは飛ばし、二重のタグはたどる
+    std::fs::write(place.at("a/blob"), "x").unwrap();
+    let blob = place.git("a", &["hash-object", "-w", "blob"]);
+    place.git("a", &["tag", "blob", &blob]);
+    place.git("a", &["tag", "-a", "v1", "-m", "t", "main"]);
+    place.git("a", &["tag", "-a", "v2", "-m", "t", "v1"]);
+    let (tag, blob) = (place.oid("a", "v2"), Oid::new(&blob).unwrap());
+    assert_eq!(
+        reading.roots(&[tag, blob]).unwrap(),
+        roots(&[&first], false)
+    );
+    assert_eq!(reading.local_tips().unwrap().len(), 2);
+}
+
+#[test]
+fn the_end_of_a_shallow_history_is_not_a_first_commit() {
+    let place = Place::new();
+    place.repository("a");
+    place.commit("a", "1");
+    place.commit("a", "2");
+    let from = format!("file://{}", slashes(&place.at("a")).trim_start_matches('/'));
+    let from = from.replacen("file://", "file:///", 1);
+    std::fs::create_dir(place.at("s")).unwrap();
+    place.git("s", &["clone", "-q", "--depth", "1", &from, "."]);
+    let reading = place.reading("s");
+    let tips = reading.local_tips().unwrap();
+    assert_eq!(reading.roots(&tips).unwrap(), roots(&[], true));
+    // 切れ目に着かない履歴には、影響しない
+    place.git("s", &["checkout", "-q", "--orphan", "own"]);
+    let own = place.commit("s", "3");
+    assert_eq!(
+        reading.roots(from_ref(&own)).unwrap(),
+        roots(&[&own], false)
+    );
+}
+
+#[test]
+fn a_name_becomes_one_number_that_is_here() {
+    let place = Place::new();
+    place.repository("a");
+    assert_eq!(place.reading("a").local_tips().unwrap(), []);
+    let one = place.commit("a", "1");
+    place.git("a", &["tag", "-a", "v1", "-m", "t"]);
+    let reading = place.reading("a");
+    for name in ["HEAD", "main", "refs/heads/main", one.as_str()] {
+        assert_eq!(reading.resolve(name).unwrap(), one, "{name}");
+    }
+    let tag = place.oid("a", "v1");
+    assert_ne!(tag, one);
+    assert_eq!(reading.resolve("refs/tags/v1").unwrap(), tag);
+    let away = "ab".repeat(20);
+    for name in [
+        "none",
+        "",
+        "--all",
+        "-q",
+        "main main",
+        "^main",
+        "main..HEAD",
+        &away,
+    ] {
+        assert_eq!(reading.resolve(name), Err(ReadError::Missing), "{name}");
+    }
+}
+
+#[test]
+fn a_forward_push_is_told_from_the_others() {
+    let place = Place::new();
+    place.repository("a");
+    let one = place.commit("a", "1");
+    let two = place.commit("a", "2");
+    place.git("a", &["reset", "-q", "--hard", one.as_str()]);
+    let side = place.commit("a", "3");
+    place.git("a", &["tag", "-a", "v2", "-m", "t", two.as_str()]);
+    let reading = place.reading("a");
+    let forward = |from: &Oid, to: &Oid| reading.is_forward(from, to).unwrap();
+    assert_eq!(forward(&one, &two), Some(true));
+    assert_eq!(forward(&two, &two), Some(true));
+    assert_eq!(forward(&one, &place.oid("a", "v2")), Some(true));
+    assert_eq!(forward(&two, &one), Some(false));
+    assert_eq!(forward(&two, &side), Some(false));
+    // 送り先の番号が、手元にない
+    let away = Oid::new(&"ab".repeat(20)).unwrap();
+    assert_eq!(forward(&away, &two), None);
+}
+
+#[test]
+fn a_destination_is_read_into_its_host() {
+    let base = Path::new("base");
+    let read = |url: &str| Destination::read(url, base);
+    for (url, host, sent) in [
+        (
+            "https://Example.TEST/a/b.git",
+            "example.test",
+            "https://example.test/a/b.git",
+        ),
+        (
+            "HTTPS://example.test:443/a",
+            "example.test",
+            "https://example.test/a",
+        ),
+        (
+            "https://org@example.test:8443/a",
+            "example.test:8443",
+            "https://org@example.test:8443/a",
+        ),
+        (
+            "ssh://git@example.test:22/a",
+            "example.test",
+            "ssh://git@example.test/a",
+        ),
+        (
+            "ssh://example.test:443/a",
+            "example.test:443",
+            "ssh://example.test:443/a",
+        ),
+        ("ssh://[::1]:2222/a", "[::1]:2222", "ssh://[::1]:2222/a"),
+        (
+            "git@example.test:a/b.git",
+            "example.test",
+            "git@example.test:a/b.git",
+        ),
+        // `~/.ssh/config` の別名は、別名のまま
+        ("Work:a/b.git", "Work", "Work:a/b.git"),
+    ] {
+        let found = read(url).unwrap();
+        assert_eq!((found.host(), found.url()), (Some(host), sent), "{url}");
+        assert!(!format!("{found:?}").contains("example"), "{found:?}");
+    }
+    for url in [
+        "https://dev:secret@example.test/a",
+        "https://dev%3Asecret@example.test/a",
+        "ssh://dev:secret@example.test/a",
+    ] {
+        assert_eq!(read(url), Err(BadDestination::HasCredential), "{url}");
+    }
+    for url in [
+        "",
+        "http://example.test/a",
+        "git://example.test/a",
+        "ftp://example.test/a",
+        "ext::sh -c true",
+        "acz::https://example.test/a",
+        "https://example.test/a?token=x",
+        "https:///a",
+        "https://-x/a",
+        "https://example.test:x/a",
+        "ssh://-oProxyCommand=x/a",
+        "-oProxyCommand=x:a",
+        "a b:c",
+        "host:",
+        "c:a",
+        "--upload-pack=x",
+        "//server/share/a.git",
+        r"\\server\share\a.git",
+        "file://server/share/a.git",
+        "file:///a%20b",
+        "https://example.test/a\nb",
+    ] {
+        assert_eq!(read(url), Err(BadDestination::Unsupported), "{url}");
+    }
+    assert_eq!(read("none"), Err(BadDestination::NotThere));
+}
+
+/// 相対の場所、`.`、`.git` を省いた書き方、`file://` は、どれも同じ絶対の場所になる
+#[test]
+fn a_place_on_this_pc_has_one_spelling() {
+    let place = Place::new();
+    std::fs::create_dir_all(place.at("work/deep")).unwrap();
+    std::fs::create_dir(place.at("架空 dst.git")).unwrap();
+    let real = slashes(&place.at("架空 dst.git"));
+    let whole = format!("file:///{}", real.trim_start_matches('/'));
+    let base = place.at("work");
+    for url in [
+        "../架空 dst.git",
+        "../架空 dst",
+        "deep/../../架空 dst.git",
+        &real,
+        &whole,
+    ] {
+        let found = Destination::read(url, &base).unwrap();
+        assert_eq!((found.url(), found.host()), (real.as_str(), None), "{url}");
+    }
+    let here = Destination::read(".", &base).unwrap();
+    assert_eq!(here.url(), slashes(&base));
+}
+
+/// 利用者と元のリポジトリの短縮を広げる。広げた後のものは、もう読み替えない
+#[test]
+fn a_destination_is_widened_once_and_then_pinned() {
+    let place = Place::new();
+    for name in ["src", "real", "other"] {
+        place.repository(name);
+        place.commit(name, name);
+    }
+    let [real, other] = ["real", "other"].map(|name| slashes(&place.at(name)));
+    let rule = |to: &str, from: &str| {
+        format!("[url \"{to}\"]\n\tinsteadOf = \"{from}\"\n\tpushInsteadOf = \"{from}\"\n")
+    };
+    // 短縮の行き先の途中までを、さらに別の所へ読み替える設定。Gitに任せると `other` に届く
+    let start = &real[..real.len() - 1];
+    let crossed = rule(&other[..other.len() - 1], start);
+    place.user_config(&(rule(&real, "short:it") + &crossed));
+    let outside = place.outside("src");
+    let to = outside.expand("short:it", &place.at("src")).unwrap();
+    assert_eq!(to.url(), real);
+    let refs = outside.refs(&to, LIMIT).unwrap();
+    assert_eq!(
+        refs,
+        [("refs/heads/main".into(), place.oid("real", "main"))]
+    );
+
+    // 同じ長さの読み替えには、固定が負ける。別の所に尋ねずに断る
+    place.user_config(&rule(&other, &real));
+    assert_eq!(outside.refs(&to, LIMIT), Err(RemoteError::Rewritten));
+
+    // 元のリポジトリの短縮も、Gitと同じに広げる
+    place.user_config("");
+    let name = format!("url.{real}.insteadOf");
+    place.git("src", &["config", &name, "own:it"]);
+    let to = outside.expand("own:it", &place.at("src")).unwrap();
+    assert_eq!(to.url(), real);
+    let bad = outside.expand("ext::sh -c true", &place.at("src"));
+    assert_eq!(bad, Err(BadDestination::Unsupported));
+}
+
+#[test]
+fn the_other_side_tells_its_branches_and_tags() {
+    let place = Place::new();
+    place.repository("src");
+    place.repository("dst");
+    let outside = place.outside("src");
+    let to = outside.expand("../dst", &place.at("src")).unwrap();
+    assert_eq!(outside.refs(&to, LIMIT).unwrap(), []);
+    let one = place.commit("dst", "1");
+    place.git("dst", &["tag", "-a", "v1", "-m", "t"]);
+    // 指す先の番号と、`HEAD` は入らない
+    let tag = place.oid("dst", "v1");
+    let want = [
+        ("refs/heads/main".to_string(), one),
+        ("refs/tags/v1".into(), tag),
+    ];
+    assert_eq!(outside.refs(&to, LIMIT).unwrap(), want);
+
+    std::fs::remove_dir_all(place.at("dst/.git")).unwrap();
+    assert_eq!(outside.refs(&to, LIMIT), Err(RemoteError::Unreachable));
+    let begun = Instant::now();
+    assert_eq!(outside.refs(&to, Duration::ZERO), Err(RemoteError::TooLong));
+    assert!(begun.elapsed() < LIMIT);
+}

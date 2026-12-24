@@ -13,6 +13,10 @@ pub struct InputId(pub u128);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MessageId(pub u128);
 
+/// 利用者が決める許可と確認。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ApprovalId(pub u128);
+
 /// ほかのThreadから届くもの。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mail {
@@ -39,6 +43,8 @@ pub enum Own {
     Closed(MessageId),
     /// 返信を、利用者が送らないと決めた。中身は添えない。
     Undelivered(MessageId),
+    /// 確認を求めたpushが、どう終わったか（10章）。pushしたThreadにだけ届ける。
+    Pushed(ApprovalId),
 }
 
 /// 送り手と種類。利用者からの「依頼」のような、あり得ない組は作れない。

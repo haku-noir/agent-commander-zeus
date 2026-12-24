@@ -18,6 +18,7 @@
 //! - [`bind_actor`]：担当の結び付け
 //! - [`Permissions`]：権限
 //! - [`proxy_origin`]：代理の記録の発端
+//! - [`decide_push`]：pushの扱い
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -36,6 +37,7 @@ mod next;
 mod permission;
 mod place;
 mod proxy;
+mod push;
 mod restore;
 mod transition;
 mod turn;
@@ -60,12 +62,16 @@ pub use flow::{
     ThreadFlow, TurnFlow, Values, Written, compute,
 };
 pub use follow::{find_cycles, follow_up};
-pub use input::{Input, InputId, Inputs, Mail, MessageId, Own, Source, ThreadId};
+pub use input::{ApprovalId, Input, InputId, Inputs, Mail, MessageId, Own, Source, ThreadId};
 pub use limit::{AfterLimit, LIMITS_IN_A_ROW, NoResume, QuotaSeen, after_limit_is_lifted};
 pub use next::{NextStep, Reason, next_step};
 pub use permission::{Denied, Permissions, Permit, Range, StartPlace, needed_to_send};
 pub use place::{Slot, place};
 pub use proxy::{OriginRefusal, proxy_origin};
+pub use push::{
+    Audience, Checked, PushDenied, PushFacts, PushNeed, PushPolicy, PushRef, PushRuling, PushStep,
+    Repositories, RepositoryRule, decide_push,
+};
 pub use restore::{
     Ceiling, Numbers, NumbersRefusal, Restored, extend_ceiling, numbers_after_restore,
 };

@@ -93,7 +93,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "入力の進みと文。待っていた入力は、利用者が確かめるまで送らない",
         "turn_inputs",
-        "id thread_id turn kind body attachments from_thread message_id about_turn origin_ref written_turn written_reads delivery token steer_state carried resent_from moved_from created_at withdrawn_at",
+        "id thread_id turn kind body attachments from_thread message_id about_turn approval_id origin_ref written_turn written_reads delivery token steer_state carried resent_from moved_from created_at withdrawn_at",
     ),
     (
         "相手から最後に読んだ値。使う値の方を拾う",
@@ -139,7 +139,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "戻すと、待ちの許可は取り下げ、送り終えていないpushは、送れたか分からないものにする",
         "approvals",
-        "id thread_id turn kind subject state answer repository_id remote commits deletes_ref findings grant_id send_state handed created_at decided_at",
+        "id thread_id turn kind subject state answer repository_id remote commits deletes_ref findings grant_id send_state send_why handed created_at decided_at",
     ),
     (
         "足したことと、語と種類を変えたことを拾う",

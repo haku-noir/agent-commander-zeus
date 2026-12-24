@@ -558,7 +558,8 @@ CREATE TABLE thread_pairs (
 
 -- Turnに入れる入力。ほかのThreadから届いたものと、それについての知らせは message_id で本文を指す。
 -- halted は「止まった」の知らせで、about_turn は止まったTurn。undelivered は、利用者が返信を送らないと
--- 決めたことの知らせ。origin_ref はWMHとKBPの参照。
+-- 決めたことの知らせ。push は、確認を求めたpushがどう終わったかの知らせで、approval_id がその確認を指す。
+-- 文は、渡すときの状態から作る。origin_ref はWMHとKBPの参照。
 -- steer は差し込み。結果は、差し込み中（saving）、読まれた（read）、分からない（unknown）、分からないものを
 -- 送り直した（resent）。read と resent は終わりで、もう変えられない。
 -- token は入力の番号で、差し込みと、まとめたTurnの入力が持つ。
@@ -582,12 +583,13 @@ CREATE TABLE turn_inputs (
     turn          INTEGER NOT NULL,
     kind          TEXT NOT NULL CHECK (kind IN ('user', 'request', 'question', 'reply', 'notice',
                       'withdrawn', 'wmh', 'kbp', 'resume', 'reminder', 'silent', 'halted', 'closed',
-                      'undelivered')),
+                      'undelivered', 'push')),
     body          TEXT,
     attachments   TEXT NOT NULL DEFAULT '[]' CHECK (json_type(attachments) = 'array'),
     from_thread   TEXT REFERENCES threads (id),
     message_id    TEXT REFERENCES messages (id),
     about_turn    INTEGER,
+    approval_id   TEXT REFERENCES approvals (id),
     origin_ref    TEXT,
     source_ai     TEXT CHECK (source_ai IS NULL
                       OR (json_valid(source_ai)
@@ -613,7 +615,8 @@ CREATE TABLE turn_inputs (
     CONSTRAINT input_sender CHECK ((from_thread IS NOT NULL)
         = (kind IN ('request', 'question', 'reply', 'notice', 'withdrawn'))),
     CONSTRAINT input_message CHECK ((message_id IS NOT NULL)
-        = (kind NOT IN ('user', 'wmh', 'kbp', 'resume'))),
+        = (kind NOT IN ('user', 'wmh', 'kbp', 'resume', 'push'))),
+    CONSTRAINT input_approval CHECK ((approval_id IS NOT NULL) = (kind = 'push')),
     CONSTRAINT input_about CHECK ((about_turn IS NOT NULL) = (kind = 'halted')),
     CONSTRAINT source_value_has_time CHECK ((source_ai IS NULL) = (source_checked_at IS NULL)),
     CONSTRAINT read_value_is_enforced CHECK (source_ai IS NULL OR enforced_ai IS NOT NULL),
@@ -625,14 +628,15 @@ CREATE TABLE turn_inputs (
     CONSTRAINT steer_is_whole CHECK ((delivery = 'steer') = (steer_state IS NOT NULL)
         AND (delivery = 'with_turn' OR token IS NOT NULL)),
     CONSTRAINT only_steer_is_carried CHECK (carried = 0 OR delivery = 'steer'),
-    CONSTRAINT not_steerable CHECK (delivery <> 'steer' OR kind NOT IN ('request', 'reply')),
+    CONSTRAINT not_steerable CHECK (delivery <> 'steer' OR kind NOT IN ('request', 'reply', 'push')),
     CONSTRAINT steer_is_not_withdrawn CHECK (withdrawn_at IS NULL OR delivery = 'with_turn')
 ) STRICT, WITHOUT ROWID;
 
 -- Threadの判断には、本文のほかを全部読む。本文は大きいので、索引だけで足りるようにする
 CREATE INDEX turn_inputs_turn ON turn_inputs (thread_id, turn, kind, from_thread, message_id, about_turn,
-    delivery, token, steer_state, carried, resent_from, withdrawn_at);
+    approval_id, delivery, token, steer_state, carried, resent_from, withdrawn_at);
 CREATE INDEX turn_inputs_message ON turn_inputs (message_id) WHERE message_id IS NOT NULL;
+CREATE INDEX turn_inputs_approval ON turn_inputs (approval_id) WHERE approval_id IS NOT NULL;
 CREATE INDEX turn_inputs_resent ON turn_inputs (resent_from) WHERE resent_from IS NOT NULL;
 
 -- 依頼は、一つのTurnに一件まで
@@ -653,6 +657,12 @@ CREATE TRIGGER turn_inputs_not_erased BEFORE INSERT ON turn_inputs
 WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)
      AND NOT EXISTS (SELECT 1 FROM erase_gate)
 BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
+
+-- 会話を消すと、その会話の許可も消える。ほかの会話の入力から指すと、消せなくなる
+CREATE TRIGGER turn_inputs_own_push BEFORE INSERT ON turn_inputs
+WHEN NEW.approval_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM approvals WHERE id = NEW.approval_id AND thread_id = NEW.thread_id AND kind = 'push')
+BEGIN SELECT RAISE(ABORT, 'ACZ-48: pushの結果は、pushした会話にだけ届ける'); END;
 
 CREATE TRIGGER turn_inputs_moved BEFORE INSERT ON turn_inputs
 WHEN NEW.moved_from IS NOT NULL AND NOT EXISTS (
@@ -717,10 +727,10 @@ WHEN NEW.withdrawn_at IS NOT OLD.withdrawn_at AND (OLD.withdrawn_at IS NOT NULL 
 BEGIN SELECT RAISE(ABORT, 'ACZ-2: 取り下げは、待ちの間に一度だけ。取り消せない'); END;
 
 CREATE TRIGGER turn_inputs_keep_content BEFORE UPDATE ON turn_inputs
-WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.message_id, NEW.about_turn, NEW.written_turn,
-      NEW.written_reads, NEW.created_at)
-     IS NOT (OLD.id, OLD.kind, OLD.from_thread, OLD.message_id, OLD.about_turn, OLD.written_turn,
-      OLD.written_reads, OLD.created_at)
+WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.message_id, NEW.about_turn, NEW.approval_id,
+      NEW.written_turn, NEW.written_reads, NEW.created_at)
+     IS NOT (OLD.id, OLD.kind, OLD.from_thread, OLD.message_id, OLD.about_turn, OLD.approval_id,
+      OLD.written_turn, OLD.written_reads, OLD.created_at)
      OR ((NEW.body, NEW.attachments, NEW.origin_ref, NEW.resent_from, NEW.moved_from)
          IS NOT (OLD.body, OLD.attachments, OLD.origin_ref, OLD.resent_from, OLD.moved_from)
          AND NOT EXISTS (SELECT 1 FROM erase_gate))

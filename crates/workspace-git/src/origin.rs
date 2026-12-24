@@ -1,0 +1,99 @@
+//! 送る元が、どのリポジトリかを見分ける（docs/DETAIL.md 10章、ACZ-25）。
+//!
+//! リポジトリIDは、最初のコミットの番号。複製とworktreeでも変わらない。
+
+use std::collections::BTreeSet;
+
+use crate::outgoing::{Oid, ReadError, Reading};
+
+/// たどり着いた、最初のコミット。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Roots {
+    pub found: BTreeSet<Oid>,
+    /// 途中までしかない履歴の、切れ目に着いた。ほかにも根があるかもしれない。
+    pub cut: bool,
+}
+
+impl Reading {
+    /// 名前を、番号に直す。タグは、指す先ではなく、タグの番号になる。
+    ///
+    /// エージェントが後から名前を動かせるので、一つのpushで一度だけ呼び、その後は番号だけを使う。
+    pub fn resolve(&self, name: &str) -> Result<Oid, ReadError> {
+        let args = ["rev-parse", "--verify", "--end-of-options", name];
+        let told = self.ask(&args, "rev-parse");
+        let oid = told.ok().as_deref().and_then(Oid::new);
+        let oid = oid.ok_or(ReadError::Missing)?;
+        // 番号をそのまま書いたものは、手元になくても通る。
+        let here = self.objects()?.info(&oid)?;
+        here.map(|_| oid).ok_or(ReadError::Missing)
+    }
+
+    /// 手元のブランチ、タグ、今いる所の、指す先のコミット。
+    pub fn local_tips(&self) -> Result<Vec<Oid>, ReadError> {
+        const BAD: ReadError = ReadError::Unreadable("for-each-ref");
+        let format = "--format=%(objecttype) %(objectname)";
+        let told = self.ask(&["for-each-ref", format], "for-each-ref")?;
+        let mut objects = self.objects()?;
+        let mut tips = BTreeSet::new();
+        for line in told.lines() {
+            let (kind, oid) = line.split_once(' ').ok_or(BAD)?;
+            let oid = Oid::new(oid).ok_or(BAD)?;
+            match kind {
+                "commit" => drop(tips.insert(oid)),
+                "tag" => tips.extend(objects.commit_of(&oid)?),
+                _ => {}
+            }
+        }
+        // まだコミットがなければ、指す先もない。
+        tips.extend(self.resolve("HEAD").ok());
+        Ok(tips.into_iter().collect())
+    }
+
+    /// `tips` からさかのぼって、最初のコミットを全部探す。コミットを指さないものは飛ばす。
+    pub fn roots(&self, tips: &[Oid]) -> Result<Roots, ReadError> {
+        let mut objects = self.objects()?;
+        let mut input = String::new();
+        for tip in tips {
+            if let Some(commit) = objects.commit_of(tip)? {
+                input += &format!("{commit}\n");
+            }
+        }
+        if input.is_empty() {
+            return Ok(Roots::default());
+        }
+        let args = ["rev-list", "--max-parents=0", "--stdin"];
+        let told = self.start(&args, "rev-list", input)?.all()?;
+        let mut roots = Roots::default();
+        for line in String::from_utf8_lossy(&told).lines() {
+            let oid = Oid::new(line).ok_or(ReadError::Unreadable("rev-list"))?;
+            roots.found.insert(oid);
+        }
+        // 切れ目のコミットは、親がないように見えるだけ。
+        if let Some(shallow) = &self.shallow {
+            let ends = std::fs::read_to_string(shallow);
+            let ends = ends.map_err(|_| ReadError::Unreadable("shallow"))?;
+            for end in ends.lines().filter_map(|line| Oid::new(line.trim())) {
+                roots.cut |= roots.found.remove(&end);
+            }
+        }
+        Ok(roots)
+    }
+
+    /// `from` から `to` へが早送りか。`from` が手元になければ、分からないので `None`。
+    pub fn is_forward(&self, from: &Oid, to: &Oid) -> Result<Option<bool>, ReadError> {
+        let mut objects = self.objects()?;
+        if objects.info(from)?.is_none() {
+            return Ok(None);
+        }
+        let (Some(from), Some(to)) = (objects.commit_of(from)?, objects.commit_of(to)?) else {
+            return Ok(Some(false));
+        };
+        let args = ["merge-base", "--is-ancestor", from.as_str(), to.as_str()];
+        let status = self.command(&args).status().map_err(|_| ReadError::Spawn)?;
+        match status.code() {
+            Some(0) => Ok(Some(true)),
+            Some(1) => Ok(Some(false)),
+            _ => Err(ReadError::Failed("merge-base")),
+        }
+    }
+}

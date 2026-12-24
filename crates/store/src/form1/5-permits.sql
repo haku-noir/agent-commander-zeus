@@ -37,7 +37,13 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-41: 許した範囲と時間は変えられず、
 -- handed は、決めたことをプロバイダに返せたか。yes なら返した、no なら返せず使われなかった、unknown なら
 -- 返せたか分からない。決めてから返すまでの間はNULLで、その間に落ちたら、次に始めるときに unknown にする。
 -- 返す相手のプロセスが待っているもの（run、tool、external）だけが持つ
--- findings は、見つけたものの種類（kind）、場所（place）、確かめた印（seen）だけ。値は入れない
+-- findings は、見つけたものの種類（kind）、場所（place）、確かめた印（seen）だけ。値は入れない。pushでNULLなら、
+-- まだ調べている。その間は、許可できない
+-- send_why は、送らなかったか、送れたか分からないわけ。相手の返した文は、鍵の一部を含み得るので残さない。
+--   moved：登録したときの番号から、送り先が動いていた。not_forward：早送りでない。
+--   foreign：送り先の番号が、手元にない。gone：送るコミットが、もうない。refused：相手が断った。
+--   unreachable：送り先につながらないか、認証できない。too_long：時間の上限を過ぎた。
+--   not_arrived：途中で落ち、送り先を見ると届いていなかった
 CREATE TABLE approvals (
     id            TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
     thread_id     TEXT NOT NULL,
@@ -53,13 +59,16 @@ CREATE TABLE approvals (
     findings      TEXT CHECK (json_type(findings) = 'array'),
     grant_id      TEXT REFERENCES push_grants (id),
     send_state    TEXT CHECK (send_state IN ('sending', 'sent', 'failed', 'unknown')),
+    send_why      TEXT CHECK (send_why IN ('moved', 'not_forward', 'foreign', 'gone', 'refused',
+                      'unreachable', 'too_long', 'not_arrived')),
     handed        TEXT CHECK (handed IN ('yes', 'no', 'unknown')),
     created_at    TEXT NOT NULL,
     decided_at    TEXT,
     FOREIGN KEY (thread_id, turn) REFERENCES turns (thread_id, number),
     CONSTRAINT decided_has_time CHECK ((state = 'waiting') = (decided_at IS NULL)),
     CONSTRAINT push_is_whole CHECK (CASE kind
-        WHEN 'push' THEN repository_id IS NOT NULL AND remote IS NOT NULL AND findings IS NOT NULL
+        WHEN 'push' THEN repository_id IS NOT NULL AND remote IS NOT NULL
+                         AND (findings IS NOT NULL OR state <> 'allowed')
                          AND (commits IS NOT NULL OR deletes_ref = 1)
         ELSE repository_id IS NULL AND remote IS NULL AND commits IS NULL AND findings IS NULL
              AND grant_id IS NULL AND deletes_ref = 0 END),
@@ -67,7 +76,9 @@ CREATE TABLE approvals (
     CONSTRAINT handed_after_an_answer CHECK (handed IS NULL
         OR (state IN ('allowed', 'denied') AND kind IN ('run', 'tool', 'external'))),
     CONSTRAINT only_allowed_push_is_sent CHECK (send_state IS NULL
-        OR (kind = 'push' AND state = 'allowed'))
+        OR (kind = 'push' AND state = 'allowed')),
+    CONSTRAINT unsent_has_why CHECK (CASE WHEN send_state IS 'failed' THEN send_why IS NOT NULL
+        ELSE send_why IS NULL OR send_state IS 'unknown' END)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TRIGGER approvals_no_replace BEFORE INSERT ON approvals
@@ -110,6 +121,10 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-31: 尋ねた内容と、送るコミットは変
 CREATE TRIGGER approvals_once BEFORE UPDATE ON approvals
 WHEN (OLD.state <> 'waiting' AND (NEW.state, NEW.decided_at) IS NOT (OLD.state, OLD.decided_at))
      OR (OLD.handed IS NOT NULL AND NEW.handed IS NOT OLD.handed)
+     -- 調べ終えたことと、確かめた印は、決める前にだけ変えられる
+     OR (OLD.findings IS NOT NULL AND NEW.findings IS NULL)
+     OR (OLD.state <> 'waiting' AND NEW.findings IS NOT OLD.findings
+         AND NOT EXISTS (SELECT 1 FROM erase_gate))
      OR (NEW.send_state IS NOT OLD.send_state AND NOT CASE
             WHEN OLD.send_state IS NULL THEN NEW.send_state = 'sending'
             WHEN OLD.send_state = 'sending' THEN ifnull(NEW.send_state IN ('sent', 'failed', 'unknown'), 0)

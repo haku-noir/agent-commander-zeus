@@ -3,8 +3,10 @@
 //! ここにあるのは読み取りだけで、`git` コマンドを呼んで結果を解釈する。
 //! worktree の作成やコピーオンライトでの複製は、まだ無い。
 
+mod origin;
 mod outgoing;
 mod parse;
+mod remote;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,8 +15,10 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 pub use acz_os_platform::{FsCapabilities, detect_capabilities};
+pub use origin::Roots;
 pub use outgoing::{Change, Changes, ObjectKind, Objects, Oid, ReadError, Reading};
 pub use parse::{parse_status, parse_worktree_list};
+pub use remote::{BadDestination, Destination, Outside, RemoteError, UserConfig};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
