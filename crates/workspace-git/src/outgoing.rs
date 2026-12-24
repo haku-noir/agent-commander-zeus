@@ -83,15 +83,17 @@ impl std::fmt::Debug for Change {
 /// 一つのリポジトリを読む口。
 #[derive(Debug, Clone)]
 pub struct Reading {
+    /// 読むリポジトリ。名前を番号に直すときだけ使う。
+    pub(crate) repository: PathBuf,
     /// ACZの空のリポジトリ。
-    room: PathBuf,
+    pub(crate) room: PathBuf,
     objects: PathBuf,
     /// 浅い複製の、履歴の切れ目。
-    shallow: Option<PathBuf>,
+    pub(crate) shallow: Option<PathBuf>,
 }
 
-/// 引き継いだ `GIT_*` を外し、設定を読まない `git`。
-fn git(nothing: &Path) -> Command {
+/// 引き継いだ `GIT_*` を外した `git`。
+pub(crate) fn plain_git() -> Command {
     let mut command = Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name
@@ -103,13 +105,20 @@ fn git(nothing: &Path) -> Command {
         }
     }
     command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", nothing)
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stderr(Stdio::null());
     configure_background(&mut command);
+    command
+}
+
+/// 利用者の設定も読まない `git`。
+fn git(nothing: &Path) -> Command {
+    let mut command = plain_git();
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", nothing);
     command
 }
 
@@ -151,13 +160,21 @@ impl Reading {
             text_of(command, "init")?;
         }
         Ok(Self {
+            repository: repository.into(),
             room,
             objects,
             shallow: shallow.is_file().then_some(shallow),
         })
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    /// 元のリポジトリの中で、名前を調べる。
+    pub(crate) fn ask(&self, args: &[&str], name: &'static str) -> Result<String, ReadError> {
+        let mut command = git(&self.room.with_file_name("nothing"));
+        command.arg("-C").arg(&self.repository).args(args);
+        text_of(command, name)
+    }
+
+    pub(crate) fn command(&self, args: &[&str]) -> Command {
         let mut command = git(&self.room.with_file_name("nothing"));
         command.arg("--git-dir").arg(&self.room).args(args);
         // `;` などを含む場所も渡せるよう、引用する。
@@ -171,7 +188,12 @@ impl Reading {
     }
 
     /// 標準入力に書きながら、標準出力を読む。
-    fn start(&self, args: &[&str], name: &'static str, input: String) -> Result<Piped, ReadError> {
+    pub(crate) fn start(
+        &self,
+        args: &[&str],
+        name: &'static str,
+        input: String,
+    ) -> Result<Piped, ReadError> {
         let mut child = self
             .command(args)
             .stdin(Stdio::piped())
@@ -295,14 +317,14 @@ impl Reading {
 
 /// 動いている `git`。
 #[derive(Debug)]
-struct Piped {
+pub(crate) struct Piped {
     child: Child,
     output: BufReader<ChildStdout>,
     name: &'static str,
 }
 
 impl Piped {
-    fn all(mut self) -> Result<Vec<u8>, ReadError> {
+    pub(crate) fn all(mut self) -> Result<Vec<u8>, ReadError> {
         let mut out = Vec::new();
         self.output
             .read_to_end(&mut out)
@@ -508,7 +530,8 @@ impl Objects {
         }
     }
 
-    fn commit_of(&mut self, tip: &Oid) -> Result<Option<Oid>, ReadError> {
+    /// 指す先のコミット。コミットを指さなければ `None`。
+    pub(crate) fn commit_of(&mut self, tip: &Oid) -> Result<Option<Oid>, ReadError> {
         let (_, kind, at) = self.tags(tip)?;
         Ok((kind == ObjectKind::Commit).then_some(at))
     }
