@@ -3,7 +3,7 @@
 use super::*;
 use crate::{ApprovalKind, Notice, Operation};
 use crate::{
-    ChangeError, GitPlace, NewApproval, NewThread, NewWorkspace, Page, Reader, Root, ThreadChange,
+    ChangeError, GitPlace, NewApproval, NewThread, NewWorkspace, Page, Reader, ThreadChange,
 };
 
 const ROOT: &str = "1111111111111111111111111111111111111111";
@@ -19,13 +19,15 @@ fn op_id(number: u128) -> Operation<'static> {
     }
 }
 
-fn folder(path: &str, git: Option<Root>) -> NewWorkspace {
+/// `roots` が `None` なら、普通のフォルダ
+fn folder(path: &str, roots: Option<&[&str]>) -> NewWorkspace {
     NewWorkspace {
         name: "写真".into(),
         path: path.into(),
-        git: git.map(|root| GitPlace {
+        git: roots.map(|roots| GitPlace {
             worktree: false,
-            root,
+            roots: roots.iter().map(|root| root.to_string()).collect(),
+            cut: false,
         }),
     }
 }
@@ -73,7 +75,7 @@ fn made_thread() -> (Place, Writer, ThreadId) {
 #[test]
 fn a_place_is_registered_once_and_keeps_its_repository() {
     let (place, mut writer) = begin();
-    let add = |writer: &mut Writer, op: u128, path: &str, git| {
+    let add = |writer: &mut Writer, op: u128, path: &str, git: Option<&[&str]>| {
         made_id(
             writer
                 .add_workspace(&op_id(op), &folder(path, git))
@@ -81,33 +83,23 @@ fn a_place_is_registered_once_and_keeps_its_repository() {
         )
     };
     // コミットのないリポジトリには、IDを割り当てる
-    let (first, created) = add(&mut writer, 1, "Z:/work/photo", Some(Root::Unknown));
+    let (first, created) = add(&mut writer, 1, "Z:/work/photo", Some(&[]));
     assert!(created);
     let assigned = place.one("SELECT id FROM repositories");
     assert_eq!(assigned.len(), 26);
     place.raw("UPDATE repositories SET push_policy = 'deny'");
     // 書き方が違っても、同じ場所。最初のコミットができたら、同じ行に結び付け、禁止を引き継ぐ
-    let again = add(
-        &mut writer,
-        2,
-        "Z:/work/photo/",
-        Some(Root::Only(ROOT.into())),
-    );
+    let again = add(&mut writer, 2, "Z:/work/photo/", Some(&[ROOT]));
     assert_eq!(again, (first, false));
     let all = "SELECT group_concat(id || root_commit || push_policy) FROM repositories";
     assert_eq!(place.one(all), format!("{assigned}{ROOT}deny"));
     // 同じ操作IDの送り直しでは、何も変えない
     assert_eq!(
-        add(&mut writer, 1, "Z:/work/photo", Some(Root::Unknown)),
+        add(&mut writer, 1, "Z:/work/photo", Some(&[])),
         (first, true)
     );
     // 複製も、最初のコミットで同じリポジトリになる
-    let (copy, _) = add(
-        &mut writer,
-        3,
-        "Z:/work/copy",
-        Some(Root::OneOf(ROOT.into())),
-    );
+    let (copy, _) = add(&mut writer, 3, "Z:/work/copy", Some(&[ROOT]));
     let mine = |id: Ulid| format!("SELECT repository_id FROM workspaces WHERE id = '{id}'");
     assert_eq!(place.one(&mine(copy)), assigned);
     // 普通のフォルダに見えても、前のリポジトリを外さない
@@ -115,12 +107,7 @@ fn a_place_is_registered_once_and_keeps_its_repository() {
     assert_eq!(place.one(&mine(copy)), assigned);
     // 最初のコミットが一つなら、その番号がIDになる。後からGitになった場所も合わせる
     let (plain, _) = add(&mut writer, 5, "Z:/work/plain", None);
-    add(
-        &mut writer,
-        6,
-        "Z:/work/plain",
-        Some(Root::Only(OTHER.into())),
-    );
+    add(&mut writer, 6, "Z:/work/plain", Some(&[OTHER]));
     assert_eq!(place.one(&mine(plain)), OTHER);
     let kind = format!("SELECT kind || rev FROM workspaces WHERE id = '{plain}'");
     assert_eq!(place.one(&kind), "git2");
@@ -297,16 +284,10 @@ fn the_gate_reads_what_is_set_now() {
     writer.set_approval_mode("auto").unwrap();
     writer.set_approval_mode("turbo").unwrap();
     writer
-        .add_workspace(
-            &op_id(5),
-            &folder("Z:/work/secret", Some(Root::Only(ROOT.into()))),
-        )
+        .add_workspace(&op_id(5), &folder("Z:/work/secret", Some(&[ROOT])))
         .unwrap();
     writer
-        .add_workspace(
-            &op_id(6),
-            &folder("Z:/work/old", Some(Root::Only(OTHER.into()))),
-        )
+        .add_workspace(&op_id(6), &folder("Z:/work/old", Some(&[OTHER])))
         .unwrap();
     place.raw(&format!(
         "UPDATE repositories SET audience = 'local', push_policy = 'deny' WHERE id = '{ROOT}';
@@ -411,4 +392,132 @@ fn browsers_settings_and_notices_are_kept() {
     assert_eq!(reader.notices(true, 9).unwrap().0.len(), 2);
     assert_eq!(writer.read_notices(None).unwrap(), 2);
     assert_eq!(reader.notices(true, 9).unwrap(), (vec![], 0));
+}
+
+/// 登録し直しで、禁止と凍結が外れない（ACZ-25）
+mod registering_again {
+    use super::*;
+
+    const PLACE: &str = "Z:/work/photo";
+
+    /// `roots` のリポジトリとして `PLACE` を登録し、`rule` を設定する
+    fn begin_with(roots: &[&str], rule: &str) -> (Place, Writer, String) {
+        let (place, mut writer) = begin();
+        let done = writer.add_workspace(&op_id(1), &folder(PLACE, Some(roots)));
+        done.unwrap();
+        place.raw(&format!("UPDATE repositories SET {rule}"));
+        let id = place.one("SELECT id FROM repositories");
+        (place, writer, id)
+    }
+
+    /// 別の作業場所の、別の行を先に作る
+    fn other(place: &Place, writer: &mut Writer, root: &str, rule: &str) {
+        let done = writer.add_workspace(&op_id(2), &folder("Z:/work/copy", Some(&[root])));
+        done.unwrap();
+        place.raw(&format!(
+            "UPDATE repositories SET {rule} WHERE root_commit = '{root}'"
+        ));
+    }
+
+    fn again(writer: &mut Writer, op: u128, roots: &[&str], cut: bool) {
+        let mut same = folder(PLACE, Some(roots));
+        same.git.as_mut().unwrap().cut = cut;
+        writer.add_workspace(&op_id(op), &same).unwrap();
+    }
+
+    fn rule_of(place: &Place, path: &str) -> String {
+        place.one(&format!(
+            "SELECT r.id || ' ' || ifnull(audience, '-') || ' ' || ifnull(push_policy, '-') || ' '
+                 || ifnull(push_refs, '-') || iif(frozen_at IS NULL, '', ' frozen')
+             FROM workspaces JOIN repositories AS r ON r.id = repository_id WHERE path = '{path}'"
+        ))
+    }
+
+    fn replaced(place: &Place) -> String {
+        place.one("SELECT count(*) FROM notifications WHERE kind = 'repository_replaced'")
+    }
+
+    /// 割り当てたIDの行のほかに、同じ最初のコミットの行が、先にできていた
+    #[test]
+    fn two_rows_of_one_repository_keep_the_stricter() {
+        let deny = "push_policy = 'deny', frozen_at = 'x'";
+        let (place, mut writer, _) = begin_with(&[], deny);
+        let listed =
+            r#"audience = 'private', push_policy = 'listed', push_refs = '["refs/heads/a"]'"#;
+        other(&place, &mut writer, ROOT, listed);
+        again(&mut writer, 3, &[ROOT], false);
+        let want = format!("{ROOT} private deny - frozen");
+        assert_eq!(rule_of(&place, PLACE), want);
+        assert_eq!(rule_of(&place, "Z:/work/copy"), want);
+        assert_eq!(replaced(&place), "0");
+
+        // 逆に、後からできた行の方が厳しくても同じ
+        let (place, mut writer, _) =
+            begin_with(&[], "audience = 'private', push_policy = 'confirm'");
+        other(
+            &place,
+            &mut writer,
+            ROOT,
+            "audience = 'local', push_policy = 'deny'",
+        );
+        again(&mut writer, 3, &[ROOT], false);
+        assert_eq!(rule_of(&place, PLACE), format!("{ROOT} local deny -"));
+
+        // どちらも「決めたものだけ」なら、両方にあるものだけ
+        let refs = |refs: &str| format!("push_policy = 'listed', push_refs = '{refs}'");
+        let (place, mut writer, _) = begin_with(&[], &refs(r#"["refs/heads/a","refs/heads/b"]"#));
+        other(
+            &place,
+            &mut writer,
+            ROOT,
+            &refs(r#"["refs/heads/b","refs/heads/c"]"#),
+        );
+        again(&mut writer, 3, &[ROOT], false);
+        let want = format!(r#"{ROOT} - listed ["refs/heads/b"]"#);
+        assert_eq!(rule_of(&place, PLACE), want);
+    }
+
+    /// 別の根の履歴を足して、選ばれる一つが変わっても、付け替えない
+    #[test]
+    fn another_first_commit_does_not_move_the_place() {
+        let (place, mut writer, before) = begin_with(&[OTHER], "push_policy = 'deny'");
+        other(&place, &mut writer, ROOT, "push_policy = 'confirm'");
+        assert!(ROOT < OTHER, "選ばれる一つは、足した方になる");
+        again(&mut writer, 3, &[ROOT, OTHER], false);
+        assert_eq!(rule_of(&place, PLACE), format!("{before} - deny -"));
+        // 混ざった側の設定は、変えない
+        assert_eq!(
+            rule_of(&place, "Z:/work/copy"),
+            format!("{ROOT} - confirm -")
+        );
+        // 途中までの履歴で、前のコミットが見えないだけかもしれない
+        again(&mut writer, 4, &[ROOT], true);
+        assert_eq!(rule_of(&place, PLACE), format!("{before} - deny -"));
+        assert_eq!(replaced(&place), "0");
+    }
+
+    /// 前のコミットが一つもない。置き換わったことを知らせ、設定は引き継ぐ
+    #[test]
+    fn a_replaced_repository_is_told_and_is_not_looser() {
+        for known in [false, true] {
+            let (place, mut writer, before) = begin_with(&[OTHER], "push_policy = 'deny'");
+            if known {
+                other(
+                    &place,
+                    &mut writer,
+                    ROOT,
+                    "audience = 'public', push_policy = 'confirm'",
+                );
+            }
+            again(&mut writer, 3, &[], false);
+            assert_eq!(rule_of(&place, PLACE), format!("{before} - deny -"));
+            assert_eq!(replaced(&place), "0");
+            again(&mut writer, 4, &[ROOT], false);
+            let audience = if known { "public" } else { "-" };
+            assert_eq!(rule_of(&place, PLACE), format!("{ROOT} {audience} deny -"));
+            assert_eq!(replaced(&place), "1");
+            let told = "SELECT (body ->> 'before') || (body ->> 'after') FROM notifications";
+            assert_eq!(place.one(told), format!("{before}{ROOT}"));
+        }
+    }
 }

@@ -78,8 +78,8 @@ pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
     Allowing, ApprovalRow, ChangeError, CutResult, EventRow, GateFacts, GitPlace, HoldRow,
-    InputRow, NewThread, NewWorkspace, NoticeRow, Page, PushRow, Root, SendEnd, StoredRef,
-    ThreadChange, ThreadRow, ToSend, TurnRow, WorkspaceRow, push_step_name,
+    InputRow, NewThread, NewWorkspace, NoticeRow, Page, PushRow, SendEnd, StoredRef, ThreadChange,
+    ThreadRow, ToSend, TurnRow, WorkspaceRow, push_step_name,
 };
 pub use turns::{
     Answer, Approval, ApprovalKind, Asked, Checked, Content, Event, Found, Fresh, GivenItem,

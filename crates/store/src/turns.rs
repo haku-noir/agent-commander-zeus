@@ -32,7 +32,7 @@ use crate::talk::Unsettled;
 
 pub use limit::Limited;
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
-pub use places::{ChangeError, GitPlace, NewThread, NewWorkspace, Root, ThreadChange};
+pub use places::{ChangeError, GitPlace, NewThread, NewWorkspace, ThreadChange};
 pub use port::{Answer, Fresh, Once, Startable};
 pub use push::{Asked, Found, KnownRepository, NewPush, PushFrom, ScanSettings, Unscanned};
 pub use pushed::{Allowing, SendEnd, StoredRef, ToSend, push_step_name};

@@ -1,13 +1,13 @@
 //! 作業場所、会話、設定、覚えたブラウザを、作る口と変える口。Turnの状態は変えない。
 
 use acz_os_platform::workspace_path_key;
-use acz_rules::ThreadId;
+use acz_rules::{Audience, PushPolicy, RepositoryRule, ThreadId};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::names::{id, number};
-use super::push::{PushFrom, repository};
-use super::with;
+use super::push::{KnownRepository, PushFrom, known_repositories, repository};
+use super::with::{self, Notice};
 use super::{Standing, TurnError};
 use crate::ai::AiValue;
 use crate::db::{WriteTx, Writer};
@@ -54,17 +54,10 @@ pub struct NewWorkspace {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitPlace {
     pub worktree: bool,
-    pub root: Root,
-}
-
-/// 最初のコミット。リポジトリを見分ける
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Root {
-    /// まだコミットがないか、履歴が途中までしかない。IDを割り当てる
-    Unknown,
-    Only(String),
-    /// 二つ以上ある。その一つ
-    OneOf(String),
+    /// 見つかった、最初のコミットの全部。リポジトリを見分ける。まだコミットがなければ、空
+    pub roots: Vec<String>,
+    /// 履歴が途中までしかないので、ほかにも最初のコミットがあるかもしれない
+    pub cut: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -318,30 +311,137 @@ fn item(kind: &str, me: &str, rev: i64, created: bool) -> Item {
     }
 }
 
-/// 作業場所のリポジトリの行。なければ、公開の区分を決めないまま作る（ACZ-34）
+/// 作業場所のリポジトリの行。なければ、公開の区分を決めないまま作る（ACZ-34）。
+///
+/// エージェントは、作業場所のGitの中身を変えられる。登録し直しで、前の行の禁止と凍結が外れないようにする。
+/// 付け替えるのは、次の二つだけで、どちらも、前の行の設定を引き継ぐ。
+///
+/// - コミットのないときに割り当てたIDの行のほかに、同じ最初のコミットの行が、もうある。
+/// - 前のコミットが一つも見つからない。別のリポジトリに置き換わったので、利用者にも知らせる。
 fn repository_of(
     tx: &mut WriteTx<'_>,
     git: &GitPlace,
     before: Option<String>,
 ) -> Result<String, ChangeError> {
-    let (root, only) = match (&git.root, before) {
-        (Root::Unknown, Some(before)) => return Ok(before),
-        (Root::Unknown, None) => {
+    let first = git.roots.iter().min().cloned();
+    let (before, root) = match (before, first) {
+        (Some(before), None) => return Ok(before),
+        (None, None) => {
             let made = tx.new_id().map_err(StoreError::from)?.to_string();
             let sql = "INSERT INTO repositories (id) VALUES (?1)";
             tx.conn().execute(sql, [&made])?;
             return Ok(made);
         }
-        (Root::Only(root) | Root::OneOf(root), before) => {
-            // 割り当てたIDに、最初のコミットを結び付ける。禁止と凍結を引き継ぐため
-            if let Some(before) = before {
-                let sql = "UPDATE repositories SET root_commit = ?2 WHERE id = ?1
-                           AND root_commit IS NULL AND id <> ?2 AND NOT EXISTS (
-                               SELECT 1 FROM repositories WHERE id = ?2 OR root_commit = ?2)";
-                tx.conn().execute(sql, [&before, root])?;
-            }
-            (root.clone(), matches!(git.root, Root::Only(_)))
+        (before, Some(root)) => {
+            let before = before.map(|id| known_repositories(tx.conn(), &[id], &[]));
+            (before.transpose()?.and_then(|mut found| found.pop()), root)
         }
     };
-    Ok(repository(tx, &PushFrom::New { root, only })?)
+    let holds = |known: &KnownRepository| {
+        let mut ids = [Some(&known.id), known.root.as_ref()].into_iter().flatten();
+        ids.any(|id| git.roots.contains(id))
+    };
+    // 途中までの履歴では、前のコミットが見えていないだけかもしれない
+    if let Some(before) = &before
+        && (holds(before) || (before.root.is_some() && git.cut))
+    {
+        return Ok(before.id.clone());
+    }
+    let same = known_repositories(tx.conn(), &git.roots, &[])?;
+    let to = same.iter().min_by_key(|known| known.root.clone());
+    let Some(before) = before else {
+        return Ok(match to {
+            Some(known) => known.id.clone(),
+            None => new_repository(tx, git, root)?,
+        });
+    };
+    let replaced = before.root.is_some();
+    let to = match to {
+        Some(known) => known.id.clone(),
+        None if replaced => new_repository(tx, git, root)?,
+        None => {
+            let sql = "UPDATE repositories SET root_commit = ?2 WHERE id = ?1";
+            tx.conn().execute(sql, [&before.id, &root])?;
+            return Ok(before.id);
+        }
+    };
+    let rules = same.into_iter().map(|known| known.rule);
+    let rule = rules.fold(before.rule, strictest);
+    tighten(tx, &to, &rule)?;
+    if replaced {
+        let body = json!({ "before": before.id, "after": to });
+        let notice = Notice {
+            kind: "repository_replaced".into(),
+            thread: None,
+            body,
+            once: None,
+        };
+        with::notify(tx, &notice)?;
+    } else {
+        // 同じリポジトリだと分かった。前の行を使っていた、ほかの作業場所も合わせる
+        let sql =
+            "UPDATE workspaces SET repository_id = ?2, rev = rev + 1 WHERE repository_id = ?1";
+        tx.conn().execute(sql, [&before.id, &to])?;
+    }
+    Ok(to)
+}
+
+fn new_repository(tx: &mut WriteTx<'_>, git: &GitPlace, root: String) -> Result<String, TurnError> {
+    let only = git.roots.len() == 1 && !git.cut;
+    repository(tx, &PushFrom::New { root, only })
+}
+
+/// 二つの設定の、厳しい方。決めていない側は、決めた側に合わせる
+fn strictest(a: RepositoryRule, b: RepositoryRule) -> RepositoryRule {
+    let audience = |of: &RepositoryRule| match of.audience {
+        None => 0,
+        Some(Audience::Private) => 1,
+        Some(Audience::Public) => 2,
+        Some(Audience::Local) => 3,
+    };
+    RepositoryRule {
+        frozen: a.frozen || b.frozen,
+        audience: if audience(&a) >= audience(&b) {
+            a.audience
+        } else {
+            b.audience
+        },
+        policy: match (a.policy, b.policy) {
+            (Some(PushPolicy::Deny), _) | (_, Some(PushPolicy::Deny)) => Some(PushPolicy::Deny),
+            (Some(PushPolicy::Listed(mut a)), Some(PushPolicy::Listed(b))) => {
+                a.retain(|name| b.contains(name));
+                Some(PushPolicy::Listed(a))
+            }
+            (Some(listed @ PushPolicy::Listed(_)), _)
+            | (_, Some(listed @ PushPolicy::Listed(_))) => Some(listed),
+            (Some(PushPolicy::Confirm), _) | (_, Some(PushPolicy::Confirm)) => {
+                Some(PushPolicy::Confirm)
+            }
+            (None, None) => None,
+        },
+    }
+}
+
+/// リポジトリの行を、`rule` に合わせる。凍結の時刻は、もうあれば変えない
+fn tighten(tx: &mut WriteTx<'_>, id: &str, rule: &RepositoryRule) -> Result<(), TurnError> {
+    let audience = rule.audience.map(|audience| match audience {
+        Audience::Public => "public",
+        Audience::Private => "private",
+        Audience::Local => "local",
+    });
+    let (policy, refs) = match &rule.policy {
+        // 「このPCだけ」は、禁止と一緒にしか書けない
+        _ if audience == Some("local") => (Some("deny"), None),
+        None => (None, None),
+        Some(PushPolicy::Deny) => (Some("deny"), None),
+        Some(PushPolicy::Confirm) => (Some("confirm"), None),
+        Some(PushPolicy::Listed(refs)) => (Some("listed"), Some(json!(refs).to_string())),
+    };
+    let at = rule.frozen.then(|| tx.now());
+    tx.conn().execute(
+        "UPDATE repositories SET audience = ?2, push_policy = ?3, push_refs = ?4,
+             frozen_at = ifnull(frozen_at, ?5) WHERE id = ?1",
+        params![id, audience, policy, refs, at],
+    )?;
+    Ok(())
 }
