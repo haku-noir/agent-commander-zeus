@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use acz_provider_traits::link::{
-    Aside, Ask, AskId, Break, Connector, How, Item, Leftover, Link, NoSteer, OpenSpec, ProcessId,
-    Signal, Token, ToolAct, Verdict, Wrote,
+    Aside, Ask, AskId, Break, Connector, EnvVars, How, Item, Leftover, Link, NoSteer, OpenSpec,
+    ProcessId, Signal, Token, ToolAct, Verdict, Wrote,
 };
 use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::LIMIT;
 
@@ -75,6 +75,8 @@ impl Gate {
 /// 開いた接続の、試験の側。
 pub struct Stage {
     pub how: How,
+    /// CLIに渡した環境変数。
+    pub env: EnvVars,
     pub signals: Sender<Signal>,
     did: Receiver<Did>,
 }
@@ -180,6 +182,7 @@ impl Connector for Puppet {
         };
         let stage = Stage {
             how: spec.how,
+            env: spec.env,
             signals,
             did: done,
         };
@@ -353,7 +356,10 @@ impl Stage {
 
     /// 道具の呼び出しと、その許可の問い合わせ。
     pub fn ask(&self, id: &str, of: Option<Token>) {
-        let input = json!({ "command": "ls" });
+        self.ask_with(id, of, json!({ "command": "ls" }));
+    }
+
+    pub fn ask_with(&self, id: &str, of: Option<Token>, input: Value) {
         let act = ToolAct::Unknown;
         self.tell(Signal::Output {
             of,

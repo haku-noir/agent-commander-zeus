@@ -576,6 +576,38 @@ fn a_question_after_the_interrupt_is_refused_on_the_spot() {
     assert_eq!(out.replies.len(), 1);
 }
 
+/// 別のエージェントのシェルは、会話のシェルと違う場所にいる。
+#[test]
+fn a_shell_of_another_agent_has_no_known_place() {
+    let place = |out: &Out| {
+        let act = out.signals.iter().find_map(|signal| match signal {
+            Signal::Ask(ask) => Some(&ask.act),
+            Signal::Output {
+                item: Item::ToolCall { act, .. },
+                ..
+            } => Some(act),
+            _ => None,
+        });
+        match act {
+            Some(ToolAct::Shell { cwd, .. }) => cwd.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let own = ShellOrigin::Tracked {
+        call_id: Some("t1".into()),
+    };
+    for (nested, want) in [(false, own), (true, ShellOrigin::Unknown)] {
+        let mut talk = Talk::started();
+        let (mut call, mut ask) = (tool_use("t1"), can_use("q1", "t1", "ls"));
+        if nested {
+            call["parent_tool_use_id"] = json!("t0");
+            ask["request"]["agent_id"] = json!("b1");
+        }
+        assert_eq!(place(&talk.hear(&[call])), want);
+        assert_eq!(place(&talk.hear(&[ask])), want);
+    }
+}
+
 /// 応答の中で待っているエージェントは、中断で一緒に止まる。裏で動くものは、止まらない。
 #[test]
 fn only_an_agent_in_the_background_keeps_asking_after_an_interrupt() {

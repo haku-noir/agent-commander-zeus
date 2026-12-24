@@ -18,8 +18,8 @@ pub use acz_fake_provider::harness::LIMIT;
 use acz_provider_traits::link::{Aside, Connector, EnvVars};
 use acz_rules::{Input, Op, Source, ThreadId, TurnNo, TurnSet};
 use acz_runner::{
-    AskAlways, Gate, News, OpenAs, Parts, PrepareError, Ready, Runner, Scene, ToPrepare, Waits,
-    plain_text,
+    AskAlways, Gate, News, OpenAs, Opening, Parts, PrepareError, Ready, Runner, Scene, ToPrepare,
+    Waits, plain_text,
 };
 use acz_store::{Content, DataRoot, SystemSource, Ulid, With, Writer};
 use rusqlite::{Connection, OpenFlags};
@@ -226,6 +226,7 @@ pub struct Plain {
     /// 準備の途中に挟むこと。
     pub prepare: Box<Prepare>,
     pub before_write: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
+    pub opening: Box<dyn Fn() -> Opening + Send + Sync>,
 }
 
 pub fn open_as(provider: &str, place: &Place, env: Vec<(String, String)>) -> OpenAs {
@@ -248,6 +249,7 @@ impl Plain {
             open,
             prepare: Box::new(|_, open| Ok(open)),
             before_write: Box::new(|| Ok(())),
+            opening: Box::new(Opening::default),
         }
     }
 }
@@ -265,6 +267,10 @@ impl Scene for Plain {
             shared: None,
             local: None,
         })
+    }
+
+    fn opening(&self, _: ThreadId) -> Opening {
+        (self.opening)()
     }
 
     fn aside(&self, _: &str) -> Option<Aside> {

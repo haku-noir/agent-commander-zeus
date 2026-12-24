@@ -557,7 +557,7 @@ impl ClaudeReader {
                         self.booking.insert(call_id.clone(), booking);
                     }
                     Item::ToolCall {
-                        act: act_of(&name, &block["input"], &call_id),
+                        act: act_in(nested(line), &name, &block["input"], &call_id),
                         input: block["input"].clone(),
                         call_id,
                         name,
@@ -698,17 +698,18 @@ impl ClaudeReader {
         let call_id = text_of(from, "tool_use_id")
             .or_else(|| text_of(request, "tool_use_id"))
             .unwrap_or_default();
+        let agent = text_of(request, "agent_id").or_else(|| text_of(from, "agent_id"));
+        let aside = agent.is_some() || nested(from);
         let ask = Ask {
             id: AskId(id.clone()),
             // どの応答のものか分からなくても、届ける。答えないと、CLI が待ち続ける。
             of: self.answer.as_ref().and_then(Answer::name),
-            act: act_of(&tool, &input, &call_id),
+            act: act_in(aside, &tool, &input, &call_id),
             outside: None,
             call_id: call_id.clone(),
             tool: tool.clone(),
             raw: input.clone(),
         };
-        let agent = text_of(request, "agent_id").or_else(|| text_of(from, "agent_id"));
         let inside = agent.as_deref().map_or(Some(true), |a| self.inside(a));
         let question = Question {
             id: AskId(id),
@@ -964,6 +965,18 @@ const INNER: &[&str] = &[
     "Skill",
     "CronList",
 ];
+
+/// `aside` は、別のエージェントの道具。シェルの現在地が会話のものと違うので、分からないとする。
+fn act_in(aside: bool, tool: &str, input: &Value, call_id: &str) -> ToolAct {
+    match act_of(tool, input, call_id) {
+        ToolAct::Shell { command, shell, .. } if aside => ToolAct::Shell {
+            command,
+            shell,
+            cwd: ShellOrigin::Unknown,
+        },
+        act => act,
+    }
+}
 
 fn act_of(tool: &str, input: &Value, call_id: &str) -> ToolAct {
     if let Some((server, name)) = tool

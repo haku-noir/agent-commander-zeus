@@ -18,7 +18,7 @@ use crate::db::End;
 use crate::linked::Running;
 use crate::quota;
 use crate::records::{said, veil};
-use crate::{News, Ruling};
+use crate::{Heard, News, Ruling};
 
 /// 上限の解除の時刻に足す余裕（ミリ秒）。時計のずれで、解ける前に送らないため。
 pub(crate) const LIMIT_MARGIN: i64 = 30_000;
@@ -253,6 +253,7 @@ impl Owner {
         if ours {
             self.shared.went_well(self.who);
         }
+        self.shared.gate.hear(self.who, Heard::AnswerEnded);
         self.ended(|running| running.completed(&read, &unread));
         Ok(())
     }
@@ -280,6 +281,7 @@ impl Owner {
         };
         let note = note.map(|note| self.env.redact(&note));
         self.interrupt(token, cause, note, vec![])?;
+        self.shared.gate.hear(self.who, Heard::AnswerEnded);
         self.ended(|running| running.broken(token));
         Ok(())
     }
@@ -318,6 +320,9 @@ impl Owner {
     }
 
     fn output(&mut self, of: Option<Token>, item: Item) -> Result<(), End> {
+        if matches!(item, Item::ToolCall { .. } | Item::ToolResult { .. }) {
+            self.shared.gate.hear(self.who, Heard::Tool(&item));
+        }
         // 送ったことのない会話の出力は、付ける所がない
         let Some(turn) = self.turn_of(of) else {
             return Ok(());
@@ -370,14 +375,14 @@ impl Owner {
             return Ok(());
         }
         let verdict = match self.shared.gate.rule(self.who, &ask) {
-            Ruling::AskPerson(kind) => {
+            Ruling::AskPerson { kind, reasons } => {
                 if self.pending.is_for_another(turn) {
                     self.flush(true)?;
                 }
                 let new = NewApproval {
                     turn,
                     kind,
-                    subject: self.subject(&ask),
+                    subject: self.subject(&ask, &reasons),
                 };
                 // ためた出力（この道具の呼び出し）と、同じ確定で保存する
                 let taken = self.pending.take(true, &self.env);
@@ -425,12 +430,13 @@ impl Owner {
     }
 
     /// 画面に出す、尋ねる内容。
-    fn subject(&self, ask: &Ask) -> Value {
+    fn subject(&self, ask: &Ask, reasons: &[String]) -> Value {
         let subject = json!({
             "call_id": ask.call_id,
             "tool": ask.tool,
             "act": act(&ask.act),
             "outside": ask.outside,
+            "reasons": reasons,
             "raw": ask.raw,
         });
         veil(&self.env, &subject)

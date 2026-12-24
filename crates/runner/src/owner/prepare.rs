@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
 
-use acz_provider_traits::link::{How, Leftover, OpenSpec, Unwritten, Wrote};
+use acz_provider_traits::link::{EnvVars, How, Leftover, OpenSpec, Unwritten, Wrote};
 use acz_rules::{
     Act, Hold, NextStep, Op, PrepId, ReturnProof, Spent, TurnNo, WritePermit, next_step,
 };
@@ -17,10 +17,13 @@ use acz_store::{NewSession, Records, SendWith, Session, SessionChange, Standing,
 use super::{Done, Live, Msg, Opened, Owner};
 use crate::db::End;
 use crate::linked::Running;
-use crate::{PrepareError, Ready, ToPrepare};
+use crate::{Heard, Opening, PrepareError, Ready, ToPrepare};
 
 /// 続けて書けなかったら、起動できないとして止める回数。
 const FAILURES: u32 = 3;
+
+/// このプロセスの間だけ持つもの。捨てると、渡した鍵が無効になる。
+pub(super) type Keep = Option<Box<dyn Send>>;
 
 pub(super) struct Prep {
     pub id: PrepId,
@@ -36,7 +39,7 @@ pub(super) enum Stage {
     /// 開き方が変わったので、前のプロセスの終わりを待っている。
     Closing(Box<Ready>),
     /// CLIを開いている。
-    Opening(Box<Ready>, Option<Box<Session>>),
+    Opening(Box<Ready>, Option<Box<Session>>, Keep),
 }
 
 impl Prep {
@@ -291,20 +294,24 @@ impl Owner {
             Some(native_id) => How::Resume { native_id },
             None => How::New,
         };
+        // 鍵は、開くたびに替える。前のプロセスの終わりで無効になるのは、前の鍵だけ
+        let Opening { env, keep } = self.shared.scene.opening(self.who);
+        let old = ready.open.env.iter().map(|(n, v)| (n.into(), v.into()));
+        let env = EnvVars::new(old.chain(env).collect());
         let spec = OpenSpec {
             how,
             cwd: ready.open.cwd.clone(),
             model: ready.open.model.clone(),
             effort: ready.open.effort.clone(),
             instructions: ready.open.instructions.clone(),
-            env: ready.open.env.clone(),
+            env: env.clone(),
             writable: ready.open.writable.clone(),
             web_search: ready.open.web_search,
             new_token: self.shared.new_token.clone(),
         };
-        self.env = ready.open.env.clone();
+        self.env = env;
         let connector = self.shared.connectors.get(&provider).cloned();
-        self.stage(Stage::Opening(ready, session.map(Box::new)));
+        self.stage(Stage::Opening(ready, session.map(Box::new), keep));
         let Some(id) = self.prep.as_ref().map(|prep| prep.id) else {
             return Ok(());
         };
@@ -333,7 +340,7 @@ impl Owner {
         let Some(prep) = self.prep.take_if(|prep| prep.id == id) else {
             return Ok(());
         };
-        let Stage::Opening(ready, session) = prep.stage else {
+        let Stage::Opening(ready, session, keep) = prep.stage else {
             return Ok(());
         };
         let (link, signals) = match result {
@@ -347,7 +354,7 @@ impl Owner {
             link.close();
             return self.forget_prep();
         }
-        self.adopt(link, signals, &ready, session.map(|s| *s))?;
+        self.adopt(link, signals, &ready, session.map(|s| *s), keep)?;
         self.prep = Some(Prep {
             stage: Stage::Thinking,
             ..prep
@@ -365,6 +372,7 @@ impl Owner {
         signals: std::sync::mpsc::Receiver<acz_provider_traits::link::Signal>,
         ready: &Ready,
         session: Option<Session>,
+        keep: Keep,
     ) -> Result<(), End> {
         let process = link.process();
         let new = NewSession {
@@ -396,7 +404,7 @@ impl Owner {
             open: ready.open.clone(),
             session: id,
             name: session.as_ref().and_then(|s| s.name.clone()),
-            needs_context: session.is_none_or(|s| s.needs_context),
+            needs_context: session.as_ref().is_none_or(|s| s.needs_context),
             model: None,
             running: Running::default(),
             stopping: None,
@@ -405,7 +413,10 @@ impl Owner {
             used: Instant::now(),
             rested: None,
             unsure: None,
+            _keep: keep,
         });
+        let resumed = session.as_ref().is_some_and(|s| s.name.is_some());
+        self.shared.gate.hear(self.who, Heard::Opened { resumed });
         let me = self.me.clone();
         let relay = move || {
             for signal in signals {
