@@ -9,6 +9,7 @@ use crate::paths::Located;
 use crate::paths::{Location, Locator, PathResolver};
 use crate::shell::Separator;
 use crate::shell::{self, Syntax, Word};
+use crate::wards::Ward;
 use crate::{
     Decision, Dialect, EvalContext, FileOp, NoPushList, RuleHit, Verdict, ask, data_denied, hit,
     rule,
@@ -234,7 +235,10 @@ impl<R: PathResolver> Reader<'_, R> {
         }
         match always::reading(body, outer) {
             Reading::Text => {}
-            Reading::Script => always::script(self.ctx, "", &body.text, hits),
+            Reading::Script => {
+                always::script(self.ctx, "", &body.text, hits);
+                hits.extend(self.locator.wards_in_text(&body.text));
+            }
             Reading::Commands => {
                 self.run(&body.text, Syntax::Shell, origin, hits);
             }
@@ -1549,6 +1553,7 @@ impl<R: PathResolver> Scope<'_, R> {
         } else {
             self.program_rules(&program, args, hits, nested);
             if self.overrides.is_some() {
+                self.ward_rules(&program, args, hits);
                 self.outward_rules(&program, args, rest, check, nested.is_empty(), hits);
             }
         }
@@ -1619,6 +1624,68 @@ impl<R: PathResolver> Scope<'_, R> {
         self.failure = Some(result.failure);
     }
 
+    /// 書かせない場所と、守っている場所を中に含む、まとめての読み取り。
+    fn ward_rules(&self, program: &str, args: &[&Word], hits: &mut Vec<RuleHit>) {
+        let texts: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+        let places: Vec<(&str, Vec<Located>)> = texts
+            .iter()
+            .filter(|t| !t.starts_with('-'))
+            .map(|t| (*t, self.cwd.locate(self.locator, t, false)))
+            .collect();
+        hits.extend(self.locator.ward_program(program, &places));
+
+        let has = |flags: &[char], long: &str| {
+            texts.iter().any(|t| {
+                t.eq_ignore_ascii_case(long)
+                    || t.starts_with('-') && !t.starts_with("--") && t.contains(flags)
+            })
+        };
+        let searches = match program {
+            "rg" | "ag" => true,
+            "grep" | "egrep" | "fgrep" => has(&['r', 'R'], "--recursive"),
+            "findstr" | "xcopy" => has(&[], "/s"),
+            _ => false,
+        };
+        let copies = match program {
+            "cp" => has(&['r', 'R', 'a'], "--recursive"),
+            "copy-item" | "cpi" => texts
+                .iter()
+                .any(|t| ps_flag(&t.to_ascii_lowercase(), "-recurse", 2)),
+            "rsync" | "robocopy" | "tar" | "zip" | "7z" => true,
+            _ => false,
+        };
+        if !(searches || copies) {
+            return;
+        }
+        // 検索では、初めの語は探す文字。場所がなければ、現在地から探す。
+        let pattern = searches && !has(&['e', 'f'], "--regexp");
+        let mut from = places;
+        if pattern && !from.is_empty() {
+            from.remove(0);
+        }
+        if from.is_empty() {
+            from.push((".", self.cwd.locate(self.locator, ".", false)));
+        }
+        let excluded: Vec<&str> = texts
+            .iter()
+            .filter_map(|t| {
+                t.strip_prefix('!')
+                    .or(t.split_once("=!").map(|(_, name)| name))
+            })
+            .map(|name| name.trim_matches(['/', '*']))
+            .collect();
+        let overlaps = from.iter().flat_map(|(_, places)| places).any(|place| {
+            let paths = || place.lexical.iter().chain(&place.real);
+            !place.in_data && paths().any(|p| self.locator.reads_guarded(p, &excluded))
+        });
+        if overlaps {
+            hits.push(surely(
+                rule::DATA_ACCESS,
+                "守っている場所を中に含む、まとめての読み取り。場所を絞るか、`rg -g '!<場所>'` で除けば、確認は要らない",
+            ));
+        }
+    }
+
     /// 公開と課金。別の道具に渡す文章の中も見る。
     fn outward_rules(
         &self,
@@ -1667,6 +1734,8 @@ impl<R: PathResolver> Scope<'_, R> {
             && (opaque || !always::is_shell(program))
         {
             // 引数に、別のコマンドや台本が入っていることがある。
+            // このコマンド自身が権限を変えるかは、`ward_rules` で見ている。
+            hits.extend(self.locator.wards_in_text(&texts.join(" ")));
             let mut words = texts;
             if !publish::is_outward(program) {
                 words.insert(0, program);
@@ -1788,6 +1857,7 @@ impl<R: PathResolver> Scope<'_, R> {
                 located.file_name = name.to_string_lossy().into_owned();
             }
             hits.extend(path_hits(&located, FileOp::Write, raw));
+            hits.extend(self.locator.ward_hits(&located, FileOp::Write));
             if !is_protected_file(raw) && Self::protected(&located, raw) {
                 hits.push(ask(
                     rule::PROTECTED_FILE,
@@ -2439,6 +2509,14 @@ impl<R: PathResolver> Scope<'_, R> {
             ));
         }
         self.git_scripts(sub, rest, &args[..index], dodges, hits);
+        let here = self.cwd.locate(self.locator, ".", false);
+        let frozen = repositories
+            .iter()
+            .chain(&here)
+            .any(|place| self.locator.ward_of(place) == Some(Ward::Frozen));
+        if frozen && self.overrides.is_some() && !crate::wards::git_reads(sub, rest) {
+            hits.push(Ward::Frozen.denied());
+        }
         // push と同じ働きをする書き方も、push として扱う。
         let is_push = |name: &str| matches!(name, "push" | "send-pack" | "http-push");
         let pushes = is_push(sub)

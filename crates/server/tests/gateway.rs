@@ -220,7 +220,7 @@ async fn forbidden_requests_are_denied_without_asking() {
     match outcome {
         ToolOutcome::Denied { decided_by, reason } => {
             assert_eq!(decided_by, "rule");
-            assert!(reason.contains("データ領域"), "{reason}");
+            assert!(reason.contains("守っている場所"), "{reason}");
         }
         other => panic!("拒否になるはず: {other:?}"),
     }

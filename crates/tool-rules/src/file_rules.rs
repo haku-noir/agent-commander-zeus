@@ -10,6 +10,7 @@ pub(crate) fn evaluate<R: PathResolver>(
 ) -> Decision {
     let located = locator.locate(path);
     let mut hits = path_hits(&located, op, path);
+    hits.extend(locator.ward_hits(&located, op));
     if op == FileOp::Search {
         search_hits(locator, &located, path, &mut hits);
     }
@@ -73,13 +74,18 @@ fn search_hits<R: PathResolver>(
         if !hits.iter().any(|hit| hit.rule == rule) {
             hits.push(RuleHit {
                 hard: rule == rule::DATA_ACCESS,
+                // 中身が、確かめを通らずに読めてしまう。
+                always: rule == rule::DATA_ACCESS,
                 ..ask(rule, format!("{detail}: {raw}"))
             });
         }
     };
     // データ領域を中に含む、広い検索。領域の中を指す検索は、`path_hits` で拒否している。
     if !located.in_data && paths().any(|p| locator.search_overlaps_data(p)) {
-        add(rule::DATA_ACCESS, "守っているデータ領域を含む検索");
+        add(
+            rule::DATA_ACCESS,
+            "守っている場所を含む検索（場所を絞れば、確認は要らない）",
+        );
     }
     if paths().any(|p| locator.search_overlaps_no_push(p)) {
         add(rule::NO_PUSH_SEARCH, "外へ出せないリポジトリと重なる検索");

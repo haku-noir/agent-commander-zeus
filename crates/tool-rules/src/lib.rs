@@ -20,6 +20,7 @@ mod publish;
 mod sed;
 mod shell;
 mod shell_rules;
+mod wards;
 
 use std::path::PathBuf;
 
@@ -88,6 +89,10 @@ pub mod rule {
     pub const WRITE_OUTSIDE_WORKTREE: &str = "write_outside_worktree";
     pub const PROTECTED_FILE: &str = "protected_file";
     pub const DATA_ACCESS: &str = "data_access";
+    /// 3製品の設定ファイルへの書き込み。
+    pub const SETTINGS_WRITE: &str = "settings_write";
+    /// 凍結したリポジトリへの書き込み。
+    pub const FROZEN_WRITE: &str = "frozen_write";
     pub const EXTERNAL_DB_ACCESS: &str = "external_db_access";
     pub const GIT_PUSH: &str = "git_push";
     /// 仲介役の検査を通らないpush。
@@ -186,6 +191,7 @@ pub struct EvalContext {
     pub protected_branches: Vec<String>,
     /// 守るデータ領域。この中を直接読むことも書くことも、拒否する。
     /// スレッド自身の一時ファイルと添付の置き場所は、この中にあっても除く。
+    /// 今のプロバイダに送れない場所（`path_rules`）も、ここに入れる。
     pub data_roots: Vec<PathBuf>,
     /// 外へ出してはならないリポジトリ。どの承認モードでも、プロジェクトの上書きでも緩められない。
     pub no_push: NoPushList,
@@ -197,6 +203,10 @@ pub struct EvalContext {
     pub push_broker: bool,
     /// ACZがエージェントのプロセスに渡したもの。`None` なら、3製品の規則を使わない。
     pub given: Option<Given>,
+    /// 3製品の設定ファイル。書かせない。そこに書かれた実行ファイルを、3製品が囲いの外で動かすため。
+    pub settings: Vec<PathBuf>,
+    /// 凍結したリポジトリの本体と、すべての作業場所。書かせない。
+    pub frozen: Vec<PathBuf>,
 }
 
 impl EvalContext {
@@ -211,6 +221,8 @@ impl EvalContext {
             attachments_root: None,
             push_broker: false,
             given: None,
+            settings: Vec::new(),
+            frozen: Vec::new(),
         }
     }
 
@@ -227,6 +239,17 @@ impl EvalContext {
         };
         roots.push(root.into());
         self.no_push = NoPushList::Listed(roots);
+        self
+    }
+
+    /// 凍結したリポジトリの場所を足す。そこからのpushも禁じる。
+    pub fn with_frozen(mut self, places: impl IntoIterator<Item = PathBuf>) -> Self {
+        for place in places {
+            self.frozen.push(place.clone());
+            if matches!(self.no_push, NoPushList::Listed(_)) {
+                self = self.with_no_push_root(place);
+            }
+        }
         self
     }
 
@@ -314,7 +337,8 @@ pub(crate) fn data_denied(what: &str) -> RuleHit {
             rule::DATA_ACCESS,
             Verdict::Deny,
             format!(
-                "守っているデータ領域には直接触れられない（自分の一時フォルダと添付は除く）: {what}"
+                "守っている場所には直接触れられない: {what}。3製品の中身は `wmh show`、`kbp open`、\
+                 `acz thread read` で読む。一時ファイルは、自分の一時フォルダに置く"
             ),
         )
     }
