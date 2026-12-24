@@ -13,7 +13,7 @@ use crate::{
     Decision, Dialect, EvalContext, FileOp, NoPushList, RuleHit, Verdict, ask, data_denied, hit,
     rule,
 };
-use crate::{plain, publish};
+use crate::{plain, products, publish};
 
 /// `bash -c "..."` のような入れ子をたどる深さの上限。超えたら評価不能として確認に回す。
 const MAX_DEPTH: usize = 4;
@@ -185,6 +185,14 @@ impl<R: PathResolver> Reader<'_, R> {
             }
         };
         // .NETの呼び出しは、コマンドの形をしていない。
+        if syntax == Syntax::PowerShell
+            && self.ctx.given.is_some()
+            && command
+                .to_ascii_lowercase()
+                .contains("]::setenvironmentvariable")
+        {
+            hits.extend(products::environment_in_text(command));
+        }
         if syntax == Syntax::PowerShell && publish::calls_out(command, publish::DOTNET_CALLS) {
             hits.push(surely(
                 rule::NETWORK_SEND,
@@ -1303,7 +1311,11 @@ impl<R: PathResolver> Scope<'_, R> {
             words.drain(..2);
         }
         if self.overrides.is_some() {
-            always::environment(self.ctx, segment, &moved_program(&words), hits);
+            let program = moved_program(&words);
+            always::environment(self.ctx, segment, &program, hits);
+            if let Some(given) = &self.ctx.given {
+                hits.extend(products::environment(given, segment, &program));
+            }
         }
         let mut generated;
         self.cdpath |= words.iter().any(|w| w.assignment() == Some("CDPATH"));
@@ -1468,6 +1480,13 @@ impl<R: PathResolver> Scope<'_, R> {
         }
 
         // アプリ自身の制御 CLI。権限はサーバーがトークンの役割で確かめる。
+        if let Some(given) = self.ctx.given.as_ref().filter(|_| self.overrides.is_some())
+            && products::is_product(&program)
+        {
+            let args: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+            hits.extend(products::check(given, &program, &args));
+            return;
+        }
         if program == "acz" {
             return;
         }
@@ -1636,6 +1655,11 @@ impl<R: PathResolver> Scope<'_, R> {
         let more = rest == Rest::Computed;
         let found = publish::classify(program, &texts, more)
             .or_else(|| publish::classify(program, &unescaped, more));
+        if let Some(given) = &self.ctx.given
+            && !always::only_text(program)
+        {
+            hits.extend(products::calls_screen(given, &texts.join(" ")));
+        }
         if let Some(found) = found {
             hits.push(always::outward(found));
         } else if !always::only_text(program)

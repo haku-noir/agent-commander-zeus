@@ -15,6 +15,7 @@ mod mode;
 mod overrides;
 mod paths;
 mod plain;
+mod products;
 mod publish;
 mod sed;
 mod shell;
@@ -25,10 +26,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use cwd::{Cwds, ShellTransition, shell_after};
-pub use judge::{AskKind, Facts, Judged, McpClass, judge, mcp_key};
+pub use judge::{AskKind, Facts, Judged, McpClass, Origin, judge, judge_ask, mcp_key};
 pub use mode::{AUTO_RULES, ApprovalMode, verdict_under};
 pub use overrides::{OverrideError, PathOverride, RuleOverrides, ShellOverride};
 pub use paths::{FsPathResolver, PathResolver};
+pub use products::Given;
 
 /// 評価の結論。下へ行くほど厳しい。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -109,6 +111,16 @@ pub mod rule {
     /// 鍵を画面に出す操作。
     pub const SECRET_READ: &str = "secret_read";
     pub const PACKAGE_PUBLISH: &str = "package_publish";
+    /// ACZが渡した値を変えるか、外す。
+    pub const GIVEN_VALUE: &str = "given_value";
+    /// 人だけの操作。
+    pub const PERSON_ONLY: &str = "person_only";
+    /// ACZのサーバーを直接呼ぶ。
+    pub const SCREEN_ACCESS: &str = "screen_access";
+    /// 代理の記録。発端のTurnを確かめるまでの、内側だけの印。
+    pub(crate) const PROXY_ORIGIN: &str = "proxy_origin";
+    /// Codexの囲いの外で動かす。
+    pub const OUTSIDE_SANDBOX: &str = "outside_sandbox";
     pub const AUTH_CHANGE: &str = "auth_change";
     pub const OS_CHANGE: &str = "os_change";
     pub const UNEVALUABLE: &str = "unevaluable";
@@ -183,6 +195,8 @@ pub struct EvalContext {
     pub attachments_root: Option<PathBuf>,
     /// `git push` を、送る直前に仲介役が受けるか。受けるなら、普通のpushは実行の段階で尋ねない。
     pub push_broker: bool,
+    /// ACZがエージェントのプロセスに渡したもの。`None` なら、3製品の規則を使わない。
+    pub given: Option<Given>,
 }
 
 impl EvalContext {
@@ -196,6 +210,7 @@ impl EvalContext {
             scratch_root: None,
             attachments_root: None,
             push_broker: false,
+            given: None,
         }
     }
 

@@ -194,8 +194,10 @@ name = "acz-tool-rules"
 version = "0.1.0"
 dependencies = [
  "acz-provider-traits",
+ "acz-rules",
  "proptest",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "toml 0.8.23",

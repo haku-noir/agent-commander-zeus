@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Shell, ToolAct};
 use acz_tool_rules::{
-    ApprovalMode, AskKind, EvalContext, Facts, Judged, McpClass, NoPushList, RuleOverrides,
+    ApprovalMode, AskKind, EvalContext, Facts, Given, Judged, McpClass, NoPushList, RuleOverrides,
     Verdict, judge,
 };
 use proptest::prelude::*;
@@ -37,6 +37,13 @@ impl Place {
         EvalContext {
             no_push: NoPushList::Listed(vec![self.root.with_file_name("no-push")]),
             push_broker: true,
+            given: Some(Given::new(
+                [
+                    ("WMH_ACTOR", "wmh:actor/x"),
+                    ("ACZ_URL", "http://127.0.0.1:4310"),
+                ],
+                ["127.0.0.1:4310".to_string()],
+            )),
             ..EvalContext::new(&self.root)
         }
         .with_data_root(self.root.with_file_name("data"))
@@ -63,6 +70,7 @@ fn judge_in(ctx: &EvalContext, act: &ToolAct) -> Judged {
         overrides: &RuleOverrides::default(),
         cwd: None,
         mcp: &mcp,
+        origin: &|_| Err(acz_rules::OriginRefusal::NoSuchTurn),
     };
     judge(&facts, act)
 }
@@ -489,8 +497,6 @@ fn a_push_the_broker_sees_is_not_asked_and_one_that_dodges_it_is() {
         "unset GIT_CONFIG_COUNT",
         "unset $(git rev-parse --local-env-vars); git push",
         "env -u GIT_CONFIG_COUNT git push",
-        "env -i git push",
-        "env - PATH=x git push",
         "python -c \"import os; del os.environ['GIT_CONFIG_COUNT']\"",
         "git config hook.acz.enabled false",
         "git config url.x.pushInsteadOf https://example.com",
@@ -503,6 +509,14 @@ fn a_push_the_broker_sees_is_not_asked_and_one_that_dodges_it_is() {
             &place.shell(Shell::Posix, command),
             AskKind::External,
             command,
+        );
+    }
+    // まとめて外すと、3製品に渡した値も失う。
+    for command in ["env -i git push", "env - PATH=x git push"] {
+        let judged = place.shell(Shell::Posix, command);
+        assert!(
+            matches!(judged, Judged::Deny { .. }),
+            "{command}: {judged:?}"
         );
     }
     for command in [
