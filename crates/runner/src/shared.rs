@@ -1,6 +1,6 @@
 //! スレッドの間で共に使うもの。
 //!
-//! 鍵は、`db` の中、`desk`、`troubles` の三つだけ。同時には持たない。持ったまま、接続と、外から渡された口を呼ばない。
+//! 鍵は、`db` の中、`desk`、`troubles`、`linked` の四つだけ。同時には持たない。持ったまま、接続と、外から渡された口を呼ばない。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,7 +15,7 @@ use serde_json::json;
 
 use crate::db::{Db, End, Fault};
 use crate::owner::{Msg, Owner};
-use crate::{Gate, News, Scene, Waits};
+use crate::{Gate, Linked, News, Scene, Waits};
 
 /// 探す係への合図。取りこぼしても、次に探すときに見つかる。
 pub(crate) enum Wake {
@@ -51,6 +51,8 @@ pub(crate) struct Shared {
     desk: Mutex<HashMap<ThreadId, Seat>>,
     /// 続けて起きたことの回数。持ち主は、接続が閉じると席を外すので、ここで覚える。
     troubles: Mutex<HashMap<ThreadId, Troubles>>,
+    /// 接続の今の様子。持ち主が、変わるたびに書く。
+    linked: Mutex<HashMap<ThreadId, Linked>>,
     counter: AtomicU64,
     /// 新しい持ち主を作らない。
     over: AtomicBool,
@@ -96,6 +98,7 @@ impl Shared {
             wake: made.wake,
             desk: Mutex::default(),
             troubles: Mutex::default(),
+            linked: Mutex::default(),
             counter: AtomicU64::new(0),
             over: AtomicBool::new(false),
             fatal: OnceLock::new(),
@@ -163,9 +166,15 @@ impl Shared {
         let owner = make(self.clone());
         // 持ち主が持っていた接続は、抜けるときに閉じる
         let run = std::panic::AssertUnwindSafe(move || owner.run());
-        let what = match std::panic::catch_unwind(run) {
+        let ended = std::panic::catch_unwind(run);
+        // 自分から席を外したときは、もう消してある。ここで消すと、次の持ち主が書いたものを消し得る
+        if !matches!(ended, Ok(Ok(()))) || self.is_over() {
+            self.show_link(who, None);
+        }
+        let what = match ended {
             Ok(Ok(())) => return,
             Ok(Err(End::Fatal(why))) => return self.stop_all(why),
+            Ok(Err(End::Odd(what))) => what,
             Ok(Err(End::Broken(found))) => format!("DBの中身が食い違っている: {found:?}"),
             Err(panic) => {
                 let text = panic.downcast_ref::<String>().map(String::as_str);
@@ -183,6 +192,28 @@ impl Shared {
         drop(desk);
         (self.news)(News::OwnerFailed { thread: who, what });
         self.poke();
+    }
+
+    /// 接続の様子を、画面が読める所に置く。
+    pub fn show_link(&self, thread: ThreadId, now: Option<Linked>) {
+        let mut linked = locked(&self.linked);
+        let before = match now {
+            Some(now) => linked.insert(thread, now),
+            None => linked.remove(&thread),
+        };
+        drop(linked);
+        if before != now {
+            (self.news)(News::Linked { thread, now });
+        }
+    }
+
+    pub fn links(&self) -> HashMap<ThreadId, Linked> {
+        locked(&self.linked).clone()
+    }
+
+    /// 席のある会話。
+    pub fn seated(&self) -> Vec<ThreadId> {
+        locked(&self.desk).keys().copied().collect()
     }
 
     fn settle(&self, who: ThreadId, what: &str) -> Result<(), String> {

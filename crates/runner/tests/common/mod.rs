@@ -1,6 +1,7 @@
 //! 実行係の試験の土台。データは一時フォルダに置き、DBの中身はSQLで見る。
 #![allow(dead_code)]
 
+pub mod play;
 pub mod puppet;
 
 use std::collections::HashMap;
@@ -25,6 +26,7 @@ pub const QUICK: Waits = Waits {
     rescan: Duration::from_millis(200),
     flush: Duration::from_millis(50),
     exit: Duration::from_secs(20),
+    stop: Duration::from_secs(20),
     prepare: Duration::from_secs(60),
 };
 

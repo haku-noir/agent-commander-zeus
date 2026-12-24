@@ -35,12 +35,32 @@ struct Plan {
     hangs: bool,
     /// 次に開くときの誤り。
     refusals: VecDeque<String>,
+    /// 次に開くのを、試験が許すまで待たせる。
+    opening: Option<(Sender<()>, Receiver<()>)>,
 }
 
 #[derive(Clone)]
 pub struct Puppet {
     plan: Arc<Mutex<Plan>>,
     opened: Sender<Stage>,
+}
+
+/// 開いている途中で止めておく。
+pub struct Gate {
+    opening: Receiver<()>,
+    go: Sender<()>,
+}
+
+impl Gate {
+    #[track_caller]
+    pub fn wait_opening(&self) {
+        let got = self.opening.recv_timeout(Duration::from_secs(20));
+        got.expect("開き始めない");
+    }
+
+    pub fn open(&self) {
+        self.go.send(()).unwrap();
+    }
 }
 
 /// 開いた接続の、試験の側。
@@ -84,6 +104,13 @@ impl Puppet {
         self.plan.lock().unwrap().refusals.push_back(why.into());
     }
 
+    pub fn hold_opening(&self) -> Gate {
+        let (begun, opening) = channel();
+        let (go, wait) = channel();
+        self.plan.lock().unwrap().opening = Some((begun, wait));
+        Gate { opening, go }
+    }
+
     pub fn hang(&self) {
         self.plan.lock().unwrap().hangs = true;
     }
@@ -95,6 +122,11 @@ impl Connector for Puppet {
     }
 
     fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError> {
+        let held = self.plan.lock().unwrap().opening.take();
+        if let Some((begun, wait)) = held {
+            begun.send(()).unwrap();
+            wait.recv().unwrap();
+        }
         if let Some(why) = self.plan.lock().unwrap().refusals.pop_front() {
             return Err(ProviderError::Spawn(why));
         }
@@ -249,6 +281,16 @@ impl Stage {
             unread: vec![],
             point: Some("p".into()),
             doubt: doubt.map(str::to_string),
+        });
+    }
+
+    /// `read` の応答は終わったが、`unread` で続けて応答する。
+    pub fn unread(&self, read: Token, unread: Token) {
+        self.tell(Signal::Completed {
+            read: vec![read],
+            unread: vec![unread],
+            point: None,
+            doubt: None,
         });
     }
 

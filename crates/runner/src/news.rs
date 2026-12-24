@@ -2,6 +2,8 @@ use acz_provider_traits::ProviderQuotaSnapshot;
 use acz_rules::{ThreadId, TurnNo};
 use acz_store::{Item, Ulid};
 
+use crate::Linked;
+
 /// 画面へ流す知らせ。取りこぼしても、DBを読み直せば分かる。`Text` だけは、DBより先に届くことがある。
 #[derive(Debug, Clone)]
 pub enum News {
@@ -25,6 +27,11 @@ pub enum News {
     AskGone {
         thread: ThreadId,
         approval: Ulid,
+    },
+    /// CLIの様子が変わった。`None` なら、開いていない。
+    Linked {
+        thread: ThreadId,
+        now: Option<Linked>,
     },
     Quota {
         snapshot: ProviderQuotaSnapshot,

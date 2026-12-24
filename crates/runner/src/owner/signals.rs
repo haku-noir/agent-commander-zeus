@@ -8,11 +8,12 @@ use acz_provider_traits::link::{
     Ask, AskId, Break, Item, Signal, SteerAnswer, Token, ToolAct, Verdict,
 };
 use acz_rules::{Cause, InputId, Op, Refusal, SteerResult, Time};
-use acz_store::{NewApproval, SendWith, SessionChange, With};
+use acz_store::{NewApproval, SendWith, SessionChange, Standing, With};
 use serde_json::{Value, json};
 
 use super::{Asked, Done, Gone, Owner};
 use crate::db::End;
+use crate::linked::Running;
 use crate::records::{said, veil};
 use crate::{News, Ruling};
 
@@ -85,8 +86,7 @@ impl Owner {
         }
         live.name = Some(native_id.clone());
         let (session, named) = (live.session, SessionChange::Named(native_id));
-        let save = |w: &mut acz_store::Writer| w.change_session(session, &named);
-        self.shared.db.with(save)
+        self.change_session(session, &named)
     }
 
     /// 応答が始まったTurnに、実際のモデルを残す。
@@ -107,7 +107,7 @@ impl Owner {
         self.shared.was_read(self.who);
         let mut with = With::default();
         if let Some(live) = &mut self.live {
-            live.answering = true;
+            live.running.began(token);
             // 渡したものが読まれた
             if std::mem::take(&mut live.needs_context) {
                 let read = SessionChange::NeedsContext(false);
@@ -130,7 +130,7 @@ impl Owner {
         let Some(live) = &mut self.live else {
             return Ok(());
         };
-        live.answering = true;
+        live.running.self_began(token);
         let with = With {
             sending: Some(SendWith {
                 session: Some(live.session),
@@ -142,7 +142,10 @@ impl Owner {
         };
         let left_out = self.left_out.clone();
         match self.op(|_| Op::SelfStart { token, left_out }, &with)? {
-            Done::Changed(_) => self.put_model(token),
+            Done::Changed(_) => {
+                self.put_model(token)?;
+                self.stop_self_began()
+            }
             Done::Recorded => {
                 if let Some(now) = &self.now {
                     let no = now.no;
@@ -159,11 +162,13 @@ impl Owner {
         }
     }
 
-    /// 応答が終わった。DBに送信済みのTurnが残っていれば、プロバイダは続けて応答する。
-    fn ended(&mut self) {
-        let more = self.now.is_some();
+    /// 応答の終わりを聞いた。
+    fn ended(&mut self, end: impl FnOnce(&mut Running)) {
         if let Some(live) = &mut self.live {
-            live.answering = more;
+            end(&mut live.running);
+            if live.running.is_empty() {
+                live.stopping = None;
+            }
         }
         self.shared.poke();
     }
@@ -195,6 +200,12 @@ impl Owner {
             end_note: doubt.filter(|_| ours).map(|why| self.env.redact(&why)),
             ..With::default()
         };
+        // 両方にある番号は、読まれたとする。残すと、規則が「その差し込みはない」と断る
+        let unread: Vec<Token> = unread
+            .iter()
+            .copied()
+            .filter(|t| !read.contains(t))
+            .collect();
         let mut left: Vec<InputId> = unread.iter().filter_map(|t| self.steer(*t)).collect();
         loop {
             let (tokens, unread) = (read.clone(), left.clone());
@@ -206,8 +217,10 @@ impl Owner {
                     self.op(|_| Op::SteerResult { input, result }, &none)?;
                     left.retain(|id| *id != input);
                 }
+                // 残る断りは「その差し込みはない」だけ。`left` は、今の「差し込み中」から、読まれたものを除いて
+                // 作るので起きない。起きたなら、持ち主のほかが差し込みを変えている。この会話だけを止める
                 Done::Refused(why) => {
-                    return Err(End::Fatal(format!("完了を断られた: {why:?}")));
+                    return Err(End::Odd(format!("完了を断られた: {why:?}")));
                 }
                 Done::Changed(_) | Done::Recorded => break,
             }
@@ -215,7 +228,7 @@ impl Owner {
         if ours {
             self.shared.went_well(self.who);
         }
-        self.ended();
+        self.ended(|running| running.completed(&read, &unread));
         Ok(())
     }
 
@@ -241,7 +254,7 @@ impl Owner {
         };
         let note = note.map(|note| self.env.redact(&note));
         self.interrupt(token, cause, note, vec![])?;
-        self.ended();
+        self.ended(|running| running.broken(token));
         Ok(())
     }
 
@@ -275,6 +288,10 @@ impl Owner {
         if self.pending.is_for_another(turn) {
             self.flush(true)?;
         }
+        // 大きな結果は、記録より先にファイルへ置く。消した会話の分を、そこに残さない
+        if matches!(item, Item::ToolResult { .. }) && self.standing()? == Standing::Erased {
+            return Ok(());
+        }
         let provider = self.live.as_ref().map(|live| live.open.provider.clone());
         let provider = provider.unwrap_or_default();
         let shown = self
@@ -298,8 +315,7 @@ impl Owner {
         };
         live.needs_context = true;
         let (session, needs) = (live.session, SessionChange::NeedsContext(true));
-        let save = |w: &mut acz_store::Writer| w.change_session(session, &needs);
-        self.shared.db.with(save)
+        self.change_session(session, &needs)
     }
 
     // ── 許可 ──
@@ -312,6 +328,10 @@ impl Owner {
             self.reply(&ask.id, Verdict::Deny { reason });
             return Ok(());
         };
+        if self.standing()? != Standing::Open {
+            self.refuse_for_good(&ask.id);
+            return Ok(());
+        }
         let verdict = match self.shared.gate.rule(self.who, &ask) {
             Ruling::AskPerson(kind) => {
                 if self.pending.is_for_another(turn) {
@@ -330,7 +350,10 @@ impl Owner {
                 };
                 self.show(turn, shown);
                 let save = |w: &mut acz_store::Writer| w.ask_person(self.who, &new, &before);
-                let approval = self.shared.db.with(save)?;
+                let Some(approval) = self.shared.db.with(save)? else {
+                    self.refuse_for_good(&ask.id);
+                    return Ok(());
+                };
                 self.asks.insert(ask.id, Asked { approval, turn });
                 let thread = self.who;
                 (self.shared.news)(News::Asked { thread, approval });
@@ -349,6 +372,12 @@ impl Owner {
         self.flush(true)?;
         self.reply(&ask.id, verdict);
         Ok(())
+    }
+
+    /// 片付けた会話からの問い合わせ。答える人がいないので、保存もしない。
+    fn refuse_for_good(&self, id: &AskId) {
+        let reason = "この会話は片付けたので、許しません".into();
+        self.reply(id, Verdict::Deny { reason });
     }
 
     fn reply(&self, id: &AskId, verdict: Verdict) {

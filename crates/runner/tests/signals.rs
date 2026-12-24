@@ -3,7 +3,7 @@
 mod common;
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,86 +12,13 @@ use acz_provider_traits::link::{
 };
 use acz_provider_traits::{CompactionPhase, Usage};
 use acz_rules::{Hold, Input, InputId, Op, PrepId, ReleasedBy, Source, ThreadId, TurnSet};
-use acz_runner::{Answered, Gate, PrepareError, Ruling, Runner};
+use acz_runner::{Answered, Gate, PrepareError, Ruling};
 use acz_store::{ApprovalKind, Content, Handed, With};
 use serde_json::json;
 
-use common::puppet::{Did, Puppet, Stage, exited, puppet};
+use common::play::*;
+use common::puppet::{Did, exited};
 use common::*;
-
-struct Play {
-    place: Place,
-    puppet: Puppet,
-    stages: Receiver<Stage>,
-    runner: Runner,
-    seen: Seen,
-}
-
-fn play_with(change: impl FnOnce(&mut Setup)) -> Play {
-    play_in(Place::new(), change)
-}
-
-fn play_in(place: Place, change: impl FnOnce(&mut Setup)) -> Play {
-    let (puppet, stages) = puppet();
-    let scene = Plain::new(open_as("puppet", &place, vec![]));
-    let mut setup = Setup::new("puppet", Arc::new(puppet.clone()), scene);
-    change(&mut setup);
-    let (runner, seen) = setup.start(&place);
-    Play {
-        place,
-        puppet,
-        stages,
-        runner,
-        seen,
-    }
-}
-
-fn play() -> Play {
-    play_with(|_| {})
-}
-
-impl Play {
-    #[track_caller]
-    fn stage(&self) -> Stage {
-        let got = self.stages.recv_timeout(Duration::from_secs(20));
-        got.unwrap_or_else(|_| panic!("接続が開かない\n{}", self.place.picture()))
-    }
-
-    /// 最初の入力を送り、受領まで進める。
-    #[track_caller]
-    fn answering(&self) -> (Stage, Token) {
-        say(&self.runner, A, "一");
-        let stage = self.stage();
-        let token = stage.sent("一");
-        stage.named("n1");
-        stage.began(token);
-        self.until_states("sent");
-        self.place
-            .until("SELECT count(received_at) FROM turns", "1");
-        (stage, token)
-    }
-
-    #[track_caller]
-    fn until_states(&self, want: &str) {
-        self.place.until(&states(A), want);
-    }
-
-    #[track_caller]
-    fn finish(self) -> Place {
-        self.place.assert_nothing_is_stuck();
-        assert_eq!(self.runner.failure(), None);
-        self.runner.close();
-        self.place.assert_no_rescue();
-        let ended = "SELECT run_ended_at IS NOT NULL FROM meta";
-        assert_eq!(self.place.one(ended), "1", "落ちずに終えた");
-        self.place
-    }
-}
-
-const EVENTS: &str = "SELECT group_concat(turn || kind || ifnull(':' || trim(text), ''), ' ')
-                      FROM (SELECT * FROM events ORDER BY seq)";
-const HOLDS: &str = "SELECT group_concat(reason) FROM thread_holds";
-const NOTICES: &str = "SELECT group_concat(kind) FROM (SELECT * FROM notifications ORDER BY id)";
 
 /// 応答中に届いた入力は、次のTurnにまとまる。プロセスは使い回す
 #[test]

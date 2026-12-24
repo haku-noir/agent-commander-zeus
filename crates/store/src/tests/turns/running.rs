@@ -89,6 +89,7 @@ fn acz_7_a_restart_withdraws_what_a_process_was_waiting_for() {
             writer
                 .ask_person(who, &run_ask(1), &Records::default())
                 .unwrap()
+                .unwrap()
         };
         ask(&mut writer);
         // 決めた後、返す前に落ちる
@@ -187,7 +188,7 @@ fn an_answer_is_kept_once_with_whether_it_reached_the_process() {
         events: vec![call],
         ..Records::default()
     };
-    let first = writer.ask_person(A, &run_ask(1), &before).unwrap();
+    let first = writer.ask_person(A, &run_ask(1), &before).unwrap().unwrap();
     assert_eq!(place.count("events"), 1, "呼び出しを、先に残していない");
     let waiting = writer.waiting_approvals().unwrap();
     assert_eq!(
@@ -207,6 +208,7 @@ fn an_answer_is_kept_once_with_whether_it_reached_the_process() {
     // 中断すると、同じ保存で取り下げる。遅れて来た答えは使わない
     let second = writer
         .ask_person(A, &run_ask(1), &Records::default())
+        .unwrap()
         .unwrap();
     let cause = Cause::Safety;
     let with = With {
@@ -324,6 +326,7 @@ fn one_talk_is_settled_without_the_others() {
         answering(&mut writer, who);
         writer
             .ask_person(who, &run_ask(1), &Records::default())
+            .unwrap()
             .unwrap();
     }
     assert_eq!(writer.restart_thread(A).unwrap(), None);

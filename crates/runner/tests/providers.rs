@@ -10,9 +10,11 @@ use acz_fake_provider::harness::{Records, Script};
 use acz_provider_acp::link::AgyConnector;
 use acz_provider_claude::link::ClaudeConnector;
 use acz_provider_codex::link::CodexConnector;
+use acz_provider_traits::TurnInput;
 use acz_provider_traits::link::Connector;
-use acz_runner::{Answered, Runner};
-use acz_store::Handed;
+use acz_rules::{Source, Stopper};
+use acz_runner::{Answered, Linked, NotSteered, Request, Runner, Steered};
+use acz_store::{Applied, Content, Handed, Ulid};
 use serde_json::{Value, json};
 
 use common::*;
@@ -255,5 +257,159 @@ fn acz_7_10_each_provider_is_left_and_taken_up_again() {
         place.until(&states(A), "interrupted:server_crash completed");
         assert_eq!(place.one("SELECT count(*) FROM sessions"), "1", "{kind:?}");
         finish(&place, runner);
+    });
+}
+
+fn request(n: u128) -> Request {
+    Request {
+        id: Ulid::from_number(1 << 100 | n),
+        name: "x".into(),
+        caller: "wmh:actor/1".into(),
+        input: json!({ "n": n.to_string() }),
+    }
+}
+
+/// 許可を待つ間に止める。道具は動かず、同じプロセスのまま、次の入力が一度だけ届く
+#[test]
+fn a_stop_reaches_each_provider() {
+    each(|kind| {
+        let place = Place::new();
+        let script = kind
+            .begin(Script::new())
+            .with(json!({ "do": "ask", "command": "ls" }))
+            .with(json!({ "do": "run", "argv": ["git", "--version"] }))
+            .then("complete");
+        let script = kind.begin(script).with(text("次の返事")).then("complete");
+        let (runner, records) = start(kind, &place, &script);
+        say(&runner, A, "一番");
+        waiting_approval(&place);
+        let stopped = runner.stop(A, Stopper::User, request(1));
+        assert!(matches!(stopped, Ok(Ok(Applied::First(_)))), "{kind:?}");
+        say(&runner, A, "二番");
+        place.until(&states(A), "interrupted:stopped completed");
+        assert_eq!(place.one("SELECT state FROM approvals"), "withdrawn");
+        assert_eq!(records.of("command").len(), 0, "{kind:?}");
+        assert_eq!(records.of("start").len(), launches(kind), "{kind:?}");
+        let stdin: String = records.of("stdin").iter().map(Value::to_string).collect();
+        assert_eq!(stdin.matches("二番").count(), 1, "{kind:?}");
+        let forced = "SELECT count(*) FROM events WHERE kind = 'stop_forced'";
+        assert_eq!(place.one(forced), "0", "{kind:?}");
+        finish(&place, runner);
+    });
+}
+
+/// 一度開くときの、起動の回数。Codexは、設定を調べるために先に一度起動する
+fn launches(kind: Kind) -> usize {
+    match kind {
+        Codex => 2,
+        Claude | Agy => 1,
+    }
+}
+
+/// 中断に応じないCLIは、プロセスごと止め、次は同じ会話の続きから開く
+#[test]
+fn a_provider_that_ignores_the_stop_is_ended() {
+    each(|kind| {
+        let place = Place::new();
+        let script = Script::new()
+            .with(json!({ "do": "options", "ignore_interrupt": true }))
+            .with(json!({ "do": "launch", "n": 1 }));
+        let script = kind.begin(script).with(text("途中")).then("hold");
+        let script = script.with(json!({ "do": "launch", "n": 2 }));
+        let script = kind.begin(script).then("complete");
+        let (runner, records) = start(kind, &place, &script);
+        say(&runner, A, "一番");
+        records.wait_do("hold");
+        place.until("SELECT count(received_at) FROM turns", "1");
+        runner.stop(A, Stopper::User, request(1)).unwrap().unwrap();
+        assert_eq!(runner.links()[&A], Linked::Stopping, "{kind:?}");
+        say(&runner, A, "二番");
+        place.until(&states(A), "interrupted:stopped completed");
+        let forced = "SELECT count(*) FROM events WHERE kind = 'stop_forced' AND turn = 1";
+        assert_eq!(place.one(forced), "1", "{kind:?}");
+        assert_eq!(place.one("SELECT count(*) FROM sessions"), "1", "{kind:?}");
+        finish(&place, runner);
+    });
+}
+
+/// 差し込みは、対応していれば今の応答で読まれ、いなければ次のTurnで、一度だけ届く
+#[test]
+fn acz_2_a_steer_reaches_each_provider_once() {
+    each(|kind| {
+        let place = Place::new();
+        let script = kind.begin(Script::new()).with(text("途中"));
+        let script = match kind {
+            // 読むのは `ack`
+            Claude | Codex => script.then("await_input").then("ack"),
+            Agy => script.with(json!({ "do": "wait", "file": "go" })),
+        };
+        let script = kind.begin(script.then("complete")).then("complete");
+        let (runner, records) = start(kind, &place, &script);
+        say(&runner, A, "一番");
+        place.until("SELECT count(received_at) FROM turns", "1");
+        let content = Content {
+            body: Some("追加".into()),
+            ..Content::default()
+        };
+        let input = TurnInput::text("追加");
+        let steered = runner.steer(A, Source::User, content, input, request(1));
+        let steered = steered.unwrap().unwrap();
+        match kind {
+            Claude | Codex => {
+                assert!(matches!(steered, Steered::Written(_)), "{kind:?}");
+                place.until(&states(A), "completed");
+                let read = "SELECT group_concat(steer_state) FROM turn_inputs";
+                assert_eq!(place.one(read), "read", "{kind:?}");
+            }
+            Agy => {
+                let why = NotSteered::Unsupported;
+                assert!(matches!(steered, Steered::Waiting { why: w, .. } if w == why));
+                std::fs::write(place.dir.path().join("go"), "").unwrap();
+                place.until(&states(A), "completed completed");
+            }
+        }
+        let stdin: String = records.of("stdin").iter().map(Value::to_string).collect();
+        assert_eq!(stdin.matches("追加").count(), 1, "{kind:?}");
+        finish(&place, runner);
+    });
+}
+
+/// 読まれないまま終わった差し込み。Claudeは続けて応答し、新しいTurnになる。Codexでは不明として残る
+#[test]
+fn acz_2_an_unread_steer_is_not_sent_again() {
+    std::thread::scope(|all| {
+        for kind in [Claude, Codex] {
+            all.spawn(move || {
+                let place = Place::new();
+                let script = kind
+                    .begin(Script::new())
+                    .then("await_input")
+                    .then("complete");
+                let script = match kind {
+                    Claude => script.then("ack").with(text("続き")).then("complete"),
+                    Codex | Agy => script,
+                };
+                let (runner, records) = start(kind, &place, &script);
+                say(&runner, A, "一番");
+                place.until("SELECT count(received_at) FROM turns", "1");
+                let content = Content {
+                    body: Some("追加".into()),
+                    ..Content::default()
+                };
+                let input = TurnInput::text("追加");
+                let steered = runner.steer(A, Source::User, content, input, request(1));
+                assert!(matches!(steered, Ok(Ok(Steered::Written(_)))), "{kind:?}");
+                let (turns, steers) = match kind {
+                    Claude => ("completed completed", ""),
+                    Codex | Agy => ("completed", "unknown"),
+                };
+                place.until(&states(A), turns);
+                let left = "SELECT group_concat(steer_state) FROM turn_inputs";
+                place.until(left, steers);
+                let stdin: String = records.of("stdin").iter().map(Value::to_string).collect();
+                assert_eq!(stdin.matches("追加").count(), 1, "{kind:?}");
+                finish(&place, runner);
+            });
+        }
     });
 }

@@ -79,5 +79,6 @@ pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
     Answer, Approval, ApprovalKind, Checked, Content, Event, Fresh, GivenItem, Handed, How,
     InputText, Letter, Limited, Mismatch, NewApproval, NewSession, Notice, Once, Records, Removal,
-    SendWith, Session, SessionChange, Startable, Started, TurnError, Usage, Watched, With,
+    SendWith, Session, SessionChange, Standing, Startable, Started, TurnError, Usage, Watched,
+    With,
 };

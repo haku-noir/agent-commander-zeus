@@ -9,6 +9,11 @@ pub struct Waits {
     pub flush: Duration,
     /// 止めたプロセスの終わりを待つ上限。過ぎたら、番号と開始時刻で確かめて止める。
     pub exit: Duration,
+    /// 停止を求めてから、応答が終わるのを待つ上限。過ぎたら、CLIごと止める。接続も自分で止めるので、その備え。
+    /// 接続の上限（[`Connector::interrupt_limit`]）より長くする。
+    ///
+    /// [`Connector::interrupt_limit`]: acz_provider_traits::link::Connector::interrupt_limit
+    pub stop: Duration,
     /// 準備の上限。文章の組み立てと、CLIを開くことの、それぞれに使う。
     pub prepare: Duration,
 }
@@ -19,6 +24,7 @@ impl Default for Waits {
             rescan: Duration::from_secs(5),
             flush: Duration::from_secs(1),
             exit: Duration::from_secs(30),
+            stop: Duration::from_secs(15),
             prepare: Duration::from_secs(5 * 60),
         }
     }

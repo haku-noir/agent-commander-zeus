@@ -1,11 +1,11 @@
 //! 規則が知らないもの。変更と同じ保存で書く。
 
 use acz_rules::{ThreadId, Time, TurnNo};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::names::id;
-use super::{Mismatch, TurnError, time};
+use super::{Mismatch, Standing, TurnError, time};
 use crate::db::WriteTx;
 use crate::{AiValue, Kept, StoreError, Ulid, digest};
 
@@ -206,7 +206,18 @@ fn one(
     }
 }
 
-/// 記録を足し、足した `events` のIDを返す
+pub(super) fn standing(conn: &Connection, me: &str) -> Result<Standing, TurnError> {
+    let sql = "SELECT archived_at IS NOT NULL, deleted_at IS NOT NULL FROM threads WHERE id = ?1";
+    let mut read = conn.prepare_cached(sql)?;
+    let found = read.query_row([me], |row| Ok((row.get(0)?, row.get(1)?)));
+    Ok(match found.optional()? {
+        Some((false, false)) => Standing::Open,
+        Some((true, false)) => Standing::Archived,
+        Some((_, true)) | None => Standing::Erased,
+    })
+}
+
+/// 記録を足し、足した `events` のIDを返す。消した会話の分は捨てる。遅れて届いた出力で、中身が戻らないように
 pub(super) fn records(
     tx: &mut WriteTx<'_>,
     who: ThreadId,
@@ -214,6 +225,9 @@ pub(super) fn records(
     records: &Records,
 ) -> Result<Vec<Ulid>, TurnError> {
     let me = id(who.0);
+    if standing(tx.conn(), &me)? == Standing::Erased {
+        return Ok(vec![]);
+    }
     let no = turn.0.cast_signed();
     let mut made = Vec::with_capacity(records.events.len());
     for event in &records.events {
@@ -319,8 +333,13 @@ fn keep_text(tx: &mut WriteTx<'_>, text: &str) -> Result<String, TurnError> {
     Ok(id)
 }
 
-/// 知らせたら真。鍵があり、もう知らせてあれば偽
+/// 知らせたら真。鍵があり、もう知らせてあるか、消した会話のことなら偽
 pub(super) fn notify(tx: &mut WriteTx<'_>, notice: &Notice) -> Result<bool, TurnError> {
+    if let Some(who) = notice.thread
+        && standing(tx.conn(), &id(who.0))? == Standing::Erased
+    {
+        return Ok(false);
+    }
     if let Some(once) = &notice.once {
         let sql = "SELECT EXISTS (SELECT 1 FROM notifications WHERE once = ?1)";
         let told: bool = tx

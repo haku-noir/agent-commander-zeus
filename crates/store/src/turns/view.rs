@@ -28,7 +28,20 @@ pub struct Watched {
     pub answering: bool,
 }
 
+/// 会話が、まだ続けられるか
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Open,
+    Archived,
+    /// 消したか、ない。中身は、もう何も足せない
+    Erased,
+}
+
 impl Writer {
+    pub fn standing(&self, who: ThreadId) -> Result<Standing, TurnError> {
+        with::standing(&self.conn, &id(who.0))
+    }
+
     /// 届いた順に返す
     pub fn turn_inputs(&self, who: ThreadId, turn: TurnNo) -> Result<Vec<InputText>, TurnError> {
         let mut read = self.conn.prepare_cached(
@@ -77,7 +90,7 @@ impl Writer {
         Ok(found)
     }
 
-    /// 状態を変えずに、利用者へ知らせる。鍵があり、もう知らせてあれば偽
+    /// 状態を変えずに、利用者へ知らせる。鍵があり、もう知らせてあるか、消した会話のことなら偽
     pub fn tell_user(&mut self, notice: &Notice) -> Result<bool, TurnError> {
         self.change(|tx| with::notify(tx, notice))
     }
