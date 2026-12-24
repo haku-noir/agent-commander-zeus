@@ -5,7 +5,7 @@ use acz_provider_traits::link::{Shell, ToolAct};
 
 use crate::{
     ApprovalMode, Cwds, Decision, Dialect, EvalContext, FileOp, RuleHit, RuleOverrides,
-    ToolRequest, ToolRuleEngine, Verdict, rule, verdict_under,
+    ToolRequest, ToolRuleEngine, Verdict, ask, rule, verdict_under,
 };
 
 /// 利用者に尋ねることの種類。画面の分け方に使う。
@@ -133,6 +133,15 @@ pub fn judge(facts: &Facts<'_>, act: &ToolAct) -> Judged {
             }
             None => Judged::always(AskKind::Tool, "まだ分類していない道具を使う"),
         },
+        // 規則が許したことにはしない。URLや検索の語に、内容を載せて送れる。
+        ToolAct::Web { .. } => {
+            let read = ask(
+                rule::WEB_READ,
+                "外から読む（URLか検索の語が、外へ送られる）",
+            );
+            Judged::ByMode(Decision::from_hits(vec![read]))
+        }
+        ToolAct::Inner { .. } => Judged::ByMode(Decision::from_hits(Vec::new())),
         ToolAct::Many(acts) if !acts.is_empty() => {
             let judged = acts.iter().map(|act| judge(facts, act));
             judged.reduce(stricter).unwrap_or_else(unreadable)

@@ -102,6 +102,8 @@ pub mod rule {
     pub const RECURSIVE_PERMISSION_CHANGE: &str = "recursive_permission_change";
     pub const CD_OUTSIDE_WORKTREE: &str = "cd_outside_worktree";
     pub const NETWORK_SEND: &str = "network_send";
+    /// 外から読む道具。URLに内容を載せて送れる。
+    pub const WEB_READ: &str = "web_read";
     pub const REMOTE_ACCESS: &str = "remote_access";
     pub const CLOUD_CLI: &str = "cloud_cli";
     pub const PACKAGE_PUBLISH: &str = "package_publish";

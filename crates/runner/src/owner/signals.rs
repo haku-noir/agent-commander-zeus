@@ -395,6 +395,8 @@ fn act(act: &ToolAct) -> Value {
         ToolAct::Write { path } => json!({ "do": "write", "path": path }),
         ToolAct::Delete { path } => json!({ "do": "delete", "path": path }),
         ToolAct::Mcp { server, tool } => json!({ "do": "mcp", "server": server, "tool": tool }),
+        ToolAct::Web { url } => json!({ "do": "web", "url": url }),
+        ToolAct::Inner { name } => json!({ "do": "inner", "name": name }),
         ToolAct::Many(all) => {
             json!({ "do": "many", "acts": all.iter().map(self::act).collect::<Vec<_>>() })
         }

@@ -170,6 +170,15 @@ pub enum ToolAct {
         server: String,
         tool: String,
     },
+    /// 外から読む。URLや検索の語に、内容を載せて送れる。
+    Web {
+        /// 検索のように、行き先の分からないものは `None`。
+        url: Option<String>,
+    },
+    /// 中身の分かる内蔵の道具。会話の中だけで働き、ファイルにも外にも触れない。
+    Inner {
+        name: String,
+    },
     /// 一度に行う複数の操作。全部を確かめる。
     Many(Vec<ToolAct>),
     /// 中身を読み取れない。許してよいことにしない。

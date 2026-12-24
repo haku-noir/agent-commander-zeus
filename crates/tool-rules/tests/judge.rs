@@ -580,6 +580,30 @@ fn mcp_tools_follow_what_the_user_decided() {
 }
 
 #[test]
+fn reading_the_web_follows_the_mode_but_is_not_passed_by_the_rules() {
+    let place = shared();
+    for url in [None, Some("https://example.com/?q=x".to_string())] {
+        let judged = place.judge(&ToolAct::Web { url });
+        passes_in_full_access(&judged, "外から読む");
+        assert_eq!(judged.under(ApprovalMode::Turbo), Verdict::Allow);
+        for mode in [ApprovalMode::Default, ApprovalMode::Auto] {
+            assert_eq!(judged.under(mode), Verdict::RequireApproval);
+        }
+        // ほかの操作と一緒でも、確認が残る。
+        let both = ToolAct::Many(vec![run(Shell::Posix, "ls"), ToolAct::Web { url: None }]);
+        assert_eq!(
+            place.judge(&both).under(ApprovalMode::Default),
+            Verdict::RequireApproval
+        );
+    }
+    let inner = place.judge(&ToolAct::Inner {
+        name: "TodoWrite".into(),
+    });
+    passes_in_full_access(&inner, "内蔵の道具");
+    assert_eq!(inner.under(ApprovalMode::Default), Verdict::Allow);
+}
+
+#[test]
 fn many_acts_are_judged_by_the_strictest_and_unknown_is_asked() {
     let place = shared();
     let write = |path: &str| ToolAct::Write { path: path.into() };

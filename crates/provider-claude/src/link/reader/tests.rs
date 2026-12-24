@@ -310,6 +310,36 @@ fn every_way_an_answer_can_start_alone_is_noticed() {
 }
 
 #[test]
+fn built_in_tools_are_told_from_those_that_reach_outside() {
+    let act = |tool: &str, input: Value| act_of(tool, &input, "t1");
+    for name in ["TodoWrite", "ToolSearch", "Skill"] {
+        assert_eq!(act(name, json!({})), ToolAct::Inner { name: name.into() });
+    }
+    let url = Some("https://example.com/".to_string());
+    assert_eq!(act("WebFetch", json!({ "url": url })), ToolAct::Web { url });
+    assert_eq!(
+        act("WebSearch", json!({ "query": "x" })),
+        ToolAct::Web { url: None }
+    );
+    // 行き先を読めないものと、知らない道具は、分からないまま。
+    for (tool, input) in [
+        ("WebFetch", json!({})),
+        ("WebFetch", json!({ "url": 1 })),
+        ("Task", json!({})),
+        ("Agent", json!({})),
+        ("CronCreate", json!({})),
+        ("ScheduleWakeup", json!({})),
+        ("EnterPlanMode", json!({})),
+        ("AskUserQuestion", json!({})),
+        ("Artifact", json!({})),
+        ("todowrite", json!({})),
+        ("SomethingNew", json!({ "url": "https://example.com" })),
+    ] {
+        assert_eq!(act(tool, input), ToolAct::Unknown, "{tool}");
+    }
+}
+
+#[test]
 fn a_question_with_no_known_answer_is_still_delivered() {
     let mut talk = Talk::new();
     assert_eq!(
