@@ -5,13 +5,16 @@
 //!    `approvals` に登録してから断る。調べ終わるのを待つ上限を過ぎたら、「調べている」と登録して断り、裏で続ける。
 //! 3. [`Broker::recover`]：サーバーを始めたときに、調べ終えていない確認の検査をやり直す。
 //!
-//! **ここからは、まだ何も送らない。** 答えは、いつも「送っていない」になる。
+//! 4. [`Broker::allow`]：許可と「送信中」を保存してから、登録したコミットを、裏で一度だけ送る。結果は会話に届く。
+//!
+//! `git push` への答えは、いつも「送っていない」になる。送るのは、許可の後だけ。
 //!
 //! エージェントへの文には、種類と場所だけを書き、見つけた値、探す語、送り先を入れない。
 
 mod equip;
 mod meet;
 mod scan;
+mod send;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,9 +22,10 @@ use std::sync::Arc;
 use acz_cli::push::{PushAnswer, PushList, PushListed, PushOffer, RefAnswer, RemoteRef};
 use acz_guard::Limits;
 use acz_rules::{
-    Checked, PushDenied, PushFacts, PushRuling, Repositories, RestartKind, ThreadId, decide_push,
+    Checked, PushDenied, PushFacts, PushNeed, PushRuling, Repositories, RestartKind, ThreadId,
+    decide_push,
 };
-use acz_store::{Asked, DataRoot, Found, NewPush, Push, TurnError, Writer};
+use acz_store::{Allowing, Asked, DataRoot, Found, NewPush, Push, TurnError, Ulid, Writer};
 use acz_workspace_git::UserConfig;
 
 pub use equip::{Equipment, agent_environment, check_equipment};
@@ -132,10 +136,31 @@ impl<B: Books> Broker<B> {
         }
     }
 
+    /// 利用者が許可した。保存したら返り、裏で送る。
+    pub fn allow(&self, push: Ulid) -> Result<Allowed, String> {
+        let done = self.0.books(|w| w.allow_push(push));
+        Ok(match done.map_err(|why| why.to_string())? {
+            Allowing::Sending(to) => {
+                send::start(&self.0, to);
+                Allowed::Sending
+            }
+            Allowing::Needs(needs) => Allowed::Needs(needs),
+            Allowing::Scanning => Allowed::Scanning,
+            Allowing::Refused(why) => Allowed::Refused(denied(why)),
+            Allowing::NotWaiting => Allowed::NotWaiting,
+        })
+    }
+
+    /// 利用者が断った。わけがあれば、会話に添える。もう待っていなければ偽。
+    pub fn deny(&self, push: Ulid, answer: Option<&str>) -> Result<bool, String> {
+        let done = self.0.books(|w| w.deny_push(push, answer));
+        done.map_err(|why| why.to_string())
+    }
+
     /// サーバーを始めたとき、ほかのpushを受ける前に呼ぶ。調べ終えていない確認の検査を、裏でやり直す。
     ///
     /// 続けて落ちているなら、検査が原因かもしれないので、やり直さずに取り下げて知らせる。
-    /// やり直すか、取り下げた数を返す。
+    /// 検査をやり直すか、取り下げた数を返す。
     pub fn recover(&self, kind: RestartKind) -> Result<usize, String> {
         let left = self.0.books(|w| w.unscanned_pushes());
         let left = left.map_err(|why| why.to_string())?;
@@ -152,6 +177,20 @@ impl<B: Books> Broker<B> {
         }
         Ok(count)
     }
+}
+
+/// 許可したときの答え。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Allowed {
+    /// 送り始めた。
+    Sending,
+    /// 先に、利用者がすることがある。
+    Needs(Vec<PushNeed>),
+    /// まだ調べている。
+    Scanning,
+    /// 待つ間に設定が変わったので、取り下げた。
+    Refused(&'static str),
+    NotWaiting,
 }
 
 /// エージェントへの答え。`why` が空でないものは、送っていない。
@@ -252,7 +291,7 @@ impl<B: Books> Inner<B> {
         who: ThreadId,
         new: &NewPush,
         found: Option<&[Found]>,
-    ) -> Result<acz_store::Ulid, Refused> {
+    ) -> Result<Ulid, Refused> {
         match self.books(|w| w.ask_push(who, new, found))? {
             Asked::New(id) | Asked::Same(id) => Ok(id),
             Asked::NoThread => Err(Refused::NoThread),

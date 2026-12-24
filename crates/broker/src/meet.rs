@@ -7,7 +7,7 @@ use acz_cli::push::{PushOffer, Where};
 use acz_guard::{Finder, WordKind};
 use acz_os_platform::workspace_path_key;
 use acz_rules::{PushDenied, PushRef, PushStep, Repositories};
-use acz_store::PushFrom;
+use acz_store::{PushFrom, push_step_name};
 use acz_workspace_git::{
     BadDestination, Destination, Oid, Outside, ReadError, Reading, RemoteError, is_ref_name,
 };
@@ -82,6 +82,8 @@ pub(crate) struct Met {
     pub may_ask: bool,
     ask_limit: std::time::Duration,
     place: String,
+    /// このPCの中の送り先が、書き込む場所。
+    places: Vec<std::path::PathBuf>,
 }
 
 /// 送るものの一つ。
@@ -132,6 +134,12 @@ impl<B: Books> Inner<B> {
     /// 送り先とは、まだ通信しない。
     pub fn meet(&self, at: &Where) -> Result<Met, Refused> {
         let finder = self.finder()?;
+        // 場所の側に書いた鍵。普通の長い名前を断らないよう、形のはっきりしたものだけを見る。
+        let no_key_in = |url: &str| match finder.finds_key(url) {
+            true => Err(Refused::Destination(BadDestination::HasCredential)),
+            false => Ok(()),
+        };
+        no_key_in(&at.url)?;
         let reading = Reading::open(&self.rooms, Path::new(&at.place))?;
         let outside = Outside::new(&reading, self.config.clone());
         let base = Path::new(&at.base);
@@ -143,8 +151,10 @@ impl<B: Books> Inner<B> {
             .expand(&at.url, base)
             .map_err(Refused::Destination)?;
         self.no_key(&finder, &to)?;
+        no_key_in(to.url())?;
+        let mut places = vec![];
         if to.host().is_none() {
-            let places = outside.places(&to).map_err(Refused::Remote)?;
+            places = outside.places(&to).map_err(Refused::Remote)?;
             if places.iter().any(|place| within(place, &self.data)) {
                 return Err(Refused::InData);
             }
@@ -157,6 +167,7 @@ impl<B: Books> Inner<B> {
             finder,
             ask_limit: self.limits.ask_remote,
             place: at.place.clone(),
+            places,
         })
     }
 
@@ -176,9 +187,10 @@ impl<B: Books> Inner<B> {
         if self.books(|w| w.push_hosts())?.iter().any(|h| h == host) {
             return Ok(true);
         }
-        let sent = self.books(|w| w.sent_pushes())?;
+        // 許可の後に見て、送らないと決めたホストも数える。数えないと、何度pushしても、今の番号が分からない。
+        let reached = self.books(|w| w.reached_remotes())?;
         // 消去で伏せた送り先は、読めないだけ。
-        Ok(sent.iter().any(|(remote, _)| {
+        Ok(reached.iter().any(|remote| {
             let remote = Destination::read(remote, Path::new(""));
             remote.is_ok_and(|remote| remote.host() == Some(host))
         }))
@@ -206,7 +218,7 @@ impl<B: Books> Inner<B> {
 }
 
 /// `--force-with-lease` の書き方を、名前と番号に分ける。番号が空か0だけなら「ない」。
-fn lease(text: &str) -> Option<(&str, Option<&str>)> {
+pub(crate) fn lease(text: &str) -> Option<(&str, Option<&str>)> {
     let (name, oid) = text.rsplit_once(':')?;
     let none = oid.bytes().all(|b| b == b'0');
     Some((name, (!none).then_some(oid)))
@@ -360,17 +372,20 @@ impl Pushing {
                 "name": r.name,
                 "before": r.before.as_ref().map(Oid::as_str),
                 "after": r.after.as_ref().map(Oid::as_str),
-                "step": match r.step {
-                    PushStep::New => "new",
-                    PushStep::Forward => "forward",
-                    PushStep::Forced => "forced",
-                    PushStep::Delete => "delete",
-                    PushStep::Rejected => "rejected",
-                },
+                "step": push_step_name(r.step),
             })
         });
+        // 尋ねていない送り先では、まだ確かめていない。送る前に確かめる。
+        let leases = if met.may_ask {
+            &[][..]
+        } else {
+            &offer.leases[..]
+        };
+        let places = met.places.iter().map(|p| p.to_string_lossy());
         json!({
             "place": met.place,
+            "places": places.collect::<Vec<_>>(),
+            "leases": leases,
             "repositories": self.all,
             "refs": refs.collect::<Vec<_>>(),
             "first_host": !met.may_ask,

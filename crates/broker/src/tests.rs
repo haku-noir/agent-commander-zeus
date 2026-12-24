@@ -12,9 +12,11 @@ use rusqlite::Connection;
 
 use super::*;
 
+mod sending;
+
 const WHO: ThreadId = ThreadId(1);
 /// 固まったときに落とすためだけの上限。
-const LIMIT: Duration = Duration::from_secs(240);
+const LIMIT: Duration = Duration::from_secs(900);
 
 type Reach = dyn Fn(&str) + Send + Sync;
 
@@ -677,6 +679,11 @@ fn a_key_written_in_the_destination_is_never_kept() {
         format!("https://{}@example.test/a.git", key.replace('_', "%5F")),
         format!("https://{plain}@example.test/a.git"),
         format!("https://dev:{plain}@example.test/a.git"),
+        format!("{key}@example.test:a.git"),
+        format!("ssh://{plain}@example.test/a.git"),
+        format!("https://example.test/{key}/a.git"),
+        format!("example.test:{key}/a.git"),
+        format!("https://example.test/{}/a.git", key.replace('_', "%5F")),
     ] {
         let mut offer = place.main();
         offer.at.url = url;
@@ -692,6 +699,10 @@ fn a_key_written_in_the_destination_is_never_kept() {
             assert!(!text.contains("example") && !text.contains("d4d4") && !text.contains("e5e5"));
         }
     }
+    // 普通の長い名前は、場所の側にあっても断らない
+    let mut offer = place.main();
+    offer.at.url = "https://example.test/my-organization-2030/project-a1b2c3d4e5f6.git".into();
+    assert!(broker.list(&PushList { at: offer.at }).refused.is_none());
     // 短縮を広げて、初めて鍵が現れるもの
     std::fs::write(
         place.at("user"),

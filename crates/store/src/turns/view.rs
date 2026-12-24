@@ -3,9 +3,9 @@
 use acz_rules::{InputId, ThreadId, TurnNo};
 use rusqlite::params;
 
-use super::TurnError;
 use super::names::{id, number};
 use super::with::{self, Notice};
+use super::{TurnError, pushed};
 use crate::db::Writer;
 use crate::{StoreError, Ulid};
 
@@ -15,7 +15,7 @@ pub struct InputText {
     pub id: InputId,
     /// `turn_inputs.kind` の名前
     pub kind: String,
-    /// 依頼と返信では、メッセージの本文。ACZの知らせには、本文がない
+    /// 依頼と返信では、メッセージの本文。ACZの知らせには、本文がない。例外は、確認したpushの結果
     pub body: Option<String>,
     pub attachments: Vec<Ulid>,
 }
@@ -45,7 +45,7 @@ impl Writer {
     /// 届いた順に返す
     pub fn turn_inputs(&self, who: ThreadId, turn: TurnNo) -> Result<Vec<InputText>, TurnError> {
         let mut read = self.conn.prepare_cached(
-            "SELECT i.id, i.kind, ifnull(i.body, m.body), i.attachments
+            "SELECT i.id, i.kind, ifnull(i.body, m.body), i.attachments, i.approval_id
              FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
              WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL
              AND i.delivery = 'with_turn' ORDER BY i.id",
@@ -59,10 +59,16 @@ impl Writer {
             let attachments = attachments
                 .iter()
                 .map(|a| Ok(Ulid::from_number(number(a)?)));
+            // pushの結果の文は、渡すときの状態から作る
+            let push: Option<String> = row.get(4)?;
+            let body = match push {
+                Some(push) => Some(pushed::words(&self.conn, &push)?),
+                None => row.get(2)?,
+            };
             found.push(InputText {
                 id: InputId(number(&row.get::<_, String>(0)?)?),
                 kind: row.get(1)?,
-                body: row.get(2)?,
+                body,
                 attachments: attachments.collect::<Result<_, TurnError>>()?,
             });
         }

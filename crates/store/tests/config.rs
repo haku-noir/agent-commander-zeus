@@ -152,8 +152,8 @@ fn settings_start_from_the_first_values() {
         [1, 300, 15, 30, 10, 600, 86400, 600]
     );
     let push = first.push;
-    let waits = [push.ask_remote, push.wait_scan].map(|d| d.as_secs());
-    assert_eq!(waits, [10, 20]);
+    let waits = [push.ask_remote, push.wait_scan, push.send_limit].map(|d| d.as_secs());
+    assert_eq!(waits, [10, 20, 600]);
     let sizes = [
         push.scans_at_once,
         push.file_mb,
@@ -272,6 +272,7 @@ fn unknown_or_out_of_range_settings_are_refused() {
         "[push]\nwait_scan_seconds = 61",
         "[push]\nask_remote_seconds = 61",
         "[push]\nscans_at_once = 0",
+        "[push]\nsend_limit_seconds = 9",
         "[push]\nfile_mb = 0",
         "[push]\nfile_mb = 1.5",
         "[push]\ntotal_mb = 1001",

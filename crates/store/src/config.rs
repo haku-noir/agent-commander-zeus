@@ -297,6 +297,9 @@ pub struct Push {
     /// `git push` を、検査が終わるまで待たせる上限。過ぎたら断り、裏で続ける
     #[serde(rename = "wait_scan_seconds", deserialize_with = "push_wait")]
     pub wait_scan: Duration,
+    /// 許可の後に、送り終えるのを待つ上限。過ぎたら止め、送り先を見て決める
+    #[serde(rename = "send_limit_seconds", deserialize_with = "send_limit")]
+    pub send_limit: Duration,
     /// 同時に行う検査の数
     #[serde(deserialize_with = "scans")]
     pub scans_at_once: u64,
@@ -366,6 +369,7 @@ impl Default for Push {
         Self {
             ask_remote: Duration::from_secs(10),
             wait_scan: Duration::from_secs(20),
+            send_limit: Duration::from_secs(600),
             scans_at_once: 2,
             file_mb: 5,
             total_mb: 50,
@@ -491,6 +495,10 @@ fn push_grant<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error>
 /// 長くすると、エージェントのコマンドが先に時間切れになる
 fn push_wait<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
     seconds(input, 0.05, 60.0)
+}
+
+fn send_limit<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
+    seconds(input, 10.0, 7200.0)
 }
 
 fn scans<'de, D: Deserializer<'de>>(input: D) -> Result<u64, D::Error> {

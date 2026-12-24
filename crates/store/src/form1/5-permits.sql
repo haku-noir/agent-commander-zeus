@@ -42,6 +42,7 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-41: 許した範囲と時間は変えられず、
 -- send_why は、送らなかったか、送れたか分からないわけ。相手の返した文は、鍵の一部を含み得るので残さない。
 --   moved：登録したときの番号から、送り先が動いていた。not_forward：早送りでない。
 --   foreign：送り先の番号が、手元にない。gone：送るコミットが、もうない。refused：相手が断った。
+--   replaced：送り先が、別の所に替わったか、使えなくなった。
 --   unreachable：送り先につながらないか、認証できない。too_long：時間の上限を過ぎた。
 --   not_arrived：途中で落ち、送り先を見ると届いていなかった
 CREATE TABLE approvals (
@@ -59,7 +60,7 @@ CREATE TABLE approvals (
     findings      TEXT CHECK (json_type(findings) = 'array'),
     grant_id      TEXT REFERENCES push_grants (id),
     send_state    TEXT CHECK (send_state IN ('sending', 'sent', 'failed', 'unknown')),
-    send_why      TEXT CHECK (send_why IN ('moved', 'not_forward', 'foreign', 'gone', 'refused',
+    send_why      TEXT CHECK (send_why IN ('moved', 'not_forward', 'foreign', 'gone', 'refused', 'replaced',
                       'unreachable', 'too_long', 'not_arrived')),
     handed        TEXT CHECK (handed IN ('yes', 'no', 'unknown')),
     created_at    TEXT NOT NULL,

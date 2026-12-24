@@ -1,8 +1,8 @@
 //! 規則の型と、DBの名前の対応。書くときと読むときで、同じ表を使う。
 
 use acz_rules::{
-    ApprovalId, Cycle, Ending, Hold, Mail, MessageId, Own, ReplyAs, Source, SteerFate, Stopper,
-    ThreadId, TurnNo, Why,
+    ApprovalId, Cycle, Ending, Hold, Mail, MessageId, Own, PushStep, ReplyAs, SendWhy, Source,
+    SteerFate, Stopper, ThreadId, TurnNo, Why,
 };
 
 use super::{Mismatch, TurnError, time};
@@ -38,6 +38,26 @@ names!(fate, read_fate, SteerFate, "steer_state",
     SteerFate::Read => "read" = SteerFate::Read,
     SteerFate::Unknown => "unknown" = SteerFate::Unknown,
     SteerFate::Resent => "resent" = SteerFate::Resent,
+);
+
+names!(step, read_step, PushStep, "step",
+    PushStep::New => "new" = PushStep::New,
+    PushStep::Forward => "forward" = PushStep::Forward,
+    PushStep::Forced => "forced" = PushStep::Forced,
+    PushStep::Delete => "delete" = PushStep::Delete,
+    PushStep::Rejected => "rejected" = PushStep::Rejected,
+);
+
+names!(send_why, read_send_why, SendWhy, "send_why",
+    SendWhy::Moved => "moved" = SendWhy::Moved,
+    SendWhy::NotForward => "not_forward" = SendWhy::NotForward,
+    SendWhy::Foreign => "foreign" = SendWhy::Foreign,
+    SendWhy::Gone => "gone" = SendWhy::Gone,
+    SendWhy::Replaced => "replaced" = SendWhy::Replaced,
+    SendWhy::Refused => "refused" = SendWhy::Refused,
+    SendWhy::Unreachable => "unreachable" = SendWhy::Unreachable,
+    SendWhy::TooLong => "too_long" = SendWhy::TooLong,
+    SendWhy::NotArrived => "not_arrived" = SendWhy::NotArrived,
 );
 
 names!(ending, read_ending, Ending, "ending",

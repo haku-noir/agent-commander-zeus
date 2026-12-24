@@ -174,6 +174,15 @@ impl Finder {
             .any(|text| self.shapes.hides(text))
     }
 
+    /// 形のはっきりした鍵が入っているか。いつもの見つける決まりで見る。`%XX` の書き方も戻して見る。
+    pub fn finds_key(&self, text: &str) -> bool {
+        let plain = decode::unescaped(text);
+        [Some(text), plain.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|text| self.line(text).contains(&Kind::Key))
+    }
+
     /// 出してよい名前にする。見つける決まりより、広く伏せる。
     pub(crate) fn shown(&self, name: &str) -> Name {
         if !self.line(name).is_empty() || self.shapes.hides(name) {

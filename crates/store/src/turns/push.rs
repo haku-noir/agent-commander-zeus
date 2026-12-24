@@ -5,7 +5,7 @@
 use acz_rules::{
     ApprovalId, Audience, Input, InputId, Op, Own, PushPolicy, RepositoryRule, Source, ThreadId,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -104,50 +104,7 @@ impl Writer {
         roots: &[String],
         places: &[String],
     ) -> Result<Vec<KnownRepository>, TurnError> {
-        let mut read = self.conn.prepare_cached(
-            "WITH placed AS (SELECT repository_id AS id FROM workspaces
-                 WHERE path_key IN (SELECT value FROM json_each(?2)) AND repository_id IS NOT NULL)
-             SELECT id, root_commit, id IN (SELECT id FROM placed), audience, push_policy, push_refs,
-                 frozen_at IS NOT NULL
-             FROM repositories WHERE id IN (SELECT value FROM json_each(?1))
-             OR root_commit IN (SELECT value FROM json_each(?1)) OR id IN (SELECT id FROM placed)
-             ORDER BY 3 DESC, id",
-        )?;
-        let mut rows = read.query(params![json!(roots).to_string(), json!(places).to_string()])?;
-        let mut found = vec![];
-        while let Some(row) = rows.next()? {
-            let audience: Option<String> = row.get(3)?;
-            let policy: Option<String> = row.get(4)?;
-            let listed: Option<String> = row.get(5)?;
-            let policy = match policy.as_deref() {
-                None => None,
-                Some("deny") => Some(PushPolicy::Deny),
-                Some("confirm") => Some(PushPolicy::Confirm),
-                Some("listed") => {
-                    let listed = listed.unwrap_or_default();
-                    let listed = serde_json::from_str(&listed).map_err(StoreError::from)?;
-                    Some(PushPolicy::Listed(listed))
-                }
-                Some(other) => return Err(unknown("push_policy", other)),
-            };
-            found.push(KnownRepository {
-                id: row.get(0)?,
-                root: row.get(1)?,
-                by_place: row.get(2)?,
-                rule: RepositoryRule {
-                    audience: match audience.as_deref() {
-                        None => None,
-                        Some("public") => Some(Audience::Public),
-                        Some("private") => Some(Audience::Private),
-                        Some("local") => Some(Audience::Local),
-                        Some(other) => return Err(unknown("audience", other)),
-                    },
-                    policy,
-                    frozen: row.get(6)?,
-                },
-            });
-        }
-        Ok(found)
+        known_repositories(&self.conn, roots, places)
     }
 
     pub fn scan_settings(&self) -> Result<ScanSettings, TurnError> {
@@ -318,6 +275,58 @@ impl Writer {
     }
 }
 
+/// `roots` のどれかか、`places` のどれかに当たるもの。作業場所から当たったものが先
+pub(super) fn known_repositories(
+    conn: &Connection,
+    roots: &[String],
+    places: &[String],
+) -> Result<Vec<KnownRepository>, TurnError> {
+    let mut read = conn.prepare_cached(
+            "WITH placed AS (SELECT repository_id AS id FROM workspaces
+                 WHERE path_key IN (SELECT value FROM json_each(?2)) AND repository_id IS NOT NULL)
+             SELECT id, root_commit, id IN (SELECT id FROM placed), audience, push_policy, push_refs,
+                 frozen_at IS NOT NULL
+             FROM repositories WHERE id IN (SELECT value FROM json_each(?1))
+             OR root_commit IN (SELECT value FROM json_each(?1)) OR id IN (SELECT id FROM placed)
+             ORDER BY 3 DESC, id",
+        )?;
+    let mut rows = read.query(params![json!(roots).to_string(), json!(places).to_string()])?;
+    let mut found = vec![];
+    while let Some(row) = rows.next()? {
+        let audience: Option<String> = row.get(3)?;
+        let policy: Option<String> = row.get(4)?;
+        let listed: Option<String> = row.get(5)?;
+        let policy = match policy.as_deref() {
+            None => None,
+            Some("deny") => Some(PushPolicy::Deny),
+            Some("confirm") => Some(PushPolicy::Confirm),
+            Some("listed") => {
+                let listed = listed.unwrap_or_default();
+                let listed = serde_json::from_str(&listed).map_err(StoreError::from)?;
+                Some(PushPolicy::Listed(listed))
+            }
+            Some(other) => return Err(unknown("push_policy", other)),
+        };
+        found.push(KnownRepository {
+            id: row.get(0)?,
+            root: row.get(1)?,
+            by_place: row.get(2)?,
+            rule: RepositoryRule {
+                audience: match audience.as_deref() {
+                    None => None,
+                    Some("public") => Some(Audience::Public),
+                    Some("private") => Some(Audience::Private),
+                    Some("local") => Some(Audience::Local),
+                    Some(other) => return Err(unknown("audience", other)),
+                },
+                policy,
+                frozen: row.get(6)?,
+            },
+        });
+    }
+    Ok(found)
+}
+
 /// 応答中のTurn。なければ、最後に応答したTurn（裏の処理からのpush）
 fn last_turn(tx: &WriteTx<'_>, me: &str) -> Result<Option<i64>, TurnError> {
     let sql = "SELECT number FROM turns WHERE thread_id = ?1 AND answer_order IS NOT NULL
@@ -398,7 +407,7 @@ fn share_a_ref(a: &Value, b: &Value) -> bool {
     names(a).iter().any(|name| b.contains(name))
 }
 
-fn settle(
+pub(super) fn settle(
     tx: &mut WriteTx<'_>,
     push: Ulid,
     state: &str,
@@ -414,7 +423,7 @@ fn settle(
 }
 
 /// pushがどう終わったかを、pushした会話の待ちに入れる。片付けた会話には、入れない
-fn tell(tx: &mut WriteTx<'_>, who: ThreadId, push: Ulid) -> Result<(), TurnError> {
+pub(super) fn tell(tx: &mut WriteTx<'_>, who: ThreadId, push: Ulid) -> Result<(), TurnError> {
     if with::standing(tx.conn(), &id(who.0))? != Standing::Open {
         return Ok(());
     }
