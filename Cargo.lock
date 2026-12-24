@@ -193,6 +193,8 @@ dependencies = [
 name = "acz-tool-rules"
 version = "0.1.0"
 dependencies = [
+ "acz-provider-traits",
+ "proptest",
  "serde",
  "tempfile",
  "thiserror",

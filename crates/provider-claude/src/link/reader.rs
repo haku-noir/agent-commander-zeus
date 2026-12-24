@@ -843,6 +843,25 @@ fn numbers(line: &Value) -> Option<Vec<Token>> {
     (!ids.is_empty()).then(|| tokens.collect())
 }
 
+/// 中身の分かる内蔵の道具。
+///
+/// 次は入れない：別のエージェントを動かす（中の道具がフックに届くかは、まだ確かめていない）、
+/// 後から応答を始める、許可のモードを変える、利用者に尋ねる、外へ公開する。
+const INNER: &[&str] = &[
+    "TodoWrite",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskUpdate",
+    "TaskOutput",
+    "TaskStop",
+    "BashOutput",
+    "KillShell",
+    "ToolSearch",
+    "Skill",
+    "CronList",
+];
+
 fn act_of(tool: &str, input: &Value, call_id: &str) -> ToolAct {
     if let Some((server, name)) = tool
         .strip_prefix("mcp__")
@@ -852,6 +871,15 @@ fn act_of(tool: &str, input: &Value, call_id: &str) -> ToolAct {
             server: server.into(),
             tool: name.into(),
         };
+    }
+    match tool {
+        "WebFetch" => {
+            let url = text_of(input, "url");
+            return url.map_or(ToolAct::Unknown, |url| ToolAct::Web { url: Some(url) });
+        }
+        "WebSearch" => return ToolAct::Web { url: None },
+        name if INNER.contains(&name) => return ToolAct::Inner { name: name.into() },
+        _ => {}
     }
     match intent_of(tool, input) {
         ToolIntent::Shell { command, .. } => ToolAct::Shell {

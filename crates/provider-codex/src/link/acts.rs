@@ -84,6 +84,7 @@ pub(super) fn act_of(item: &Value) -> ToolAct {
             Some(path) => ToolAct::Read { path },
             None => ToolAct::Unknown,
         },
+        "webSearch" => ToolAct::Web { url: None },
         _ => ToolAct::Unknown,
     }
 }

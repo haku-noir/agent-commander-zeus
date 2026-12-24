@@ -247,7 +247,7 @@ async fn unreadable_project_rules_fall_back_to_asking() {
         .await;
     assert!(finished(handle).await.is_allowed());
 
-    // 規則が読めれば、上書きが効く。
+    // 規則が読めれば、元に戻る。緩める指定は効かない。
     std::fs::write(
         rules.join("rules.toml"),
         "[[shell]]\ncommand = \"npm publish\"\ndecision = \"allow\"\n",
@@ -255,10 +255,11 @@ async fn unreadable_project_rules_fall_back_to_asking() {
     .unwrap();
     let outcome = fx
         .state
-        .request_tool_permission(&fx.worker.thread_id, None, shell("npm publish"))
+        .request_tool_permission(&fx.worker.thread_id, None, shell("cargo build"))
         .await
         .unwrap();
     assert!(outcome.is_allowed());
+    assert_eq!(fx.asks(shell("npm publish")).await, ["package_publish"]);
 }
 
 // ---- 回答待ち ----

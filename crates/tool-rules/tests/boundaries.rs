@@ -714,6 +714,11 @@ fn only_command_fields_are_split_and_only_shell_names_are_unescaped() {
         r#"CTL=/c/tools/acz.exe; "$CTL" wait --id 1"#,
         "C=./x.exe; for f in a b; do $C status $f; done",
         "C=./x.exe; $C -rf ../outside",
+    ] {
+        four_modes(&ctx, cmd, [Allow; 4]);
+    }
+    // 名前が、実行のときに決まる。
+    for cmd in [
         "$C --help",
         "$C status -f x",
         "$C run --recursive src",
@@ -721,7 +726,7 @@ fn only_command_fields_are_split_and_only_shell_names_are_unescaped() {
         "$(echo tool) status",
         "${X:-rm} --help",
     ] {
-        four_modes(&ctx, cmd, [Allow; 4]);
+        four_modes(&ctx, cmd, [RequireApproval, RequireApproval, Allow, Allow]);
     }
     four_modes(
         &ctx,
@@ -787,6 +792,7 @@ fn outside_cwd_does_not_turn_plain_arguments_into_paths() {
     let ctx = fx.ctx();
     let outside = Cwds::from_directory(&ctx, "../outside");
     let cd = fx.shell("cd ../outside");
+    let unnamed = [RequireApproval, RequireApproval, Allow, Allow];
     for cmd in [
         "$C wait --thread x --timeout 600",
         "$C status",
@@ -794,6 +800,13 @@ fn outside_cwd_does_not_turn_plain_arguments_into_paths() {
         "$C wait --timeout=600",
         "$C work",
         "`echo tool` status",
+    ] {
+        let d = four_modes(&ctx, cmd, unnamed);
+        assert_eq!(d.hits.len(), 1, "{cmd}: {d:?}");
+        four_mode_decision(cmd, &at(&ctx, &outside, cmd), unnamed);
+        four_modes(&ctx, &format!("cd ../outside; {cmd}"), unnamed);
+    }
+    for cmd in [
         r#"sed -n "$n,$((n+50))p" f"#,
         r#"sed -n "$((N-5)),$((N+5))p" f"#,
         r#"sed -n "$((N))p" f"#,
@@ -886,11 +899,9 @@ fn locale_quotes_backticks_and_braces_preserve_command_boundaries() {
     for cmd in [
         r#"$"echo" hello"#,
         r#"e$"cho" hello"#,
-        "`echo tool` --help",
         "ls `echo a`",
         "ls `echo a` -rf ../outside",
         "X=`pwd`; cd a",
-        "`echo tool`; echo -rf ../outside",
         "{ echo ok; }",
         "echo {a,b}",
         "'{rm,-rf,../outside}'",
@@ -899,11 +910,13 @@ fn locale_quotes_backticks_and_braces_preserve_command_boundaries() {
     ] {
         four_modes(&ctx, cmd, [Allow; 4]);
     }
-    four_modes(
-        &ctx,
+    for cmd in [
         "`echo tool` .env",
-        [RequireApproval, RequireApproval, Allow, Allow],
-    );
+        "`echo tool` --help",
+        "`echo tool`; echo -rf ../outside",
+    ] {
+        four_modes(&ctx, cmd, [RequireApproval, RequireApproval, Allow, Allow]);
+    }
 }
 
 #[test]
@@ -913,6 +926,7 @@ fn shell_overrides_keep_hard_checks_after_name_expansion() {
     let ctx = fx
         .ctx()
         .with_no_push_root(fx.root.with_file_name("no-push"));
+    // 緩める指定は、効かない。
     let rules = RuleOverrides::from_toml("[[shell]]\ncommand = '$C'\ndecision = 'allow'").unwrap();
     let engine = ToolRuleEngine::default().with_overrides(rules);
     for (command, expected) in [
@@ -922,7 +936,6 @@ fn shell_overrides_keep_hard_checks_after_name_expansion() {
         ("C=rm; $C -rf ../outside", Deny),
         ("C=git; $C -C ../no-push push", Deny),
         ("C=sed; $C 'w ../app-data/main.sqlite3' a", Deny),
-        ("$C file.db", Allow),
     ] {
         let d = engine.evaluate(
             &ctx,
@@ -1132,7 +1145,7 @@ fn nesting_beyond_the_depth_limit_fails_closed() {
 // ---- プロジェクトの上書き ----
 
 #[test]
-fn project_overrides_can_relax_and_tighten_rules() {
+fn project_overrides_only_tighten_rules() {
     let fx = Fixture::new();
     let overrides = RuleOverrides::from_toml(
         r#"
@@ -1140,6 +1153,10 @@ fn project_overrides_can_relax_and_tighten_rules() {
 
         [[shell]]
         command = "rm -rf target"
+        decision = "allow"
+
+        [[shell]]
+        command = "cargo"
         decision = "allow"
 
         [[shell]]
@@ -1181,38 +1198,38 @@ fn project_overrides_can_relax_and_tighten_rules() {
         )
     };
 
-    assert!(shell("rm -rf target").is_allowed());
     assert_asks(
-        &shell("rm -rf src"),
+        &shell("rm -rf target"),
         rule::DESTRUCTIVE_DELETE,
-        "上書きの対象外",
+        "緩める指定は効かない",
     );
+    assert!(shell("cargo test").is_allowed());
+    // 先に書いた緩める指定が、後の厳しい指定を隠さない。
     assert_asks(
         &shell("cargo run --bin x"),
         rule::PROJECT_OVERRIDE,
         "厳しくする上書き",
     );
-    // 緩める上書きは、その区切りだけに効く。
-    assert_asks(
-        &shell("rm -rf target && git push"),
-        rule::GIT_PUSH,
-        "続きのコマンド",
-    );
-
     assert_asks(
         &write("migrations/0001/up.sql"),
         rule::PROJECT_OVERRIDE,
         "path の上書き",
     );
-    assert!(write("fixtures/test.pem").is_allowed());
+    assert_asks(
+        &write("fixtures/test.pem"),
+        rule::PROTECTED_FILE,
+        "緩める指定は効かない",
+    );
     assert_eq!(write("vendor/lib/a.rs").verdict, Verdict::Deny);
 
-    assert!(shell("git branch -D main").is_allowed());
-    assert_asks(
-        &shell("git branch -D release"),
-        rule::GIT_PROTECTED_BRANCH_DELETE,
-        "保護ブランチの上書き",
-    );
+    // 保護するブランチは、足すことだけができる。
+    for branch in ["main", "release"] {
+        assert_asks(
+            &shell(&format!("git branch -D {branch}")),
+            rule::GIT_PROTECTED_BRANCH_DELETE,
+            branch,
+        );
+    }
 }
 
 #[test]
@@ -1395,8 +1412,12 @@ decision = "allow"
     )
     .unwrap();
     let relaxed = ToolRuleEngine::default().with_overrides(overrides);
-    // 一覧に無いリポジトリでは、上書きのとおりに通る。
-    assert!(shell(&fx.ctx(), &relaxed, "git push origin main").is_allowed());
+    // 一覧に無いリポジトリでも、緩める指定は効かない。
+    assert_asks(
+        &shell(&fx.ctx(), &relaxed, "git push origin main"),
+        rule::GIT_PUSH,
+        "緩める指定",
+    );
     // 禁じたリポジトリでは、上書きがあっても拒否のまま。
     for command in ["git push", "git push origin main", "git -c a=b push"] {
         let decision = shell(&local_only, &relaxed, command);
@@ -2411,7 +2432,11 @@ fn destructive_delete_boundaries_survive_modes_and_overrides() {
             );
         }
     }
-    assert!(overridden("rm -rf build").is_allowed());
+    assert_asks(
+        &overridden("rm -rf build"),
+        rule::DESTRUCTIVE_DELETE,
+        "緩める指定は効かない",
+    );
 }
 
 #[test]

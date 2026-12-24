@@ -282,6 +282,37 @@ fn substitution_end(chars: &[char], mut i: usize, syntax: Syntax) -> Option<usiz
     None
 }
 
+/// 引用されていないヒアドキュメントの本文の中で動く、`$(…)` と逆引用符の中身。
+pub(crate) fn expansions(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut found, mut at) = (Vec::new(), 0);
+    while at < chars.len() {
+        let end = match chars[at] {
+            '\\' => {
+                at += 2;
+                continue;
+            }
+            '$' if chars.get(at + 1) == Some(&'(') => {
+                at += 2;
+                substitution_end(&chars, at, Syntax::Shell)
+            }
+            '`' => {
+                at += 1;
+                (at..chars.len()).find(|i| chars[*i] == '`')
+            }
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        // 終わりが見つからなければ、残りの全部を見る。
+        let end = end.unwrap_or(chars.len());
+        found.push(chars[at.min(end)..end].iter().collect());
+        at = end + 1;
+    }
+    found
+}
+
 #[cfg(test)]
 fn parse(command: &str) -> Parsed {
     parse_with(command, Syntax::Shell)

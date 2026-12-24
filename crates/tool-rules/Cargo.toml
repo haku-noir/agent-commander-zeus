@@ -7,9 +7,11 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+acz-provider-traits.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+proptest = { version = "1", default-features = false, features = ["std"] }
