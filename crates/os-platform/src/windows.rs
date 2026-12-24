@@ -148,3 +148,13 @@ pub(crate) fn find_app_package_location(package_name: &str) -> Option<PathBuf> {
     let location = String::from_utf8_lossy(&output.stdout).trim().to_string();
     (output.status.success() && !location.is_empty()).then(|| PathBuf::from(location))
 }
+
+/// 利用者のフォルダの許しを引き継ぐ。
+pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::create_new(path)
+}
+
+#[cfg(feature = "stop-requests")]
+mod stop;
+#[cfg(feature = "stop-requests")]
+pub(crate) use stop::StopRequests;
