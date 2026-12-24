@@ -58,7 +58,7 @@ pub use config::{
     ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places, Process,
     Programs, Push, Remote, Settings, locate, settings,
 };
-pub use db::{Reader, WriteTx, Writer};
+pub use db::{Reader, WriteTx, Writer, data_form};
 pub use error::StoreError;
 pub use export::{EXPORT_NOTICE, ExportError, ExportPlace, Exported, Exporting};
 pub use id::{IdError, Source, SystemSource, Ulid};

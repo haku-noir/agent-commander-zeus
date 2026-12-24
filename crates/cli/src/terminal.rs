@@ -24,10 +24,10 @@ pub struct OpenLink {
 }
 
 /// 断ったわけ。記号と終了コードは、製品間の約束の2章に合わせる。
-struct Refused(&'static str, String);
+pub(crate) struct Refused(pub(crate) &'static str, pub(crate) String);
 
 impl Refused {
-    fn exit(&self) -> u8 {
+    pub(crate) fn exit(&self) -> u8 {
         match self.0 {
             "invalid_input" | "unsupported" => 2,
             "busy" | "unavailable" => 3,

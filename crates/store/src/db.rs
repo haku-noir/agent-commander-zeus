@@ -25,6 +25,11 @@ pub(crate) const FORMS: &[&str] = &[concat!(
     include_str!("form1/7-records.sql"),
 )];
 
+/// この版の、データの形の番号。形を変えるたびに1つ上がる
+pub fn data_form() -> u32 {
+    FORMS.len() as u32
+}
+
 /// この版の形
 #[cfg(not(test))]
 pub(crate) fn forms() -> &'static [&'static str] {
