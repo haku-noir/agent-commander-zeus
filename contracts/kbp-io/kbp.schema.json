@@ -115,6 +115,12 @@
     },
     "ref": {
      "$ref": "#/$defs/any_ref"
+    },
+    "next": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
     }
    },
    "required": [
@@ -1224,6 +1230,16 @@
       "$ref": "#/$defs/any_ref"
      }
     },
+    "source": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/any_ref"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "created_by": {
      "$ref": "#/$defs/actor_ref"
     },
@@ -1258,6 +1274,7 @@
     "created_by",
     "dropped_reason",
     "refs",
+    "source",
     "used_in"
    ],
    "additionalProperties": true

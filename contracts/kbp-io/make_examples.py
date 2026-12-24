@@ -185,8 +185,8 @@ show_value = lambda v: v if isinstance(v, str) or v is None else json.dumps(v, e
 def inbox_item(key):
     p = P[key]
     field, before, after = p["changes"][0]
-    if p["action"] == "scope":          # 伏せられた知識：採用すると、前の値に戻る
-        before, after = DENY, p["new_ai"]
+    if p["action"] == "scope":          # 公開範囲：今の値と、採用した後の値
+        before, after = K[p["target"]]["ai"], p["new_ai"]
     x = {"kind": "proposal", "ref": pref(key), "rev": p["rev"], "title": p["title"], "summary": p["summary"], "action": p["action"], "why": p["why"],
          "why_text": WHY[p["why"]], "before": show_value(before), "after": show_value(after), "reason": p["reason"], "from": wmh(p["author"]),
          "since": p["created"], "target": kref(p["target"]) if p["target"] else None, "impact": K[p["target"]]["impact"] if p["target"] else None}
@@ -269,12 +269,13 @@ ex("show.superseded", "show", "置き換えられた知識。当時の本文と�
     "kind": "method", "applies_when": K["K4"]["applies_when"], "not_when": K["K4"]["not_when"], "env_note": "", "exceptions": [], "checked_scope": K["K4"]["checked_scope"],
     "body": K["K4"]["body"], "works": K["K4"]["works"], "topics": K["K4"]["topics"], "cues": [], "support": "confirmed", "impact": "normal", "marks": [],
     "relations": [], "evidence_counts": {}, "created_by": wmh("K"), "created_at": K["K4"]["created"]})]}, who="K", session=START)
-ex("show.value-file-failed", "show", "会話の値のファイルに書き足せない。制限のないものだけを返す", [eref("E1"), kref("K5")], {"items": [item(eref("E1"), "回転した写真で、日付が読めないことがある", None,
-   "unhandled", None, None, 1, at(91)), {"ref": kref("K5"), "status": "unavailable"}]}, who="K", session=START, failed=True,
-   warnings=[("value_file_failed", "会話の値のファイルに書き足せない。制限のあるものは返さない")])
 e1 = E["E1"]
+e1_detail = {"body": e1["body"], "refs": e1["refs"], "source": e1["source"], "created_by": wmh("K"), "created_at": at(91), "used_in": None, "dropped_reason": None}
+ex("show.value-file-failed", "show", "会話の値のファイルに書き足せない。制限のないものだけを返す", [eref("E1"), kref("K5")], {"items": [item(eref("E1"), "回転した写真で、日付が読めないことがある", None,
+   "unhandled", None, None, 1, at(91), detail=e1_detail), {"ref": kref("K5"), "status": "unavailable"}]}, who="K", session=START, failed=True,
+   warnings=[("value_file_failed", "会話の値のファイルに書き足せない。制限のあるものは返さない")])
 ex("show.entry", "show", "投入の全体。まだ変更案に使われていない", [eref("E1")], {"items": [item(eref("E1"), "回転した写真で、日付が読めないことがある", None, "unhandled", None, None, 1,
-   at(91), detail={"body": e1["body"], "refs": e1["refs"], "created_by": wmh("K"), "created_at": at(91), "used_in": None, "dropped_reason": None})]}, who="L", session=START)
+   at(91), detail=e1_detail)]}, who="L", session=START)
 ex("show.tool", "show", "道具の台帳", [sref("S2")], {"items": [item(sref("S2"), s2["title"], s2["summary"], s2["state"], 2, 2, None, at(6), detail={
     "class": "tool", "place": s2["place"], "caution": s2["caution"], "terms": s2["terms"], "own": False, "version_check": s2["version_check"], "toc": [], "files": []})]},
    who="K", session=START)
@@ -510,11 +511,22 @@ ex("capture.secret", "capture", "秘密らしい文字列がある。場所だ�
 ex("capture.op-mismatch", "capture", "同じ操作IDで、内容が違う", [], error=err("op_mismatch", "この操作IDは、別の内容で使われている", rule="KBP-5"), who="K", session=START, given=memo)
 ex("capture.value-file-unreadable", "capture", "会話の値のファイルが読めない。書くものの値を決められないので、エージェントの書き込みを断る", [], error=err("unavailable", "会話の値のファイルを読めない", rule="KBP-29"), who="K",
    session=START, given=memo)
+# 担当は、変更のたびにWMHに尋ねる（約束の3章）。newcomer は、WMHの例 actor-add.ok で登録した「実装担当2」
+nobody, newcomer = "wmh:actor/" + ulid("nobody", 7), "wmh:actor/" + ulid("new-k2", NOW)
+ex("capture.actor-unknown", "capture", "操作する人が、WMHにいない", [], error=err("not_found", "その担当はいない"), who=nobody, given=memo)
+ex("capture.actor-retired", "capture", "操作する人が、WMHで活動を終えている（actor-edit.retire の後）", [], error=err("not_permitted", "活動を終えた担当は、変更できない"), who="K", given=memo)
+ex("capture.actor-unverified", "capture", "WMHに尋ねられない間の、KBPがまだ確かめていない担当。WMHが戻れば、同じ操作IDで通る", [], error=err("unavailable",
+   "担当の種別を、WMHで確かめられない。WMHに届かない。同じ操作IDで、後から送り直せる", next=["capture --op " + ulid("op-capture.actor-unverified", NOW)]), who=newcomer, given=memo)
+older = "WMHと約束の版が合わないので、担当を確かめられない。WMH を更新する"
+ex("capture.wmh-mismatch", "capture", "WMHの約束の版が合わない間の、KBPがまだ確かめていない担当。送り直しても通らないので、unavailable とは分ける", [], error=err("unsupported",
+   older), who=newcomer, given=memo)
+ex("capture.actor-remembered", "capture", "WMHに尋ねられない間の、前に確かめた担当。覚えている状態で決めて、受け付ける", [], {"items": [changed(new("e"), "unhandled", None, 1, True, ALLOW)]},
+   who="K", session=START, given=memo, warnings=[("stale_source", "WMHに届かない。操作する人は、%s に確かめた状態で決めた" % at(80))])
 ex("capture.busy", "capture", "混み合っている。ほかの変更、控え、控えから戻す操作のどれかが行われている", [], error=err("busy", "ほかの操作が書き込んでいる。同じ操作IDでやり直してください"), who="K", session=START, given=memo)
 
 # ---- 変える：変更案 ----
-ex("inbox.person", "inbox", "利用者だけが決める変更案と、まだ確かめていない代理の記録。二つ目は、エージェントが伏せた影響の大きい知識を、元に戻すかどうか", [], {"items": [
-    inbox_item("P2"), inbox_item("P4"), proxy_item("P7"), proxy_item("P8")]}, who="U", reader="human")
+ex("inbox.person", "inbox", "利用者だけが決める変更案と、まだ確かめていない代理の記録。一つ目は、公開範囲を緩めるもの。三つ目は、エージェントが伏せた影響の大きい知識を、元に戻すかどうか", [], {"items": [
+    inbox_item("P12"), inbox_item("P2"), inbox_item("P4"), proxy_item("P7"), proxy_item("P8")]}, who="U", reader="human")
 ex("proposal-show.person", "proposal show", "利用者が、採否を決める前に中身を見る", [pref("P2")], proposal("P2"), who="U", reader="human")
 ex("proposal-show.agent", "proposal show", "確認するエージェントが、根拠と機械検査の結果を見る", [pref("P1")], proposal("P1", ["K2"]), who="L", session=START)
 ex("proposal-show.stale", "proposal show", "対象の知識が先に改訂されている。直さないと採用できない", [pref("P6")], proposal("P6"), who="L", session=START)
@@ -539,8 +551,10 @@ said = ["--decided-by", wmh("U"), "--source", thread("L", 21)]
 ex("proposal-accept.by-proxy", "proposal accept", "利用者が会話で採ると答えた。担当が代わりに記録する", [pref("P2"), "--expect", "2"] + said, {"items": [
     changed(pref("P2"), "accepted", 2, 3), changed(kref("K3"), "retired", 1, 4)]}, who="L", session=START, given={},
    warnings=[("proxy_unreviewed", "代理の記録。利用者が確かめるまで「未確認」と示す", pref("P2"))])
-ex("proposal-accept.proxy-loosen", "proposal accept", "公開範囲を緩める変更は、代わりに記録できない", [pref("P4"), "--expect", "1"] + said, error=err("needs_person",
-   "公開範囲を緩める変更は、利用者が画面かコマンドで決める", rule="KBP-7", refs=[kref("K6")], next=["inbox"]), who="L", session=START, given={})
+ex("proposal-accept.withheld", "proposal accept", "送れない変更案。何の変更案か、どの知識が対象かは示さない", [pref("P4"), "--expect", "1"] + said, error=err("withheld", "claude には送れない", rule="KBP-11",
+   refs=[pref("P4")]), who="L", session=START, given={})
+ex("proposal-accept.proxy-loosen", "proposal accept", "公開範囲を緩める変更は、代わりに記録できない", [pref("P12"), "--expect", "1"] + said, error=err("needs_person",
+   "公開範囲を緩める変更は、利用者が画面かコマンドで決める", rule="KBP-7", refs=[kref("K5")], next=["inbox"]), who="L", session=START, given={})
 ex("proposal-accept.proxy-no-source", "proposal accept", "代理の記録に、発端の発言がない", [pref("P2"), "--expect", "2", "--decided-by", wmh("U")], error=err("invalid_input",
    "代わりに記録するときは、利用者の発言への参照が要る", rule="KBP-31", missing=[{"field": "source", "message": "発端の発言"}]), who="L", session=START, given={})
 ex("proposal-accept.proxy-for-agent", "proposal accept", "ほかのエージェントの判断を、代わりに記録しようとした", [pref("P1"), "--expect", "1", "--decided-by", wmh("L"), "--source", thread("K", 19)],
@@ -577,6 +591,9 @@ ex("review.cancel-later", "review", "採用の後に、ほかの改訂がある�
 ex("review.agent", "review", "エージェントが、代理の記録を確かめたことにしようとした", [], error=err("needs_person", "代理の記録を確かめられるのは、判断したとされた本人だけ", rule="KBP-31"), who="K",
    session=START, given={"items": [{"record": rec7, "action": "confirm"}]})
 
+ex("review.by-proxy", "review", "エージェントが、代理の記録を、本人が確かめたことにして残そうとした", said, error=err("needs_person", "代理の記録を確かめるのは、判断した本人が行う。代わりに記録できない", rule="KBP-31"), who="K",
+   session=START, given={"items": [{"record": rec7, "action": "confirm"}]})
+
 # ---- 変える：消去。後で足す：公開前の点検 ----
 spots = [{"ref": eref("E1"), "field": "body", "count": 1}, {"ref": sref("S4", 1, "#line=44"), "field": "archive", "count": 1}]
 outside = [{"kind": "backup_copy", "place": "外付けの保存場所", "at": at(40)}, {"kind": "original", "place": "旧版のDBの控え", "at": None},
@@ -585,6 +602,8 @@ ex("redact.look", "redact", "消す前に、同じ文字列のある所を一覧
    "backups_erased": 0, "outside": outside}, who="U", reader="human")
 ex("redact.ok", "redact", "本文、写し、索引、KBPの控えから消す。ほかの場所のものと、その文章が書かれた会話は、一覧で知らせる", ["--match", "-", "--reason", "鍵を貼り付けていた"], {"found": spots, "erased": True, "pending": False,
    "backups_erased": 7, "outside": outside}, who="U", reader="human", warnings=[("revoke_secret", "AIに送った分は消えない。鍵そのものを無効にしてください")])
+ex("redact.count-needed", "redact", "短い文字列を、件数を確かめずに消そうとした。何も消さない", ["--match", "-", "--reason", "暗証の番号を書いていた"], error=err("blocked",
+   "短い文字列なので、消す前に件数を確かめる。今は2件に当たる。--dry-run で見て、--count で渡す", rule="KBP-21", next=["redact --dry-run"]), who="U", reader="human")
 ex("redact.agent", "redact", "エージェントが消そうとした", ["--match", "-", "--reason", "鍵らしい文字列"], error=err("needs_person", "本文を消せるのは、人が本人として行うときだけ", rule="KBP-2"), who="K", session=START)
 ex("source-check.ok", "source check", "公開するファイルに、台帳の資料と同じものがないかを調べる（最小版の後）", [], {"checked": 2, "matches": [{"name": "docs/dates.pdf", "sha256": "a" * 64,
    "source": sref("S1"), "title": S["S1"]["title"], "class": "paper"}]}, who="K", given={"files": [{"name": "docs/dates.pdf", "sha256": "a" * 64, "bytes": 120000},
@@ -597,6 +616,11 @@ ex("init.ok", "init", "領域を作る。WMHを先に用意したときは、そ
 ex("init.alone", "init", "KBPだけを使う。名前だけの担当を作り、cosmos.toml がないので作る", root, {"data_root": "D:/cosmos", "settings": "created", "admin": "name:利用者"}, reader="human", given={"admin_name": "利用者"})
 ex("init.other-place", "init", "cosmos.toml に、別の場所が書いてある", root, error=err("blocked", "データの根元は、設定ファイルで E:/cosmos に決まっている。3製品で同じ場所を使うため、別の場所には作れない", next=["init"]), reader="human",
    given={"admin_name": "利用者"})
+ex("init.admin-unknown", "init", "渡された管理者が、WMHにいない", root, error=err("not_found", "その担当はいない"), reader="human", given={"admin": nobody, "automation": wmh("X")})
+ex("init.automation-is-agent", "init", "WMHを読む担当に、エージェントを渡した", root, error=err("invalid_input", "渡された自動処理の担当では、WMHを読めない。活動中の、自動処理の担当を渡す"), reader="human",
+   given={"admin": wmh("U"), "automation": wmh("K")})
+ex("init.wmh-mismatch", "init", "WMHの約束の版が合わないので、渡された担当を確かめられない。何も作らない", root, error=err("unsupported", older), reader="human",
+   given={"admin": wmh("U"), "automation": wmh("X")})
 kept = {"id": BACKUP["id"], "at": BACKUP["at"], "by": None, "place": BACKUP["place"], "schema": 1, "position": GENERATION + ":31", "objects": BACKUP["objects"]}
 made = {"id": ulid("kbp-backup-2", NOW), "at": at(NOW), "by": wmh("X"), "place": "backups/kbp-20300401-1040.sqlite3", "schema": 1, "position": GENERATION + ":112", "objects": len(K) + len(P) + len(E) + len(S)}
 ex("export.ok", "export", "すべての表を、1行に1件のJSONで書き出す。書いた場所と日時は残り、後で本文を消すときに示す", [], {"place": "外付けの保存場所/kbp-20300401.jsonl", "at": at(NOW), "schema": 1, "objects": made["objects"],
@@ -612,9 +636,10 @@ ex("backup-list.ok", "backup list", "控えの一覧", [], {"backups": [kept]}, 
 ex("backup-verify.ok", "backup verify", "控えが壊れていないかを確かめる", [BACKUP["id"]], {"backup": kept, "good": True, "problems": []}, who="X", reader="index")
 again = {"backup": BACKUP["id"]}
 ex("backup-restore.ok", "backup restore", "控えから戻す。今のDBが読めたので、番号を引き継ぎ、厳しくした公開範囲と消した本文を当て直した", [], {"backup": kept, "position": ulid("kbp-generation-2", NOW) + ":34", "numbers": "carried",
-   "reapplied": {"visibility": 2, "redacted": 1}, "previous_place": "backups/before-restore-20300401-1040.sqlite3"}, who="U", reader="human", given=again)
+   "reapplied": {"visibility": 2, "redacted": 1}, "previous_place": "backups/kbp-20300401-1040.sqlite3"}, who="U", reader="human", given=again)
 ex("backup-restore.database-broken", "backup restore", "今のDBが読めない。番号は飛ばし、控えの後の記録から当て直した。壊れたファイルは移して残した", [], {"backup": kept, "position": ulid("kbp-generation-2", NOW) + ":34", "numbers": "skipped",
-   "reapplied": {"visibility": 2, "redacted": 1}, "previous_place": "backups/broken-20300401-1040"}, who="U", reader="human", given=again)
+   "reapplied": {"visibility": 2, "redacted": 1}, "previous_place": "backups/broken-20300401-1040"}, who="U", reader="human", given=again,
+   warnings=[("restore_may_miss", "今のDBが読めないまま戻した。控えの場所の記録に書けなかったことがあれば、当て直せていない")])
 ex("backup-restore.cannot-reapply", "backup restore", "控えの後に厳しくした公開範囲と、消した本文を、当て直せない", [], error=err("blocked",
    "今のDBも、控えの場所の記録も読めない。控えの後に厳しくした公開範囲と消した本文が、元に戻る。承知の上なら続けられる", rule="KBP-34", next=["backup restore --accept-loss"]), who="U", reader="human",
    given={"place": "外付けの保存場所/kbp-0325.sqlite3"})

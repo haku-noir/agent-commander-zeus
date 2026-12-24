@@ -32,7 +32,7 @@ def item(key, version=None, detail=False, **more):
     if o["kind"] == "actor":
         d["actor_kind"] = o["actor_kind"]
     if detail:
-        d["detail"] = DETAIL[o["kind"]](key, o)
+        d["detail"] = d_question(key, o, version) if o["kind"] == "question" else DETAIL[o["kind"]](key, o)
     d.update(more)
     return d
 
@@ -69,11 +69,22 @@ def d_task(key, o):
                 runs=[r(x) for x in o["runs"]], report_in_review=r(o["review"]), acceptance=acc, needs_review=[])
 
 
+def proxied(decided, minute, more, op=None):
+    """代理で記録したときだけ付ける項目"""
+    if not more.get("recorded"):
+        return {}
+    return {"op": op or ulid("judged-%s-%d" % (decided, minute), minute), "proxy": "unreviewed", "recorded_by": r(more["recorded"])}
+
+
+def criterion(c, text, result, evidence, by, more=None):
+    more = more or {}
+    return dict({"id": ulid(c, 1), "text": text, "requires": [r(x) for x in req_of(c)], "result": result, "evidence": [r(k, v) for k, v in evidence],
+                 "note": more.get("note"), "assessed_by": r(by), "needs_recheck": []}, **proxied(by, more.get("at"), more))
+
+
 def d_goal(key, o):
     return dict(who(o), outcome=o["outcome"], scope=o["scope"], out_of_scope=o["out"], assignee=r(o["assignee"]),
-                criteria=[{"id": ulid(c, 1), "text": t, "requires": [r(x) for x in req_of(c)], "result": res,
-                           "evidence": [r(k, v) for k, v in ev], "note": None, "assessed_by": r(by), "needs_recheck": []}
-                          for c, t, res, ev, by in o["criteria"]],
+                criteria=[criterion(*c) for c in o["criteria"]],
                 parents=[r(k) for k, x in W.items() if x["kind"] == "goal" and any(key in req_of(c[0]) for c in x["criteria"])],
                 projects=[r(p) for p in o["projects"]],
                 achievement=judgment(o["owner"], o["owner"], o["achieved"], proxy=None, reason=None) if o.get("achieved") else None)
@@ -83,19 +94,29 @@ def req_of(criterion):
     return REQUIRES.get(criterion, [])
 
 
-def d_question(key, o):
-    c = o["conclusion"]
+def answer(key, kind, text, by, version, minute, more=None):
+    more, op = more or {}, ulid("answer-" + key, minute)
+    return dict({"kind": kind, "text": text, "by": r(by), "question_version": version, "at": at(minute), "op": op},
+                **({"evidence": more["evidence"]} if more.get("evidence") else {}), **proxied(by, minute, more, op))
+
+
+def d_question(key, o, version=None):
+    """version を指定すると、その版の文と、その版に届いた答えだけにする。"""
+    shown = version or o["version"]
+    c = o["conclusion"] if shown == o["version"] else None
     con = None
     if c:
         con = dict(judgment(c["decided"], c["recorded"], c["at"], c["source"]), question_version=o["version"], choice=c["choice"],
                    text=c["text"], scope=None, evidence=[], targets=[r(k, v) for k, v in o["targets"]],
-                   proxy="unreviewed" if c["decided"] != c["recorded"] else None, for_old_target=False, on_behalf_of=None)
-    return dict(who(o), kind=o["qkind"], text=o["text"], to=r(o["to"]), person_only=o["person_only"],
+                   proxy="unreviewed" if c["decided"] != c["recorded"] else None, for_old_target=False,
+                   on_behalf_of=r(c.get("on_behalf_of")))
+    group = {"group_title": o["group"][1]} if o["group"] else {}
+    return dict(who(o), kind=o["qkind"], text=o.get("texts", {}).get(shown, o["text"]), to=r(o["to"]), person_only=o["person_only"],
                 options=[{"no": i + 1, "label": x} for i, x in enumerate(o["options"])], recommended=o["recommended"],
                 recommended_reason=o["reason"], targets=[{"ref": r(k, v), "changed": W[k]["version"] != v} for k, v in o["targets"]],
-                links=[r(k) for k in o["links"]], group=None,
-                answers=[{"kind": k, "text": t, "by": r(b), "question_version": v, "at": at(m), "op": ulid("answer-" + key, m)} for k, t, b, v, m in o["answers"]],
-                deferred_until=None, conclusion=con, reflected_in=o["reflected"])
+                links=[r(k) for k in o["links"]], group=ulid(o["group"][0], 67) if o["group"] else None,
+                answers=[answer(key, *a) for a in o["answers"] if version in (None, a[3])],
+                deferred_until=None, conclusion=con, reflected_in=o["reflected"], **group)
 
 
 def d_run(key, o):
@@ -216,7 +237,14 @@ example("show.question", "決める問い。選択肢、推奨、対象の版", 
         env={"WMH_FOR": "human"})
 example("show.question-resolved", "終結した決める問い。代理の記録で、まだ本人が確かめていない", [r("Q3")],
         {"items": [item("Q3", detail=True)]}, env=CLAUDE)
+HIDDEN = item("Q7", detail=True, hidden=["conclusion"])
+HIDDEN["detail"]["conclusion"].update(choice=None, text=None)
+example("show.question-conclusion-hidden", "答えの本文だけを送れない相手が、問いを開く。本文と一緒に、選んだ番号も null にする。group_title は、組の題", [r("Q7")],
+        {"items": [HIDDEN]}, env=CODEX)
+example("show.question-version", "版を指定すると、answers はその版に届いたものだけになる。省けば、全部の版の分。代理の答えには、proxy と recorded_by が付く",
+        [r("Q8", 1), r("Q8")], {"items": [item("Q8", 1, detail=True), item("Q8", detail=True)]}, env=CLAUDE)
 example("show.goal", "Goalの全体", [r("G2")], {"items": [item("G2", detail=True)]}, env=CLAUDE)
+example("show.goal-assessed-by-proxy", "代理で評価した条件。記録した人、本人が確かめたか、操作IDが付く", [r("G7")], {"items": [item("G7", detail=True)]}, env=CLAUDE)
 example("show.others", "文書、成果物、実行、Project、Actor", [r("N1"), r("A1"), r("E3"), r("P"), r("K")],
         {"items": [item(k, detail=True) for k in ("N1", "A1", "E3", "P", "K")]}, env=CLAUDE)
 example("list.goal-tasks", "目標に関係するTask。直接結んだものと、その内訳。複数の道で見つかっても一度だけ返す",
@@ -244,14 +272,24 @@ example("find.decision", "決定を探す。問いの文、選択肢、答え、
 example("find.restricted", "検索でも同じ。中身は、選んで show で開いたときに返す", ["預かった写真", "--kind", "doc"], {"items": [], "restricted": [line("N3", 1)]},
         actor="K", env=WITH_FILE, more=UNTOLD, ai_file=([{"ai": ALLOW}], [{"ai": ALLOW}]))
 example("find.none", "当たらないとき。送れないものがあっても、件数は示さない", ["預かった写真", "--kind", "doc"], {"items": []}, env=CODEX, more=UNTOLD)
-example("history.ok", "いつ、誰が、何をしたか", [r("T2")], {"ref": r("T2"), "events": [
-    {"at": at(25), "type": "created", "ref": r("T2"), "actor": r("L"), "op": ulid("h1", 25), "source": turn("L", 4), "from": None, "to": "draft"},
-    {"at": at(43), "type": "version", "ref": r("T2", 1), "actor": r("L"), "op": ulid("h2", 43), "source": turn("L", 8), "from": "draft", "to": "ready"},
-    {"at": at(58), "type": "acceptance", "ref": r("T2", 1), "actor": r("L"), "op": ulid("h3", 58), "source": turn("L", 11), "from": "in_review",
-     "to": "in_progress", "reason": "撮影日のない写真の扱いが確かめられていない", "decided_by": r("L")},
-    {"at": at(60), "type": "version", "ref": r("T2", 2), "actor": r("L"), "op": ulid("h4", 60), "source": turn("L", 12), "from": "1", "to": "2"},
-    {"at": at(90), "type": "state", "ref": r("T2", 2), "actor": r("K"), "op": ulid("h5", 90), "source": turn("K", 18), "from": "in_progress",
-     "to": "in_review"}]}, env=CLAUDE)
+def event(minute, kind, of, actor, op, source, before, after, reason=None):
+    return {"at": at(minute), "type": kind, "ref": of, "actor": r(actor), "op": ulid(op, minute), "source": source, "decided_by": r(actor),
+            "from": before, "to": after, "reason": reason}
+
+
+example("history.ok", "いつ、誰が、何をしたか。版が決まったことと、状態が変わったことは、別に残る。差し戻しの理由は、報告の履歴にある", [r("T2")], {"ref": r("T2"), "events": [
+    event(25, "created", r("T2"), "L", "h1", turn("L", 4), None, "draft"),
+    event(25, "assignment", r("T2"), "L", "h1", turn("L", 4), None, r("K")),
+    event(43, "version", r("T2", 1), "L", "h2", turn("L", 8), None, "1"),
+    event(43, "state", r("T2", 1), "L", "h2", turn("L", 8), "draft", "ready"),
+    event(45, "state", r("T2", 1), "K", "h8", W["E1"]["source"], "ready", "in_progress"),
+    event(55, "state", r("T2", 1), "K", "h10", turn("K", 11), "in_progress", "in_review"),
+    event(58, "state", r("T2", 1), "L", "h3", turn("L", 11), "in_review", "in_progress"),
+    event(62, "version", r("T2", 2), "L", "h4", turn("L", 12), "1", "2"),
+    event(90, "state", r("T2", 2), "K", "h5", turn("K", 18), "in_progress", "in_review")]}, env=CLAUDE)
+example("history.report-returned", "差し戻された報告の履歴。差し戻しと理由は、報告の側に残る", [r("R1")], {"ref": r("R1"), "events": [
+    event(55, "created", r("R1"), "K", "h10", turn("K", 11), None, "pending"),
+    event(58, "acceptance", r("R1"), "L", "h3", turn("L", 11), "pending", "returned", W["R1"]["returned"]["reason"])]}, env=CLAUDE)
 example("diff.task", "Taskの二つの版の違い", [r("T2", 1), r("T2", 2)], {"from": r("T2", 1), "to": r("T2", 2), "changes": [
     {"field": "conditions", "before": ["撮影日のある写真は、その日付を読み取る"],
      "after": ["撮影日のある写真は、その日付を読み取る", "撮影日のない写真は、日付なしとして残す"]}]}, env=CLAUDE)
@@ -285,7 +323,7 @@ g1 = W["G1"]
 example("brief.goal", "目標の今", [r("G1")], {
     "ref": r("G1", 1), "state": "active", "rev": g1["rev"], "changed": False, "ai": g1["ai"], "external": g1["external"], "sections": {
         "title": sec(g1["title"]), "summary": sec(g1["summary"]), "outcome": sec(g1["outcome"]), "scope": sec(g1["scope"]), "out_of_scope": sec(g1["out"]),
-        "criteria": sec([{"id": ulid(c, 1), "text": t, "result": res, "evidence": 0, "needs_recheck": False} for c, t, res, _, _ in g1["criteria"]]),
+        "criteria": sec([{"id": ulid(c, 1), "text": t, "result": res, "evidence": 0, "needs_recheck": False} for c, t, res, *_ in g1["criteria"]]),
         "assignee": sec([short("L")]), "deciders": sec([short("U")]), "open_questions": sec([]),
         "my_rights": sec([{"right": "plan"}, {"right": "answer", "on_behalf_of": r("U")}]),
         "related": sec([dict(short(k), role="task") for k in ("T1", "T7", "T13")])}}, actor="L", env=CLAUDE)
@@ -304,7 +342,9 @@ example("inbox.person", "利用者の番。答える問い、受入、達成の�
     box("task_review", "T8", 88, "L", own_result=False, old_version=False),
     box("task_review", "T13", 86, "K", own_result=False, old_version=True),
     box("goal_judge", "G2", 95, "L"),
-    box("proxy_review", "Q3", 53, "D", record=ulid("rec1", 53), judgment="question conclude", own_result=False)]}, actor="U",
+    box("proxy_review", "Q8", 50, "D", record=ulid("rec2", 50), judgment="question answer", own_result=False),
+    box("proxy_review", "Q3", 53, "D", record=ulid("rec1", 53), judgment="question conclude", own_result=False),
+    box("proxy_review", "G7", 56, "D", record=ulid("rec3", 56), judgment="goal assess", own_result=False)]}, actor="U",
         env={"WMH_FOR": "human"})
 example("inbox.agent", "リードの番。利用者の代わりに先に答えてよい問いも並ぶ。自分が質問した問いは並ばない", [], {"items": [
     box("question_decide", "Q1", 66, "K", person_only=False, target_changed=False),
@@ -356,26 +396,26 @@ example("links.thread", "ほかの製品の参照も、文字列で引ける。�
 GEN = ulid("generation", 0)
 example("changes.start", "今の位置だけを知る。全体を読む前に呼ぶ", [], {"position": GEN + ":412", "items": []}, actor="U", env={"WMH_FOR": "human"})
 example("changes.ok", "位置の後に変わったもの。題と要点は含めない", ["--after", GEN + ":407"], {"position": GEN + ":412", "items": [
-    {"ref": r("E2"), "type": "run", "source": turn("K", 18), "actor": r("K"), "op": ulid("h5", 90), "at": at(90)},
-    {"ref": r("R2"), "type": "created", "source": turn("K", 18), "actor": r("K"), "op": ulid("h5", 90), "at": at(90)},
-    {"ref": r("A1", 2), "type": "version", "source": turn("K", 18), "actor": r("K"), "op": ulid("h5", 90), "at": at(90)},
-    {"ref": r("T2", 2), "type": "state", "source": turn("L", 4), "actor": r("K"), "op": ulid("h5", 90), "at": at(90)},
-    {"ref": r("G2", 1), "type": "assessment", "source": turn("D", 4), "actor": r("L"), "op": ulid("h6", 95), "at": at(95)}]}, actor="U",
+    {"ref": r("E2"), "type": "run", "source": W["E2"]["source"], "actor": r("K"), "op": ulid("h5", 90), "at": at(90)},
+    {"ref": r("A1", 2), "type": "version", "source": W["A1"]["source"], "actor": r("K"), "op": ulid("h5", 90), "at": at(90)},
+    {"ref": r("R2"), "type": "created", "source": W["R2"]["source"], "actor": r("K"), "op": ulid("h5", 90), "at": at(90)},
+    {"ref": r("T2", 2), "type": "state", "source": W["T2"]["source"], "actor": r("K"), "op": ulid("h5", 90), "at": at(90)},
+    {"ref": r("G2", 1), "type": "assessment", "source": W["G2"]["source"], "actor": r("L"), "op": ulid("h6", 95), "at": at(95)}]}, actor="U",
         env={"WMH_FOR": "human"})
 example("changes.more", "上限で切れたとき。position は返した所まで。limited が0になるまで、その位置から続ける", ["--after", GEN + ":407", "--limit", "2"], {
     "position": GEN + ":409", "items": [
-        {"ref": r("E2"), "type": "run", "source": turn("K", 18), "actor": r("K"), "op": ulid("h5", 90), "at": at(90)},
-        {"ref": r("R2"), "type": "created", "source": turn("K", 18), "actor": r("K"), "op": ulid("h5", 90), "at": at(90)}]}, actor="U",
+        {"ref": r("E2"), "type": "run", "source": W["E2"]["source"], "actor": r("K"), "op": ulid("h5", 90), "at": at(90)},
+        {"ref": r("A1", 2), "type": "version", "source": W["A1"]["source"], "actor": r("K"), "op": ulid("h5", 90), "at": at(90)}]}, actor="U",
         env={"WMH_FOR": "human"}, more={"limited": 3, "withheld": 0, "next": GEN + ":409"})
 example("changes.acceptance", "受入の取り消し。Taskの状態と、報告の受入を、別々に1件ずつ返す", ["--after", GEN + ":412", "--type", "state,acceptance"], {
     "position": GEN + ":415", "items": [
-        {"ref": r("T6", 1), "type": "state", "source": turn("L", 6), "actor": r("L"), "op": ulid("h7", 97), "at": at(97)},
-        {"ref": r("R4"), "type": "acceptance", "source": turn("K", 10), "actor": r("L"), "op": ulid("h7", 97), "at": at(97)}]}, actor="X", env=INDEX)
+        {"ref": r("T6", 1), "type": "state", "source": W["T6"]["source"], "actor": r("L"), "op": ulid("h7", 97), "at": at(97)},
+        {"ref": r("R4"), "type": "acceptance", "source": W["R4"]["source"], "actor": r("L"), "op": ulid("h7", 97), "at": at(97)}]}, actor="X", env=INDEX)
 example("changes.visibility", "公開範囲が変わった対象を1件ずつ返す。どこにも送れなくなったものも、参照だけは返す", ["--after", GEN + ":412", "--type", "visibility,redacted"], {
     "position": GEN + ":416", "items": [
-        {"ref": r("N1", 2), "type": "visibility", "source": turn("L", 8), "actor": r("U"), "op": ulid("h8", 98), "at": at(98)},
-        {"ref": r("R2"), "type": "visibility", "source": turn("K", 13), "actor": r("U"), "op": ulid("h8", 98), "at": at(98)},
-        {"ref": r("N1", 1), "type": "redacted", "source": turn("L", 8), "actor": r("U"), "op": ulid("h9", 99), "at": at(99)}]}, actor="X", env=INDEX)
+        {"ref": r("N1", 2), "type": "visibility", "source": W["N1"]["source"], "actor": r("U"), "op": ulid("h8", 98), "at": at(98)},
+        {"ref": r("R2"), "type": "visibility", "source": W["R2"]["source"], "actor": r("U"), "op": ulid("h8", 98), "at": at(98)},
+        {"ref": r("N1", 1), "type": "redacted", "source": W["N1"]["source"], "actor": r("U"), "op": ulid("h9", 99), "at": at(99)}]}, actor="X", env=INDEX)
 example("changes.wait-timeout", "待っても変化がなかったとき", ["--after", GEN + ":412", "--wait", "30"], {"position": GEN + ":412", "items": []},
         actor="U", env={"WMH_FOR": "human"})
 example("changes.resync", "控えから復元した後。全体を読み直す", ["--after", ulid("old-generation", 0) + ":350"],
@@ -390,7 +430,7 @@ def grant(g):
             "at": at(m), "proxy": None, "on_behalf_of": r(frm) if right == "answer" else None}
 
 
-example("grant-list.ok", "任せた権利の一覧", ["--to", r("L")], {"grants": [grant(g) for g in GRANTS if g[4] == "L"]}, env=CLAUDE)
+example("grant-list.ok", "任せた権利の一覧", ["--to", r("L")], {"grants": sorted((grant(g) for g in GRANTS if g[4] == "L"), key=lambda g: g["id"])}, env=CLAUDE)
 
 # ==== 変更の操作（成功） ====
 H = {"WMH_FOR": "human"}
@@ -430,7 +470,8 @@ example("question-ask.group", "関係する問いを、一つの組にして尋�
 example("question-ask.decided", "会話で決まったことを、起票と確定を一度に残す。代理の記録になる",
         ["--decided-by", r("U"), "--source", turn("D", 14)], given={
             "kind": "decide", "to": r("U"), "title": "一覧の背景の色", "text": "一覧の背景の色を決める。", "conclusion": {"text": "白にする。"}, "links": [r("T1")]},
-        actor="D", env=CLAUDE, change=[new("question", "q9", "resolved", 1)])
+        actor="D", env=CLAUDE, change=[new("question", "q9", "resolved", 1)],
+        warnings=[{"code": "proxy_unreviewed", "message": "代理の記録。判断した人が確かめるまで「未確認」と示す", "ref": new("question", "q9", "resolved", 1)["ref"]}])
 example("question-edit.ok", "問いを直すと、次の版になる", [r("Q1")], given={"options": [{"label": "いちばん上"}, {"label": "いちばん下"}], "recommended": 2},
         actor="K", env=CLAUDE, change=[ch("Q1", version=2)])
 example("question-answer.counter", "質問を返す。問いは未解決のまま残る", [r("Q1")], given={"kind": "counter", "text": "撮影日のない写真は何枚くらいありますか。"}, actor="U",
@@ -455,7 +496,8 @@ example("task-add.start", "小さな仕事を、起票から開始まで一度�
     "title": "見出しの誤字を直す", "requester": r("U"), "assignee": r("U"), "purpose": "見出しの誤字をなくす", "conditions": ["見出しに誤字がない"], "start": True},
         actor="U", env=H, change=[new("task", "t22", "in_progress", 1), new("run", "e22", "running")])
 example("task-edit.definition", "条件を足す。次の版になる", [r("T1"), "--source", turn("D", 15), "--decided-by", r("U")], given={
-    "conditions": ["新しい順と古い順を選べる", "撮影日のない写真も一覧に出る", "スマホの幅でも使える"]}, actor="D", env=CLAUDE, change=[ch("T1", version=3)])
+    "conditions": ["新しい順と古い順を選べる", "撮影日のない写真も一覧に出る", "スマホの幅でも使える"]}, actor="D", env=CLAUDE, change=[ch("T1", version=3)],
+        warnings=[{"code": "proxy_unreviewed", "message": "代理の記録。判断した人が確かめるまで「未確認」と示す", "ref": r("T1", 3)}])
 example("task-edit.detach", "不要になった子を、理由を残して親から外す", [r("T4")], given={"parent": None, "reason": "まとめは報告に含めることにした"}, actor="L", env=CLAUDE,
         change=[ch("T4"), ch("T1")])
 example("task-ready.ok", "依頼できる状態にする。第1版が決まる", [r("T11")], given={}, actor="L", env=CLAUDE, change=[ch("T11", "ready", 1)])
@@ -503,9 +545,12 @@ example("artifact-integrated.not-accepted", "受け入れていない版でも�
         warnings=[{"code": "not_accepted", "message": "この版は、まだ受け入れられていない。依存は解けない", "ref": r("T2")}])
 example("doc-add.ok", "文書を足す", [], given={"title": "一覧の見せ方の検討", "body": "# 一覧の見せ方\n\n二つの案を比べる。\n", "state": "draft", "projects": [r("P")]},
         actor="L", env=CLAUDE, change=[new("doc", "n9", "draft", 1)])
-example("doc-revise.ok", "文書の新しい版。元にした版の更新番号を渡す", [r("N1"), "--expect", "3"], given={
+example("doc-revise.ok", "文書の新しい版。元にした版の更新番号を渡す。前の版を挙げている、終わっていない対象を知らせる", [r("N1"), "--expect", "3"], given={
     "body": "# 撮影日の読み取り方の検討\n\n写真の中の記録を先に見る。なければ、日付なしとする。\n", "note": "説明を短くした"}, actor="L", env=CLAUDE,
-        change=[ch("N1", version=3)])
+        change=[ch("N1", version=3)],
+        warnings=[{"code": "used_by", "message": "これを使っている対象がある。見直してください", "ref": x} for x in (r("Q5", 1), r("Q1", 1), r("T2", 2))])
+example("doc-revise.title", "題とProjectだけを直す。版は増えない", [r("N1"), "--expect", "3"], given={"title": "撮影日の読み取り方", "projects": [r("P")]}, actor="L", env=CLAUDE,
+        change=[ch("N1")])
 example("grant-give.ok", "受入を任せる", [r("T3")], given={"right": "accept", "to": r("D"), "may_delegate": False}, actor="L", env=CLAUDE,
         data={"grant": ulid("g30", NOW)}, change=[ch("T3")])
 example("grant-give.answer", "自分宛ての問いに、先に答えることを任せる。on_behalf_of は誰宛ての問いかで、省くと任せる本人", [r("T5")],
@@ -521,7 +566,7 @@ example("link-add.ok", "決定を反映した場所と版を結ぶ", [r("Q3")], 
 example("link-remove.ok", "結び付きを外す", [r("Q3")], given={"to": "git:%s@%s:docs/list.md" % (REPO, C1), "role": "reflected_in"}, actor="L", env=CLAUDE,
         change=[ch("Q3")])
 example("visibility.stricter", "人が、Taskをcodexに送れないようにする。下のTask、結んだ問い、報告にも伝わり、変わったものを全部返す", [r("T1")], given={"ai": NO_CODEX}, actor="U", env=H,
-        change=[ch("T1"), ch("T2"), ch("T3"), ch("T4"), ch("R1"), ch("R2"), ch("A1"), ch("Q1"), ch("Q2"), ch("Q3"), ch("Q5")])
+        change=[ch("T1"), ch("T2"), ch("T3"), ch("T4"), ch("R1"), ch("R2"), ch("A1"), ch("Q1"), ch("Q2"), ch("Q3"), ch("Q5"), ch("Q7"), ch("Q9")])
 example("visibility.only-this", "人が、結んだ記録には当てはめずに厳しくする。元にした報告と成果物には伝わる", [r("T2")], given={"ai": NO_CODEX, "linked": False}, actor="U", env=H,
         change=[ch("T2"), ch("R1"), ch("R2"), ch("A1")])
 example("visibility.report", "登録済みの報告と成果物を、一度に厳しくする。版は増えない", [r("R4"), r("A2")], given={"ai": NO_CODEX, "reason": "預かった写真が写っている"},
@@ -544,13 +589,22 @@ example("backup-restore.ok", "控えから戻す。今のDBが読めたので、
     "previous_place": "backups/wmh-20300401-1040.sqlite3"}, given={"backup": BK["id"]}, actor="U", env=H)
 example("backup-restore.database-broken", "今のDBが読めない。番号は飛ばし、控えの後の記録から当て直した。壊れたファイルは移して残した", [], {
     "backup": BK, "position": ulid("generation3", NOW) + ":125", "numbers": "skipped", "reapplied": {"visibility": 4, "redacted": 1},
-    "previous_place": "backups/broken-20300401-1040"}, given={"backup": BK["id"]}, actor="U", env=H)
+    "previous_place": "backups/broken-20300401-1040"}, given={"backup": BK["id"]}, actor="U", env=H,
+    warnings=[{"code": "restore_may_miss", "message": "今のDBが読めないまま戻した。控えの場所の記録に書けなかったことがあれば、当て直せていない"}])
+example("redact.count-needed", "短い文字列を、件数を確かめずに消そうとした。何も消さない", ["--match", "-", "--reason", "暗証の番号を書いていた"], actor="U", env=H,
+        error=err("blocked", "短い文字列なので、消す前に件数を確かめる。今は5件に当たる。--dry-run で見て、--count で渡す", rule="WMH-27", nxt=["redact --dry-run"]))
+example("redact.count-given", "一覧で見た件数を渡して、短い文字列を消す", ["--match", "-", "--count", "5", "--reason", "暗証の番号を書いていた"], {
+    "found": [{"ref": r("R4"), "field": "body", "count": 1}, {"ref": r("N1", 1), "field": "body", "count": 2}, {"ref": r("N1", 2), "field": "body", "count": 2}],
+    "erased": True, "pending": False, "backups_erased": 12, "outside": []}, actor="U", env=H)
 example("export.ok", "すべての版と公開範囲の値を、1行に1件のJSONで書き出す。人が行う", [], {
     "place": "外付けの保存場所/wmh-20300401.jsonl", "at": at(NOW), "schema": 1, "objects": 68, "bytes": 91824, "sha256": "ab" * 32},
         given={"to": "外付けの保存場所/wmh-20300401.jsonl"}, actor="U", env=H)
 example("review.confirm", "代理の記録を認める", [], given={"items": [{"record": ulid("rec1", 53), "action": "confirm"}]}, actor="U", env=H, change=[ch("Q3")])
 example("review.cancel", "代理の記録を取り消す。問いは未解決に戻る", [], given={"items": [{"record": ulid("rec1", 53), "action": "cancel", "reason": "まだ決めていない"}]},
         actor="U", env=H, change=[ch("Q3", "open", 2)])
+example("review.by-proxy", "エージェントが、代理の記録を、本人が確かめたことにして残そうとした", ["--decided-by", r("U"), "--source", turn("D", 17)],
+        given={"items": [{"record": ulid("rec1", 53), "action": "confirm"}]}, actor="D", env=CLAUDE,
+        error=err("needs_person", "代理の記録を確かめるのは、判断した本人が行う。代わりに記録できない", rule="WMH-25"))
 example("redact.look", "消す前に、同じ文字列のある所を一覧で見る。文字列は標準入力で渡す", ["--match", "-", "--dry-run"], {
     "found": [{"ref": r("R4"), "field": "body", "count": 1}, {"ref": r("N1", 1), "field": "body", "count": 2}, {"ref": r("N1", 2), "field": "body", "count": 2}],
     "erased": False, "pending": False, "backups_erased": 0, "outside": []}, actor="U", env=H)
@@ -625,7 +679,7 @@ example("task-edit.cycle", "親子の循環になる", [r("T1")], given={"parent
 example("goal-achieve.unmet", "満たしていない条件がある", [r("G1"), "--expect", "5"], given={}, actor="U", env=H,
         error=err("blocked", "確かめていない条件が2つある", rule="WMH-6", missing=[
             (ulid("c1", 1), "この条件を確かめていない"), (ulid("c2", 1), "この条件を確かめていない")], nxt=["goal assess"]))
-example("doc-add.secret", "秘密らしい文字列がある。場所だけを知らせる", [], given={"title": "つなぎ方", "body": "（APIキーを含む本文）"}, actor="L", env=CLAUDE,
+example("doc-add.secret", "秘密らしい文字列がある。場所だけを知らせる", [], given={"title": "つなぎ方", "body": "つなぎ方のメモ\nsk-EXAMPLEexample0123456789"}, actor="L", env=CLAUDE,
         error=err("blocked", "body の2行目に、APIキーの形をした文字列がある。消すか、秘密ではないと確かめてください", rule="WMH-28", nxt=["doc add --secret-checked"]))
 example("task-accept.conflict", "読んだ後に変わった", [r("T2"), "--expect", "16"], given={"report": r("R2")}, actor="L", env=CLAUDE,
         error=err("conflict", "読んだ後に変わった。今の更新番号は17", rule="WMH-11", nxt=["show"], refs=[r("T2", 2)]))

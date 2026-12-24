@@ -24,9 +24,9 @@
 
 ## 2　返す形で、約束のほかに決めること
 
-- `data.items` には、元になった対象を先に書く。
+- `data.items` には、元になった対象を先に書く。一緒に変わったものを返すとき（`visibility` など）の、2件目からの順には決まりがない。比べる側は、順を見ない。
 - 参照の版は、版を持つ対象にだけ付く。下書きは版を持たず、`version` は `null` になる。
-- 対象は送れるが、添えた文章だけが送れないときは、その文章を `null` にし、`hidden` に項目の名前を並べる。
+- 対象は送れるが、添えた文章だけが送れないときは、その文章を `null` にし、`hidden` に項目の名前を並べる。確定した答えの本文を送れない相手には、`choice` も `null` にする。選択肢が見えていれば、番号だけで中身が分かるため。例は `show.question-conclusion-hidden`。
 - `error` と `warnings` の文には、対象の題や中身を入れない。参照だけを示す（例は `task-depend.withheld`）。
 
 `warnings` の記号：
@@ -40,9 +40,14 @@
 | `cite_source` | 制限のある内容を返した。元にして書くときは挙げてほしい |
 | `value_file_failed` | 会話の値のファイルに書き足せなかった |
 | `backup_note_failed` | 厳しくしたことか消したことを、控えの場所の記録に書けなかった。次の操作で足す |
+| `backup_failed` | その日の自動の控えを作れなかった。変更は保存した。次の変更でまた試す |
+| `backup_note_restarted` | 控えの後の記録が、消えたか壊れていたので、新しく始めた。これより前の控えから戻すとき、今のDBも読めなければ、当て直せないものがある |
+| `restore_may_miss` | 今のDBが読めないまま、控えから戻した。控えの場所の記録に書けなかったことがあれば、当て直せていない |
 | `revoke_secret` | 消しても届かない所がある。秘密そのものを無効にしてほしい |
+| `proxy_unreviewed` | 代理の記録として残した。判断した人が `review` で確かめるまで「未確認」と示す（例は `question-ask.decided`） |
+| `not_undone` | `review` で取り消したが、今の状態は戻さず、「認めない」と印だけを付けた。直す操作の名前を、知らせの `next` に入れる（例：`link remove`）。もう直してあれば出さない |
 
-知らない記号は、`message` をそのまま示せばよい。変更の操作では、`message` に版の番号やプロバイダの名前を入れない。同じ操作IDの再送で、同じ知らせを返すため。
+知らない記号は、`message` をそのまま示せばよい。同じ操作IDの再送では、知らせが最初と違うことがある（約束の3章）。
 
 ## 3　読む操作
 
@@ -59,12 +64,17 @@
 | `task check <task>` | — | `can_ready`、`missing`、`notes` |
 | `links <参照>` | 箇所を省くと、その対象の全部。`--same-version` `--show-restricted` | `items`、`restricted`。使い方を `role`、結んだ先を `to`、合い方を `match`、違う版なら `other_version` に示す |
 | `changes` | `--after` `--type` `--wait`。`--limit`。`--after` を省くと、今の位置だけを返す | `position`、`items` |
-| `project list`、`actor list`、`grant list` | `project list` は `--show-restricted` | `items`（`project list` は `restricted` も）、`grants` |
+| `project list`、`actor list`、`grant list` | `project list` は `--show-restricted` | `items`（`project list` は `restricted` も。`actor list` は、分けるものがあるときだけ `restricted` も）、`grants` |
 | `backup list`、`backup verify <控え>` | — | `backups`、`good` と `problems` |
 
 - `task check` の `notes` の記号は、`no_assignee`（担当がいない）、`not_for_all_providers`（送れないプロバイダがある）、`input_changed`（参照する資料に新しい版がある）、`dependency_open`（先のTaskを待っている）、`question_open`（答えを待っている）。
 - `bytes` はUTF-8での大きさ。`items` の項目では、空白を入れないJSONの大きさ。
 - 一覧は50件まで返す。`--limit` で200件まで増やせる。`show` は、合わせて4 MBで切る。
+- 問いの `group_title` は、一つの組にして尋ねた問いにだけ付く、組の題。組のどの問いも送れる相手にだけ示し、ほかの相手には `null` にする。
+- 問いの版を指定すると、`answers` はその版へのものだけになる。版を省けば、全部の版の分を返す。例は `show.question-version`。
+- 答えの `evidence` は、根拠を付けたときだけある。答えを代理で記録したときは、`proxy` と `recorded_by` が付く。目標の `criteria` にも、代理で評価したときだけ、`proxy`、`recorded_by`、`op` が付く。例は `show.goal-assessed-by-proxy`。
+- `history` の `type` が `link` のとき、`field` で何の結び付きかを見分ける。依存は `dependency`、内容の元は `derived_from`、`link add・remove` で結ぶ参照は `reference`、待つ理由は `wait`。親、目標、Projectには付かない。
+- `changes` と `history` の、一つの操作の中での順には、決まりがない。
 - `changes` の `position` は、返した所までの位置。`more.limited` が0になるまで、その位置を `--after` に渡して読む。例は `changes.more`。
 - `links` の `match` は、`overlap`（範囲が重なる）、`whole`（箇所を付けずに全体へ結んだ）、`object`（箇所を指定せずに引いた）、`unclear`（行と見出しのように、書き方が違って比べられない）。例は `links.range`、`links.unclear`。
 - `backup` の `by` は、作り手。自動で作ったものは `null`。各月の最初の1個は、作り手ごとに残る。
@@ -113,7 +123,7 @@
 | `proxy_review` | 自分の判断として代わりに記録されたものを確かめる | `review` |
 
 - `task_review` の `own_result` が真なら、自分の結果のため、許可がなければ受け入れられない。`old_version` が真なら、報告は古い版で行われている。
-- `proxy_review` の `own_result` が真なら、実行した本人か、本人が任せた相手が、その結果の受入を代理で記録している。
+- `proxy_review` の `own_result` が真なら、実行した本人、報告を記録した人、本人が任せた相手のどれかが、その結果の受入を代理で記録している。
 
 ### `changes` の種類
 
@@ -184,19 +194,20 @@
 | `run settle <run>` | `to` `reason` | — |
 | `artifact add` | `title` `kind` | `summary` `place` `digest` `made_from` `availability` 公開範囲 |
 | `artifact version <artifact>` | `place` | `digest` `made_from` `availability` |
-| `artifact integrated <artifact@版>` | `into` `as` | — |
+| `artifact integrated <artifact@版>` | `into` `as`（取り込んだ先のコミットなどの参照。操作する人の `--as` と重なるので、`--input` のJSONでだけ渡せる） | — |
 | `doc add` | `title` `body` | `summary` `state` `projects` 公開範囲 |
-| `doc revise <doc>` | `--expect` | `body` `summary` `state` `replaced_by` `note` `derived_from` |
+| `doc revise <doc>` | `--expect` | `title` `body` `summary` `state` `projects` `replaced_by` `note` `derived_from`。`title`、`summary`、`projects` だけなら、版は増えない |
 | `grant give <goal・task・doc>` | `right` `to` | `may_delegate` `on_behalf_of`（`right` が `answer` のときだけ。誰宛ての問いか。省くと任せる本人） |
 | `grant take-over <goal・task・doc>` | — | — |
 | `grant revoke` | `grant` | `reason` |
 | `link add・remove <参照>` | `to` `role`（`reflected_in` か `related`） | — |
-| `review` | `items` に `record` と `action`（`confirm` か `cancel`） | `reason` |
-| `redact --match -`、`redact --target <参照@版>` | `--reason`。文字列は標準入力から | `--dry-run` |
+| `review` | `items` に `record` と `action`（`confirm` か `cancel`）。まだ有効な判断を取り消す（`cancel`）ときは `reason` も | `reason` |
+| `redact --match -`、`redact --target <参照@版>` | `--reason`。文字列は標準入力から。短い文字列では `--count`（約束の3章。例は `redact.count-needed`） | `--dry-run` `--count` |
 | `backup create` | — | `to`（ほかの場所。人だけが使える） |
 | `backup restore` | `backup`（控えの番号）か `place` | `accept_loss` |
 | `export` | `to`（書き出すファイル） | — |
 
+- `run report` の `artifacts` で、前からある成果物（`artifact`）に新しい版を足すときは、`kind` を渡せない。種類は変えられないため、渡せば `invalid_input` で断る。
 - `init` に、操作する人の指定は要らない。
 - `grant take-over` は、管理者が権利を引き取る、WMHだけの操作。
 - `backup restore` の返事の `numbers` は、すべての対象で番号を引き継げたら `carried`、一つでも飛ばしたら `skipped`。`previous_place` は、戻す前の内容の控え。読めなかったときは、移したファイルのフォルダ。
@@ -214,8 +225,8 @@
 | `not_found` | `task-take.unknown` | — |
 | `withheld` | `task-take.withheld`、`task-depend.withheld` | WMH-17 |
 | `not_permitted` | `task-accept.not-permitted`、`task-accept.own-result`、`grant-give.own-results-refused`、`goal-achieve.automation`、`question-conclude.asker`、`task-add.other-actor`、`show.other-reader` | WMH-8、21、22、23、40 |
-| `needs_person` | `grant-take-over.by-agent`、`visibility.agent-reaches-links`、`question-conclude.person-only`、`visibility.agent-loosens`、`export.by-agent`、`backup-create.to-by-agent`、`backup-restore.by-agent` | WMH-25、26、41 |
-| `blocked` | `task-ready.missing`、`task-accept.old-version`、`task-accept.children`、`task-cancel.running`、`run-start.waiting`、`task-depend.cancelled`、`task-edit.cycle`、`goal-achieve.unmet`、`doc-add.secret`、`actor-edit.last-admin`、`backup-restore.cannot-reapply`、`init.other-place` | WMH-1、2、4、5、6、15、16、18、24、28、37 |
+| `needs_person` | `grant-take-over.by-agent`、`visibility.agent-reaches-links`、`question-conclude.person-only`、`visibility.agent-loosens`、`export.by-agent`、`backup-create.to-by-agent`、`backup-restore.by-agent`、`review.by-proxy` | WMH-25、26、41 |
+| `blocked` | `task-ready.missing`、`task-accept.old-version`、`task-accept.children`、`task-cancel.running`、`run-start.waiting`、`task-depend.cancelled`、`task-edit.cycle`、`goal-achieve.unmet`、`doc-add.secret`、`actor-edit.last-admin`、`backup-restore.cannot-reapply`、`init.other-place`、`redact.count-needed` | WMH-1、2、4、5、6、15、16、18、24、27、28、37 |
 | `conflict` | `task-accept.conflict`、`question-conclude.target-changed` | WMH-1、11 |
 | `op_mismatch` | `run-start.op-mismatch` | WMH-10 |
 | `resync` | `changes.resync` | — |

@@ -47,7 +47,7 @@
      "ref": "wmh:report/01QAP65J90MY8KCVVFC80JAKPW",
      "state": "returned",
      "version": null,
-     "rev": 2,
+     "rev": 3,
      "made": false
     },
     {
@@ -61,7 +61,7 @@
      "ref": "wmh:artifact/01QAP65J902THPX1QPZVAX8SFZ@2",
      "state": "available",
      "version": 2,
-     "rev": 4,
+     "rev": 3,
      "made": false
     }
    ]

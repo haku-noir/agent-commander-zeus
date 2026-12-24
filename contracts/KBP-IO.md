@@ -8,7 +8,7 @@
 |---|---|
 | `kbp-io/kbp.schema.json` | 形の定義（JSON Schema）。返事の外側、操作ごとの `data` と入力 |
 | `kbp-io/ops.json` | 操作の一覧。読む・変えるの別、引数、使う形、`--expect` の要否、断る記号と終了コードの対応 |
-| `kbp-io/examples/*.json` | 例129件。一つのファイルに一回の呼び出し。名前は `操作.場面.json` |
+| `kbp-io/examples/*.json` | 例140件。一つのファイルに一回の呼び出し。名前は `操作.場面.json` |
 | `kbp-io/visibility-cases.json` | 公開範囲の計算の試験データ。3製品が、同じ答えになることを確かめる |
 | `kbp-io/check.py`、`test_check.py` | 例が形と約束に合うかを確かめる。検査が誤りを見つけるかも、壊した例で確かめる |
 | `kbp-io/cross_check.py` | WMHとACZの例と突き合わせる。同じ案件の参照か、共通の部分の形が同じか |
@@ -21,7 +21,7 @@
 
 | 操作 | 引数と主な指定 | `data` |
 |---|---|---|
-| `resolve`、`show` | 参照を50件まで。旧い参照と裸のIDも受ける | `items`。`show` は `detail` に全体を入れる |
+| `resolve`、`show` | 参照を50件まで。旧い参照と裸のIDも受ける | `items`。`show` は `detail` に全体を入れる。投入の `detail.source` は発端で、なければ `null`。送れない会話でも、参照は伏せずに返す |
 | `search <語>` | `--in knowledge,documents,past` `--class` `--collection` `--all` `--show-restricted` `--limit` `--after` | `knowledge`、`documents`、`past` の三つの欄と、`restricted`、`words`、`partial`、`indexed_at` |
 | `match` | 入力：`title` `purpose` `scope` `text` `works` `topics` `env` `project`。どれか一つは要る。`--limit` | `picked`（拾った語）、`items` |
 | `open <参照>` | `--level 1..5`（省くと2） `--all` `--show-restricted` `--after` | `heading`、`parts`、`next`。段4では `restricted` も。原本がほかの製品にあれば `owner` |
@@ -118,15 +118,18 @@
 | `conversation_stricter` | `match` が、会話の今の値より厳しい知識を返した。会話は、これから、そのプロバイダに送れなくなる |
 | `stricter_applied` | 会話の値か、元にした資料に合わせて、公開範囲を厳しくした |
 | `value_file_failed` | 会話の値のファイルを読めないか、書き足せなかった。制限のあるものは返していない |
-| `stale_source` | WMHかACZに届かず、最後に確かめた値で答えた |
-| `product_mismatch` | WMHかACZの約束の版が合わず、読んでいない。更新する製品を示す |
+| `stale_source` | WMHかACZに届かず、最後に確かめた値で答えた。操作する人を、最後に確かめた状態で決めたときも付ける（例は `capture.actor-remembered`） |
+| `product_mismatch` | WMHかACZの約束の版が合わず、読んでいない。更新する製品を示す。操作する人は、最後に確かめた状態で決める |
 | `collection_unreadable` | 取り込み元が読めず、前の索引で答えた |
 | `no_words` | 照合で、対象の語を拾えなかった |
 | `not_in_archive` | 旧い参照の番号が、写しにない |
 | `proxy_unreviewed` | 代理の記録として残した |
-| `not_restored` | 代理の記録を取り消したが、後に改訂があり、戻していない |
+| `not_restored` | 代理の記録を取り消したが、後に改訂などがあり、戻していない。何が変わっていたかを、当てはまるものすべて文で示す |
 | `restore_proposed` | 影響が「大」の知識が伏せられ、元に戻すかを利用者に尋ねる変更案を作った |
 | `backup_note_failed` | 厳しくしたことか消したことを、控えの場所の記録に書けなかった。次の操作で足す |
+| `backup_failed` | その日の自動の控えを作れなかった。変更は保存した。次の変更でまた試す |
+| `backup_note_restarted` | 控えの後の記録が、消えたか壊れていたので、新しく始めた。これより前の控えから戻すとき、今のDBも読めなければ、当て直せないものがある |
+| `restore_may_miss` | 今のDBが読めないまま、控えから戻した。控えの場所の記録に書けなかったことがあれば、当て直せていない |
 | `revoke_secret` | 消した秘密は、AIに送った分までは消えない |
 
 ## 3　変更の操作
@@ -138,8 +141,8 @@
 | `visibility <参照>...` | `ai` か `external` | `reason` |
 | `proposal accept <変更案@版>` | `--expect` | `note`。代理では `--decided-by` と `--source` |
 | `proposal return・reject <変更案@版>` | `reason` `--expect` | 同上 |
-| `review` | `items` に `record` と `action`（`confirm` か `cancel`） | `reason` |
-| `redact --match -`、`redact --target <参照>` | `--reason`。文字列は標準入力から | `--dry-run` |
+| `review` | `items` に `record` と `action`（`confirm` か `cancel`）。`confirm` は50件まで一度に出せる。`cancel` は一度に1件だけで、ほかと一緒に渡せば `invalid_input` | `reason` |
+| `redact --match -`、`redact --target <参照>` | `--reason`。文字列は標準入力から。短い文字列では `--count`（約束の3章。例は `redact.count-needed`） | `--dry-run` `--count` |
 | `export` | `to`（書く場所） | — |
 | `backup create` | — | `to`（人だけが使える） |
 | `backup restore` | `backup`（控えの番号）か `place` | `accept_loss` |
@@ -148,6 +151,8 @@
 - `basis` は、書く元にした資料。値はKBPが調べるので、渡さなくてよい。コミットの全体（パスのないGitの参照）も挙げられる。値は、取り込み元で最も厳しいものにする。抜粋は写さず、引用の根拠にはならない。
 - `visibility` は、厳しくするときに使う。版を省くと、知識のすべての版に効く。元にしたものにも伝わり、変わったものをすべて返す。読む相手に見せられないものは、`more.withheld` に件数だけを示す。知識を緩めるのは変更案で行う。
 - `redact` の `outside` には、消えない場所を並べる。`source` は、その文章が書かれた会話。KBPで消しても会話には残るので、そちらでも消す。`broken` は、壊れていて、戻すときに移したDB。`original` は、KBPが写した元。取り込み元のファイル、WMHの本文、旧い版のDBとその控えが当たる。KBPからは消せないので、それぞれの場所で消す。`at` は、日時が分からなければ `null` になる。
+- `init` に渡した管理者がWMHにいなければ `not_found`、活動を終えていれば `not_permitted`、渡した自動処理の担当でWMHを読めなければ `invalid_input` で断る（例は `init.admin-unknown`、`init.automation-is-agent`）。
+- 代わりに記録できるのは、エージェントだけ。人が別の人の代わりに記録しようとすれば `not_permitted` で断る。
 - `init`、`backup`、`export` の形は、WMHと同じ。`backup` の `by` は作り手で、自動なら `null`。`export` は人だけが使える。
 - 控えを作る間と、控えから戻す間は、ほかの変更を待たせ、上限を過ぎたら `busy` で断る（例は `capture.busy`）。
 
@@ -168,11 +173,11 @@
 |---|---|---|
 | `invalid_input` | `match.empty`、`capture.no-actor`、`proposal-return.no-reason`、`proposal-accept.proxy-no-source` | KBP-31 |
 | `not_found` | `open.not-found`、`open.lost-version` | KBP-33 |
-| `withheld` | `open.withheld` | KBP-11 |
+| `withheld` | `open.withheld`、`proposal-accept.withheld` | KBP-11 |
 | `not_permitted` | `proposal-accept.own`、`proposal-accept.proxy-for-agent`、`proposal-reject.persons`、`open.reader-changed` | KBP-6、7、31、35 |
-| `needs_person` | `proposal-accept.needs-person`、`proposal-accept.proxy-loosen`、`visibility.loosen-agent`、`review.agent`、`redact.agent`、`backup-restore.agent`、`backup-create.to-by-agent`、`export.agent` | KBP-2、7、31、34、37 |
-| `blocked` | `capture.secret`、`proposal-accept.examples`、`proposal-accept.examples-hidden`、`visibility.loosen-knowledge`、`backup-restore.cannot-reapply`、`init.other-place` | KBP-7、14、30、34 |
+| `needs_person` | `proposal-accept.needs-person`、`proposal-accept.proxy-loosen`、`visibility.loosen-agent`、`review.agent`、`review.by-proxy`、`redact.agent`、`backup-restore.agent`、`backup-create.to-by-agent`、`export.agent` | KBP-2、7、31、34、37 |
+| `blocked` | `capture.secret`、`proposal-accept.examples`、`proposal-accept.examples-hidden`、`visibility.loosen-knowledge`、`backup-restore.cannot-reapply`、`init.other-place`、`redact.count-needed` | KBP-7、14、21、30、34 |
 | `conflict` | `proposal-accept.conflict`、`proposal-accept.stale` | KBP-3 |
 | `op_mismatch` | `capture.op-mismatch` | KBP-5 |
 | `resync` | `search.resync`、`changes.resync` | — |
-| `busy`、`unavailable`、`internal`、`unsupported` | `capture.busy`、`capture.value-file-unreadable`、`open.value-file-failed`、`proposal-accept.source-unknown`、`search.internal`、`search.unsupported` | KBP-8、28、29 |
+| `busy`、`unavailable`、`internal`、`unsupported` | `capture.busy`、`capture.value-file-unreadable`、`open.value-file-failed`、`proposal-accept.source-unknown`、`search.internal`、`search.unsupported`、`capture.wmh-mismatch`、`init.wmh-mismatch` | KBP-8、28、29 |
