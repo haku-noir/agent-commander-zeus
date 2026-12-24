@@ -1,6 +1,6 @@
 //! 道具の許可を決める口。判断の規則（10章）は、まだない。
 
-use acz_provider_traits::link::Ask;
+use acz_provider_traits::link::{Ask, Item};
 use acz_rules::ThreadId;
 use acz_store::ApprovalKind;
 
@@ -11,12 +11,32 @@ pub enum Ruling {
         reason: String,
     },
     /// 利用者に尋ねる。
-    AskPerson(ApprovalKind),
+    AskPerson {
+        kind: ApprovalKind,
+        /// 尋ねるわけ。画面に出す。
+        reasons: Vec<String>,
+    },
+}
+
+/// 判断に要る、許可の問い合わせのほかの出来事。
+#[derive(Debug, Clone, Copy)]
+pub enum Heard<'a> {
+    /// CLIを開いた。`resumed` なら、前の会話の続き。
+    Opened { resumed: bool },
+    /// 道具の呼び出しか、その結果。
+    Tool(&'a Item),
+    /// 応答が終わった。途中で終わったものも含む。
+    AnswerEnded,
+    /// CLIが終わった。
+    Closed,
 }
 
 /// 問い合わせのたびに、会話の持ち主のスレッドで呼ぶ。待たずに答える。
 pub trait Gate: Send + Sync {
     fn rule(&self, who: ThreadId, ask: &Ask) -> Ruling;
+
+    /// 届いた順に、[`Gate::rule`] と同じスレッドで呼ぶ。待たずに返す。
+    fn hear(&self, _who: ThreadId, _heard: Heard<'_>) {}
 }
 
 /// すべて利用者に尋ねる。
@@ -25,6 +45,9 @@ pub struct AskAlways;
 
 impl Gate for AskAlways {
     fn rule(&self, _who: ThreadId, _ask: &Ask) -> Ruling {
-        Ruling::AskPerson(ApprovalKind::Run)
+        Ruling::AskPerson {
+            kind: ApprovalKind::Run,
+            reasons: vec![],
+        }
     }
 }

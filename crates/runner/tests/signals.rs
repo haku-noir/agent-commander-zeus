@@ -384,7 +384,10 @@ impl Gate for Rules {
                 reason: "決まり".into(),
             },
             "panic" => panic!("わざと"),
-            _ => Ruling::AskPerson(ApprovalKind::Tool),
+            _ => Ruling::AskPerson {
+                kind: ApprovalKind::Tool,
+                reasons: vec!["まだ分類していない".into()],
+            },
         }
     }
 }

@@ -11,6 +11,7 @@ pub mod api;
 pub mod approval_mode;
 pub mod attachments;
 pub mod config;
+pub mod desk;
 pub mod driver;
 pub mod error;
 pub mod fs_browse;

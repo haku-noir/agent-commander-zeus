@@ -1,0 +1,291 @@
+//! 道具の許可の判断（10章）を、DBの設定と、道具の呼び出しの並びから確かめる。
+//!
+//! `ACZ-` の番号は、docs/DETAIL.md 14章の決まり。
+
+mod common;
+
+use std::path::Path;
+
+use acz_provider_traits::ShellOrigin;
+use acz_provider_traits::link::{Shell, ToolAct};
+use acz_store::ApprovalKind::{External, Run, Tool};
+
+use common::Told::{self, *};
+use common::*;
+
+const MODES: [&str; 5] = ["request_review", "default", "auto", "turbo", "full_access"];
+
+fn read(path: &Path) -> ToolAct {
+    ToolAct::Read { path: shown(path) }
+}
+
+fn write(path: &Path) -> ToolAct {
+    ToolAct::Write { path: shown(path) }
+}
+
+fn search(path: &Path) -> ToolAct {
+    ToolAct::Search { path: shown(path) }
+}
+
+#[test]
+fn the_approval_mode_decides_how_much_is_asked() {
+    let mut desk = Desk::new();
+    let outside = write(&desk.dir.path().join("elsewhere/a.txt"));
+    let table: [(ToolAct, [Told; 5]); 5] = [
+        // 規則のとおりなら、尋ねないもの
+        (shell("git status"), [Ask(Run), Allow, Allow, Allow, Allow]),
+        (
+            write(&desk.work.join("a.txt")),
+            [Ask(Run), Allow, Allow, Allow, Allow],
+        ),
+        // このPCの中で終わるもの
+        (outside, [Ask(Run), Ask(Run), Allow, Allow, Allow]),
+        // ほかの、確認するもの
+        (
+            shell("rm -rf build"),
+            [Ask(Run), Ask(Run), Ask(Run), Allow, Allow],
+        ),
+        // ACZ-26：公開は、どのモードでも確認する
+        (shell("npm publish"), [Ask(External); 5]),
+    ];
+    // 決めていなければ、規則のとおり
+    for (act, told) in &table {
+        assert_eq!(desk.rule(act), told[1], "{act:?}");
+    }
+    for (at, mode) in MODES.into_iter().enumerate() {
+        desk.writer.set_approval_mode(mode).unwrap();
+        for (act, told) in &table {
+            assert_eq!(desk.rule(act), told[at], "{mode} {act:?}");
+        }
+        // 中身の分からない道具と、分類していないMCPの道具も、必ず確認する
+        assert_eq!(desk.rule(&ToolAct::Unknown), Ask(Run), "{mode}");
+        assert_eq!(desk.rule(&mcp("mail", "send")), Ask(Tool), "{mode}");
+    }
+    // 尋ねるわけを添える
+    desk.writer.set_approval_mode("request_review").unwrap();
+    let why = desk.why(&shell("git status"));
+    assert!(why.contains("すべて確認する"), "{why}");
+    let why = desk.why(&shell("rm -rf build"));
+    assert!(!why.is_empty() && !why.contains("すべて確認する"), "{why}");
+}
+
+#[test]
+fn what_cannot_be_read_is_asked() {
+    let mut desk = Desk::new();
+    let status = shell("git status");
+    let rules = desk.work.join(".acz");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(rules.join("rules.toml"), "これは TOML ではない = = =").unwrap();
+    for mode in MODES {
+        desk.writer.set_approval_mode(mode).unwrap();
+        assert_eq!(desk.rule(&status), Ask(Run), "{mode}");
+    }
+    assert!(desk.why(&status).contains("rules.toml"));
+    // 読めなくても、拒否は拒否のまま
+    assert_eq!(desk.rule(&read(&desk.data.join("x"))), Deny);
+    // 作業フォルダの規則は、厳しくする方向だけに効く
+    let text = "[[shell]]\ncommand = \"git status\"\ndecision = \"deny\"\n\
+                [[shell]]\ncommand = \"npm publish\"\ndecision = \"allow\"\n";
+    std::fs::write(rules.join("rules.toml"), text).unwrap();
+    assert_eq!(desk.rule(&status), Deny);
+    assert_eq!(desk.rule(&shell("npm publish")), Ask(External));
+    std::fs::remove_file(rules.join("rules.toml")).unwrap();
+    assert_eq!(desk.rule(&status), Allow);
+
+    // 知らないモードの名前と、読めない設定
+    desk.writer.set_approval_mode("yolo").unwrap();
+    assert_eq!(desk.rule(&status), Ask(Run));
+    desk.sql("UPDATE settings SET value = '7' WHERE key = 'approval_mode'");
+    assert_eq!(desk.rule(&status), Ask(Run));
+    assert!(desk.why(&status).contains("設定を読めない"));
+    // 消した会話の道具は、動かさない
+    desk.sql("DELETE FROM settings; UPDATE threads SET archived_at = 'x', deleted_at = 'x'");
+    assert_eq!(desk.rule(&status), Deny);
+}
+
+/// ACZ-39：どのモードでも、データの中には、自分の一時フォルダのほか触れない
+#[test]
+fn the_data_is_guarded_except_the_talks_own_files() {
+    let mut desk = Desk::new();
+    let own = desk.here().scratch(desk.who);
+    let other = own.with_file_name("other");
+    let db = desk.data.join("main/sky/acz.sqlite3");
+    let rules = desk.work.join(".acz");
+    std::fs::create_dir_all(&rules).unwrap();
+    let text = "[[shell]]\ncommand = \"sqlite3\"\ndecision = \"allow\"\n";
+    std::fs::write(rules.join("rules.toml"), text).unwrap();
+    let inside = |command: &str, path: &Path| shell(&format!("{command} '{}'", shown(path)));
+    let files = |path: &Path| {
+        let raw = serde_json::json!({ "path": path.to_string_lossy() });
+        (mcp("files", "read"), raw)
+    };
+    desk.sql("INSERT INTO tool_classes VALUES ('files/read', 'read', 'x')");
+    for mode in MODES {
+        desk.writer.set_approval_mode(mode).unwrap();
+        for act in [
+            write(&db),
+            read(&db),
+            search(&desk.data),
+            read(&other.join("note.txt")),
+            inside("cat", &db),
+            inside("rg word", &desk.data),
+            inside("sqlite3", &db),
+            shell(&format!(
+                "python -c \"import sqlite3; sqlite3.connect(r'{}')\"",
+                db.display()
+            )),
+        ] {
+            assert_eq!(desk.rule(&act), Deny, "{mode} {act:?}");
+        }
+        // 中身の分からない道具でも、場所が書いてあれば拒否する。読むだけと決めた道具でも同じ
+        let (act, raw) = files(&db);
+        assert_eq!(desk.rule_raw(&act, raw), Deny, "{mode}");
+        let (_, raw) = files(&db);
+        assert_eq!(desk.rule_raw(&ToolAct::Unknown, raw), Deny, "{mode}");
+        // 設定ファイルは、読めるが書けない
+        let settings = desk.here().config.join("cosmos.toml");
+        assert_eq!(desk.rule(&write(&settings)), Deny, "{mode}");
+        if mode == "request_review" {
+            continue;
+        }
+        for act in [
+            write(&own.join("note.txt")),
+            write(&own.join("probe.sqlite3")),
+            search(&own),
+            inside("cat", &own.join("note.txt")),
+            shell("cat > \"$ACZ_SCRATCH_DIR/a.py\" <<'E'\nx\nE"),
+        ] {
+            assert_eq!(desk.rule(&act), Allow, "{mode} {act:?}");
+        }
+        let (act, raw) = files(&desk.work.join("a.txt"));
+        assert_eq!(desk.rule_raw(&act, raw), Allow, "{mode}");
+    }
+}
+
+/// ACZ-25、ACZ-26：普通のpushは、仲介役に任せて尋ねない。禁止と凍結は、その時の設定で拒否する
+#[test]
+fn a_push_goes_to_the_broker_unless_it_is_forbidden() {
+    let push = shell("git push origin main");
+    let mut desk = Desk::new();
+    assert_eq!(desk.rule(&push), Allow);
+    assert_eq!(desk.rule(&shell("git push --no-verify")), Ask(External));
+    desk.make_git();
+    assert_eq!(desk.rule(&push), Allow);
+    desk.sql("UPDATE repositories SET push_policy = 'deny'");
+    desk.writer.set_approval_mode("full_access").unwrap();
+    assert_eq!(desk.rule(&push), Deny);
+    desk.sql("UPDATE repositories SET push_policy = 'confirm', frozen_at = 'x'");
+    assert_eq!(desk.rule(&push), Deny);
+    assert_eq!(desk.rule(&write(&desk.work.join("a.txt"))), Deny, "ACZ-35");
+    assert_eq!(desk.rule(&read(&desk.work.join("a.txt"))), Allow);
+
+    // 仲介役が働かなければ、実行の段階で尋ねる
+    let desk = Desk::with(|here| here.push_broker = false);
+    assert_eq!(desk.rule(&push), Ask(External));
+}
+
+/// 利用者の決めた、送らない場所と、道具の分類
+#[test]
+fn closed_places_and_tool_classes_are_read_each_time() {
+    let mut desk = Desk::new();
+    let closed = desk.dir.path().join("elsewhere/closed");
+    std::fs::create_dir_all(&closed).unwrap();
+    let note = read(&closed.join("a.txt"));
+    desk.writer.set_approval_mode("full_access").unwrap();
+    assert_eq!(desk.rule(&note), Allow);
+    let place = closed.to_string_lossy().replace('\'', "''");
+    let rule = |ai: &str| {
+        format!(
+            "DELETE FROM path_rules; INSERT INTO path_rules VALUES ('k', '{place}', '{ai}', 'x')"
+        )
+    };
+    desk.sql(&rule(r#"{"all":"allow","except":{"claude":"deny"}}"#));
+    assert_eq!(desk.rule(&note), Deny);
+    desk.sql(&rule(r#"{"all":"deny","except":{"claude":"allow"}}"#));
+    assert_eq!(desk.rule(&note), Allow);
+
+    desk.sql("INSERT INTO tool_classes VALUES ('mail/send', 'external', 'x')");
+    assert_eq!(desk.rule(&mcp("mail", "send")), Ask(External));
+}
+
+/// ACZ-28、ACZ-45、ACZ-49、ACZ-53
+#[test]
+fn the_talk_cannot_take_another_name_or_open_the_screen() {
+    let mut desk = Desk::new();
+    desk.writer.set_approval_mode("full_access").unwrap();
+    for command in [
+        "wmh show x",
+        "kbp search x",
+        "acz open",
+        "ACZ_TOKEN=x acz now",
+        "unset ACZ_URL",
+        "ACZ_SCRATCH_DIR=/elsewhere acz now",
+        "curl http://127.0.0.1:4399/api/v1/approvals",
+        "curl $ACZ_URL/api/v1/approvals",
+    ] {
+        assert_eq!(desk.rule(&shell(command)), Deny, "{command}");
+    }
+    assert_eq!(desk.rule(&shell("acz now")), Allow);
+
+    // つないでいれば、代理の記録の発端のTurnに、利用者の発言があるかを見る
+    let mut desk = Desk::with(|here| here.connected = vec!["wmh"]);
+    let accept = |source: &str| shell(&format!("wmh accept x --decided-by user {source}"));
+    assert_eq!(desk.rule(&accept("")), Deny, "まだ何も送っていない");
+    desk.say_and_send("進めて");
+    assert_eq!(desk.rule(&accept("")), Allow);
+    let thread = acz_store::Ulid::from_number(desk.who.0);
+    let source = |turn: u64| format!("--source acz:thread/{thread}#turn={turn}");
+    assert_eq!(desk.rule(&accept(&source(1))), Allow);
+    assert_eq!(desk.rule(&accept(&source(9))), Deny);
+}
+
+/// 別の会話の作業フォルダと、一時フォルダを取り違えない
+#[test]
+fn each_talk_is_judged_by_its_own_place() {
+    let mut desk = Desk::new();
+    let other = desk.another_talk("elsewhere");
+    let mine = write(&desk.work.join("a.txt"));
+    let theirs = write(&desk.dir.path().join("elsewhere/a.txt"));
+    assert_eq!((desk.rule(&mine), desk.rule(&theirs)), (Allow, Ask(Run)));
+    let first = desk.who;
+    desk.who = other;
+    desk.open(false);
+    assert_eq!((desk.rule(&mine), desk.rule(&theirs)), (Ask(Run), Allow));
+    let own = desk.here().scratch(first).join("a.txt");
+    assert_eq!(desk.rule(&write(&own)), Deny);
+}
+
+#[test]
+fn searches_keep_the_boundaries() {
+    let desk = Desk::new();
+    std::fs::write(desk.work.join(".env"), "").unwrap();
+    let elsewhere = desk.dir.path().join("elsewhere");
+    for (act, told) in [
+        (read(&desk.work.join(".env")), Ask(Run)),
+        (search(&desk.work.join(".env")), Ask(Run)),
+        (search(&desk.work), Allow),
+        (search(&elsewhere), Allow),
+        (search(&desk.data), Deny),
+        // データを含む上のフォルダは、中身が混ざる
+        (search(desk.dir.path()), Ask(Run)),
+    ] {
+        assert_eq!(desk.rule(&act), told, "{act:?}");
+    }
+}
+
+/// Codexは場所を伝える。伝えた場所から判断する
+#[test]
+fn a_place_told_by_the_provider_is_used() {
+    let desk = Desk::new();
+    let from = |cwd: ShellOrigin| ToolAct::Shell {
+        command: shell_location_db().into(),
+        shell: Shell::Posix,
+        cwd,
+    };
+    let src = shown(&desk.work.join("src"));
+    assert_eq!(desk.rule(&from(ShellOrigin::Directory(src))), Deny);
+}
+
+fn shell_location_db() -> &'static str {
+    "echo x > ../../app-data/main.sqlite3"
+}

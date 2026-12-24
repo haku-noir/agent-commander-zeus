@@ -30,7 +30,9 @@ use crate::linked::Running;
 use crate::records::{Pending, said};
 use crate::runner::Answered;
 use crate::shared::Shared;
-use crate::{LinkState, Linked, News, NotClosed, OpenAs, PrepareError, Ready, Request, Steered};
+use crate::{
+    Heard, LinkState, Linked, News, NotClosed, OpenAs, PrepareError, Ready, Request, Steered,
+};
 pub(crate) use orders::Steer;
 use prepare::Prep;
 pub(crate) use signals::LIMIT_MARGIN;
@@ -112,6 +114,8 @@ struct Live {
     rested: Option<Instant>,
     /// 書けたか分からない入力があるなら、そのわけ。
     unsure: Option<String>,
+    /// 会話の鍵など。接続と一緒に捨てる。
+    _keep: prepare::Keep,
 }
 
 impl Live {
@@ -748,6 +752,7 @@ impl Owner {
             Some(Standing::Open | Standing::Archived) => self.cannot_start(REMAINS)?,
         }
         drop(live);
+        self.shared.gate.hear(self.who, Heard::Closed);
         self.after_exit()
     }
 

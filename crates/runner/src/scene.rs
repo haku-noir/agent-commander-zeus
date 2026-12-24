@@ -60,9 +60,23 @@ pub enum PrepareError {
     CannotStart(String),
 }
 
+/// 一度開く間だけ使えるもの。[`OpenAs`] に入れないので、替わっても開き直さない。
+#[derive(Default)]
+pub struct Opening {
+    /// [`OpenAs::env`] に足して、CLIに渡す。
+    pub env: Vec<(String, String)>,
+    /// このプロセスが終わったら捨てる。会話の鍵は、捨てたときに無効にする。
+    pub keep: Option<Box<dyn Send>>,
+}
+
 pub trait Scene: Send + Sync {
     /// 専用のスレッドで呼ぶので、時間がかかってよい。DBの鍵は持っていない。
     fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError>;
+
+    /// CLIを開く直前に、開くたびに呼ぶ。会話の鍵を作る。持ち主のスレッドで呼ぶので、待たずに返す。
+    fn opening(&self, _who: ThreadId) -> Opening {
+        Opening::default()
+    }
 
     /// 会話のためでない起動（利用枠を読む）の、場所と環境変数。会話の鍵は入れない。`None` なら、読みに行かない。
     fn aside(&self, provider: &str) -> Option<Aside>;

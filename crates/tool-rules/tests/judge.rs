@@ -37,13 +37,16 @@ impl Place {
         EvalContext {
             no_push: NoPushList::Listed(vec![self.root.with_file_name("no-push")]),
             push_broker: true,
-            given: Some(Given::new(
-                [
-                    ("WMH_ACTOR", "wmh:actor/x"),
-                    ("ACZ_URL", "http://127.0.0.1:4310"),
-                ],
-                ["127.0.0.1:4310".to_string()],
-            )),
+            given: Some(
+                Given::new(
+                    [
+                        ("WMH_ACTOR", "wmh:actor/x"),
+                        ("ACZ_URL", "http://127.0.0.1:4310"),
+                    ],
+                    ["127.0.0.1:4310".to_string()],
+                )
+                .connected_to(["wmh", "kbp"]),
+            ),
             ..EvalContext::new(&self.root)
         }
         .with_data_root(self.root.with_file_name("data"))

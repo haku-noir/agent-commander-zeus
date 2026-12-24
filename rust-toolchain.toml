@@ -1,0 +1,5 @@
+# 版を上げるときは、ここを変えて、clippy と全体の試験を流す。
+[toolchain]
+channel = "1.99.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

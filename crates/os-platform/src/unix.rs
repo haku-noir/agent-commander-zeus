@@ -59,6 +59,19 @@ pub(crate) fn kill_process_tree(pid: u32) -> Result<(), PlatformError> {
     }
 }
 
+pub(crate) fn cosmos_bases() -> (Option<PathBuf>, Option<PathBuf>) {
+    let home = |rest: &str| crate::home_root().map(|home| home.join(rest));
+    if cfg!(target_os = "macos") {
+        let support = home("Library/Application Support");
+        return (support.clone(), support);
+    }
+    let either = |name: &str, rest: &str| crate::place_in(name).or_else(|| home(rest));
+    (
+        either("XDG_DATA_HOME", ".local/share"),
+        either("XDG_CONFIG_HOME", ".config"),
+    )
+}
+
 pub(crate) fn default_data_dir() -> Option<PathBuf> {
     let from = |name: &str| {
         std::env::var_os(name)

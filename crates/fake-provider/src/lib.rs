@@ -52,17 +52,30 @@ fn newest_source(dir: &Path) -> Option<SystemTime> {
         .max()
 }
 
+/// 試験の実行ファイルは `<target>/<profile>/deps/` にある。`<target>` と `<target>/<profile>` を返す。
+/// `<target>` には、cargo が印のファイルを置く。
+fn output_of(test: &Path) -> Option<(&Path, &Path)> {
+    let deps = test.parent().filter(|dir| dir.ends_with("deps"))?;
+    let profile = deps.parent()?;
+    let target = profile.parent()?;
+    let marked = target.join("CACHEDIR.TAG").is_file();
+    marked.then_some((target, profile))
+}
+
 /// ほかのクレートの試験から、偽の CLI の実行ファイルの場所を得る。
 ///
 /// `cargo test --workspace` では先に作られている。クレートを一つだけ試すときのように、
 /// 無いか古ければ、ここで作る。
+///
+/// 試験の実行ファイルを別の場所に写して動かすと落ちる。写した先の親を出力先とみなして作り始めると、関係のない
+/// フォルダを汚し、`rustup` が共用の道具を入れ替えることがある。
 pub fn binary(name: &str) -> String {
     static CHECK: Mutex<()> = Mutex::new(());
     let _one = CHECK.lock().unwrap_or_else(|p| p.into_inner());
 
-    // 試験の実行ファイルは `<target>/<profile>/deps/` にある。
     let test = std::env::current_exe().expect("試験の実行ファイルの場所");
-    let profile = test.parent().and_then(Path::parent).expect("target の下");
+    let (target, profile) = output_of(&test)
+        .unwrap_or_else(|| panic!("cargo の出力先でない所で動いている: {}", test.display()));
     let path: PathBuf = profile.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let source = newest_source(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
     let built = path.metadata().and_then(|m| m.modified()).ok();
@@ -71,7 +84,7 @@ pub fn binary(name: &str) -> String {
         cargo
             .args(["build", "-p", env!("CARGO_PKG_NAME"), "--bins"])
             .arg("--target-dir")
-            .arg(profile.parent().expect("target"))
+            .arg(target)
             .current_dir(env!("CARGO_MANIFEST_DIR"));
         if profile.ends_with("release") {
             cargo.arg("--release");
@@ -80,4 +93,23 @@ pub fn binary(name: &str) -> String {
         assert!(status.success(), "偽のプロバイダを作れませんでした");
     }
     path.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_cargos_own_output_is_built_into() {
+        let own = std::env::current_exe().unwrap();
+        assert!(output_of(&own).is_some());
+        let dir = tempfile::tempdir().unwrap();
+        let copied = dir.path().join("scratch/mine/test.exe");
+        assert_eq!(output_of(&copied), None);
+        let looks_alike = dir.path().join("debug/deps/test.exe");
+        assert_eq!(output_of(&looks_alike), None);
+        std::fs::write(dir.path().join("CACHEDIR.TAG"), "").unwrap();
+        assert!(output_of(&looks_alike).is_some());
+        assert_eq!(output_of(&copied), None);
+    }
 }

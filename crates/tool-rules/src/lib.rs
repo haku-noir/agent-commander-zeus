@@ -118,6 +118,8 @@ pub mod rule {
     pub const PACKAGE_PUBLISH: &str = "package_publish";
     /// ACZが渡した値を変えるか、外す。
     pub const GIVEN_VALUE: &str = "given_value";
+    /// つないでいない製品の呼び出し。
+    pub const NOT_CONNECTED: &str = "not_connected";
     /// 人だけの操作。
     pub const PERSON_ONLY: &str = "person_only";
     /// ACZのサーバーを直接呼ぶ。

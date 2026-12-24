@@ -43,7 +43,7 @@ fn ctx() -> EvalContext {
     EvalContext {
         no_push: NoPushList::Listed(Vec::new()),
         push_broker: true,
-        given: Some(Given::new([("WMH_SOURCE", "@run/t/source")], [])),
+        given: Some(Given::new([("WMH_SOURCE", "@run/t/source")], []).connected_to(["wmh", "kbp"])),
         settings: ["cosmos.toml", "wmh.toml", "acz.toml"]
             .map(|name| base.join("config").join(name))
             .to_vec(),
