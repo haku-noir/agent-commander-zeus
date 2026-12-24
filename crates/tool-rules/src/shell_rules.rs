@@ -1489,6 +1489,7 @@ impl<R: PathResolver> Scope<'_, R> {
         {
             let args: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
             hits.extend(products::check(given, &program, &args));
+            hits.extend(products::files(given, self.locator, &self.cwd, &args));
             return;
         }
         if program == "acz" {

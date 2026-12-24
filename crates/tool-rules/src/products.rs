@@ -5,10 +5,13 @@
 
 use std::collections::BTreeMap;
 
+use crate::cwd::Cwds;
+use crate::file_rules::{is_protected_file, path_hits};
+use crate::paths::{Location, Locator, PathResolver};
 use crate::plain::{self, Body};
 use crate::publish::{self, tokens};
 use crate::shell::{self, Separator, Syntax, Word};
-use crate::{Dialect, RuleHit, Verdict, ask, hit, rule};
+use crate::{Dialect, FileOp, RuleHit, Verdict, ask, data_denied, hit, rule};
 
 /// ACZがエージェントのプロセスに渡したもの。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -341,6 +344,99 @@ pub(crate) fn check(given: &Given, program: &str, args: &[&str]) -> Vec<RuleHit>
     hits
 }
 
+/// 引数のうち、ファイルを指すもの。
+enum Argument<'a> {
+    /// 製品が中身を読む（`--input <ファイル>`、`@<ファイル>`）。
+    File(&'a str),
+    /// ファイルかどうか分からない。
+    Unknown(&'a str),
+}
+
+fn arguments<'a>(given: &Given, args: &[&'a str]) -> Vec<Argument<'a>> {
+    // 値が、名前、番号、文章と決まっているもの。
+    const PLAIN: &str = "--as --for --space --data --channel --decided-by --op --expect --limit --after --level \
+        --kind --type --state --reason --match --wait --depth";
+    let given_file = |text: &str| given.env.values().flatten().any(|value| value == text);
+    let mut found = Vec::new();
+    let mut words = 0;
+    let mut search = false;
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        let (flag, value) = match arg.split_once('=') {
+            Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
+            _ => (arg, None),
+        };
+        let value = if flag == "--input" || publish::listed(PLAIN, flag) {
+            value.or_else(|| args.next()).unwrap_or("")
+        } else if arg.starts_with('-') {
+            value.unwrap_or("")
+        } else {
+            words += 1;
+            search |= words == 1 && matches!(arg, "find" | "search");
+            // 操作の名前と、探す言葉。
+            if words == 1 || search {
+                continue;
+            }
+            arg
+        };
+        if value.is_empty() || value == "-" || given_file(value) || publish::listed(PLAIN, flag) {
+            continue;
+        }
+        found.push(match value.strip_prefix('@') {
+            Some(file) => Argument::File(file),
+            None if flag == "--input" => Argument::File(value),
+            None => Argument::Unknown(value),
+        });
+    }
+    found
+}
+
+/// 3製品に渡すファイルを、読む道具と同じように確かめる。製品が中身を読み込み、後で開けるため。
+///
+/// 作業フォルダの外のファイルには、許す印だけの [`rule::PRODUCT_FILE`] を付ける。3製品だけの
+/// コマンドとして、尋ねずに許すことはしない。
+pub(crate) fn files<R: PathResolver>(
+    given: &Given,
+    locator: &Locator<'_, R>,
+    cwd: &Cwds,
+    args: &[&str],
+) -> Vec<RuleHit> {
+    let mut hits = Vec::new();
+    for argument in arguments(given, args) {
+        let (Argument::File(path) | Argument::Unknown(path)) = argument;
+        let mut places = cwd.locate(locator, path, false);
+        let settled = !places.iter().any(|p| p.location == Location::Unresolvable);
+        if !settled {
+            // 現在地が分からなければ、作業フォルダからとしても確かめる。
+            places.push(locator.locate(path));
+        }
+        if places.iter().any(|place| place.in_data) {
+            hits.push(data_denied(path));
+            continue;
+        }
+        if matches!(argument, Argument::Unknown(_)) {
+            if path.contains(['/', '\\']) && is_protected_file(path) {
+                let what = format!("秘密を含みうるファイル: {path}");
+                hits.push(ask(rule::PROTECTED_FILE, what));
+            }
+            continue;
+        }
+        let known = places
+            .iter()
+            .filter(|p| p.location != Location::Unresolvable);
+        hits.extend(known.flat_map(|place| path_hits(place, FileOp::Read, path)));
+        if is_protected_file(path) {
+            let what = format!("秘密を含みうるファイル: {path}");
+            hits.push(ask(rule::PROTECTED_FILE, what));
+        }
+        if !settled || places.iter().any(|p| p.location != Location::Inside) {
+            let what = "作業フォルダの中と分からないファイルを、3製品に読ませる";
+            hits.push(hit(rule::PRODUCT_FILE, Verdict::Allow, what));
+        }
+    }
+    hits
+}
+
 /// 台本の中に見える、3製品の呼び出し。
 pub(crate) fn check_text(given: &Given, line: &str) -> Vec<RuleHit> {
     let words = tokens(line);
@@ -352,14 +448,18 @@ pub(crate) fn check_text(given: &Given, line: &str) -> Vec<RuleHit> {
     hits
 }
 
+/// 3製品の公開操作だけのコマンド。
+#[derive(Default)]
+pub(crate) struct Calls {
+    pub hits: Vec<RuleHit>,
+    /// 呼び出しごとの引数。
+    pub args: Vec<Vec<String>>,
+}
+
 /// 3製品の公開操作だけのコマンドなら、確かめた結果を返す。ほかのものが混じれば `None`。
 ///
 /// 名前だけで書いたものに限る。場所を付けた `./wmh` は、別の実行ファイルかもしれない。
-pub(crate) fn only_products(
-    given: &Given,
-    command: &str,
-    dialect: Dialect,
-) -> Option<Vec<RuleHit>> {
+pub(crate) fn only_products(given: &Given, command: &str, dialect: Dialect) -> Option<Calls> {
     let syntax = match dialect {
         Dialect::Posix => Syntax::Shell,
         Dialect::PowerShell => Syntax::PowerShell,
@@ -383,7 +483,7 @@ pub(crate) fn only_products(
     if !simple || parsed.segments.is_empty() {
         return None;
     }
-    let mut hits = Vec::new();
+    let mut calls = Calls::default();
     for (at, segment) in parsed.segments.iter().enumerate() {
         // PowerShellでは、本文を文字列で書いて渡す。
         let piped = parsed.separators.contains(&(at + 1, Separator::Pipe));
@@ -407,9 +507,12 @@ pub(crate) fn only_products(
             return None;
         }
         let args: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
-        hits.extend(check(given, name, &args));
+        calls.hits.extend(check(given, name, &args));
+        calls
+            .args
+            .push(args.iter().map(|a| a.to_string()).collect());
     }
-    Some(hits)
+    Some(calls)
 }
 
 /// 3製品に渡すだけで、中で何も動かない本文か。
