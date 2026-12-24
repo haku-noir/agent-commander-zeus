@@ -84,3 +84,28 @@ impl Play {
         self.place
     }
 }
+
+/// 試験が進める時計。
+#[derive(Clone)]
+pub struct Clock(pub Arc<std::sync::atomic::AtomicU64>);
+
+impl Clock {
+    pub fn new(at: i64) -> Self {
+        Self(Arc::new(at.cast_unsigned().into()))
+    }
+
+    pub fn set(&self, at: i64) {
+        let at = at.cast_unsigned();
+        self.0.store(at, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl acz_store::Source for Clock {
+    fn now_ms(&mut self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn random(&mut self) -> Result<[u8; 10], acz_store::IdError> {
+        acz_store::Source::random(&mut acz_store::SystemSource)
+    }
+}

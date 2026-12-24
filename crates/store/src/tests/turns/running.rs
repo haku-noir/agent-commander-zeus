@@ -344,7 +344,9 @@ fn limited_talks_are_found_until_they_go_on() {
     let place = talk();
     let mut writer = place.open().unwrap();
     let on = session(&mut writer, A, "n1");
-    let limit = |writer: &mut Writer, until| {
+    let quota = json!({ "windows": [] });
+    let kept = quota.clone();
+    let limit = move |writer: &mut Writer, until| {
         say(writer, A, "始めて");
         prepare(writer, A);
         let sending = SendWith {
@@ -362,7 +364,22 @@ fn limited_talks_are_found_until_they_go_on() {
         let token = permit.token();
         op(writer, A, Op::Ack { token });
         let cause = Cause::UsageLimit { until };
-        op(writer, A, Op::Interrupt { token, cause });
+        let turn = writer.thread(A).unwrap().unwrap().sent().unwrap().0;
+        let said = Event::Said {
+            kind: "limit".into(),
+            text: None,
+            data: Some(kept.clone()),
+        };
+        let records = Records {
+            events: vec![said],
+            ..Records::default()
+        };
+        let with = With {
+            records: Some((turn, records)),
+            ..With::default()
+        };
+        let ended = |_: &mut crate::Fresh<'_, '_>| Op::Interrupt { token, cause };
+        writer.turn(A, ended, &with).unwrap();
     };
     let past = Time(1);
     limit(&mut writer, Some(past));
@@ -378,6 +395,9 @@ fn limited_talks_are_found_until_they_go_on() {
         (A, TurnNo(1), past, 1)
     );
     assert_eq!(found[0].provider.as_deref(), Some("claude"));
+    assert_eq!(found[0].quota, Some(quota));
+    let now = writer.now().unwrap();
+    assert!((now.0 - 60_000..=now.0).contains(&found[0].limited_at.0));
     // ほかに止める理由があれば出ない
     let hold = Hold::Frozen;
     op(&mut writer, A, Op::Hold(hold));

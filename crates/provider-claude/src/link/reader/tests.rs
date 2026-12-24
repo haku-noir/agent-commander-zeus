@@ -844,3 +844,109 @@ fn an_exit_names_the_input_that_never_ended() {
     talk.hear(&[result(&[1])]);
     assert_eq!(end(&mut talk, true), ["exited -"]);
 }
+
+// ---- 応答の外に残っているもの ----
+
+fn tasks(ids: &[&str]) -> Value {
+    let tasks: Vec<Value> = ids.iter().map(|id| json!({ "task_id": id })).collect();
+    json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks })
+}
+
+fn task_started(id: &str, backgrounded: bool) -> Value {
+    json!({ "type": "system", "subtype": "task_started", "task_id": id,
+            "is_backgrounded": backgrounded })
+}
+
+/// 道具の呼び出しと、その結果。
+fn used(call: &str, name: &str, input: Value, output: &str, failed: bool) -> [Value; 2] {
+    let call_block = json!({ "type": "tool_use", "id": call, "name": name, "input": input });
+    let result = json!({ "type": "tool_result", "tool_use_id": call, "content": output,
+                         "is_error": failed });
+    [
+        json!({ "type": "assistant", "message": { "content": [call_block] } }),
+        json!({ "type": "user", "message": { "content": [result] } }),
+    ]
+}
+
+impl Talk {
+    /// 残っているものの知らせだけ。
+    fn left(&mut self, lines: &[Value]) -> Vec<String> {
+        let signals = self.hear(lines).signals;
+        let shown = signals.iter().map(crate::link::show::show);
+        shown.filter(|s| s.starts_with("background")).collect()
+    }
+}
+
+/// 見本の順番：一覧が変わり、始まりの知らせが来る。前面の処理は数えない
+#[test]
+fn background_work_is_counted_from_the_list() {
+    let mut talk = Talk::new();
+    let mut out = Out::default();
+    talk.reader.tell_left(&mut out);
+    assert_eq!(out.signals, [Signal::Background(Leftover::NOTHING)]);
+    assert!(talk.left(&[task_started("f", false)]).is_empty());
+    assert_eq!(
+        talk.left(&[tasks(&["a"]), task_started("a", true), tasks(&["a", "b"])]),
+        ["background 1", "background 2"]
+    );
+    assert_eq!(talk.left(&[tasks(&[]), tasks(&[])]), ["background 0"]);
+    // 一覧に出ない裏の処理があるか、一覧を読めなければ、0 件とは言わない
+    assert_eq!(talk.left(&[task_started("c", true)]), ["background ?"]);
+    assert_eq!(talk.left(&[tasks(&[])]), ["background 0"]);
+    let odd = json!({ "type": "system", "subtype": "background_tasks_changed" });
+    assert_eq!(talk.left(&[odd]), ["background ?"]);
+}
+
+/// 予約は、裏の処理の一覧に出ない。見本では、予約がある間も一覧は空だった
+#[test]
+fn a_booking_is_kept_though_the_list_is_empty() {
+    let mut talk = Talk::started();
+    let made = "Scheduled one-shot task 62790e62 (0 0 1 1 *). Next run: Dec 31 11:59pm. \
+                Session-only (not written to disk, dies when Claude exits).";
+    let create = |call| {
+        used(
+            call,
+            "CronCreate",
+            json!({ "cron": "0 0 1 1 *" }),
+            made,
+            false,
+        )
+    };
+    assert_eq!(talk.left(&create("c1")), ["background 0 booked"]);
+    assert!(
+        talk.left(&[tasks(&[])]).is_empty(),
+        "一覧が空でも、残っている"
+    );
+    // 違う番号と、失敗した取り消しでは、なくならない
+    let delete = |id: &str, failed| used("d", "CronDelete", json!({ "id": id }), "x", failed);
+    assert!(talk.left(&delete("other", false)).is_empty());
+    assert!(talk.left(&delete("62790e62", true)).is_empty());
+    assert_eq!(talk.left(&delete("62790e62", false)), ["background 0"]);
+    // 作れなかったら、残らない
+    let failed = used("c2", "CronCreate", json!({}), "no", true);
+    assert!(talk.left(&failed).is_empty());
+    // 番号を読めなければ、消えたと分かるまで残す
+    let odd = used("c3", "CronCreate", json!({}), "ok", false);
+    assert_eq!(talk.left(&odd), ["background 0 booked"]);
+    assert!(talk.left(&delete("62790e62", false)).is_empty());
+}
+
+#[test]
+fn a_wakeup_is_kept_until_it_must_have_fired() {
+    let mut talk = Talk::started();
+    let wake = |stop| {
+        let input = json!({ "delaySeconds": 60, "stop": stop });
+        used("w", "ScheduleWakeup", input, "ok", false)
+    };
+    assert_eq!(talk.left(&wake(false)), ["background 0 booked"]);
+    assert_eq!(talk.left(&wake(true)), ["background 0"]);
+    assert_eq!(talk.left(&wake(false)), ["background 0 booked"]);
+    let until = talk.reader.next_deadline().unwrap();
+    assert!(
+        until >= talk.now + HOUR,
+        "CLI が受け付ける、いちばん先の時刻より後"
+    );
+    let out = talk.reader.tick(until);
+    assert!(out.signals.contains(&Signal::Background(Leftover::NOTHING)));
+    assert_eq!(talk.reader.next_deadline(), None);
+}

@@ -12,6 +12,7 @@
 //! - [`find_cycles`]：待ちの輪（M7）
 //! - [`combine`]：値の合成。[`Kept`]：元の値の、二つの覚え方
 //! - [`compute`]：値の計算。[`Values::check_switch`]：切替の確認
+//! - [`after_limit_is_lifted`]：利用上限が解けたときに、自動で続けてよいか
 //! - [`interest`]、[`to_deliver`]：届ける知らせ
 //! - [`extend_ceiling`]：使ってよい番号の上限。[`numbers_after_restore`]：復元の後の番号
 //! - [`bind_actor`]：担当の結び付け
@@ -30,6 +31,7 @@ mod feed;
 mod flow;
 mod follow;
 mod input;
+mod limit;
 mod next;
 mod permission;
 mod place;
@@ -59,6 +61,7 @@ pub use flow::{
 };
 pub use follow::{find_cycles, follow_up};
 pub use input::{Input, InputId, Inputs, Mail, MessageId, Own, Source, ThreadId};
+pub use limit::{AfterLimit, LIMITS_IN_A_ROW, NoResume, QuotaSeen, after_limit_is_lifted};
 pub use next::{NextStep, Reason, next_step};
 pub use permission::{Denied, Permissions, Permit, Range, StartPlace, needed_to_send};
 pub use place::{Slot, place};

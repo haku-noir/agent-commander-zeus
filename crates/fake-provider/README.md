@@ -38,6 +38,8 @@ JSON Lines。1 行に 1 つの動きを `{"do": "<名前>", …}` で書く。�
 | `compact_begin` `compact_end` | `failed?`（end） | 圧縮（agy にはない） |
 | `steer_policy` | `mode`（`accept` `reject` `silent`）、`message?` | 差し込みの扱い（Codex） |
 | `self_start` | | 入力なしで応答を始める（Claude） |
+| `background` | `running` | 裏で動いている処理の一覧が変わった（Claude） |
+| `book` | `cancel?` | 後で自分から始める予約を作る。`cancel` なら消す。裏の処理の一覧には出ない（Claude） |
 | `complete` | `inputs?`、`wrong_id?`、`status?`（`completed` `failed` `interrupted`） | 完了の知らせ。`wrong_id` は違う番号で、状態は変えない |
 | `safety_stop` | `message?`、`status?`（`failed` `completed`） | 安全の仕組みによる打ち切り（Codex） |
 | `wait` | `ms` か `file` | 時間か、ファイルができるまで待つ |

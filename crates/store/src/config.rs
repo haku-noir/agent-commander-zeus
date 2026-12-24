@@ -200,6 +200,7 @@ pub struct Settings {
     pub programs: Programs,
     pub intervals: Intervals,
     pub deadlines: Deadlines,
+    pub process: Process,
     /// Tailscaleの口。書いていなければ開かない
     pub remote: Option<Remote>,
 }
@@ -255,6 +256,33 @@ pub struct Intervals {
     pub rescan: Duration,
 }
 
+/// プロバイダのプロセスを、待つ時間と閉じる時期。ファイルには秒で書く
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Process {
+    /// ためた出力を保存するまで。落ちると、この間の文章が欠ける
+    #[serde(rename = "save_output_seconds", deserialize_with = "save_output")]
+    pub save_output: Duration,
+    /// Turnの準備の上限。文章の組み立てと、CLIを開くことの、それぞれに使う
+    #[serde(rename = "prepare_limit_seconds", deserialize_with = "minutes")]
+    pub prepare_limit: Duration,
+    /// 停止を求めてから、応答が終わるのを待つ上限。過ぎたら、CLIごと止める
+    #[serde(rename = "stop_limit_seconds", deserialize_with = "stop_limit")]
+    pub stop_limit: Duration,
+    /// 止めたCLIの終わりを待つ上限
+    #[serde(rename = "exit_limit_seconds", deserialize_with = "minutes")]
+    pub exit_limit: Duration,
+    /// 応答が終わってから、CLIを閉じるまでの最短。早いと、最後の発言をCLIが保存していないことがある
+    #[serde(rename = "keep_after_answer_seconds", deserialize_with = "minutes")]
+    pub keep_after_answer: Duration,
+    /// 使わないCLIを閉じるまで
+    #[serde(rename = "close_unused_seconds", deserialize_with = "close_unused")]
+    pub close_unused: Duration,
+    /// 計画した停止で、応答が終わるのを待つ上限
+    #[serde(rename = "planned_stop_seconds", deserialize_with = "planned_stop")]
+    pub planned_stop: Duration,
+}
+
 /// 期限。ファイルには秒で書く
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -271,6 +299,7 @@ impl Default for Settings {
             programs: Programs::default(),
             intervals: Intervals::default(),
             deadlines: Deadlines::default(),
+            process: Process::default(),
             remote: None,
         }
     }
@@ -288,6 +317,20 @@ impl Default for Intervals {
     }
 }
 
+impl Default for Process {
+    fn default() -> Self {
+        Self {
+            save_output: Duration::from_secs(1),
+            prepare_limit: Duration::from_secs(5 * 60),
+            stop_limit: Duration::from_secs(15),
+            exit_limit: Duration::from_secs(30),
+            keep_after_answer: Duration::from_secs(10),
+            close_unused: Duration::from_secs(10 * 60),
+            planned_stop: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
 impl Default for Deadlines {
     fn default() -> Self {
         Self {
@@ -301,11 +344,18 @@ pub fn settings(config: &Path) -> Result<Settings, ConfigError> {
     let text = read(config, ACZ)?.unwrap_or_default();
     let settings: Settings =
         toml::from_str(&text).map_err(|error| ConfigError::Invalid(ACZ, error))?;
+    let wrong = |text: String| Err(ConfigError::Invalid(ACZ, serde::de::Error::custom(text)));
+    let process = &settings.process;
+    let (keep, close) = (process.keep_after_answer, process.close_unused);
     match &settings.remote {
         Some(remote) if remote.port == settings.port => {
-            let error = serde::de::Error::custom("remote.port は、port と別の番号にする");
-            Err(ConfigError::Invalid(ACZ, error))
+            wrong("remote.port は、port と別の番号にする".into())
         }
+        _ if close < keep => wrong(format!(
+            "process.close_unused_seconds（{}）は、process.keep_after_answer_seconds（{}）以上にする",
+            close.as_secs_f64(),
+            keep.as_secs_f64()
+        )),
         _ => Ok(settings),
     }
 }
@@ -359,6 +409,29 @@ fn program<'de, D: Deserializer<'de>>(input: D) -> Result<Option<PathBuf>, D::Er
 /// 0にすると休まずに見続けるので、下限を置く
 fn interval<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
     seconds(input, 0.05, 3600.0)
+}
+
+/// 長くすると、落ちたときに欠ける文章が増える
+fn save_output<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
+    seconds(input, 0.05, 60.0)
+}
+
+fn minutes<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
+    seconds(input, 1.0, 3600.0)
+}
+
+/// 接続は、10秒で自分からCLIを止める。それより長くする
+fn stop_limit<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
+    seconds(input, 11.0, 600.0)
+}
+
+fn close_unused<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
+    seconds(input, 1.0, 7.0 * 24.0 * 3600.0)
+}
+
+/// 0なら、待たずに止める
+fn planned_stop<'de, D: Deserializer<'de>>(input: D) -> Result<Duration, D::Error> {
+    seconds(input, 0.0, 24.0 * 3600.0)
 }
 
 /// 画面で選べる長さの、最も長い8時間まで

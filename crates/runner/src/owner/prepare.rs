@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
 
-use acz_provider_traits::link::{How, OpenSpec, Unwritten, Wrote};
+use acz_provider_traits::link::{How, Leftover, OpenSpec, Unwritten, Wrote};
 use acz_rules::{Act, Hold, Op, PrepId, ReturnProof, Spent, TurnNo, WritePermit};
 use acz_store::{NewSession, Records, SendWith, Session, SessionChange, Standing, With};
 
@@ -42,15 +42,24 @@ impl Prep {
         self.until
     }
 
+    /// 前のプロセスを閉じて、開き直すのを待っている。
+    pub fn is_reopening(&self) -> bool {
+        matches!(self.stage, Stage::Closing(_))
+    }
+
     /// 別のスレッドが動いている。
     pub fn is_away(&self) -> bool {
-        !matches!(self.stage, Stage::Closing(_))
+        !self.is_reopening()
     }
 }
 
 impl Owner {
     /// T2。始めてよいかは、規則がもう一度確かめる。
     pub(super) fn start(&mut self) -> Result<(), End> {
+        // 計画した停止の前に見つかった分が、後から届くことがある
+        if self.leaving.is_some() {
+            return Ok(());
+        }
         let busy = |live: &Live| !live.running.is_empty() || live.closing.is_some();
         // プロバイダがまだ応答しているか、前の準備が戻っていない。終わったら、探す係を起こす
         if self.live.as_ref().is_some_and(busy) {
@@ -115,7 +124,7 @@ impl Owner {
     }
 
     /// この準備が、今もDBで準備中か。止めた、取り下げた、自分から始まる応答が入った、のどれかなら偽。
-    fn still_wanted(&self) -> Result<bool, End> {
+    pub(super) fn still_wanted(&self) -> Result<bool, End> {
         let thread = self.shared.db.with(|writer| writer.thread(self.who))?;
         let now = thread.and_then(|t| t.preparing()).map(|(_, id)| id);
         let mine = self.prep.as_ref().filter(|prep| prep.until.is_some());
@@ -144,9 +153,9 @@ impl Owner {
         match &self.live {
             // 閉じている途中の接続には、書かない
             Some(live) if live.open == ready.open && live.closing.is_none() => self.commit(*ready),
+            // 閉じるのは、応答が終わってから少し経った後（`quiet_until`）
             Some(_) => {
                 self.stage(Stage::Closing(ready));
-                self.start_closing();
                 Ok(())
             }
             None => self.open(ready),
@@ -158,12 +167,12 @@ impl Owner {
             prep.stage = stage;
             // 前のプロセスの終わりは、別の上限で待つ
             let waits = &self.shared.waits;
-            prep.until = Some(Instant::now() + waits.prepare + waits.exit);
+            prep.until = Some(Instant::now() + waits.prepare + waits.keep + waits.exit);
         }
     }
 
     /// 準備を捨てて、探し直す。
-    fn forget_prep(&mut self) -> Result<(), End> {
+    pub(super) fn forget_prep(&mut self) -> Result<(), End> {
         self.prep = None;
         self.shared.poke();
         Ok(())
@@ -318,8 +327,8 @@ impl Owner {
             // 止めた後に開けなかった。知らせることはない
             Err(_) => return self.forget_prep(),
         };
-        if self.standing()? != Standing::Open {
-            // 開いている間に片付けた。次に開くことはないので、受け持たない
+        if self.leaving.is_some() || self.standing()? != Standing::Open {
+            // 開いている間に、片付けたか、計画した停止になった。使わないので、受け持たない
             link.close();
             return self.forget_prep();
         }
@@ -377,6 +386,9 @@ impl Owner {
             running: Running::default(),
             stopping: None,
             closing: None,
+            left: Leftover::default(),
+            used: Instant::now(),
+            rested: None,
             unsure: None,
         });
         let me = self.me.clone();

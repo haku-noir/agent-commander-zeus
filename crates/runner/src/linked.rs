@@ -1,6 +1,6 @@
 //! 接続の今の様子。DBには出ない。
 
-use acz_provider_traits::link::Token;
+use acz_provider_traits::link::{Leftover, Token};
 
 /// 会話のCLIの、今の様子。停止を保存した後は、DBのTurnはもう終わっているので、CLIがまだ動いているかは、
 /// ここでしか分からない。
@@ -13,6 +13,40 @@ pub enum Linked {
     Stopping,
     /// CLIの終わりを待っている。
     Closing,
+}
+
+/// 会話のCLIの様子と、応答の外で残っているもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkState {
+    pub now: Linked,
+    pub left: Leftover,
+}
+
+/// 使っていないCLIを、閉じないわけ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// 裏で動いている処理がある。
+    Working(u32),
+    /// 後で自分から始める予約が、残っているかもしれない。閉じると失われる。
+    Booked,
+    /// 残っているかを、プロバイダが知らせない。
+    Unknown,
+}
+
+impl LinkState {
+    /// 応答していないのに閉じないなら、そのわけ。使わないまま時間が経てば閉じるものは `None`。
+    pub fn kept(&self) -> Option<Kept> {
+        match self.left {
+            _ if self.now != Linked::Idle => None,
+            Leftover { running: None, .. } => Some(Kept::Unknown),
+            Leftover {
+                running: Some(n @ 1..),
+                ..
+            } => Some(Kept::Working(n)),
+            Leftover { booked: true, .. } => Some(Kept::Booked),
+            Leftover { .. } => None,
+        }
+    }
 }
 
 /// プロバイダが、まだ終わったと言っていないもの。空になるまで、次を送らない。

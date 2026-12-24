@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    Ask, AskId, Asked, Asks, Break, Dropped, EnvVars, Exit, Item, NewToken, Out, Question, Reader,
-    Shell, Signal, SteerAnswer, Token, ToolAct, Unwritten, Verdict, token_of,
+    Ask, AskId, Asked, Asks, Break, Dropped, EnvVars, Exit, Item, Leftover, NewToken, Out,
+    Question, Reader, Shell, Signal, SteerAnswer, Token, ToolAct, Unwritten, Verdict, token_of,
 };
 use acz_provider_traits::{
     CompactionPhase, NormalizedStreamEvent as Event, ProviderQuotaSnapshot, ShellOrigin, ToolIntent,
@@ -22,14 +22,14 @@ use crate::{
 /// 終えた入力の番号を覚えておく数。後から同じ番号が来ても、もう一度始めたことにしない。
 const DONE_KEPT: usize = 64;
 const STOPPED: &str = "中断しました";
+/// `ScheduleWakeup` の予約が残っているとみなす長さ。CLI が受け付けるのは 1 時間先まで。
+const WAKEUP_KEPT: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// 知っていて、会話の進み方に関わらない `system` の知らせ。
-const QUIET: [&str; 6] = [
-    "task_started",
+const QUIET: [&str; 4] = [
     "task_updated",
     "task_progress",
     "task_notification",
-    "background_tasks_changed",
     "thinking_tokens",
 ];
 
@@ -42,6 +42,43 @@ struct Input {
     accepted: bool,
     /// こちらが書いた。CLI が自分で付けた番号なら偽。
     ours: bool,
+}
+
+/// 後で自分から始める予約。CLI の中だけにあり、裏の処理の一覧には出ない。
+///
+/// 一度だけの予約が動いた後も、残っているとみなす。動いたことを見分けられないため。
+#[derive(Default)]
+struct Booked {
+    /// `CronCreate` で作った分。結果にある番号か、読めなければ呼び出しの番号。
+    jobs: Vec<String>,
+    /// `ScheduleWakeup` の分が、残っているかもしれない期限。
+    wakeup: Option<Instant>,
+}
+
+/// 予約を変える道具の、結果を待っている呼び出し。
+enum Booking {
+    Create,
+    Delete(String),
+    Wakeup { stop: bool },
+}
+
+fn booking_of(tool: &str, input: &Value) -> Option<Booking> {
+    Some(match tool {
+        "CronCreate" => Booking::Create,
+        "CronDelete" => Booking::Delete(text_of(input, "id").unwrap_or_default()),
+        "ScheduleWakeup" => Booking::Wakeup {
+            stop: input["stop"] == true,
+        },
+        _ => return None,
+    })
+}
+
+/// `Scheduled one-shot task 62790e62 (…)` の番号。
+fn job_id(output: &Value) -> Option<String> {
+    let text = output.as_str().or_else(|| output[0]["text"].as_str())?;
+    let mut words = text.split_whitespace();
+    words.find(|word| matches!(*word, "task" | "job"))?;
+    words.next().map(str::to_string)
 }
 
 /// 今の応答。
@@ -148,6 +185,12 @@ pub(super) struct ClaudeReader {
     running: HashMap<String, Option<String>>,
     /// 別のエージェントと、それを動かしている道具。
     agents: HashMap<String, String>,
+    /// 裏で動いている処理の番号。分からなければ `None`。
+    tasks: Option<Vec<String>>,
+    booked: Booked,
+    booking: HashMap<String, Booking>,
+    /// 最後に伝えた、残っているもの。
+    left: Option<Leftover>,
     /// 使い切った枠の、解除の時刻。
     until: Option<i64>,
     /// 上限で終わったときに伝えた、解除の時刻。
@@ -174,6 +217,11 @@ impl ClaudeReader {
             given_up: Vec::new(),
             running: HashMap::new(),
             agents: HashMap::new(),
+            // 新しいプロセスなので、まだ何もない。増えれば、CLI が知らせる
+            tasks: Some(Vec::new()),
+            booked: Booked::default(),
+            booking: HashMap::new(),
+            left: None,
             until: None,
             limited: None,
         }
@@ -284,10 +332,25 @@ impl ClaudeReader {
             ("system", "compact_boundary") => out.tell(Signal::Compaction {
                 phase: CompactionPhase::Completed,
             }),
+            ("system", "background_tasks_changed") => {
+                let ids = |tasks: &Vec<Value>| {
+                    let ids = tasks.iter().map(|t| text_of(t, "task_id"));
+                    ids.map(Option::unwrap_or_default).collect()
+                };
+                self.tasks = line["tasks"].as_array().map(ids);
+            }
+            ("system", "task_started") => {
+                // 一覧に出ない裏の処理がある。一覧を知らせない版なら、数は分からない
+                let id = text_of(line, "task_id").unwrap_or_default();
+                let known = self.tasks.as_ref().is_some_and(|t| t.contains(&id));
+                if line["is_backgrounded"] == true && !known {
+                    self.tasks = None;
+                }
+            }
             ("system", sub) if QUIET.contains(&sub) => {}
             ("stream_event", _) => self.stream(line, out),
             ("assistant", _) => self.assistant(line, out),
-            ("user", _) => self.user(line, out),
+            ("user", _) => self.user(line, now, out),
             ("rate_limit_event", _) => self.quota(line, out),
             ("control_request", _) => self.request(line, now, out),
             ("control_cancel_request", _) => {
@@ -490,6 +553,9 @@ impl ClaudeReader {
                     let call_id = text_of(block, "id").unwrap_or_default();
                     self.running
                         .insert(call_id.clone(), text_of(line, "agent_id"));
+                    if let Some(booking) = booking_of(&name, &block["input"]) {
+                        self.booking.insert(call_id.clone(), booking);
+                    }
                     Item::ToolCall {
                         act: act_of(&name, &block["input"], &call_id),
                         input: block["input"].clone(),
@@ -504,7 +570,34 @@ impl ClaudeReader {
         }
     }
 
-    fn user(&mut self, line: &Value, out: &mut Out) {
+    /// 予約を変える道具の結果が届いた。
+    fn book(&mut self, call_id: &str, output: &Value, now: Instant) {
+        match self.booking.remove(call_id) {
+            None => {}
+            Some(Booking::Create) => {
+                let id = job_id(output).unwrap_or_else(|| call_id.to_string());
+                self.booked.jobs.push(id);
+            }
+            Some(Booking::Delete(id)) => self.booked.jobs.retain(|job| *job != id),
+            Some(Booking::Wakeup { stop }) => {
+                self.booked.wakeup = (!stop).then(|| now + WAKEUP_KEPT);
+            }
+        }
+    }
+
+    /// 残っているものが、前に伝えたときと違えば伝える。
+    pub(super) fn tell_left(&mut self, out: &mut Out) {
+        let count = |tasks: &Vec<String>| u32::try_from(tasks.len()).unwrap_or(u32::MAX);
+        let left = Leftover {
+            running: self.tasks.as_ref().map(count),
+            booked: !self.booked.jobs.is_empty() || self.booked.wakeup.is_some(),
+        };
+        if self.left.replace(left) != Some(left) {
+            out.tell(Signal::Background(left));
+        }
+    }
+
+    fn user(&mut self, line: &Value, now: Instant, out: &mut Out) {
         // ほかの知らせのない版では、折り返しが、読んだことの知らせになる。
         if line["isReplay"] == true
             && let Some(token) = line["uuid"].as_str().and_then(token_of)
@@ -518,6 +611,10 @@ impl ClaudeReader {
             }
             let call_id = text_of(block, "tool_use_id").unwrap_or_default();
             self.running.remove(&call_id);
+            match block["is_error"] == true {
+                true => drop(self.booking.remove(&call_id)),
+                false => self.book(&call_id, &block["content"], now),
+            }
             let item = Item::ToolResult {
                 permission: self.asks.settle(&call_id),
                 call_id,
@@ -544,6 +641,7 @@ impl ClaudeReader {
             .chain(top.flatten().map(acz_provider_traits::quota::epoch_to_ms))
             .max();
         if !windows.is_empty() {
+            let fresh = windows.iter().map(|w| w.label.clone()).collect();
             let mut known = self.setup.quota.lock().unwrap_or_else(|p| p.into_inner());
             let update = ProviderQuotaSnapshot {
                 windows,
@@ -553,6 +651,7 @@ impl ClaudeReader {
             *known = known.merged_with(&update);
             out.tell(Signal::Quota {
                 snapshot: known.clone(),
+                fresh,
             });
         }
         // 上限で終わった後に、解除の時刻が変わった。
@@ -775,6 +874,7 @@ impl Reader for ClaudeReader {
             .next_deadline()
             .into_iter()
             .chain(self.interrupted)
+            .chain(self.booked.wakeup)
             .min()
     }
 
@@ -790,6 +890,8 @@ impl Reader for ClaudeReader {
             });
             out.close = true;
         }
+        self.booked.wakeup = self.booked.wakeup.filter(|until| *until > now);
+        self.tell_left(&mut out);
         out
     }
 
@@ -800,6 +902,7 @@ impl Reader for ClaudeReader {
             Ok(line) if line.is_object() => self.read(&line, now, &mut out),
             _ => self.unknown("text", text, &mut out),
         }
+        self.tell_left(&mut out);
         out
     }
 

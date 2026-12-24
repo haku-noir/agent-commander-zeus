@@ -53,6 +53,8 @@ pub enum NotSteered {
     NotSteerable,
     #[error("止めている理由があるか、不明のTurnが残っています")]
     Held,
+    #[error("サーバーを止める準備をしています。起動した後に送ります")]
+    Leaving,
     #[error("プロバイダに書けませんでした。届いていません")]
     NotWritten,
 }

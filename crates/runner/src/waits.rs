@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use acz_store::Settings;
+
 /// 待つ時間。
 #[derive(Debug, Clone, Copy)]
 pub struct Waits {
@@ -16,16 +18,31 @@ pub struct Waits {
     pub stop: Duration,
     /// 準備の上限。文章の組み立てと、CLIを開くことの、それぞれに使う。
     pub prepare: Duration,
+    /// 応答が終わってから、CLIを閉じるまでの最短。開き方が変わったときも待つ。早いと、最後の発言をCLIが保存して
+    /// いないことがある。
+    pub keep: Duration,
+    /// 使わないCLIを閉じるまで。
+    pub unused: Duration,
+}
+
+/// 範囲は、設定を読むときに確かめてある。
+impl From<&Settings> for Waits {
+    fn from(settings: &Settings) -> Self {
+        let process = &settings.process;
+        Self {
+            rescan: settings.intervals.rescan,
+            flush: process.save_output,
+            exit: process.exit_limit,
+            stop: process.stop_limit,
+            prepare: process.prepare_limit,
+            keep: process.keep_after_answer,
+            unused: process.close_unused,
+        }
+    }
 }
 
 impl Default for Waits {
     fn default() -> Self {
-        Self {
-            rescan: Duration::from_secs(5),
-            flush: Duration::from_secs(1),
-            exit: Duration::from_secs(30),
-            stop: Duration::from_secs(15),
-            prepare: Duration::from_secs(5 * 60),
-        }
+        Self::from(&Settings::default())
     }
 }

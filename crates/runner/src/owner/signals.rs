@@ -3,6 +3,8 @@
 //! 状態を変える合図と、利用者に見せる合図の前には、ためた出力を必ず先に保存する。「完了しているのに最後の
 //! 文章がない」「尋ねているのに、その道具の呼び出しがない」形を作らないため。
 
+use std::time::Instant;
+
 use acz_provider_traits::CompactionPhase;
 use acz_provider_traits::link::{
     Ask, AskId, Break, Item, Signal, SteerAnswer, Token, ToolAct, Verdict,
@@ -14,11 +16,12 @@ use serde_json::{Value, json};
 use super::{Asked, Done, Gone, Owner};
 use crate::db::End;
 use crate::linked::Running;
+use crate::quota;
 use crate::records::{said, veil};
 use crate::{News, Ruling};
 
 /// 上限の解除の時刻に足す余裕（ミリ秒）。時計のずれで、解ける前に送らないため。
-const LIMIT_MARGIN: i64 = 30_000;
+pub(crate) const LIMIT_MARGIN: i64 = 30_000;
 
 impl Owner {
     pub(super) fn on_signal(&mut self, signal: Signal) -> Result<(), End> {
@@ -40,7 +43,20 @@ impl Owner {
             Signal::Ask(ask) => self.asked(ask),
             Signal::AskGone { id, why } => self.withdrawn(&id, why),
             Signal::Compaction { phase } => self.compaction(phase),
-            Signal::Quota { snapshot } => {
+            Signal::Background(left) => {
+                if let Some(live) = &mut self.live {
+                    live.left = left;
+                    live.used = Instant::now();
+                }
+                Ok(())
+            }
+            Signal::Quota { snapshot, fresh } => {
+                if let Some(live) = &self.live {
+                    let provider = &live.open.provider;
+                    self.shared.learn_quota(provider, &snapshot, &fresh);
+                    // 上限の後の判断が、これで変わるかもしれない
+                    self.shared.poke();
+                }
                 (self.shared.news)(News::Quota { snapshot });
                 Ok(())
             }
@@ -144,7 +160,13 @@ impl Owner {
         match self.op(|_| Op::SelfStart { token, left_out }, &with)? {
             Done::Changed(_) => {
                 self.put_model(token)?;
-                self.stop_self_began()
+                self.drop_reopening();
+                self.stop_self_began()?;
+                match self.leaving.is_some() && self.now.is_some() {
+                    // 計画した停止の間は、新しく始めない。起動した後に続ける
+                    true => self.leave_now(),
+                    false => Ok(()),
+                }
             }
             Done::Recorded => {
                 if let Some(now) = &self.now {
@@ -166,8 +188,11 @@ impl Owner {
     fn ended(&mut self, end: impl FnOnce(&mut Running)) {
         if let Some(live) = &mut self.live {
             end(&mut live.running);
+            let now = Instant::now();
+            live.used = now;
             if live.running.is_empty() {
                 live.stopping = None;
+                live.rested = Some(now);
             }
         }
         self.shared.poke();
@@ -239,6 +264,7 @@ impl Owner {
             Break::Interrupted => (Cause::Failed, Some("プロバイダの側で中断しました".into())),
             Break::Limit { until, message } => {
                 let until = until.map(|at| Time(at.saturating_add(LIMIT_MARGIN)));
+                self.keep_limit(token, until)?;
                 (Cause::UsageLimit { until }, message)
             }
             Break::Safety { message } => (Cause::Safety, Some(message)),
@@ -256,6 +282,17 @@ impl Owner {
         self.interrupt(token, cause, note, vec![])?;
         self.ended(|running| running.broken(token));
         Ok(())
+    }
+
+    /// 上限で終わるときの、利用枠の値を会話に残す。起動し直した後も、続けてよいかを決められるように。
+    fn keep_limit(&mut self, token: Token, until: Option<Time>) -> Result<(), End> {
+        let ours = self.now.as_ref().filter(|now| now.has(token));
+        let (Some(_), Some(live)) = (ours, &self.live) else {
+            return Ok(());
+        };
+        let windows = self.shared.quotas().of(&live.open.provider);
+        let data = quota::write(&windows, until);
+        self.note(Some(token), said("limit", None, Some(data)))
     }
 
     /// T13の結果。預かっただけなら、まだ何も決まらない。

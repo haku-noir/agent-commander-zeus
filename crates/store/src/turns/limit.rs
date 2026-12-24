@@ -3,10 +3,12 @@
 
 use acz_rules::{Hold, NextStep, Reason, ThreadId, Time, TurnNo, after_limit, next_step};
 use rusqlite::{OptionalExtension, params};
+use serde_json::Value;
 
 use super::names::id;
 use super::read::{self, Depth};
-use super::{TurnError, Want};
+use super::{TurnError, Want, time};
+use crate::StoreError;
 use crate::db::Writer;
 
 const AUTO_RESUME: &str = "auto_resume";
@@ -20,6 +22,10 @@ pub struct Limited {
     /// 上限に達したSessionのプロバイダ
     pub provider: Option<String>,
     pub until: Time,
+    /// 上限で終わった時刻
+    pub limited_at: Time,
+    /// そのとき会話に残した、利用枠の値（種類が `limit` の記録）。残していなければ `None`
+    pub quota: Option<Value>,
     /// 続けて上限で終わった回数。1から
     pub in_a_row: u32,
 }
@@ -51,17 +57,24 @@ impl Writer {
                 continue;
             }
             let (me, no) = (id(who.0), turn.0.cast_signed());
-            let sql = "SELECT provider FROM turns JOIN sessions ON sessions.id = session_id
+            let sql = "SELECT turns.ended_at, sessions.provider,
+                           (SELECT data FROM events WHERE thread_id = ?1 AND turn = ?2
+                            AND kind = 'limit' ORDER BY seq DESC LIMIT 1)
+                       FROM turns LEFT JOIN sessions ON sessions.id = session_id
                        WHERE turns.thread_id = ?1 AND number = ?2";
             let mut read = self.conn.prepare_cached(sql)?;
-            let provider = read
-                .query_row(params![me, no], |row| row.get(0))
-                .optional()?;
+            let (ended, provider, quota): (String, Option<String>, Option<String>) = read
+                .query_row(params![me, no], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
+            let quota = quota.map(|text| serde_json::from_str(&text));
             found.push(Limited {
                 thread: who,
                 turn,
                 provider,
                 until,
+                limited_at: time::read(&ended)?,
+                quota: quota.transpose().map_err(StoreError::from)?,
                 in_a_row: self.limits_in_a_row(&me)?,
             });
         }

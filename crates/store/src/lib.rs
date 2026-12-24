@@ -55,7 +55,7 @@ pub use backup::{
     broken_dbs,
 };
 pub use config::{
-    ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places,
+    ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places, Process,
     Programs, Remote, Settings, locate, settings,
 };
 pub use db::{Reader, WriteTx, Writer};
