@@ -1,5 +1,6 @@
 //! 会話の開き方と、渡す文章。入力の文章は、そのまま渡す。
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -23,11 +24,17 @@ pub struct Shared {
 impl Shared {
     /// `helper` は `git-remote-acz` の場所。開発の道具を探すので、数秒かかることがある。
     pub fn find(helper: &Path) -> Self {
-        let mut places: Vec<PathBuf> = helper.parent().map(Into::into).into_iter().collect();
-        let path = acz_os_platform::agent_search_path().map(Into::into);
+        let path = acz_os_platform::agent_search_path().map(OsString::from);
         let path = path
             .or_else(|| std::env::var_os("PATH"))
             .unwrap_or_default();
+        Self::of(helper, path)
+    }
+
+    /// `path` は、`PATH` の元にするもの。
+    pub fn of(helper: &Path, path: impl Into<OsString>) -> Self {
+        let path = path.into();
+        let mut places: Vec<PathBuf> = helper.parent().map(Into::into).into_iter().collect();
         places.extend(std::env::split_paths(&path));
         let path = std::env::join_paths(places).unwrap_or(path);
         Self {

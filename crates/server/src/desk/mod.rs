@@ -5,21 +5,25 @@
 //! - `scene`：会話の開き方。`keys`：会話の鍵。
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
 //! - `shell`：Claudeのシェルの現在地。
-//! - `http`：受け付けの入口。`talks`：会話への操作。`pushes`：pushの口。
+//! - `http`：受け付けの入口。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。
+//! - `talks`：実行係を使う、ただ一つの口。
 
 pub mod env;
 pub mod gate;
 pub mod http;
 pub mod keys;
+pub mod open;
 pub mod pushes;
 pub mod run;
 pub mod scene;
+mod screens;
 mod shell;
 pub mod talks;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use acz_broker::Broker;
 use acz_provider_acp::link::AgyConnector;
@@ -38,6 +42,9 @@ use pushes::Pushes;
 use scene::TalkScene;
 use talks::Talks;
 
+/// 使えるプロバイダの名前。接続、会話の行、会話の値で、同じ名前を使う。
+pub const PROVIDERS: [&str; 3] = ["claude", "codex", "agy"];
+
 /// 動いている間は変わらない、場所と口。
 #[derive(Debug, Clone)]
 pub struct Here {
@@ -50,6 +57,8 @@ pub struct Here {
     pub screens: Vec<String>,
     /// pushを、仲介役が受けられる（`acz_broker::check_equipment`）。
     pub push_broker: bool,
+    /// 送る直前のフックも働く。
+    pub push_hook: bool,
     /// つないでいて、版も合う製品（`wmh`、`kbp`）。
     pub connected: Vec<&'static str>,
 }
@@ -83,6 +92,9 @@ pub struct Desk {
     pub keys: Keys,
     pub talks: Talks,
     pub pushes: Pushes,
+    pub links: open::Links,
+    /// 最後に使った時刻を、DBに書いた時。
+    browsers: Mutex<HashMap<Ulid, Instant>>,
     /// 画面のために読む口。許可の判断と会話の準備は、それぞれ別の口を使う。
     reader: Mutex<Reader>,
 }
@@ -126,9 +138,29 @@ impl Desk {
             keys,
             talks,
             pushes,
+            links: open::Links::default(),
+            browsers: Mutex::default(),
             reader,
         };
         Ok((desk, started))
+    }
+
+    /// ブラウザを使ったことを残す。呼び出しのたびには書かず、待たせない。
+    pub fn used(self: &Arc<Self>, browser: Ulid) {
+        const EVERY: Duration = Duration::from_secs(10 * 60);
+        let now = Instant::now();
+        let mut browsers = self.browsers.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = browsers.get(&browser);
+        if known.is_some_and(|at| now.duration_since(*at) < EVERY) {
+            return;
+        }
+        browsers.insert(browser, now);
+        let desk = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let save = |runner: &Runner| runner.save(|writer| writer.use_browser(browser));
+            // 残せなくても、使える。次の時に、もう一度書く
+            let _ = desk.talks.ask(save);
+        });
     }
 
     pub fn read<T>(
@@ -150,11 +182,7 @@ fn connectors(programs: &Programs) -> HashMap<String, Arc<dyn Connector>> {
     // 書いていなければ、`PATH` の次に、アプリの中も探す
     let codex = CodexConnector::new(written(&programs.codex), Default::default());
     let agy = AgyConnector::new(agy, Default::default());
-    let all: [(&str, Arc<dyn Connector>); 3] = [
-        ("claude", Arc::new(claude)),
-        ("codex", Arc::new(codex)),
-        ("agy", Arc::new(agy)),
-    ];
-    all.map(|(name, connector)| (name.to_string(), connector))
-        .into()
+    let all: [Arc<dyn Connector>; 3] = [Arc::new(claude), Arc::new(codex), Arc::new(agy)];
+    let names = PROVIDERS.map(String::from);
+    names.into_iter().zip(all).collect()
 }

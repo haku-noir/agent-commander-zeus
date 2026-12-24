@@ -1,22 +1,25 @@
 //! 受け付けの入口。誰が呼んだかを確かめ、動いている実行係へつなぐ。
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use acz_rules::ThreadId;
-use acz_store::{StoreError, TurnError, Ulid};
+use acz_rules::{Refusal, Rule, ThreadId};
+use acz_store::{ChangeError, StoreError, TurnError, Ulid};
 use axum::body::to_bytes;
-use axum::extract::{FromRequestParts, Request};
+use axum::extract::{FromRequest, FromRequestParts, Query, Request, State};
 use axum::http::request::Parts;
-use axum::http::{StatusCode, header::AUTHORIZATION};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, middleware};
+use axum::{Router, middleware};
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
-use super::{Desk, keys, pushes, talks};
+pub use axum::Json;
+
+use super::{Desk, keys, open, pushes, screens};
 use crate::guard;
 
 /// 始める途中と、始め直す間に、呼び出しを待たせる上限。`git-remote-acz` が、送り先の今の番号を待つ90秒から、
@@ -25,23 +28,39 @@ const WAIT: Duration = Duration::from_secs(25);
 /// 受け取る本文の大きさ。
 const MOST: usize = 2 << 20;
 
+pub fn waiting() -> Instant {
+    Instant::now() + WAIT
+}
+
 /// 今動いているもの。始める前と、始め直す間は、ない。
 #[derive(Clone)]
-pub struct Hub(Arc<watch::Sender<Option<Arc<Desk>>>>);
+pub struct Hub {
+    now: Arc<watch::Sender<Option<Arc<Desk>>>>,
+    /// `sky/local.key` の照合値。始め直しても替わらない。
+    local: Arc<OnceLock<[u8; 32]>>,
+}
 
 impl Default for Hub {
     fn default() -> Self {
-        Self(Arc::new(watch::Sender::new(None)))
+        Self {
+            now: Arc::new(watch::Sender::new(None)),
+            local: Arc::default(),
+        }
     }
 }
 
 impl Hub {
     pub fn show(&self, desk: Option<Arc<Desk>>) {
-        self.0.send_replace(desk);
+        self.now.send_replace(desk);
     }
 
-    async fn desk(&self, until: Instant) -> Result<Arc<Desk>, Refused> {
-        let mut now = self.0.subscribe();
+    /// 端末からの呼び出しを、この鍵で見分ける。
+    pub fn trust(&self, local_key: &str) {
+        let _ = self.local.set(keys::digest(local_key));
+    }
+
+    pub async fn desk(&self, until: Instant) -> Result<Arc<Desk>, Refused> {
+        let mut now = self.now.subscribe();
         let found = timeout_at(until, now.wait_for(Option::is_some)).await;
         let desk = found
             .ok()
@@ -51,14 +70,25 @@ impl Hub {
     }
 }
 
-/// このPCの中の口。
+/// このPCの中の口。画面の口、端末の口、エージェントの口を出す。
 pub fn local(hub: Hub) -> Router {
     Router::new()
         .merge(pushes::router())
-        .merge(talks::router())
+        .merge(open::router())
+        .merge(screens::router(hub.clone()))
+        .fallback(|| async { Refused::not_found("その口はない") })
+        .layer(middleware::from_fn(unkept))
         .layer(middleware::from_fn(guard::local_guard))
         .layer(middleware::from_fn(whole))
         .with_state(hub)
+}
+
+/// 会話の中身と鍵を、ブラウザの控えに残させない。
+async fn unkept(request: Request, next: Next) -> Response {
+    let mut answer = next.run(request).await;
+    let no = HeaderValue::from_static("no-store");
+    answer.headers_mut().insert(header::CACHE_CONTROL, no);
+    answer
 }
 
 /// 本文を受け取り終えてから、中へ渡す。読まずに断って接続を閉じると、まだ送っている相手には、断った答えが届かず、
@@ -79,8 +109,8 @@ pub async fn blocking<T: Send + 'static>(
     done.map_err(|_| Refused::internal())
 }
 
-fn bearer(parts: &Parts) -> Option<&str> {
-    let mut all = parts.headers.get_all(AUTHORIZATION).iter();
+pub fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let mut all = headers.get_all(header::AUTHORIZATION).iter();
     let value = all.next()?.to_str().ok()?;
     // 二つあれば、どちらとも決めない
     all.next()
@@ -100,15 +130,35 @@ impl FromRequestParts<Hub> for Agent {
     type Rejection = Refused;
 
     async fn from_request_parts(parts: &mut Parts, hub: &Hub) -> Result<Self, Refused> {
-        let until = Instant::now() + WAIT;
-        let key = bearer(parts).ok_or_else(Refused::unknown_caller)?;
+        let until = waiting();
+        let key = bearer(&parts.headers).ok_or_else(Refused::unknown_caller)?;
         let desk = hub.desk(until).await?;
         let who = desk.keys.who(key).ok_or_else(Refused::unknown_caller)?;
         Ok(Self { desk, who, until })
     }
 }
 
-/// 覚えたブラウザからの呼び出し。
+/// `sky/local.key` を読める、端末からの呼び出し。
+pub struct Terminal(pub Arc<Desk>);
+
+impl FromRequestParts<Hub> for Terminal {
+    type Rejection = Refused;
+
+    async fn from_request_parts(parts: &mut Parts, hub: &Hub) -> Result<Self, Refused> {
+        let key = bearer(&parts.headers).ok_or_else(Refused::unknown_caller)?;
+        let desk = hub.desk(waiting()).await?;
+        if desk.keys.who(key).is_some() {
+            return Err(Refused::needs_person());
+        }
+        match hub.local.get() {
+            Some(known) if *known == keys::digest(key) => Ok(Self(desk)),
+            _ => Err(Refused::unknown_caller()),
+        }
+    }
+}
+
+/// 覚えたブラウザからの呼び出し。[`known_screen`] を通ったものだけが取り出せる。
+#[derive(Clone)]
 pub struct Screen {
     pub desk: Arc<Desk>,
     pub browser: Ulid,
@@ -124,32 +174,90 @@ impl Screen {
 impl FromRequestParts<Hub> for Screen {
     type Rejection = Refused;
 
-    async fn from_request_parts(parts: &mut Parts, hub: &Hub) -> Result<Self, Refused> {
-        let digest = keys::digest(bearer(parts).ok_or_else(Refused::unknown_caller)?);
-        let desk = hub.desk(Instant::now() + WAIT).await?;
-        let mine = desk.clone();
-        let found = blocking(move || mine.read(|reader| reader.browser(&digest))).await??;
-        let (browser, _) = found.ok_or_else(Refused::unknown_caller)?;
-        Ok(Self { desk, browser })
+    async fn from_request_parts(parts: &mut Parts, _: &Hub) -> Result<Self, Refused> {
+        let screen = parts.extensions.get::<Self>().cloned();
+        screen.ok_or_else(Refused::unknown_caller)
     }
 }
 
-/// 断った答え。本文は `{"error": <記号>, "message": <わけ>}`。
+/// 画面の口の全部に掛ける、鍵の確かめ。
+pub async fn known_screen(
+    State(hub): State<Hub>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, Refused> {
+    let key = bearer(request.headers()).ok_or_else(Refused::unknown_caller)?;
+    let digest = keys::digest(key);
+    let desk = hub.desk(waiting()).await?;
+    let key = bearer(request.headers()).unwrap_or_default();
+    if desk.keys.who(key).is_some() {
+        return Err(Refused::needs_person());
+    }
+    let mine = desk.clone();
+    let found = blocking(move || mine.read(|reader| reader.browser(&digest))).await??;
+    let (browser, _) = found.ok_or_else(Refused::unknown_caller)?;
+    desk.used(browser);
+    request.extensions_mut().insert(Screen { desk, browser });
+    Ok(next.run(request).await)
+}
+
+/// JSONの本文。読めなければ、ほかの断り方と同じ形で返す。
+pub struct Body<T>(pub T);
+
+impl<T: DeserializeOwned> FromRequest<Hub> for Body<T> {
+    type Rejection = Refused;
+
+    async fn from_request(request: Request, hub: &Hub) -> Result<Self, Refused> {
+        let read = Json::from_request(request, hub).await;
+        read.map(|Json(body)| Self(body))
+            .map_err(|why| Refused::invalid(format!("本文を読めない: {}", why.body_text())))
+    }
+}
+
+/// URLの `?` より後ろ。
+pub struct Params<T>(pub T);
+
+impl<T: DeserializeOwned> FromRequestParts<Hub> for Params<T> {
+    type Rejection = Refused;
+
+    async fn from_request_parts(parts: &mut Parts, hub: &Hub) -> Result<Self, Refused> {
+        let read = Query::from_request_parts(parts, hub).await;
+        read.map(|Query(params)| Self(params))
+            .map_err(|why| Refused::invalid(format!("指定を読めない: {}", why.body_text())))
+    }
+}
+
+/// 断った答え。本文は `{"error": <記号>, "message": <わけ>, "rule": <決まりの番号>}`。記号は、製品間の約束の
+/// 2章に合わせる。鍵のないものだけは `unauthorized`。DBの誤りの中身と、ほかの会話のことは入れない。
 #[derive(Debug)]
 pub struct Refused {
     status: StatusCode,
     code: &'static str,
     say: String,
+    rule: Option<Rule>,
 }
 
 impl Refused {
     fn new(status: StatusCode, code: &'static str, say: impl Into<String>) -> Self {
-        let say = say.into();
-        Self { status, code, say }
+        Self {
+            status,
+            code,
+            say: say.into(),
+            rule: None,
+        }
     }
 
     pub fn invalid(say: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "invalid_input", say)
+    }
+
+    pub fn not_found(say: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", say)
+    }
+
+    /// 今の状態では、できない。
+    pub fn blocked(say: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "blocked", say)
     }
 
     fn too_large() -> Self {
@@ -158,8 +266,19 @@ impl Refused {
     }
 
     fn unknown_caller() -> Self {
-        let say = "鍵がないか、使えない";
+        let say = "鍵がないか、使えない。端末で `acz open` を実行すると、画面を開ける";
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", say)
+    }
+
+    pub fn used_link() -> Self {
+        let say = "リンクが切れているか、もう使われている。端末で `acz open` を、もう一度実行する";
+        Self::new(StatusCode::UNAUTHORIZED, "unauthorized", say)
+    }
+
+    /// エージェントのプロセスからの、人だけの操作。
+    pub fn needs_person() -> Self {
+        let say = "利用者だけが、画面か端末で行える";
+        Self::new(StatusCode::FORBIDDEN, "needs_person", say)
     }
 
     /// 行われたか分からないこともある。同じ操作IDで、もう一度頼める。
@@ -168,7 +287,7 @@ impl Refused {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", say)
     }
 
-    fn internal() -> Self {
+    pub fn internal() -> Self {
         let say = "サーバーの中で誤りが起きた";
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", say)
     }
@@ -176,19 +295,56 @@ impl Refused {
 
 impl From<TurnError> for Refused {
     fn from(error: TurnError) -> Self {
-        let conflict = |code| Self::new(StatusCode::CONFLICT, code, error.to_string());
-        match &error {
-            TurnError::Refused(..) | TurnError::Unsettled(_) => conflict("blocked"),
-            TurnError::Store(StoreError::OpMismatch) => conflict("op_mismatch"),
-            // DBの誤りの中身は、口の外に出さない
+        match error {
+            TurnError::Refused(rule, why) => Self {
+                rule: Some(rule),
+                ..refusal(&why)
+            },
+            TurnError::Unsettled(_) => Self::blocked("ほかの製品へ送る途中の操作がある"),
+            TurnError::Store(StoreError::OpMismatch) => {
+                let say = "同じ操作IDで、内容が違う";
+                Self::new(StatusCode::CONFLICT, "op_mismatch", say)
+            }
             TurnError::Mismatch(_) | TurnError::Store(_) => Self::internal(),
         }
     }
 }
 
+impl From<ChangeError> for Refused {
+    fn from(error: ChangeError) -> Self {
+        match error {
+            ChangeError::NotThere(what) => Self::not_found(format!("その{what}はない")),
+            ChangeError::Closed | ChangeError::ProviderFixed => Self::blocked(error.to_string()),
+            ChangeError::Store(error) => error.into(),
+        }
+    }
+}
+
+/// 規則が断ったわけを、画面に出す文にする。画面の操作で起きないものは、まとめて示す。
+fn refusal(why: &Refusal) -> Refused {
+    Refused::blocked(match why {
+        Refusal::NoSuchThread => return Refused::not_found("その会話はない"),
+        Refusal::NoSuchTurn => return Refused::not_found("その応答はない"),
+        Refusal::NoSuchInput => return Refused::not_found("その入力はない"),
+        Refusal::ThreadGone => "片付けた会話なので、変えられない",
+        Refusal::NoSuchHold => "その理由では、もう止めていない",
+        Refusal::CannotRelease => {
+            "この理由は、利用者の操作では外れない。もとのわけがなくなると外れる"
+        }
+        Refusal::AlreadySent => "もう送ったので、取り下げられない",
+        Refusal::NotUnknown => "届いたか分からないものではないか、もう決まっている",
+        Refusal::WithdrawMessage => "依頼と質問は、送った側から取り下げる",
+        Refusal::StillAnswering => "応答している。先に止める",
+        _ => "今の状態では、できない",
+    })
+}
+
 impl IntoResponse for Refused {
     fn into_response(self) -> Response {
-        let body = json!({ "error": self.code, "message": self.say });
+        let mut body = json!({ "error": self.code, "message": self.say });
+        if let Some(rule) = self.rule {
+            body["rule"] = json!(format!("{rule:?}"));
+        }
         (self.status, Json(body)).into_response()
     }
 }

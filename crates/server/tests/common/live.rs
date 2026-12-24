@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use acz_fake_provider::harness::LIMIT;
 use acz_fake_provider::harness::{Records, Script};
-use acz_fake_provider::{PLAIN_SCRIPT_ENV, binary, binary_of};
+use acz_fake_provider::{SCRIPT_FILE, binary, binary_of};
 use acz_os_platform::{configure_background, is_process_alive};
 use acz_rules::{Op, ResolveTarget, ThreadId, TurnNo};
 use acz_server::desk::keys::{digest, new_key};
@@ -126,30 +126,11 @@ impl House {
 
     /// `settings` は、`[process]` に足す行。
     pub fn with(kind: Kind, script: &Script, settings: &str) -> Self {
-        // `git-remote-acz` を、サーバーの隣から見つける
-        let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli");
-        binary_of("acz-cli", &cli, "git-remote-acz");
-
-        let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str| dir.path().join(name);
-        for name in ["conf", "home", "work", "dst.git", "cli", "bin"] {
-            std::fs::create_dir_all(at(name)).unwrap();
-        }
-        git(&at("dst.git"), &["init", "-q", "--bare", "-b", "main"]);
-        git(&at("work"), &["init", "-q", "-b", "main"]);
-        std::fs::write(at("work/a.txt"), "一つ目").unwrap();
-        git(&at("work"), &["add", "-A"]);
-        git(&at("work"), &["commit", "-q", "-m", "x"]);
-        script.write(&at("cli"));
-        // サーバーは、起動のたびに、ない道具をOSに問い合わせて探す。遅いので、あるように見せる
-        let tool = |name: &str| format!("bin/{name}{}", std::env::consts::EXE_SUFFIX);
-        std::fs::write(at(&tool("rg")), "").unwrap();
-
-        let root = DataRoot::new(at("cosmos")).unwrap();
-        let mut writer = Writer::create(&root, SystemSource).unwrap();
+        let mut house = Self::empty(kind, script, settings);
+        let mut writer = Writer::create(&house.root, SystemSource).unwrap();
         let place = NewWorkspace {
             name: "仕事".into(),
-            path: at("work").to_string_lossy().into_owned(),
+            path: house.at("work").to_string_lossy().into_owned(),
             git: None,
         };
         let talk = NewThread {
@@ -161,12 +142,33 @@ impl House {
             effort: None,
         };
         let who = made(writer.add_thread(&operation(2), &talk).unwrap());
-        let names = [PLAIN_SCRIPT_ENV.to_string()];
-        writer.set_pass_names(&names).unwrap();
         let key = new_key().unwrap();
         writer.add_browser("試験の画面", &digest(&key)).unwrap();
-        drop(writer);
+        (house.who, house.key) = (ThreadId(who.number()), key);
+        house
+    }
 
+    /// まだデータのない所。
+    pub fn empty(kind: Kind, script: &Script, settings: &str) -> Self {
+        // サーバーは、`git-remote-acz` を隣から見つける
+        acz();
+
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["conf", "home", "work", "dst.git", "bin"] {
+            std::fs::create_dir_all(at(name)).unwrap();
+        }
+        git(&at("dst.git"), &["init", "-q", "--bare", "-b", "main"]);
+        git(&at("work"), &["init", "-q", "-b", "main"]);
+        std::fs::write(at("work/a.txt"), "一つ目").unwrap();
+        git(&at("work"), &["add", "-A"]);
+        git(&at("work"), &["commit", "-q", "-m", "x"]);
+        std::fs::write(at("work").join(SCRIPT_FILE), script.to_string()).unwrap();
+        // サーバーは、起動のたびに、ない道具をOSに問い合わせて探す。遅いので、あるように見せる
+        let tool = |name: &str| format!("bin/{name}{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(at(&tool("rg")), "").unwrap();
+
+        let root = DataRoot::new(at("cosmos")).unwrap();
         // 初めの値のほか、試験を待たせるものだけを短くする
         let programs = [
             ("claude", "fake-claude"),
@@ -181,11 +183,11 @@ impl House {
         );
         std::fs::write(at("conf/rest.toml"), text).unwrap();
         // 台本の場所に `.records` を付けたものが、記録の場所になる
-        let records = Records::new(at("cli/script.jsonl.records"));
+        let records = Records::new(at(&format!("work/{SCRIPT_FILE}.records")));
         Self {
             root,
-            who: ThreadId(who.number()),
-            key,
+            who: ThreadId(0),
+            key: String::new(),
             records,
             kind,
             port: AtomicU32::new(free_port()),
@@ -237,7 +239,6 @@ impl House {
             // 利用者の設定を読まない
             .env("HOME", self.at("home"))
             .env("USERPROFILE", self.at("home"))
-            .env(PLAIN_SCRIPT_ENV, self.at("cli/script.jsonl"))
             .env("SOME_SECRET_TOKEN", "a-value-the-agent-must-not-see")
             .envs(env.iter().copied())
             .stdin(Stdio::null())
@@ -276,17 +277,49 @@ impl House {
     }
 
     pub fn post(&self, key: Option<&str>, path: &str, body: &Value) -> Option<Told> {
-        self.post_as(&format!("127.0.0.1:{}", self.port()), key, path, body)
+        self.call("POST", &[("Authorization", &bearer(key))], path, Some(body))
     }
 
-    /// 答えがなければ `None`。
-    pub fn post_as(&self, host: &str, key: Option<&str>, path: &str, body: &Value) -> Option<Told> {
+    /// 覚えたブラウザから読む。
+    #[track_caller]
+    pub fn get(&self, path: &str) -> Value {
+        let told = self.call(
+            "GET",
+            &[("Authorization", &bearer(Some(&self.key)))],
+            path,
+            None,
+        );
+        let told = told.expect("返事がない");
+        assert_eq!(told.status, 200, "{path} {told:?}");
+        told.body
+    }
+
+    /// 覚えたブラウザから変える。
+    #[track_caller]
+    pub fn change(&self, method: &str, path: &str, body: &Value) -> Told {
+        let key = bearer(Some(&self.key));
+        let told = self.call(method, &[("Authorization", &key)], path, Some(body));
+        told.expect("返事がない")
+    }
+
+    /// 答えがなければ `None`。値が空の見出しは付けない。
+    pub fn call(
+        &self,
+        method: &str,
+        headers: &[(&str, &str)],
+        path: &str,
+        body: Option<&Value>,
+    ) -> Option<Told> {
         let url = format!("http://127.0.0.1:{}{path}", self.port());
-        let mut request = ureq::post(&url).timeout(LIMIT).set("Host", host);
-        if let Some(key) = key {
-            request = request.set("Authorization", &format!("Bearer {key}"));
+        let mut request = ureq::request(method, &url).timeout(LIMIT);
+        for (name, value) in headers.iter().filter(|(_, value)| !value.is_empty()) {
+            request = request.set(name, value);
         }
-        let answer = match request.send_json(body) {
+        let answer = match body {
+            Some(body) => request.send_json(body),
+            None => request.call(),
+        };
+        let answer = match answer {
             Ok(answer) | Err(ureq::Error::Status(_, answer)) => answer,
             Err(ureq::Error::Transport(_)) => return None,
         };
@@ -296,9 +329,26 @@ impl House {
         Some(Told { status, body })
     }
 
+    /// 端末で `acz` を動かす。終了コードと、標準出力、標準エラー。
+    pub fn acz(&self, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        let mut command = Command::new(acz());
+        command
+            .args(args)
+            .env("ACZ_CONFIG", self.at("conf"))
+            .env("ACZ_DATA", self.root.path())
+            .env_remove("ACZ_TOKEN")
+            .envs(env.iter().copied())
+            .stdin(Stdio::null());
+        configure_background(&mut command);
+        let out = command.output().unwrap();
+        let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+        (out.status.code(), text(out.stdout), text(out.stderr))
+    }
+
     pub fn thread(&self, what: &str) -> String {
         let id = Ulid::from_number(self.who.0);
-        format!("/api/v1/threads/{id}/{what}")
+        let path = format!("/api/v1/threads/{id}/{what}");
+        path.trim_end_matches('/').into()
     }
 
     /// 画面から入力する。返事があったものだけを、受け付けられたと数える。
@@ -470,6 +520,17 @@ impl House {
         let arrived = git(&self.at("dst.git"), &["for-each-ref"]);
         assert_eq!(arrived, "", "{}", self.picture());
     }
+}
+
+/// `acz` の実行ファイル。`git-remote-acz` も、同じ所にある。
+pub fn acz() -> String {
+    let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli");
+    binary_of("acz-cli", &cli, "git-remote-acz");
+    binary_of("acz-cli", &cli, "acz")
+}
+
+fn bearer(key: Option<&str>) -> String {
+    key.map(|key| format!("Bearer {key}")).unwrap_or_default()
 }
 
 fn value(conn: &Connection, sql: &str) -> String {

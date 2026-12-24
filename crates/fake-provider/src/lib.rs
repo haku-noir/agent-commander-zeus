@@ -13,8 +13,9 @@ mod script;
 
 /// 台本の場所。
 pub const SCRIPT_ENV: &str = "ACZ_FAKE_SCRIPT";
-/// 台本の場所の、もう一つの名前。`ACZ_` で始まる名前を子に渡さないサーバーから、起動されるときに使う。
-pub const PLAIN_SCRIPT_ENV: &str = "FAKE_CLI_SCRIPT";
+/// 環境変数がなければ、今いるフォルダの、この名前の台本を使う。環境変数を選んで渡すサーバーから起動されるときは、
+/// 作業フォルダに置く。
+pub const SCRIPT_FILE: &str = "fake-cli.jsonl";
 /// 記録を置くフォルダ。指定しなければ、台本の場所に `.records` を付けたもの。
 pub const RECORD_ENV: &str = "ACZ_FAKE_RECORD_DIR";
 
@@ -29,7 +30,10 @@ pub enum Provider {
 pub fn run(provider: Provider) {
     // 利用枠を読むための `usage` は、台本に関係なく同じ答えを返す。
     let usage = std::env::args().nth(1).as_deref() == Some("usage");
-    let script = std::env::var_os(SCRIPT_ENV).or_else(|| std::env::var_os(PLAIN_SCRIPT_ENV));
+    // 場所を変えても、記録の置き場所が替わらないようにする
+    let here = std::env::current_dir().map(|dir| dir.join(SCRIPT_FILE));
+    let here = here.ok().filter(|script| script.is_file());
+    let script = std::env::var_os(SCRIPT_ENV).or(here.map(Into::into));
     match script.filter(|path| !path.is_empty() && !usage) {
         Some(path) => script::run(provider, Path::new(&path)),
         None => match provider {

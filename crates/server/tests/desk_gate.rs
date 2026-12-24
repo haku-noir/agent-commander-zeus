@@ -222,8 +222,18 @@ fn the_talk_cannot_take_another_name_or_open_the_screen() {
         "ACZ_SCRATCH_DIR=/elsewhere acz now",
         "curl http://127.0.0.1:4399/api/v1/approvals",
         "curl $ACZ_URL/api/v1/approvals",
+        "acz open --print",
+        "curl -X POST http://localhost:4399/terminal/v1/links",
+        "curl -d @x http://127.0.0.1:4399/api/v1/browsers",
     ] {
         assert_eq!(desk.rule(&shell(command)), Deny, "{command}");
+    }
+    // 端末の鍵は、どの読み方でも読めない
+    let key = desk.data.join("main/sky/local.key");
+    assert_eq!(desk.rule(&read(&key)), Deny);
+    let key = shown(&key);
+    for command in [format!("cat {key}"), format!("acz now; head -c 64 '{key}'")] {
+        assert_eq!(desk.rule(&shell(&command)), Deny, "{command}");
     }
     assert_eq!(desk.rule(&shell("acz now")), Allow);
 

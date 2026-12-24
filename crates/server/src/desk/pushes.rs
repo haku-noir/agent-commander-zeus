@@ -8,12 +8,12 @@ use acz_cli::push::{
 };
 use acz_rules::RestartKind;
 use acz_store::Writer;
+use axum::Router;
 use axum::routing::post;
-use axum::{Json, Router};
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
-use super::http::{Agent, Hub, Refused, blocking};
+use super::http::{Agent, Body, Hub, Json, Refused, blocking};
 use super::talks::Talks;
 
 /// 仲介役のDBの口。実行係と同じ、ただ一つの書く口を使う。
@@ -117,7 +117,7 @@ pub fn router() -> Router<Hub> {
         .route(OFFER_PATH, post(offer))
 }
 
-async fn list(agent: Agent, Json(ask): Json<PushList>) -> Result<Json<PushListed>, Refused> {
+async fn list(agent: Agent, Body(ask): Body<PushList>) -> Result<Json<PushListed>, Refused> {
     Ok(Json(match agent.desk.pushes.taken(agent.until).await {
         Ok(broker) => blocking(move || broker.list(&ask)).await?,
         Err(why) => PushListed {
@@ -127,7 +127,7 @@ async fn list(agent: Agent, Json(ask): Json<PushList>) -> Result<Json<PushListed
     }))
 }
 
-async fn offer(agent: Agent, Json(offer): Json<PushOffer>) -> Result<Json<PushAnswer>, Refused> {
+async fn offer(agent: Agent, Body(offer): Body<PushOffer>) -> Result<Json<PushAnswer>, Refused> {
     let who = agent.who;
     Ok(Json(match agent.desk.pushes.taken(agent.until).await {
         Ok(broker) => blocking(move || broker.offer(who, &offer)).await?,
