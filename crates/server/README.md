@@ -8,14 +8,15 @@
 | `scene.rs`、`env.rs`、`keys.rs` | 会話の開き方、渡す環境変数、会話の鍵 |
 | `gate.rs`、`shell.rs` | 道具の許可の判断、シェルの現在地 |
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
-| `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵） |
+| `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵）、札 |
+| `changes.rs` | 変わったことの知らせ（WebSocket） |
 | `screens/` | 画面の口 |
 | `pushes.rs` | エージェントのpushを受ける口 |
 | `talks.rs` | 実行係を使う、ただ一つの口 |
 
 ## 口
 
-このPCの中（`127.0.0.1`）だけで受ける。どの口も `Authorization: Bearer <鍵>` を付ける。
+このPCの中（`127.0.0.1`）だけで受ける。`acz.toml` に `[remote]` を書くと、Tailscale Serveから転送されたものを受ける口も開く。そこには画面の口だけを出し、許したログイン名も確かめる。どの口も `Authorization: Bearer <鍵>` を付ける。
 
 | 口 | 鍵 | すること |
 |---|---|---|
@@ -27,7 +28,11 @@
 
 | 口 | 渡すもの | すること |
 |---|---|---|
-| `GET /api/v1/state` | | 版、プロバイダ、承認モード、pushを受けられるか、エージェントに渡していない環境変数の名前とわけ |
+| `GET /api/v1/state` | | 版、プロバイダ、始めたときの様子、設定、pushを受けられるか、エージェントに渡していない環境変数の名前とわけ |
+| `PATCH /api/v1/settings` | `approval_mode`、`auto_resume`、`pass_names` | 設定のうち、書いたものだけを変える |
+| `POST /api/v1/tickets` | | 変化の知らせにつなぐ札を受け取る。20秒の間に、一度だけ使える |
+| `GET /api/v1/notices` | `unread`、`limit` | 利用者への知らせ。新しい順 |
+| `POST /api/v1/notices/read` | `notices`（番号の並び） | 読んだことにする。何度行っても同じなので、`operation` は要らない |
 | `GET /api/v1/workspaces` | `archived` | 作業場所の一覧 |
 | `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す |
 | `GET /api/v1/threads` | | 会話の一覧。最後に入力のあった順 |
@@ -39,6 +44,7 @@
 | `POST …/inputs` | `text`、`now` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む |
 | `POST …/inputs/{入力}/withdraw` | | まだ送っていない入力を取り下げる |
 | `POST …/stop` | | 応答をやめさせ、次を始めない |
+| `POST …/close` | | 使っていないCLIを閉じる。裏の処理と予約は失われる（`link.kept`） |
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |
 | `POST …/resolve` | `turn`、`input`、`resend` | 届いたか分からないものを、もう一度送るか、届いたものとする |
 | `GET /api/v1/approvals`、`/{許可}` | `waiting`、`limit` | 許可と確認。新しい順 |
@@ -47,6 +53,21 @@
 - **応答が終わったか**は、会話の `sent` が `null`、`waiting` が0、`link` が `null` か `idle` で分かる。`waiting` が残ったまま進まなければ、`holds`（止めている理由）、`unknown`（利用者が決めるもの）、`approvals`（答え待ち）を見る。
 - 断る答えは `{"error": <記号>, "message": <わけ>, "rule": <決まりの番号>}`。記号は `contracts/COMMON-CONTRACT.md` の2章と同じ。鍵がないか使えなければ `unauthorized`。
 - 画面の口を足すときは、`screens/` に置く。鍵の確かめと入口の検査が、まとめて掛かる。`tests/desk_screens.rs` の `routes` にも足す。
+
+### 変化の知らせ
+
+`GET /api/v1/changes?ticket=<札>` を、WebSocketでつなぐ。何が変わったかだけが届くので、画面が読み直す。
+
+| `kind` | 欄 | 読み直すもの |
+|---|---|---|
+| `hello`、`resync` | | すべて。つながった直後と、届いていないものがあるとき |
+| `thread` | `thread` | 会話の行、応答、記録。知らせの数も変わり得る |
+| `link` | `thread`、`link` | CLIの様子は、欄のとおり |
+| `text` | `thread`、`turn`、`text` | 書いている途中の文章の続き。`{"watch": "<会話>"}` を送った画面にだけ届く。保存した記録が原本 |
+| `approvals`、`notices`、`workspaces`、`settings` | | それぞれの一覧 |
+
+- サーバーを止めるときと、始め直すときは、番号1012で閉じる。札を取り直して、つなぎ直す。
+- つながっている画面は、実行係を持たない。持たせると、始め直しと停止を待たせる。
 
 ## 試験
 

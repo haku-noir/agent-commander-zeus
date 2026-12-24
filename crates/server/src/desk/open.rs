@@ -18,33 +18,59 @@ use super::keys::{digest, new_key};
 
 /// リンクを使える時間。
 const OPEN_FOR: Duration = Duration::from_secs(60);
+/// 札を使える時間。受け取って、すぐつなぐ。
+const TICKET_FOR: Duration = Duration::from_secs(20);
 /// ブラウザの名前の長さ（文字）。
 const LONGEST_NAME: usize = 100;
 
-/// 使っていないリンク。照合値と、切れる時刻だけを、メモリに持つ。実行係を始め直すと、すべて使えなくなる。
-#[derive(Default)]
-pub struct Links(Mutex<HashMap<[u8; 32], Instant>>);
+/// 一度だけ使える符号。照合値と、切れる時刻だけを、メモリに持つ。実行係を始め直すと、すべて使えなくなる。
+pub struct Codes {
+    all: Mutex<HashMap<[u8; 32], Instant>>,
+    lasts: Duration,
+}
 
-impl Links {
-    fn give(&self, now: Instant) -> Result<String, getrandom::Error> {
+impl Codes {
+    /// 画面を開くリンク。
+    pub fn links() -> Self {
+        Self::lasting(OPEN_FOR)
+    }
+
+    /// 変化の知らせにつなぐ札。
+    pub fn tickets() -> Self {
+        Self::lasting(TICKET_FOR)
+    }
+
+    fn lasting(lasts: Duration) -> Self {
+        let all = Mutex::default();
+        Self { all, lasts }
+    }
+
+    pub fn seconds(&self) -> u64 {
+        self.lasts.as_secs()
+    }
+
+    pub fn give(&self, now: Instant) -> Result<String, getrandom::Error> {
         let code = new_key()?;
-        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
         all.retain(|_, until| now < *until);
-        all.insert(digest(&code), now + OPEN_FOR);
+        all.insert(digest(&code), now + self.lasts);
         Ok(code)
     }
 
     /// 使えれば真。同じものは、二度使えない。
-    fn take(&self, code: &str, now: Instant) -> bool {
-        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    pub fn take(&self, code: &str, now: Instant) -> bool {
+        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
         all.remove(&digest(code)).is_some_and(|until| now < until)
     }
 }
 
+/// 端末からの口。Tailscaleの口には出さない。
+pub fn terminal() -> Router<Hub> {
+    Router::new().route(LINKS_PATH, post(link))
+}
+
 pub fn router() -> Router<Hub> {
-    Router::new()
-        .route(LINKS_PATH, post(link))
-        .route("/api/v1/browsers", post(remember))
+    Router::new().route("/api/v1/browsers", post(remember))
 }
 
 async fn link(terminal: Terminal) -> Result<Json<OpenLink>, Refused> {
@@ -52,7 +78,7 @@ async fn link(terminal: Terminal) -> Result<Json<OpenLink>, Refused> {
     let code = code.map_err(|_| Refused::internal())?;
     Ok(Json(OpenLink {
         link: format!("{}/#open={code}", terminal.0.here.url),
-        seconds: OPEN_FOR.as_secs(),
+        seconds: terminal.0.links.seconds(),
     }))
 }
 
@@ -105,7 +131,7 @@ mod tests {
     /// ACZ-54
     #[test]
     fn acz_54_a_link_is_used_once_and_only_for_a_minute() {
-        let (links, now) = (Links::default(), Instant::now());
+        let (links, now) = (Codes::links(), Instant::now());
         let (a, b) = (links.give(now).unwrap(), links.give(now).unwrap());
         assert!(links.take(&a, now + Duration::from_secs(59)));
         assert!(!links.take(&a, now), "二度目");
@@ -115,6 +141,9 @@ mod tests {
         // 切れたものは、次に作るときに忘れる
         links.give(now).unwrap();
         links.give(now + OPEN_FOR).unwrap();
-        assert_eq!(links.0.lock().unwrap().len(), 1);
+        assert_eq!(links.all.lock().unwrap().len(), 1);
+        let tickets = Codes::tickets();
+        let ticket = tickets.give(now).unwrap();
+        assert!(!tickets.take(&ticket, now + TICKET_FOR));
     }
 }

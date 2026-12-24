@@ -81,6 +81,7 @@ impl Desk {
             config: dir.path().join("config"),
             url: "http://127.0.0.1:4399".into(),
             screens: vec!["127.0.0.1:4399".into()],
+            remote: None,
             push_broker: true,
             push_hook: true,
             connected: vec![],

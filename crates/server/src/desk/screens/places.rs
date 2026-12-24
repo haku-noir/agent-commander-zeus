@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::{Done, number, short};
 use crate::desk::Desk;
+use crate::desk::changes::Change;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::talks::settled;
 
@@ -61,9 +62,11 @@ async fn add(screen: Screen, Body(add): Body<Add>) -> Result<Json<Done>, Refused
             input: &input,
         };
         let save = |runner: &acz_runner::Runner| runner.save(|w| w.add_workspace(&operation, &new));
-        settled(screen.desk.talks.ask(save))
+        let done = settled(screen.desk.talks.ask(save))?;
+        screen.desk.changes.tell(Change::Workspaces);
+        Ok::<_, Refused>(Json(done.into()))
     };
-    Ok(Json(blocking(work).await??.into()))
+    blocking(work).await?
 }
 
 fn place(desk: &Desk, path: &str, name: Option<String>) -> Result<NewWorkspace, Refused> {

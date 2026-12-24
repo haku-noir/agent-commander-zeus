@@ -13,13 +13,17 @@ use axum::routing::post;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
+use super::changes::Change;
 use super::http::{Agent, Body, Hub, Json, Refused, blocking};
 use super::talks::Talks;
 
 /// 仲介役のDBの口。実行係と同じ、ただ一つの書く口を使う。
 impl Books for Talks {
     fn with<T>(&self, work: impl FnOnce(&mut Writer) -> T) -> Option<T> {
-        self.ask(|runner| runner.save(work).ok())?
+        let done = self.ask(|runner| runner.save(work).ok())?;
+        // 登録、検査の終わり、送った結果のどれか。変えていなくても、読み直せば分かる
+        self.changes.tell(Change::Approvals);
+        done
     }
 }
 

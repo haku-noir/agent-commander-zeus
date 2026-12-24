@@ -2,9 +2,10 @@
 //!
 //! 変更の口は、画面が作る操作ID（`operation`）を受ける。返事がなければ、同じ操作IDで送り直す。二度は行わない。
 
+mod notices;
 mod permits;
 mod places;
-mod state;
+mod settings;
 mod threads;
 
 use acz_store::{Applied, Item, Page, Ulid};
@@ -19,7 +20,8 @@ const MOST: usize = 500;
 
 pub fn router(hub: Hub) -> Router<Hub> {
     Router::new()
-        .merge(state::router())
+        .merge(settings::router())
+        .merge(notices::router())
         .merge(places::router())
         .merge(threads::router())
         .merge(permits::router())

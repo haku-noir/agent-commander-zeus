@@ -46,6 +46,13 @@ impl ApprovalMode {
         }
     }
 
+    /// DBの設定（`None` なら、決めていない）で働くモード。読めない名前なら、最も多く尋ねるものにする。
+    pub fn in_use(setting: Option<&str>) -> Self {
+        setting.map_or(Self::default(), |name| {
+            Self::parse(name).unwrap_or(Self::RequestReview)
+        })
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|mode| mode.as_str() == text)
     }

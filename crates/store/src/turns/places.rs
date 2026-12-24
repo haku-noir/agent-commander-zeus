@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::names::{id, number};
 use super::push::{KnownRepository, PushFrom, known_repositories, repository};
 use super::with::{self, Notice};
-use super::{Standing, TurnError};
+use super::{Standing, TurnError, limit};
 use crate::ai::AiValue;
 use crate::db::{WriteTx, Writer};
 use crate::{Applied, Item, Operation, StoreError, Ulid};
@@ -28,6 +28,16 @@ pub enum ChangeError {
     ProviderFixed,
     #[error(transparent)]
     Store(#[from] TurnError),
+}
+
+fn write_setting(tx: &mut WriteTx<'_>, key: &str, value: &Value) -> Result<(), TurnError> {
+    let at = tx.now();
+    tx.conn().execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT DO UPDATE SET value = ?2, updated_at = ?3",
+        params![key, value.to_string(), at],
+    )?;
+    Ok(())
 }
 
 impl From<StoreError> for ChangeError {
@@ -82,7 +92,44 @@ pub struct ThreadChange {
     pub effort: Option<Option<String>>,
 }
 
+/// 画面から変えられる設定。書いたものだけを変える
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingChange {
+    /// 名前は、`acz-tool-rules` が決める
+    pub approval_mode: Option<String>,
+    pub auto_resume: Option<bool>,
+    /// 足すのではなく、置き換える
+    pub pass_names: Option<Vec<String>>,
+}
+
 impl Writer {
+    /// 設定を変える。遅れて届いた送り直しで、後の変更を元に戻さないよう、操作IDで一度だけ行う
+    pub fn change_settings(
+        &mut self,
+        operation: &Operation<'_>,
+        change: &SettingChange,
+    ) -> Result<Applied, TurnError> {
+        let all = [
+            (
+                APPROVAL_MODE,
+                change.approval_mode.as_ref().map(|name| json!(name)),
+            ),
+            (limit::AUTO_RESUME, change.auto_resume.map(|on| json!(on))),
+            (
+                PASS_NAMES,
+                change.pass_names.as_ref().map(|names| json!(names)),
+            ),
+        ];
+        self.apply(operation, |tx| {
+            for (key, value) in all {
+                if let Some(value) = value {
+                    write_setting(tx, key, &value)?;
+                }
+            }
+            Ok(vec![])
+        })
+    }
+
     /// 作業場所を登録する。もうある場所なら、その行を返す。Gitの様子が変わっていれば、合わせる
     pub fn add_workspace(
         &mut self,
@@ -254,15 +301,7 @@ impl Writer {
     }
 
     fn set(&mut self, key: &str, value: &Value) -> Result<(), TurnError> {
-        self.change(|tx| {
-            let at = tx.now();
-            tx.conn().execute(
-                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT DO UPDATE SET value = ?2, updated_at = ?3",
-                params![key, value.to_string(), at],
-            )?;
-            Ok(())
-        })
+        self.change(|tx| write_setting(tx, key, value))
     }
 
     /// 画面を開いたブラウザを覚える。鍵そのものは受け取らず、照合値だけを置く（ACZ-54）

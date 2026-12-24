@@ -98,7 +98,7 @@ pub fn new_operation() -> String {
     Ulid::from_number(now.as_millis() << 80 | count).to_string()
 }
 
-fn free_port() -> u32 {
+pub fn free_port() -> u32 {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     taken.local_addr().unwrap().port().into()
 }
@@ -310,23 +310,7 @@ impl House {
         path: &str,
         body: Option<&Value>,
     ) -> Option<Told> {
-        let url = format!("http://127.0.0.1:{}{path}", self.port());
-        let mut request = ureq::request(method, &url).timeout(LIMIT);
-        for (name, value) in headers.iter().filter(|(_, value)| !value.is_empty()) {
-            request = request.set(name, value);
-        }
-        let answer = match body {
-            Some(body) => request.send_json(body),
-            None => request.call(),
-        };
-        let answer = match answer {
-            Ok(answer) | Err(ureq::Error::Status(_, answer)) => answer,
-            Err(ureq::Error::Transport(_)) => return None,
-        };
-        let status = answer.status();
-        let body = answer.into_string().ok()?;
-        let body = serde_json::from_str(&body).unwrap_or(Value::Null);
-        Some(Told { status, body })
+        call_at(self.port(), method, headers, path, body)
     }
 
     /// 端末で `acz` を動かす。終了コードと、標準出力、標準エラー。
@@ -527,6 +511,33 @@ pub fn acz() -> String {
     let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli");
     binary_of("acz-cli", &cli, "git-remote-acz");
     binary_of("acz-cli", &cli, "acz")
+}
+
+/// Tailscaleの口のように、別の番号を呼ぶときにも使う。
+pub fn call_at(
+    port: u32,
+    method: &str,
+    headers: &[(&str, &str)],
+    path: &str,
+    body: Option<&Value>,
+) -> Option<Told> {
+    let url = format!("http://127.0.0.1:{port}{path}");
+    let mut request = ureq::request(method, &url).timeout(LIMIT);
+    for (name, value) in headers.iter().filter(|(_, value)| !value.is_empty()) {
+        request = request.set(name, value);
+    }
+    let answer = match body {
+        Some(body) => request.send_json(body),
+        None => request.call(),
+    };
+    let answer = match answer {
+        Ok(answer) | Err(ureq::Error::Status(_, answer)) => answer,
+        Err(ureq::Error::Transport(_)) => return None,
+    };
+    let status = answer.status();
+    let body = answer.into_string().ok()?;
+    let body = serde_json::from_str(&body).unwrap_or(Value::Null);
+    Some(Told { status, body })
 }
 
 fn bearer(key: Option<&str>) -> String {

@@ -114,6 +114,11 @@ fn names_someone(value: &str) -> bool {
     })
 }
 
+/// ACZが決めて渡すもの。名前を足しても渡さない。
+pub fn is_ours(name: &str) -> bool {
+    listed(OURS.iter().copied(), &name.to_ascii_uppercase())
+}
+
 /// サーバーの環境（`all`）から選ぶ。`added` は、利用者が足した名前。鍵が入っていても、利用者が名指ししたものは
 /// 渡す（10章）。
 pub fn pick<N, V>(all: impl IntoIterator<Item = (N, V)>, added: &[String]) -> Picked
