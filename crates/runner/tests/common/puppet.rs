@@ -123,6 +123,16 @@ impl Puppet {
         (asked, give)
     }
 
+    /// 枠を、いつ読んでも `value` と答える。
+    pub fn quota_is(&self, value: ProviderQuotaSnapshot) {
+        let (asked, give) = self.quota();
+        std::thread::spawn(
+            move || {
+                while asked.recv().is_ok() && give.send(Ok(value.clone())).is_ok() {}
+            },
+        );
+    }
+
     pub fn hold_opening(&self) -> Gate {
         let (begun, opening) = channel();
         let (go, wait) = channel();

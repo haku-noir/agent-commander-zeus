@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use acz_fake_provider::harness::{Records, Script};
-use acz_provider_traits::TurnInput;
 use acz_provider_traits::link::{Break, Signal, Token};
-use acz_rules::{Hold, InputId, Op, ReleasedBy, ResolveTarget, Source, Stopper, TurnNo};
-use acz_runner::{Request, Runner, Steered};
-use acz_store::{Content, Ulid, With};
+use acz_provider_traits::{ProviderQuotaSnapshot, QuotaStatus, QuotaWindow, TurnInput};
+use acz_rules::{Source, Stopper};
+use acz_runner::{NotClosed, Request, Runner, Steered};
+use acz_store::{Content, Ulid};
 use serde_json::{Value, json};
 
 use common::check::{after_the_kill, check};
@@ -32,19 +32,26 @@ const HOUR: i64 = 3_600_000;
 #[test]
 fn child() {
     halt::child(|act, place, halt| {
-        if let Some(kind) = ALL.into_iter().find(|kind| kind.name() == act) {
-            return with_cli(kind, place, &halt);
+        if let Some((name, what)) = act.split_once('/') {
+            let kind = ALL.into_iter().find(|kind| kind.name() == name);
+            return with_cli(kind.unwrap(), what, place, &halt);
         }
         if act == "again" {
             return again(place, &halt);
         }
-        let play = play_halting(place, &halt, T0);
+        let clock = Clock::halting(T0, &halt);
+        let play = play_halting(place, &halt, &clock);
         let log = Log::of(&play.place);
         match act {
             "talk" => talk(&play, &log),
             "stop" => stop(&play, &log),
             "steer" => steer(&play, &log),
             "behind" => behind(&play, &log),
+            "limit" => limit(&play, &log, &clock),
+            "leave" => return leave(play, &log, &halt, Duration::from_millis(400)),
+            // 待つ上限までは、進まない
+            "wait" => return leave(play, &log, &halt, Duration::from_secs(60)),
+            "close" => close(&play, &log),
             other => panic!("知らない場面: {other}"),
         }
         play.finish();
@@ -62,7 +69,7 @@ fn body() {
 /// 入力し、受け付けられたことを残す。
 fn tell(play: &Play, log: &Log, words: &str) {
     say(&play.runner, A, words);
-    log.add(&json!({ "said": words, "talk": A.0 as u64 }));
+    log.add(&json!({ "said": words, "talk": "1" }));
 }
 
 fn request(n: u128) -> Request {
@@ -128,7 +135,7 @@ fn steer(play: &Play, log: &Log) {
     let steered = play
         .runner
         .steer(A, Source::User, content, input, request(1));
-    log.add(&json!({ "said": "差", "talk": 1 }));
+    log.add(&json!({ "said": "差", "talk": "1" }));
     assert!(matches!(steered, Ok(Ok(Steered::Written(_)))));
     let more = stage.steered("差");
     stage.tell(Signal::Began { token: more });
@@ -153,11 +160,90 @@ fn behind(play: &Play, log: &Log) {
     play.runner.answer(A, id, true, None).unwrap();
 }
 
+/// 5時間の枠が戻る時刻。続けるのは、余裕を足したその後。
+const RESET: i64 = T0 + HOUR / 2;
+
+/// 5時間の枠は戻り、週の枠は `week`。
+fn windows(at: i64, week: QuotaStatus) -> ProviderQuotaSnapshot {
+    let one = |label: &str, status, resets_at_ms| QuotaWindow {
+        status,
+        resets_at_ms: Some(resets_at_ms),
+        ..QuotaWindow::unknown(label, None)
+    };
+    ProviderQuotaSnapshot {
+        provider: "puppet".into(),
+        windows: vec![
+            one("5h", QuotaStatus::Ok, at + 5 * HOUR),
+            one("weekly", week, at + 50 * HOUR),
+        ],
+        observed_at_ms: at,
+        source: "x".into(),
+    }
+}
+
+/// 上限で終わり、解除の時刻に枠を読みに行き、「再開」を作って続ける。
+fn limit(play: &Play, log: &Log, clock: &Clock) {
+    let (stage, token) = begin(play, log);
+    let snapshot = windows(T0, QuotaStatus::Unknown);
+    let fresh = vec!["5h".into()];
+    stage.tell(Signal::Quota { snapshot, fresh });
+    let (until, message) = (Some(RESET), None);
+    stage.broken(token, Break::Limit { until, message });
+    play.until_states("interrupted:usage_limit waiting");
+    play.puppet.quota_is(windows(RESET, QuotaStatus::Ok));
+    clock.set(T0 + HOUR);
+    let token = stage.sent("二\n\n[resume]");
+    stage.began(token);
+    stage.completed(token);
+    play.until_states("interrupted:usage_limit completed");
+}
+
+/// 応答が終わるのを待ってから、計画した停止で止める。
+fn leave(play: Play, log: &Log, halt: &Halt, limit: Duration) {
+    let (stage, token) = begin(&play, log);
+    stage.ask("q1", Some(token));
+    waiting_approval(&play.place);
+    std::thread::scope(|all| {
+        let down = all.spawn(|| play.runner.wind_down(limit));
+        std::thread::sleep(Duration::from_millis(100));
+        halt.at("leaving");
+        assert_eq!(stage.did(), Did::Interrupted);
+        stage.broken(token, Break::Interrupted);
+        assert_eq!(down.join().unwrap(), 0);
+    });
+    halt.at("left");
+    play.runner.close();
+    halt.at("over");
+}
+
+/// 使い終えたCLIを閉じる間に、次の入力が届く。
+fn close(play: &Play, log: &Log) {
+    tell(play, log, "一");
+    let stage = play.stage();
+    let token = stage.sent("一");
+    stage.named("n1");
+    stage.completed(token);
+    play.until_states("completed");
+    // 完了を保存した直後は、まだ応答中とみなされることがある
+    while matches!(
+        play.runner.close_link(A, request(1)).unwrap(),
+        Err(NotClosed::Busy)
+    ) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    tell(play, log, "二");
+    let stage = play.stage();
+    stage.completed(stage.sent("二"));
+    play.until_states("completed completed");
+}
+
 /// 起動し直して、残ったものを終わりまで進める。
 fn again(place: Place, halt: &Halt) {
-    let play = play_halting(place, halt, T0 + HOUR);
+    let at = T0 + HOUR;
+    let play = play_halting(place, halt, &Clock::halting(at, halt));
+    play.puppet.quota_is(windows(at, QuotaStatus::Ok));
     answer_all(play.stages);
-    play.place.assert_nothing_is_stuck();
+    play.place.until_limits_are_over();
     play.runner.close();
 }
 
@@ -177,15 +263,17 @@ struct Again {
 fn go_on(place: Place, at: i64, resend: bool) -> Again {
     after_the_kill(&place);
     let halt = Halt::never(&place);
+    let play = play_halting(place, &halt, &Clock::new(at));
+    play.puppet.quota_is(windows(at, QuotaStatus::Ok));
     let Play {
         place,
         puppet: _puppet,
         stages,
         runner,
         ..
-    } = play_halting(place, &halt, at);
+    } = play;
     answer_all(stages);
-    place.assert_nothing_is_stuck();
+    place.until_limits_are_over();
     // 次の入力が間に合ったかは、落とす所によって決まらないので、最初のTurnだけを見る
     let settled = place.one(
         "SELECT (SELECT state || ifnull(':' || why, '') FROM turns WHERE number = 1)
@@ -193,40 +281,11 @@ fn go_on(place: Place, at: i64, resend: bool) -> Again {
          || ifnull(' / ' || (SELECT group_concat(body || ':' || steer_state) FROM turn_inputs
                              WHERE steer_state NOTNULL), '')
          || ifnull(' / ' || (SELECT group_concat(state || ifnull(':' || handed, ''))
-                             FROM approvals), '')",
+                             FROM approvals), '')
+         || (SELECT iif(count(*) = 0, '', ' / 再開' || count(*)) FROM turn_inputs
+             WHERE kind = 'resume')",
     );
-    let act = |op: Op| {
-        let done = runner.save(|w| w.turn(A, |_| op, &With::default()));
-        done.unwrap().unwrap();
-    };
-    let unknown = place.one("SELECT ifnull(max(number), 0) FROM turns WHERE state = 'unknown'");
-    if unknown != "0" {
-        let target = ResolveTarget::Turn(TurnNo(unknown.parse().unwrap()));
-        act(Op::Resolve { target, resend });
-    }
-    let steer =
-        "SELECT ifnull(max(turn || '/' || id), '') FROM turn_inputs WHERE steer_state = 'unknown'";
-    if let Some((turn, id)) = place.one(steer).split_once('/') {
-        let id = InputId(id.parse::<Ulid>().unwrap().number());
-        let target = ResolveTarget::Steer(TurnNo(turn.parse().unwrap()), id);
-        act(Op::Resolve { target, resend });
-    }
-    let holds = "SELECT ifnull(group_concat(reason), '') FROM thread_holds
-                 WHERE thread_id = printf('%026d', 1)";
-    for (name, hold) in [
-        ("recovery", Hold::Recovery),
-        ("stopped", Hold::Stopped(Stopper::User)),
-    ] {
-        if place.one(holds).contains(name) {
-            let by = ReleasedBy::User;
-            act(Op::Release { hold, by });
-        }
-    }
-    place.until(holds, "");
-    place.until(
-        "SELECT count(*) FROM turns WHERE state IN ('waiting', 'sent', 'unknown')",
-        "0",
-    );
+    decide_all(&place, &runner, || resend);
     check(&place);
     assert_eq!(runner.failure(), None);
     runner.close();
@@ -320,6 +379,59 @@ fn a_kill_on_the_way_of_a_stop() {
     );
 }
 
+/// 上限の後。「再開」は、枠を読む間に落ちても、作った後に落ちても、一度だけ
+#[test]
+fn a_kill_after_a_limit() {
+    table(
+        "limit",
+        &[
+            ("signal:broken", "interrupted:server_crash"),
+            ("saved:interrupted", "interrupted:usage_limit / 再開1"),
+            ("quota", "interrupted:usage_limit / 再開1"),
+            ("prepare#2", "interrupted:usage_limit / 再開1"),
+            ("send:before#2", "interrupted:usage_limit / 再開1"),
+            ("signal:began#2", "interrupted:usage_limit / 再開1"),
+            ("saved:completed", "interrupted:usage_limit / 再開1"),
+        ],
+    );
+}
+
+/// 計画した停止の途中。止めたと保存した後なら「再開」で続け、前なら、ふつうに落ちたのと同じ
+#[test]
+fn a_kill_on_the_way_of_a_planned_stop() {
+    const RESUMED: &str = "interrupted:planned_stop / withdrawn / 再開1";
+    table(
+        "wait",
+        &[("leaving", "interrupted:server_crash / withdrawn")],
+    );
+    table(
+        "leave",
+        &[
+            ("saved:interrupted", RESUMED),
+            ("interrupt:before", RESUMED),
+            ("interrupt:after", RESUMED),
+            ("signal:broken", RESUMED),
+            ("close:before", RESUMED),
+            ("close:after", RESUMED),
+            ("left", RESUMED),
+            ("over", RESUMED),
+        ],
+    );
+}
+
+/// 閉じている途中。届いていた入力は、一度だけ送る
+#[test]
+fn a_kill_while_closing() {
+    table(
+        "close",
+        &[
+            ("close:before", "completed"),
+            ("signal:exited", "completed"),
+            ("close:after", "completed"),
+        ],
+    );
+}
+
 /// 完了したTurnに残った、裏の処理の許可も、落ちたら取り下げる。待っていたプロセスがないため
 #[test]
 fn a_kill_while_a_finished_turn_still_asks() {
@@ -349,7 +461,7 @@ fn acz_2_a_kill_on_the_way_of_a_steer() {
 
 /// 持ち主が保存するたびに、その直前で落とす。`step` は、何回ごとに試すか。
 fn between_saves(step: usize) {
-    for act in ["talk", "stop", "steer", "behind"] {
+    for act in ["talk", "stop", "steer", "behind", "limit", "leave", "close"] {
         let all: Vec<u32> = (1..200).step_by(step).collect();
         let last = Mutex::new(u32::MAX);
         each(&all, |k| {
@@ -390,6 +502,11 @@ fn acz_7_a_kill_on_the_way_of_starting_again() {
         ("talk", "asked"),
         ("stop", "interrupt:after"),
         ("steer", "steer:after"),
+        // 「再開」を作る前と後
+        ("limit", "quota"),
+        ("limit", "prepare#2"),
+        ("leave", "interrupt:after"),
+        ("leave", "over"),
     ] {
         // 鍵を取って開くところから、後始末を保存して、探す係が動き出すまで
         let main = (1..=5).map(|k| format!("save:main#{k}"));
@@ -405,7 +522,10 @@ fn acz_7_a_kill_on_the_way_of_starting_again() {
             reached || second.starts_with("save:look"),
             "{second} に着かない"
         );
-        go_on(place, T0 + 2 * HOUR, true);
+        let again = go_on(place, T0 + 2 * HOUR, true);
+        let resumed = again.settled.contains("再開1");
+        let want = ["limit", "leave"].contains(act);
+        assert_eq!(resumed, want, "{act} {first} {second}: {}", again.settled);
     });
 }
 
@@ -425,22 +545,31 @@ fn two_kills_in_a_row_wait_for_the_person() {
 
 // ── 本物の子プロセス ──
 
-fn cli_script(kind: Kind) -> Script {
+/// `what` は、一度目に開いたときの場面。二度目からは、どの入力にもすぐ答える。
+fn cli_script(kind: Kind, what: &str) -> Script {
     let me = std::env::current_exe().unwrap();
     let script = kind
         .begin(Script::new().with(json!({ "do": "launch", "n": 1 })))
-        .with(text("途中"))
-        .with(json!({ "do": "ask", "command": "body" }))
-        .with(json!({ "do": "run", "argv": [me, "--exact", "body"] }))
-        .then("hold")
-        .with(json!({ "do": "launch", "n": 2 }));
-    let script = kind.begin(script).with(text("続き")).then("complete");
-    kind.begin(script).then("complete")
+        .with(text("途中"));
+    let script = match what {
+        "tool" | "stop" => script
+            .with(json!({ "do": "ask", "command": "body" }))
+            .with(json!({ "do": "run", "argv": [me, "--exact", "body"] })),
+        // 台本が読んでから、完了する
+        "steer" => script.then("await_input").then("ack").then("complete"),
+        "end" => script
+            .with(json!({ "do": "wait", "file": "go" }))
+            .with(text("最後の文章"))
+            .then("complete"),
+        other => panic!("知らない場面: {other}"),
+    };
+    let script = script.then("hold").with(json!({ "do": "launch", "n": 2 }));
+    (0..3).fold(script, |script, _| kind.begin(script).then("complete"))
 }
 
 /// 本物の接続と、偽のCLIで始める。
-fn start_cli(kind: Kind, place: &Place, halt: &Halt, at: i64) -> (Runner, Records) {
-    let (mut env, records) = cli_script(kind).write(place.dir.path());
+fn start_cli(kind: Kind, what: &str, place: &Place, halt: &Halt, at: i64) -> (Runner, Records) {
+    let (mut env, records) = cli_script(kind, what).write(place.dir.path());
     env.push((halt::BODY.into(), place.dir.path().to_str().unwrap().into()));
     let scene = Plain::new(open_as(kind.name(), place, env));
     let mut setup = Setup::new(kind.name(), kind.connector(), scene);
@@ -449,66 +578,118 @@ fn start_cli(kind: Kind, place: &Place, halt: &Halt, at: i64) -> (Runner, Record
     (setup.start(place).0, records)
 }
 
-/// 許可された道具が、CLIの子プロセスとして動いているところまで進める。
-fn with_cli(kind: Kind, place: Place, halt: &Halt) {
-    let (runner, _) = start_cli(kind, &place, halt, T0);
+fn with_cli(kind: Kind, what: &str, place: Place, halt: &Halt) {
+    let (runner, _) = start_cli(kind, what, &place, halt, T0);
     let log = halt.log();
+    let told = |words: &str| log.add(&json!({ "said": words, "talk": "1" }));
     say(&runner, A, "一");
-    log.add(&json!({ "said": "一", "talk": 1 }));
+    told("一");
     place.until("SELECT count(received_at) FROM turns", "1");
     say(&runner, A, "二");
-    log.add(&json!({ "said": "二", "talk": 1 }));
-    let id = waiting_approval(&place);
-    runner.answer(A, id, true, None).unwrap();
-    while log.all("ran").is_empty() {
+    told("二");
+    match what {
+        // 許可された道具が、CLIの子プロセスとして動いているところまで
+        "tool" => {
+            let id = waiting_approval(&place);
+            runner.answer(A, id, true, None).unwrap();
+            while log.all("ran").is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            halt.at("running");
+        }
+        "stop" => {
+            waiting_approval(&place);
+            let stopped = runner.stop(A, Stopper::User, request(1));
+            stopped.unwrap().unwrap();
+        }
+        "steer" => {
+            let content = Content {
+                body: Some("差".into()),
+                ..Content::default()
+            };
+            let input = TurnInput::text("差");
+            let steered = runner.steer(A, Source::User, content, input, request(1));
+            steered.unwrap().unwrap();
+            told("差");
+        }
+        _ => std::fs::write(place.dir.path().join("go"), "").unwrap(),
+    }
+    // 落とす所には、待っている間に着く
+    std::thread::sleep(Duration::from_secs(40));
+}
+
+/// 落とした後、CLIも、CLIが動かした道具も残らないことを見てから、起動し直して、最後まで進める。
+#[track_caller]
+fn crash_cli(kind: Kind, what: &str, point: &str, want: &str) {
+    let case = format!("{}/{what}", kind.name());
+    let place = Place::new();
+    assert!(crash_at(&place, &case, point), "{case} {point} に着かない");
+    let log = Log::of(&place);
+    let end = Instant::now() + Duration::from_secs(10);
+    while !all_ended(&log) {
+        assert!(Instant::now() < end, "{case} {point}\n{:#?}", log.read());
         std::thread::sleep(Duration::from_millis(5));
     }
-    halt.at("running");
+    let ran = log.all("ran").len();
+    assert_eq!(ran, usize::from(point == "running"), "{case} {point}");
+
+    let halt = Halt::never(&place);
+    let (runner, records) = start_cli(kind, what, &place, &halt, T0 + HOUR);
+    place.assert_nothing_is_stuck();
+    let first = "SELECT state || ifnull(':' || why, '') FROM turns WHERE number = 1";
+    assert_eq!(place.one(first), want, "{case} {point}");
+    decide_all(&place, &runner, || false);
+    check(&place);
+    // CLIの側で見た、届いた回数と、動いた道具
+    let stdin: String = records.of("stdin").iter().map(Value::to_string).collect();
+    for word in ["一", "二", "差"] {
+        assert!(stdin.matches(word).count() <= 1, "{case} {point} {word}");
+    }
+    assert_eq!(log.all("ran").len(), ran, "道具が、もう一度動いた");
+    runner.close();
 }
+
+const CRASHED: &str = "interrupted:server_crash";
 
 /// ACZ-10。実行係だけを強制終了しても、CLIも、CLIが動かした道具も残らない。起動し直すと、一度だけ続ける
 #[test]
 fn acz_10_a_killed_runner_leaves_no_cli_and_no_tool() {
     let points = [
-        "send:before",
-        "send:after",
-        "asked",
-        "answer:before",
-        "running",
+        ("send:before", "unknown"),
+        ("send:after", "unknown"),
+        ("asked", CRASHED),
+        ("answer:before", CRASHED),
+        ("running", CRASHED),
     ];
     let all = ALL.map(|kind| points.map(|point| (kind, point)));
-    each(all.as_flattened(), |(kind, point)| {
-        let place = Place::new();
-        assert!(crash_at(&place, kind.name(), point), "{kind:?} {point}");
-        let log = Log::of(&place);
-        let end = Instant::now() + Duration::from_secs(10);
-        while !all_ended(&log) {
-            assert!(Instant::now() < end, "{kind:?} {point}\n{:#?}", log.read());
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let ran = log.all("ran").len();
-        assert_eq!(ran, usize::from(*point == "running"), "{kind:?} {point}");
+    each(all.as_flattened(), |(kind, (point, want))| {
+        crash_cli(*kind, "tool", point, want);
+    });
+}
 
-        let halt = Halt::never(&place);
-        let (runner, records) = start_cli(*kind, &place, &halt, T0 + HOUR);
-        let first = "SELECT state || ifnull(':' || why, '') FROM turns WHERE number = 1";
-        match point.starts_with("send") {
-            true => {
-                place.until(first, "unknown");
-                let (target, resend) = (ResolveTarget::Turn(TurnNo(1)), false);
-                let decide = Op::Resolve { target, resend };
-                let done = runner.save(|w| w.turn(A, |_| decide, &With::default()));
-                done.unwrap().unwrap();
-            }
-            false => place.until(first, "interrupted:server_crash"),
-        }
-        let left = "SELECT count(*) FROM turns WHERE state IN ('waiting', 'sent')";
-        place.until(left, "0");
-        check(&place);
-        // CLIの側で見た、届いた回数と、動いた道具
-        let stdin: String = records.of("stdin").iter().map(Value::to_string).collect();
-        assert!(stdin.matches("一").count() <= 1, "{kind:?} {point}");
-        assert_eq!(log.all("ran").len(), ran, "道具が、もう一度動いた");
-        runner.close();
+/// 停止、差し込み、完了の前後。どのプロバイダでも、行き先は同じ
+#[test]
+fn each_provider_is_killed_around_the_end_of_an_answer() {
+    const STOPPED: &str = "interrupted:stopped";
+    let points = [
+        ("stop", "interrupt:before", STOPPED),
+        ("stop", "interrupt:after", STOPPED),
+        ("stop", "signal:broken", STOPPED),
+        ("steer", "steer:before", CRASHED),
+        ("steer", "steer:after", CRASHED),
+        ("steer", "signal:completed", CRASHED),
+        ("steer", "saved:completed", "completed"),
+        ("end", "signal:completed", CRASHED),
+        ("end", "saved:completed", "completed"),
+    ];
+    let all = ALL.map(|kind| points.map(|point| (kind, point)));
+    let all: Vec<_> = all.as_flattened().iter().collect();
+    // agyには、差し込みの口がない
+    let all: Vec<_> = all
+        .into_iter()
+        .filter(|(kind, (what, ..))| (*kind, *what) != (Kind::Agy, "steer"))
+        .collect();
+    each(&all, |(kind, (what, point, want))| {
+        crash_cli(*kind, what, point, want);
     });
 }
