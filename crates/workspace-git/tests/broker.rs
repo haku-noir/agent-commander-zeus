@@ -264,6 +264,12 @@ fn a_destination_is_read_into_its_host() {
         assert_eq!((found.host(), found.url()), (Some(host), sent), "{url}");
         assert!(!format!("{found:?}").contains("example"), "{found:?}");
     }
+    let user = |url: &str| read(url).unwrap().user().map(str::to_string);
+    assert_eq!(
+        user("https://a%40b@example.test/x@y").as_deref(),
+        Some("a%40b")
+    );
+    assert_eq!(user("https://example.test/x@y"), None);
     for url in [
         "https://dev:secret@example.test/a",
         "https://dev%3Asecret@example.test/a",
@@ -359,6 +365,74 @@ fn a_destination_is_widened_once_and_then_pinned() {
     assert_eq!(to.url(), real);
     let bad = outside.expand("ext::sh -c true", &place.at("src"));
     assert_eq!(bad, Err(BadDestination::Unsupported));
+}
+
+/// 本当に書き込む場所は、`.git` がファイルでも、リンクでも、別のworktreeでも分かる
+#[test]
+fn where_a_push_would_write_is_seen_through_pointers() {
+    let place = Place::new();
+    place.repository("src");
+    std::fs::create_dir(place.at("hidden")).unwrap();
+    place.git("hidden", &["init", "-q", "--bare", "in.git"]);
+    let hidden = std::fs::canonicalize(place.at("hidden/in.git")).unwrap();
+    std::fs::create_dir(place.at("shown")).unwrap();
+    let point = format!("gitdir: {}\n", slashes(&place.at("hidden/in.git")));
+    std::fs::write(place.at("shown/.git"), point).unwrap();
+    let outside = place.outside("src");
+    let places = |url: &str| {
+        let to = outside.expand(url, &place.at("src")).unwrap();
+        outside.places(&to)
+    };
+    assert!(places("../shown").unwrap().contains(&hidden));
+    assert!(
+        places("../hidden/in.git")
+            .unwrap()
+            .contains(&hidden.join("objects"))
+    );
+    let own = std::fs::canonicalize(place.0.path()).unwrap();
+    let far = |all: Vec<PathBuf>| all.iter().any(|p| !p.starts_with(own.join("src")));
+    assert!(!far(places(".").unwrap()));
+    place.commit("src", "1");
+    place.git("src", &["worktree", "add", "-q", "../wt", "-b", "w"]);
+    assert!(
+        places("../wt")
+            .unwrap()
+            .contains(&own.join("src").join(".git"))
+    );
+    assert_eq!(place.reading("wt").homes().unwrap().len(), 2);
+    std::fs::create_dir(place.at("empty")).unwrap();
+    let deep = Err(RemoteError::NotRepository);
+    // 上のフォルダに別のリポジトリがなければ
+    assert_eq!(places("../empty"), deep);
+}
+
+#[test]
+fn names_on_the_other_side_follow_gits_rules() {
+    for name in [
+        "refs/heads/main",
+        "refs/tags/v1.0",
+        "refs/for/a/b",
+        "refs/heads/架空",
+    ] {
+        assert!(acz_workspace_git::is_ref_name(name), "{name}");
+    }
+    for name in [
+        "main",
+        "refs/main",
+        "HEAD",
+        "refs/heads/",
+        "refs/heads//a",
+        "refs/heads/.a",
+        "refs/heads/a.lock",
+        "refs/heads/a b",
+        "refs/heads/a:b",
+        "refs/heads/a..b",
+        "refs/heads/a@{1}",
+        "refs/heads/a\nb",
+        "",
+    ] {
+        assert!(!acz_workspace_git::is_ref_name(name), "{name}");
+    }
 }
 
 #[test]
