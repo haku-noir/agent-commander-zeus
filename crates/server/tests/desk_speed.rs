@@ -1,0 +1,131 @@
+//! 会話500、記録50万行のときの、読む速さを測る。普段は流さない。
+//!
+//! ```sh
+//! cargo test -p acz-server --test desk_speed -- --ignored --nocapture
+//! ```
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use acz_fake_provider::harness::Script;
+use rusqlite::OpenFlags;
+
+use common::live::*;
+
+/// 会話500 × 応答100 × 記録10。
+const MANY: &str = "
+    INSERT INTO threads (id, title, workspace_id, profile_id, provider, ai, created_at)
+        SELECT printf('01%024d', value), '架空の会話 ' || value, t.workspace_id, t.profile_id, 'claude', t.ai,
+            '2030-01-01T00:00:00.000Z'
+        FROM generate_series(1, 499), (SELECT * FROM threads LIMIT 1) AS t;
+    INSERT INTO turns (thread_id, number, state, tokens, created_at, sent_at, received_at, ended_at,
+            answer_order, ai)
+        SELECT t.id, value, 'completed', json_array(printf('02%010d%014d', t.rowid, value)),
+            '2030-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z',
+            '2030-01-01T00:00:00.000Z', value, t.ai
+        FROM (SELECT id, ai, row_number() OVER () AS rowid FROM threads) AS t, generate_series(1, 100);
+    INSERT INTO turn_inputs (id, thread_id, turn, kind, body, token, created_at)
+        SELECT printf('03%024d', row_number() OVER ()), thread_id, number, 'user',
+            '架空の頼み ' || hex(zeroblob(100)), tokens ->> 0, created_at FROM turns;
+    INSERT INTO events (id, thread_id, turn, kind, at, text, data)
+        SELECT printf('04%024d', row_number() OVER ()), thread_id, number,
+            iif(value % 2, 'agent', 'tool_call'), created_at,
+            iif(value % 2, '架空の返事 ' || hex(zeroblob(200)), NULL),
+            iif(value % 2, NULL, json_object('call_id', 'c' || value, 'input', hex(zeroblob(200))))
+        FROM turns, generate_series(1, 10) ORDER BY number, thread_id;";
+
+fn fill(house: &House) {
+    let conn = house.db(OpenFlags::SQLITE_OPEN_READ_WRITE);
+    // 正しい順に一つずつ作る代わりに、終わった形で入れる。トリガーは、後で戻す
+    let mut read = conn
+        .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger'")
+        .unwrap();
+    let all = read.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+    let all: Vec<(String, String)> = all.unwrap().map(Result::unwrap).collect();
+    drop(read);
+    let series = "generate_series(1, ";
+    let values = |sql: &str| {
+        sql.split(series)
+            .enumerate()
+            .map(|(at, part)| match at {
+                0 => part.to_string(),
+                _ => {
+                    let (most, rest) = part.split_once(')').unwrap();
+                    format!(
+                        "(WITH RECURSIVE s(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM s
+                      WHERE value < {most}) SELECT value FROM s){rest}"
+                    )
+                }
+            })
+            .collect::<String>()
+    };
+    conn.execute_batch("PRAGMA foreign_keys = OFF; BEGIN")
+        .unwrap();
+    for (name, _) in &all {
+        conn.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
+    }
+    conn.execute_batch(&values(MANY)).unwrap();
+    for (_, sql) in &all {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+}
+
+/// 何度か呼び、まん中と、最も長くかかった時間を示す。
+fn measure(what: &str, mut work: impl FnMut()) -> Duration {
+    let mut all: Vec<Duration> = (0..20)
+        .map(|_| {
+            let start = Instant::now();
+            work();
+            start.elapsed()
+        })
+        .collect();
+    all.sort();
+    println!("{what}: {:?}（最も長いもの {:?}）", all[10], all[19]);
+    all[10]
+}
+
+#[test]
+#[ignore = "速さを測る"]
+fn reading_stays_quick_with_many_talks() {
+    let kind = Kind::Claude;
+    let script = (0..40).fold(Script::new(), |script, _| {
+        kind.begin(script).then("complete")
+    });
+    let house = House::new(kind, &script);
+    fill(&house);
+    println!("記録: {}", house.one("SELECT count(*) FROM events"));
+    let start = Instant::now();
+    let _live = house.start();
+    println!("起動: {:?}", start.elapsed());
+    let mine = house.thread("");
+    let first = house.get(&house.thread("events"));
+    let before = first["events"][0]["seq"].as_i64().unwrap();
+    let mut slow = vec![];
+    let mut reads = |what: &str, path: &str| {
+        let took = measure(what, || drop(house.get(path)));
+        slow.extend((took > Duration::from_millis(500)).then(|| what.to_string()));
+    };
+    reads("様子（鍵の確かめだけ）", "/api/v1/approvals?waiting=true");
+    reads("会話の一覧", "/api/v1/threads");
+    reads("会話の行", &mine);
+    reads("応答、終わりの100", &format!("{mine}/turns"));
+    reads("記録、終わりの100", &format!("{mine}/events"));
+    reads("記録、前の100", &format!("{mine}/events?before={before}"));
+    reads(
+        "記録、前の500",
+        &format!("{mine}/events?before={before}&limit=500"),
+    );
+    let mut count = 0;
+    measure("入力の保存", || {
+        count += 1;
+        house.say(&format!("入力{count}番"));
+    });
+    house.until(
+        "SELECT count(*) FROM turns WHERE state IN ('waiting', 'sent')",
+        "0",
+    );
+    assert!(slow.is_empty(), "遅い: {slow:?}");
+}
