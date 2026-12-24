@@ -18,7 +18,7 @@
 //! - [`bind_actor`]：担当の結び付け
 //! - [`Permissions`]：権限
 //! - [`proxy_origin`]：代理の記録の発端
-//! - [`decide_push`]：pushの扱い
+//! - [`decide_push`]：pushの扱い。[`check_before_send`]、[`arrival`]：送る直前と、送った後の確かめ
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -69,8 +69,9 @@ pub use permission::{Denied, Permissions, Permit, Range, StartPlace, needed_to_s
 pub use place::{Slot, place};
 pub use proxy::{OriginRefusal, proxy_origin};
 pub use push::{
-    Audience, Checked, PushDenied, PushFacts, PushNeed, PushPolicy, PushRef, PushRuling, PushStep,
-    Repositories, RepositoryRule, decide_push,
+    Arrival, Audience, Checked, PushDenied, PushFacts, PushNeed, PushPolicy, PushRef, PushRuling,
+    PushStep, RefNow, Repositories, RepositoryRule, SendWhy, arrival, check_before_send,
+    decide_push,
 };
 pub use restore::{
     Ceiling, Numbers, NumbersRefusal, Restored, extend_ceiling, numbers_after_restore,

@@ -247,3 +247,69 @@ fn a_push_is_refused_with_the_place_of_the_reason() {
     assert_eq!(with(|f| f.refs.clear()), deny(PushDenied::Nothing));
     assert_eq!(with(|f| f.checked = Checked::NotYet), PushRuling::Inspect);
 }
+
+/// 番号の代わり。0は「ない」
+fn number(n: u8) -> Option<u8> {
+    (n > 0).then_some(n)
+}
+
+/// ACZ-31：送る直前に、登録したときの番号と違えば送らない。早送りでなければ、強制と登録したものだけを送る
+#[test]
+fn acz_31_what_is_sent_replaces_only_what_was_registered() {
+    use PushStep::*;
+    let mut sent = 0;
+    for step in [New, Forward, Forced, Delete, Rejected] {
+        for (registered, after, now) in (0..64).map(|n| (n / 16, n / 4 % 4, n % 4)) {
+            for (asked, tag, forward) in [Some(true), Some(false), None].into_iter().flat_map(|f| {
+                [
+                    (true, true, f),
+                    (true, false, f),
+                    (false, true, f),
+                    (false, false, f),
+                ]
+            }) {
+                let at = RefNow {
+                    registered: asked.then_some(number(registered)),
+                    after: number(after),
+                    now: number(now),
+                };
+                let done = check_before_send(step, tag, at, forward);
+                if after == now {
+                    assert_eq!(done, Ok(false), "もう同じなら、送るものがない");
+                    continue;
+                }
+                if asked && registered != now {
+                    assert_eq!(done, Err(SendWhy::Moved), "{step:?} {at:?}");
+                }
+                if done != Ok(true) || now == 0 {
+                    continue;
+                }
+                sent += 1;
+                // 今あるものを替えるのは、登録した番号の置き換えか、早送りだけ
+                let replaces = asked && registered == now && [Forced, Delete].contains(&step);
+                let forward = forward == Some(true) && !tag && [New, Forward].contains(&step);
+                assert!(replaces || forward, "{step:?} {at:?}");
+            }
+        }
+    }
+    assert!(sent > 0);
+}
+
+/// 届いたと言えるのは、全部が送った番号のときだけ。届いていないと言えるのは、全部が元のままのときだけ
+#[test]
+fn an_unclear_push_is_settled_only_by_the_whole() {
+    let at = |registered: Option<u8>, after: u8, now: u8| RefNow {
+        registered: registered.map(number),
+        after: number(after),
+        now: number(now),
+    };
+    let (new, old) = (at(Some(1), 2, 2), at(Some(1), 2, 1));
+    assert_eq!(arrival(&[new, at(Some(1), 0, 0)]), Arrival::Arrived);
+    assert_eq!(arrival(&[old, at(Some(0), 2, 0)]), Arrival::NotArrived);
+    assert_eq!(arrival(&[new, old]), Arrival::Unclear);
+    assert_eq!(arrival(&[at(Some(1), 2, 3)]), Arrival::Unclear);
+    // 初めてのホストで、何かがあれば、前からあったのか分からない
+    assert_eq!(arrival(&[at(None, 2, 0)]), Arrival::NotArrived);
+    assert_eq!(arrival(&[at(None, 2, 1)]), Arrival::Unclear);
+    assert_eq!(arrival(&[at(None, 2, 2)]), Arrival::Arrived);
+}

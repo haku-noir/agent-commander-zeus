@@ -177,6 +177,12 @@ impl Reading {
     pub(crate) fn command(&self, args: &[&str]) -> Command {
         let mut command = git(&self.room.with_file_name("nothing"));
         command.arg("--git-dir").arg(&self.room).args(args);
+        self.lend(&mut command);
+        command
+    }
+
+    /// 送るものの置き場所を貸す。
+    pub(crate) fn lend(&self, command: &mut Command) {
         // `;` などを含む場所も渡せるよう、引用する。
         let place = self.objects.to_string_lossy();
         let place = place.replace('\\', "/").replace('"', "\\\"");
@@ -184,7 +190,6 @@ impl Reading {
         if let Some(shallow) = &self.shallow {
             command.env("GIT_SHALLOW_FILE", shallow);
         }
-        command
     }
 
     /// 標準入力に書きながら、標準出力を読む。

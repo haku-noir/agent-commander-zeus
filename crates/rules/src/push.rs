@@ -124,6 +124,92 @@ pub enum PushRuling {
     Send,
 }
 
+/// 送らなかったか、送れたか分からないわけ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendWhy {
+    /// 登録したときの番号から、送り先が動いていた。
+    Moved,
+    NotForward,
+    /// 送り先の番号が、手元にない。
+    Foreign,
+    /// 送るコミットが、もうない。
+    Gone,
+    /// 送り先が、別の所に替わったか、使えなくなった。
+    Replaced,
+    Refused,
+    Unreachable,
+    TooLong,
+    /// 途中で落ち、送り先を見ると届いていなかった。
+    NotArrived,
+}
+
+/// 送り先の参照の一つ。`T` は番号で、`None` は「ない」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefNow<T> {
+    /// 登録したとき。初めてのホストで、まだ尋ねていなければ `None`。
+    pub registered: Option<Option<T>>,
+    /// 送るもの。削除なら `None`。
+    pub after: Option<T>,
+    /// 今。
+    pub now: Option<T>,
+}
+
+/// 送る直前に、もう一度確かめる。
+///
+/// 真なら送る。偽なら、もう同じ番号なので、送るものがない。`forward` は、今の番号から早送りになるか。今の番号が
+/// 手元になければ `None`。
+///
+/// 初めてのホストでは、履歴の全部を見せて確かめてある。早送りなら、送るのは見せたものの一部になる。置き換えと
+/// 削除は、失われるものを見せていないので、送らない。
+pub fn check_before_send<T: PartialEq + Copy>(
+    step: PushStep,
+    tag: bool,
+    at: RefNow<T>,
+    forward: Option<bool>,
+) -> Result<bool, SendWhy> {
+    if at.now == at.after {
+        return Ok(false);
+    }
+    match at.registered {
+        Some(registered) if registered != at.now => return Err(SendWhy::Moved),
+        Some(_) => {}
+        None if at.now.is_none() => return Ok(true),
+        None if matches!(step, PushStep::Forced | PushStep::Delete) => return Err(SendWhy::Moved),
+        None => {}
+    }
+    match step {
+        PushStep::Forced | PushStep::Delete => Ok(true),
+        PushStep::Rejected => Err(SendWhy::NotForward),
+        PushStep::New | PushStep::Forward if at.now.is_none() => Ok(true),
+        PushStep::New | PushStep::Forward => match forward {
+            None => Err(SendWhy::Foreign),
+            Some(true) if !tag => Ok(true),
+            Some(_) => Err(SendWhy::NotForward),
+        },
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrival {
+    Arrived,
+    /// 送り先は、登録したときのまま。
+    NotArrived,
+    Unclear,
+}
+
+/// 送れたか分からないとき、送り先の今の番号から決める。
+pub fn arrival<T: PartialEq + Copy>(refs: &[RefNow<T>]) -> Arrival {
+    // 初めてのホストでは、「ない」ことだけが、届いていないと言える証拠になる。
+    let before = |r: &RefNow<T>| r.registered.unwrap_or(None) == r.now;
+    if refs.iter().all(|r| r.now == r.after) {
+        Arrival::Arrived
+    } else if refs.iter().all(before) {
+        Arrival::NotArrived
+    } else {
+        Arrival::Unclear
+    }
+}
+
 pub fn decide_push(facts: &PushFacts) -> PushRuling {
     match rule(facts) {
         Ok(ruling) => ruling,
