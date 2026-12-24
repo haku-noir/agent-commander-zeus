@@ -124,6 +124,8 @@ pub mod rule {
     pub const SCREEN_ACCESS: &str = "screen_access";
     /// 代理の記録。発端のTurnを確かめるまでの、内側だけの印。
     pub(crate) const PROXY_ORIGIN: &str = "proxy_origin";
+    /// 作業フォルダの外のファイルを、3製品に読ませる。それだけでは確認しない。
+    pub const PRODUCT_FILE: &str = "product_file";
     /// Codexの囲いの外で動かす。
     pub const OUTSIDE_SANDBOX: &str = "outside_sandbox";
     pub const AUTH_CHANGE: &str = "auth_change";
@@ -296,6 +298,25 @@ impl<R: PathResolver> ToolRuleEngine<R> {
                 self.shell(&ctx, command, cwd.as_ref(), Dialect::Mixed)
             }
         }
+    }
+
+    /// 3製品だけのコマンドが読ませるファイルを確かめる。`ctx` には、上書きを当てたものを渡す。
+    fn product_files(
+        &self,
+        ctx: &EvalContext,
+        cwd: &Cwds,
+        calls: &products::Calls,
+    ) -> Vec<RuleHit> {
+        let Some(given) = &ctx.given else {
+            return Vec::new();
+        };
+        let locator = paths::Locator::new(ctx, &self.resolver);
+        let args = calls
+            .args
+            .iter()
+            .map(|args| args.iter().map(String::as_str).collect());
+        args.flat_map(|args: Vec<&str>| products::files(given, &locator, cwd, &args))
+            .collect()
     }
 
     /// `ctx` には、上書きを当てたものを渡す。

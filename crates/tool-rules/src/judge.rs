@@ -173,10 +173,16 @@ pub fn judge(facts: &Facts<'_>, act: &ToolAct) -> Judged {
             let products =
                 given.and_then(|given| products::only_products(given, command, dialect_of(*shell)));
             match products {
-                Some(hits) => match with_origin(facts, Decision::from_hits(hits)) {
-                    decision if decision.hits.is_empty() => Judged::Allow,
-                    decision => Judged::of(decision),
-                },
+                Some(calls) => {
+                    let ctx = facts.overrides.apply_to_context(facts.ctx);
+                    let from = start_of(facts, &ctx, cwd);
+                    let mut hits = engine(facts).product_files(&ctx, &from, &calls);
+                    hits.extend(calls.hits);
+                    match with_origin(facts, Decision::from_hits(hits)) {
+                        decision if decision.hits.is_empty() => Judged::Allow,
+                        decision => Judged::of(decision),
+                    }
+                }
                 None => Judged::of(with_origin(facts, self::shell(facts, command, *shell, cwd))),
             }
         }
@@ -224,11 +230,16 @@ fn engine(facts: &Facts<'_>) -> ToolRuleEngine {
 }
 
 fn shell(facts: &Facts<'_>, command: &str, shell: Shell, from: &ShellOrigin) -> Decision {
-    let engine = engine(facts);
     let ctx = facts.overrides.apply_to_context(facts.ctx);
+    let cwd = start_of(facts, &ctx, from);
+    engine(facts).shell(&ctx, command, Some(&cwd), dialect_of(shell))
+}
+
+/// コマンドが始まる場所。
+fn start_of(facts: &Facts<'_>, ctx: &EvalContext, from: &ShellOrigin) -> Cwds {
     let start = || Cwds::start(ctx.worktree_root.clone());
-    let cwd = match (from, facts.cwd) {
-        (ShellOrigin::Directory(path), _) => Cwds::from_directory(&ctx, path),
+    match (from, facts.cwd) {
+        (ShellOrigin::Directory(path), _) => Cwds::from_directory(ctx, path),
         (_, Some(tracked)) => tracked.clone(),
         (ShellOrigin::Session, None) => start(),
         (ShellOrigin::Unknown | ShellOrigin::Tracked { .. }, None) => {
@@ -236,8 +247,7 @@ fn shell(facts: &Facts<'_>, command: &str, shell: Shell, from: &ShellOrigin) -> 
             cwd.mark_unknown();
             cwd
         }
-    };
-    engine.shell(&ctx, command, Some(&cwd), dialect_of(shell))
+    }
 }
 
 fn dialect_of(shell: Shell) -> Dialect {

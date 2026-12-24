@@ -13,6 +13,7 @@ members = [
     "crates/provider-codex",
     "crates/workspace-git",
     "crates/tool-rules",
+    "crates/guard",
     "crates/cli",
     "crates/server",
     "crates/fake-provider",
@@ -39,6 +40,7 @@ acz-provider-claude = { path = "crates/provider-claude" }
 acz-provider-codex = { path = "crates/provider-codex" }
 acz-workspace-git = { path = "crates/workspace-git" }
 acz-tool-rules = { path = "crates/tool-rules" }
+acz-guard = { path = "crates/guard" }
 acz-cli = { path = "crates/cli" }
 acz-fake-provider = { path = "crates/fake-provider" }
 

@@ -3,6 +3,7 @@
 //! ここにあるのは読み取りだけで、`git` コマンドを呼んで結果を解釈する。
 //! worktree の作成やコピーオンライトでの複製は、まだ無い。
 
+mod outgoing;
 mod parse;
 
 use std::collections::BTreeMap;
@@ -12,6 +13,7 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 pub use acz_os_platform::{FsCapabilities, detect_capabilities};
+pub use outgoing::{Change, Changes, ObjectKind, Objects, Oid, ReadError, Reading};
 pub use parse::{parse_status, parse_worktree_list};
 
 #[derive(Debug, thiserror::Error)]

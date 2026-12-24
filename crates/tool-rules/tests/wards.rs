@@ -8,7 +8,7 @@ use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Shell, ToolAct};
 use acz_rules::OriginRefusal;
 use acz_tool_rules::{
-    ApprovalMode, EvalContext, Facts, Judged, NoPushList, RuleOverrides, Verdict, judge,
+    ApprovalMode, EvalContext, Facts, Given, Judged, NoPushList, RuleOverrides, Verdict, judge,
 };
 
 struct Place {
@@ -43,6 +43,7 @@ fn ctx() -> EvalContext {
     EvalContext {
         no_push: NoPushList::Listed(Vec::new()),
         push_broker: true,
+        given: Some(Given::new([("WMH_SOURCE", "@run/t/source")], [])),
         settings: ["cosmos.toml", "wmh.toml", "acz.toml"]
             .map(|name| base.join("config").join(name))
             .to_vec(),
@@ -307,4 +308,88 @@ fn a_frozen_repository_is_read_only_and_cannot_be_thawed() {
     // pushは、書き込みと同じく拒否する。
     let push = shell(Shell::Posix, "git -C <@old/repo> push");
     assert!(matches!(push, Judged::Deny { .. }), "{push:?}");
+}
+
+/// 3製品は、渡したファイルの中身を読み込む。読む道具と同じ所で止める。
+#[test]
+fn a_file_handed_to_a_product_is_judged_like_reading_it() {
+    for (command, says) in [
+        (
+            "wmh task add --input <@cosmos/main/underworld/wmh.sqlite3>",
+            "守っている場所",
+        ),
+        (
+            "wmh task add --input=<@cosmos/main/ocean/archive/a.md>",
+            "守っている場所",
+        ),
+        ("kbp capture --input private/notes/a.md", "守っている場所"),
+        ("kbp capture --input src/../private/a.md", "守っている場所"),
+        ("kbp capture --input @private/a.md", "守っている場所"),
+        ("wmh doc add --something private/a.md", "守っている場所"),
+        ("wmh doc add --something=private/a.md", "守っている場所"),
+        ("wmh doc add private/a.md", "守っている場所"),
+        (
+            "cd src && kbp capture --input ../private/a.md",
+            "守っている場所",
+        ),
+        (
+            "wmh show x; kbp capture --input private/a.md",
+            "守っている場所",
+        ),
+    ] {
+        denied(shell(Shell::Posix, command), command, says);
+    }
+    for command in [
+        "kbp capture --input .env",
+        "kbp capture --input ~/.ssh/id_ed25519",
+        "kbp capture --input config/server.pem",
+        "wmh doc add ~/.ssh/id_rsa",
+        "cd src && kbp capture --input .env",
+    ] {
+        let judged = shell(Shell::Posix, command);
+        assert_eq!(
+            judged.under(ApprovalMode::Default),
+            Verdict::RequireApproval,
+            "{command}"
+        );
+    }
+    // 外のファイルは、3製品だけのコマンドとしては許さず、承認モードに従う。
+    for command in [
+        "wmh task add --input <@free/a.json>",
+        "wmh task add --input ../free/a.json",
+    ] {
+        by_mode(shell(Shell::Posix, command), command);
+    }
+    for command in [
+        "wmh task add --input src/a.json",
+        "wmh task add --input <@work/src/a.json>",
+        "wmh task add --input <@cosmos/main/sky/scratch/t/a.json>",
+        "wmh task add --input - <<'EOF'\n{\"note\": \"<@cosmos/main/a>\"}\nEOF",
+        "wmh question ask --input src/a.json --source @run/t/source",
+        "kbp search private",
+        "kbp search .env の扱い",
+        "wmh task cancel x --reason private",
+        "wmh show wmh:task/01J@2 git:abc@def:private/a.md",
+    ] {
+        assert_eq!(shell(Shell::Posix, command), Judged::Allow, "{command}");
+    }
+}
+
+/// 現在地が分からなければ、作業フォルダからの場所としても確かめ、尋ねずには許さない。
+#[test]
+fn a_relative_file_from_an_unknown_place_is_not_waved_through() {
+    let from = |command: &str| {
+        judged(&ToolAct::Shell {
+            command: command.into(),
+            shell: Shell::Posix,
+            cwd: ShellOrigin::Tracked { call_id: None },
+        })
+    };
+    denied(
+        from("kbp capture --input private/a.md"),
+        "不明な現在地",
+        "守っている場所",
+    );
+    by_mode(from("kbp capture --input src/a.json"), "不明な現在地");
+    assert_eq!(from("wmh show x"), Judged::Allow);
 }
