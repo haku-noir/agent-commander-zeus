@@ -75,6 +75,27 @@ impl Reading {
         Ok(all.map(|home| PathBuf::from(home.path)).collect())
     }
 
+    /// 作業フォルダの根。作業フォルダのないリポジトリなら `None`。
+    pub fn top(&self) -> Option<PathBuf> {
+        let told = self.ask(&["rev-parse", "--show-toplevel"], "rev-parse");
+        told.ok().filter(|top| !top.is_empty()).map(PathBuf::from)
+    }
+
+    /// 本体と全部のworktreeが共有する、`.git` の実体。
+    pub fn common_dir(&self) -> Result<PathBuf, ReadError> {
+        let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        self.ask(&args, "rev-parse").map(PathBuf::from)
+    }
+
+    /// 保存していない変更のあるファイルの数。Gitの知らないファイルも数える。
+    pub fn unsaved(&self) -> Result<usize, ReadError> {
+        // 索引を書き直させず、設定に書いた監視のプログラムも動かさない。
+        let quiet = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
+        let status = ["status", "--porcelain", "--untracked-files=all"];
+        let told = self.ask(&[&quiet[..], &status].concat(), "status")?;
+        Ok(told.lines().count())
+    }
+
     /// `tips` からさかのぼって、最初のコミットを全部探す。コミットを指さないものは飛ばす。
     pub fn roots(&self, tips: &[Oid]) -> Result<Roots, ReadError> {
         let mut objects = self.objects()?;

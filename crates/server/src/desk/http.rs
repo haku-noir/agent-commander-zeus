@@ -341,7 +341,9 @@ impl From<ChangeError> for Refused {
     fn from(error: ChangeError) -> Self {
         match error {
             ChangeError::NotThere(what) => Self::not_found(format!("その{what}はない")),
-            ChangeError::Closed | ChangeError::ProviderFixed => Self::blocked(error.to_string()),
+            ChangeError::Closed | ChangeError::ProviderFixed | ChangeError::Frozen => {
+                Self::blocked(error.to_string())
+            }
             ChangeError::Store(error) => error.into(),
         }
     }

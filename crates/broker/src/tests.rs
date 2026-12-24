@@ -12,6 +12,7 @@ use rusqlite::Connection;
 
 use super::*;
 
+mod freezing;
 mod granting;
 mod recovering;
 mod sending;
@@ -557,7 +558,7 @@ fn child() {
     let act = std::env::var(DO).unwrap();
     // 登録の前に落とすときは、待つ上限が先に来て登録されないようにする
     let limits = match (act.as_str(), wanted.as_str()) {
-        ("offer", "scanning") | ("allow" | "recover" | "granted", _) => patient(),
+        ("offer", "scanning") | ("allow" | "recover" | "granted" | "ban" | "thaw", _) => patient(),
         _ => hurried(),
     };
     let stops_scan = act == "offer";
@@ -580,6 +581,8 @@ fn child() {
             let refs = ["main:refs/heads/main", "main:refs/heads/second"];
             broker.offer(WHO, &place.far(&refs));
         }
+        "ban" => drop(broker.ban_frozen(&place.only_repository()).unwrap()),
+        "thaw" => drop(broker.thaw(&place.only_repository()).unwrap()),
         "recover" => assert_eq!(broker.recover(RestartKind::Normal), Ok(1)),
         _ => {
             broker.offer(WHO, &place.main());
