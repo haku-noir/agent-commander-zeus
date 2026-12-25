@@ -12,6 +12,7 @@ use rusqlite::Connection;
 
 use super::*;
 
+mod counting;
 mod freezing;
 mod granting;
 mod recovering;

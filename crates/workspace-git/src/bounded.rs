@@ -76,11 +76,15 @@ pub(crate) struct Running {
 impl Running {
     /// 一度のpushで何十回も動かすので、組は作らない。
     fn alone(command: &mut Command) -> Result<Self, Unheard> {
+        #[cfg(feature = "tally")]
+        crate::tally::note(command);
         let child = command.spawn().map_err(|_| Unheard::Spawn)?;
         Ok(Self { child, group: None })
     }
 
     fn grouped(command: &mut Command) -> Result<Self, Unheard> {
+        #[cfg(feature = "tally")]
+        crate::tally::note(command);
         let started = spawn_agent(command).map_err(|_| Unheard::Spawn)?;
         let AgentProcess { child, group, .. } = started;
         let group = Some(group);

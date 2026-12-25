@@ -6,6 +6,10 @@ publish.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+# 起動した `git` を控える。試験の組み立てだけで使い、製品には入れない。
+tally = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

@@ -15,7 +15,7 @@ use super::*;
 const MARK: &str = "SELECT count(*) FROM repositories WHERE frozen_at IS NOT NULL";
 
 /// どう終わっても、中の全部から外してから捨てる。
-struct Cage(Place);
+pub(super) struct Cage(Place);
 
 impl Deref for Cage {
     type Target = Place;
@@ -92,7 +92,7 @@ impl Place {
 }
 
 /// `src` を登録し、worktreeの `wt` を足したもの。このOSで付けられなければ `None`。
-fn cage() -> Option<(Cage, String)> {
+pub(super) fn cage() -> Option<(Cage, String)> {
     let cage = Cage(Place::new());
     if let Err(BanError::Unsupported) = write_ban(&cage.at("src")) {
         return None;
