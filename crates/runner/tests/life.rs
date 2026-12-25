@@ -512,6 +512,12 @@ fn a_process_with_something_inside_is_kept_and_says_why() {
         (left(None, false), Kept::Unknown),
     ] {
         stage.left(now);
+        // 完了の保存は、混んでいると、決まった時間には終わらない
+        let end = Instant::now() + LIMIT;
+        while play.kept() != Some(why) {
+            assert!(Instant::now() < end, "{why:?} のはず: {:?}", play.kept());
+            std::thread::sleep(Duration::from_millis(5));
+        }
         stage.assert_quiet();
         assert_eq!(play.kept(), Some(why));
     }
