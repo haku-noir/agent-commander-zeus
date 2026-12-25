@@ -17,7 +17,7 @@
 //! - [`extend_ceiling`]：使ってよい番号の上限。[`numbers_after_restore`]：復元の後の番号
 //! - [`bind_actor`]：担当の結び付け
 //! - [`change_note`]：現在地の変更
-//! - [`carry`]：続きに入れる会話の選び方
+//! - [`compose`]：渡す文章の組み立て。[`carry`]：続きに入れる会話の選び方
 //! - [`Permissions`]：権限
 //! - [`proxy_origin`]：代理の記録の発端
 //! - [`decide_push`]：pushの扱い。[`check_before_send`]、[`arrival`]：送る直前と、送った後の確かめ
@@ -30,6 +30,7 @@ mod actor;
 mod board;
 mod carry;
 mod change;
+mod compose;
 mod deliver;
 mod feed;
 mod flow;
@@ -58,6 +59,10 @@ pub use carry::{
 };
 pub use change::{
     Act, Change, Decision, Opening, Refusal, Rule, Save, Spent, WritePermit, WriteTo,
+};
+pub use compose::{
+    Composed, ContextLimits, FOLDER_LIMIT, Got, Handling, Impact, Knowledge, Listed, Materials,
+    Pointer, Scene, Section, Task, TaskPart, TooLarge, Wanted, Wants, compose, wanted,
 };
 pub use deliver::{MessageOp, ReplyAs, decide_in, decide_message};
 pub use feed::{
