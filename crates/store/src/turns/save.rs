@@ -508,7 +508,8 @@ impl Saver<'_, '_> {
                 kind.from.map(|from| id(from.0)),
                 message,
                 kind.about.map(|no| no.0.cast_signed()),
-                kind.approval.map(|a| id(a.0)),
+                (kind.approval.map(|a| id(a.0)))
+                    .or_else(|| content.and_then(|c| c.ask).map(|a| a.to_string())),
                 content.and_then(|c| c.origin.as_ref()),
                 source,
                 at,

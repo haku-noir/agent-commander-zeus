@@ -60,7 +60,7 @@ function Notices({ onTalk }: { onTalk: () => void }) {
           <b>{noticeWords(kind)}</b>　{time(at)}
           {thread && <button className="link" onClick={() => (pick(thread), onTalk())}>{nameOf(talks.find((one) => one.id === thread))}</button>}
           {!seen && <button disabled={busy} onClick={() => read([id])}>読んだ</button>}
-          <pre className="note">{json(body)}</pre>
+          <pre className="note">{json(kind === "agent" ? (body as { text?: string }).text : body)}</pre>
         </div>
       ))}
     </section>

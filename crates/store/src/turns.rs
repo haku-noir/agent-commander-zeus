@@ -5,6 +5,7 @@
 //! 確定した後に行うこと（`Act`）は、確定した後にだけ、呼ぶ側へ渡す。サーバーが使う口は [`port`] にある。
 
 mod agents;
+mod asks;
 mod checks;
 mod freeze;
 mod grants;
@@ -37,6 +38,7 @@ use crate::db::WriteTx;
 use crate::talk::Unsettled;
 
 pub(crate) use agents::related;
+pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use freeze::RepositoryPlace;
 pub use grants::Together;

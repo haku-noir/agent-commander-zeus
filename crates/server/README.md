@@ -68,7 +68,9 @@
 | `PUT /api/v1/instructions` | `workspace`、`seen`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの |
 | `GET /api/v1/rules` | `profile`、`workspace`、`provider` | 会話を開くときに渡す「守ること」。部分ごとの文と分量（`bytes`）、上限（`limit`）。会話ごとに違う一時フォルダの場所は `<会話ごとの場所>` と出すので、渡すものとは分量が少し違う |
 | `GET /api/v1/approvals`、`/{許可}` | `waiting`、`limit` | 許可と確認。新しい順 |
-| `POST /api/v1/approvals/{許可}/answer` | `allow`、`text` | 許可に答える。一度だけ決まるので、`operation` は要らない。同じ答えの送り直しは受ける。pushの確認には使えない |
+| `POST /api/v1/approvals/{許可}/answer` | `allow`、`text` | 許可に答える。一度だけ決まるので、`operation` は要らない。同じ答えの送り直しは受ける。pushの確認と問いには使えない |
+| `POST …/reply` | `text` | エージェントの問い（種類 `ask`）に答える。次の入力で届く。`operation` は要らず、同じ答えの送り直しは受ける |
+| `POST …/dismiss` | | 問いを、答えずに閉じる。何も届けない |
 | `POST /api/v1/approvals/{許可}/push/allow` | `hours`、`every_thread` | pushを許す。`hours`（1、4、8）を書くと、続くpushもまとめて許す。送るのは裏で、結果は `push.send_state` に出る。`operation` は要らず、同じ許し方の送り直しは受ける |
 | `POST …/push/deny` | `text` | pushを断る。`operation` は要らない |
 | `POST …/push/seen` | `findings`（並びの番号。0から） | 見つけたものに、確かめた印を付ける。外すことはない |
@@ -118,9 +120,11 @@
 | `POST /agent/v1/thread/start` | `profile`（名前）、`workspace`、`provider`、`title`、`confirm`、`body` | 起動して、最初の依頼を送る |
 | `POST /agent/v1/thread/stop` | `thread` | 止める。応答の終わりは待たない |
 | `POST /agent/v1/thread/status` | `thread`、`limit`、`after`、`untold` | ほかの会話の様子。読む口なので、`operation` はない |
+| `POST /agent/v1/ask` | `body`、`choices` | 利用者に尋ねる。すぐ返り、答えは次の入力で届く |
+| `POST /agent/v1/notify` | `body` | 利用者に知らせる。答えは来ない |
 
 - 返すのは、`items`、`again`、`warnings`（記号 `code`、説明 `message`）。`receiver_held` は、相手が止まっていて、まだ読まないこと。`receiver_unknown` は、それを確かめられなかったこと。
-- 本文と返事の型は、`acz-cli` の `ask.rs`、`letters.rs`、`threads.rs` にあり、`acz` とサーバーで同じものを使う。
+- 本文と返事の型は、`acz-cli` の `ask.rs`、`letters.rs`、`threads.rs`、`asks.rs` にあり、`acz` とサーバーで同じものを使う。
 - 様子の答えの `shown` は、題を返した会話とその値。`acz` が、出す前に、会話の値のファイルへ書く。書けなければ、`untold` を付けて頼み直し、どこにも送れるものだけを出す。
 - `claims` は、`acz` が引数と環境変数で受け取った名乗り。**使うのは鍵の会話だけ**で、渡したものと違えば `not_permitted` で断る。操作IDの照合より先に確かめる。
 - 権限は、保存の中で、今のDBから読む。断ったら、操作IDも残さない。済ませた操作の送り直しには、後で権限が下がっていても、最初の返事を返す。

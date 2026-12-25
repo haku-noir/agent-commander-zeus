@@ -40,7 +40,7 @@ export const modeWords = table({
 });
 export const noticeWords = table({
   turn_ended: "応答が途中で終わった", push_ended: "pushが終わった", push_not_scanned: "pushを調べられず、取り下げた", process_remains: "前のプロセスを止められない",
-  mismatch: "会話の記録が食い違っている", limit_not_resumed: "利用上限の後、自動では続けなかった", cannot_start: "起動できない", confirm_send: "ほかの会話から届いたものを、送ってよいか確かめられない", left_behind: "CLIを閉じて、裏の処理が失われた",
+  mismatch: "会話の記録が食い違っている", limit_not_resumed: "利用上限の後、自動では続けなかった", cannot_start: "起動できない", confirm_send: "届いたものか、問いへの答えを、送ってよいか確かめられない", agent: "エージェントからの知らせ", left_behind: "CLIを閉じて、裏の処理が失われた",
   rescued: "固まっていたものを片付けた", self_stopped: "停止中に始まった応答を止めた", owner_failed: "会話の受け持ちが、異常に終わった",
   repository_replaced: "作業場所が、別のリポジトリに替わった", freeze_incomplete: "凍結を、一部の場所に付けられない", freeze_left: "凍結の設定が、解除した場所に残っている",
   round_trip: "往復が上限に達した", cycle: "依頼が、輪になって待っている",

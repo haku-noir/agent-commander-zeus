@@ -4,12 +4,14 @@
 //!   会話を番号で指して読む操作は、ほかの製品とエージェントも使う（`read`）。
 //! - `acz` の `send`、`reply`、`withdraw`：エージェントが、ほかの会話とやり取りする（`letters`）。
 //!   ほかの会話の起動、停止、様子は `threads`。サーバーに頼む
+//! - `acz` の `ask`、`notify`：エージェントが、利用者に尋ねる、知らせる（`asks`）。
 //!   共通の部分は `ask`。
 //!   引数の読み方は `args`、返す形は `reply` に、一つずつ置く。
 //! - `git-remote-acz`：エージェントの `git push` を受けて、サーバーへ渡す（`push`）。
 
 mod args;
 pub mod ask;
+pub mod asks;
 pub mod letters;
 pub mod push;
 pub mod read;

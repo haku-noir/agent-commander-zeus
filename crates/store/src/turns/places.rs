@@ -57,6 +57,9 @@ pub enum ChangeError {
     Note(acz_rules::NoteRefusal),
     #[error("まだ一度も応答していない会話では、エージェントは現在地を書けない")]
     NotAnswering,
+    /// 今はできない。わけは、そのまま返す
+    #[error("{0}")]
+    Blocked(&'static str),
     #[error(transparent)]
     Store(#[from] TurnError),
 }

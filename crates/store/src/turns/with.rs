@@ -33,6 +33,8 @@ pub struct Content {
     /// WMHとKBPの参照
     pub origin: Option<String>,
     pub value: Checked,
+    /// 利用者の発言が答える、`acz ask` の問い
+    pub ask: Option<Ulid>,
 }
 
 /// 参照の値。どちらもなければ、確かめたことがない。使う値を決めるのは規則で、ここでは写さない

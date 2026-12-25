@@ -21,6 +21,8 @@ pub struct InputText {
     pub attachments: Vec<Ulid>,
     /// やり取りに関わる入力なら、そのやり取り
     pub about: Option<About>,
+    /// 利用者の発言が、`acz ask` への答えなら、尋ねた文
+    pub question: Option<String>,
 }
 
 /// 入力の元になった、依頼、質問、連絡
@@ -71,10 +73,11 @@ impl Writer {
         let mut read = self.conn.prepare_cached(
             "SELECT i.id, i.kind,
                  iif(i.kind IN ('request', 'question', 'reply', 'notice'), m.body, i.body),
-                 i.attachments, i.approval_id, o.id, o.kind, i.from_thread, m.reply_as,
-                 o.confirm = 1 AND o.confirmed_at IS NULL, o.ending, i.about_turn,
-                 o.to_thread = i.thread_id
+                 i.attachments, iif(i.kind = 'push', i.approval_id, NULL), o.id, o.kind, i.from_thread,
+                 m.reply_as, o.confirm = 1 AND o.confirmed_at IS NULL, o.ending, i.about_turn,
+                 o.to_thread = i.thread_id, q.subject ->> '$.question'
              FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
+             LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
              LEFT JOIN messages AS o ON o.id = ifnull(m.reply_to, m.id)
              WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL
              AND i.delivery = 'with_turn' ORDER BY i.id",
@@ -110,6 +113,7 @@ impl Writer {
             };
             found.push(InputText {
                 about,
+                question: row.get(13)?,
                 id: InputId(number(&row.get::<_, String>(0)?)?),
                 kind: row.get(1)?,
                 body,
@@ -147,10 +151,12 @@ impl Writer {
 }
 
 impl Reader {
-    /// このTurnの依頼、質問、返信、連絡のうち、このプロバイダに渡してはいけないもの。送れないものと、
-    /// 確かめられないものの両方（ACZ-23、ACZ-24）。
+    /// このTurnの依頼、質問、返信、連絡と、`acz ask` への答えのうち、このプロバイダに渡してはいけないもの。
+    /// 送れないものと、確かめられないものの両方（ACZ-23、ACZ-24）。
     ///
-    /// 値の計算は、全部の会話を読む。やり取りの入力がなければ、計算しない
+    /// 答えには、エージェントが書いた選べる答えが入り得るので、尋ねた所の値で確かめる。
+    ///
+    /// 値の計算は、全部の会話を読む。確かめるものがなければ、計算しない
     pub fn unsendable(
         &self,
         who: ThreadId,
@@ -167,13 +173,27 @@ impl Reader {
             read::rows(&tx, sql, params![id(who.0), turn], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
-        if letters.is_empty() {
+        let sql = "SELECT i.id, q.turn, q.subject ->> '$.reads' FROM turn_inputs AS i
+                   JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
+                   WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL ORDER BY i.id";
+        let answers: Vec<(String, i64, Option<i64>)> =
+            read::rows(&tx, sql, params![id(who.0), turn], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        if letters.is_empty() && answers.is_empty() {
             return Ok(vec![]);
         }
         let all = Computed::read(&tx)?;
-        let held = letters.iter();
-        let held = held.filter(|(_, message)| all.can_give(message, who, provider) != CanGive::Yes);
-        held.map(|(input, _)| Ok(InputId(number(input)?))).collect()
+        let letters = letters.iter();
+        let letters =
+            letters.filter(|(_, message)| all.can_give(message, who, provider) != CanGive::Yes);
+        let me = id(who.0);
+        let answers = answers.iter().filter(|(_, asked, reads)| {
+            all.can_give_written(&me, *asked, *reads, who, provider) != CanGive::Yes
+        });
+        let held = letters.map(|(input, _)| input);
+        let held = held.chain(answers.map(|(input, ..)| input));
+        held.map(|input| Ok(InputId(number(input)?))).collect()
     }
 
     /// `message` の、`me` でない方の会話。`me` のものでなければ `None`

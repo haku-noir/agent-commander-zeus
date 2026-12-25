@@ -246,6 +246,17 @@ fn a_push_result_is_told_only_to_the_thread_that_pushed() {
     db.refuse("input_approval", &tell("t", "a", 2, "push", "NULL"));
     db.refuse("input_approval", &tell("t", "a", 2, "resume", "'#k'"));
     db.accept(&tell("t", "a", 2, "push", "'#k'"));
+    // 利用者の発言が指せるのは、問いだけ
+    db.accept(&ask("q", "ask", "", ""));
+    let say = |to: &str, approval: &str| {
+        format!(
+            "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, approval_id, created_at)
+             VALUES ('#u', '#{to}', 2, 'user', '答え', {approval}, '@6')"
+        )
+    };
+    db.refuse("ACZ-48", &say("a", "'#k'"));
+    db.refuse("ACZ-48", &say("b", "'#q'"));
+    db.accept(&say("a", "'#q'"));
     // 分からなかったものが、後で分かったときは、もう一度届く
     db.accept(&tell("t2", "a", 2, "push", "'#k'"));
     db.refuse(

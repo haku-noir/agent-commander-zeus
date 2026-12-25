@@ -12,7 +12,7 @@ use acz_store::{CutTurn, GivenItem, Reader, SentLetter, SharedRow, TurnError, Ul
 
 use super::env::pick;
 use super::rules::{self, Now, Opened};
-use super::{Here, Keys, letters};
+use super::{Here, Keys, asks, letters};
 
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
 #[derive(Clone)]
@@ -107,7 +107,7 @@ impl Scene for TalkScene {
         let inputs = self.read(unsendable).map_err(PrepareError::Materials)?;
         if !inputs.is_empty() {
             let why =
-                format!("ほかの会話から届いたものを、{provider} に送ってよいか確かめられない");
+                format!("届いたものか、問いへの答えを、{provider} に送ってよいか確かめられない");
             return Err(PrepareError::ConfirmSend { why, inputs });
         }
         let cwd = PathBuf::from(place);
@@ -147,16 +147,20 @@ impl Scene for TalkScene {
             },
         );
         let instructions = rules::field(&rules);
+        let extra = self.read(|reader| asks::added(reader, who));
+        let extra = extra.map_err(PrepareError::Materials)?;
         let versions = |shared: &SharedRow| (shared.version > 0).then_some(shared.version);
         let (shared, local) = (versions(&now.shared), versions(&now.local));
         let changed = told.map(|told| rules::changed(&now, &rules, &told));
         let mut input = letters::text(&turn.inputs);
         let cut = cut.map(|(cut, sent)| cut_words(&cut, &sent));
         let news = changed.as_deref().and_then(rules::words);
-        for added in [&news, &cut].into_iter().flatten() {
+        for added in [&news, &extra, &cut].into_iter().flatten() {
             input.text = format!("{added}\n\n{}", input.text);
         }
-        let mut given: Vec<GivenItem> = cut.map(GivenItem::from_acz).into_iter().collect();
+        let mut given: Vec<GivenItem> = (cut.into_iter().chain(extra))
+            .map(GivenItem::from_acz)
+            .collect();
         match changed {
             Some(changed) => given.extend(rules::given(changed, true)),
             None => given.extend(rules::given(rules, false)),

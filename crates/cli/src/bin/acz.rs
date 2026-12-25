@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-use acz_cli::{letters, read, terminal, threads, version};
+use acz_cli::{asks, letters, read, terminal, threads, version};
 
 const USAGE: &str = "使い方:
   acz open [--data <データの根元>] [--print]   画面を開く。--print なら、リンクだけを出す
@@ -17,6 +17,8 @@ const USAGE: &str = "使い方:
   acz thread start --profile <名前> …                     別の会話を起動して、依頼する
   acz thread stop <会話>                                  ほかの会話を止める
   acz thread status [<会話>]                              ほかの会話の様子を見る
+  acz ask --body <文> [--choice <答え>]…                  利用者に尋ねる
+  acz notify --body <文>                                  利用者に知らせる
 くわしい使い方は、操作ごとの --help";
 
 fn main() -> ExitCode {
@@ -26,6 +28,7 @@ fn main() -> ExitCode {
     }
     if let Some(done) = read::run(&args)
         .or_else(|| letters::run(&args))
+        .or_else(|| asks::run(&args))
         .or_else(|| threads::run(&args))
     {
         return done;
