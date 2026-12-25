@@ -4,7 +4,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use acz_rules::{Refusal, Rule, ThreadId};
-use acz_store::{ChangeError, StoreError, TurnError, Ulid};
+use acz_runner::NotClosed;
+use acz_store::{ChangeError, Remote, StoreError, TurnError, Ulid};
 use axum::body::to_bytes;
 use axum::extract::{FromRequest, FromRequestParts, Query, Request, State};
 use axum::http::request::Parts;
@@ -19,7 +20,8 @@ use tokio::time::{Instant, timeout_at};
 
 pub use axum::Json;
 
-use super::{Desk, keys, open, pushes, screens};
+use super::{Desk, changes, keys, open, pushes, screens};
+use crate::config::RemoteConfig;
 use crate::guard;
 
 /// 始める途中と、始め直す間に、呼び出しを待たせる上限。`git-remote-acz` が、送り先の今の番号を待つ90秒から、
@@ -72,15 +74,35 @@ impl Hub {
 
 /// このPCの中の口。画面の口、端末の口、エージェントの口を出す。
 pub fn local(hub: Hub) -> Router {
-    Router::new()
-        .merge(pushes::router())
-        .merge(open::router())
+    let more = pushes::router().merge(open::terminal());
+    let guard = middleware::from_fn(guard::local_guard);
+    screen_router(&hub, more)
+        .layer(guard)
+        .layer(middleware::from_fn(whole))
+        .with_state(hub)
+}
+
+/// Tailscaleの口。画面の口だけを出す。許したログイン名と、覚えたブラウザの鍵の、両方が要る。
+pub fn remote(hub: Hub, remote: &Remote) -> Router {
+    let remote = RemoteConfig {
+        port: remote.port,
+        origin: remote.origin.clone(),
+        allowed_logins: remote.allowed_logins.clone(),
+    };
+    let guard = middleware::from_fn_with_state(Arc::new(remote), guard::remote_guard);
+    let router = screen_router(&hub, Router::new());
+    router
+        .layer(guard)
+        .layer(middleware::from_fn(whole))
+        .with_state(hub)
+}
+
+fn screen_router(hub: &Hub, more: Router<Hub>) -> Router<Hub> {
+    more.merge(open::router())
+        .merge(changes::router())
         .merge(screens::router(hub.clone()))
         .fallback(|| async { Refused::not_found("その口はない") })
         .layer(middleware::from_fn(unkept))
-        .layer(middleware::from_fn(guard::local_guard))
-        .layer(middleware::from_fn(whole))
-        .with_state(hub)
 }
 
 /// 会話の中身と鍵を、ブラウザの控えに残させない。
@@ -275,6 +297,11 @@ impl Refused {
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", say)
     }
 
+    pub fn used_ticket() -> Self {
+        let say = "札が切れているか、もう使われている。もう一度受け取る";
+        Self::new(StatusCode::UNAUTHORIZED, "unauthorized", say)
+    }
+
     /// エージェントのプロセスからの、人だけの操作。
     pub fn needs_person() -> Self {
         let say = "利用者だけが、画面か端末で行える";
@@ -318,6 +345,15 @@ impl From<ChangeError> for Refused {
                 Self::blocked(error.to_string())
             }
             ChangeError::Store(error) => error.into(),
+        }
+    }
+}
+
+impl From<NotClosed> for Refused {
+    fn from(error: NotClosed) -> Self {
+        match error {
+            NotClosed::Busy => Self::blocked(error.to_string()),
+            NotClosed::Store(error) => error.into(),
         }
     }
 }

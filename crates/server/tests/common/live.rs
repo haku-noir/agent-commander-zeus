@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use acz_fake_provider::harness::LIMIT;
-use acz_fake_provider::harness::{Records, Script};
+use acz_fake_provider::harness::{Folder, Records, Script};
 use acz_fake_provider::{SCRIPT_FILE, binary, binary_of};
 use acz_os_platform::{configure_background, is_process_alive};
 use acz_rules::{Op, ResolveTarget, ThreadId, TurnNo};
@@ -67,13 +67,15 @@ pub fn launch(n: u32) -> Value {
 
 /// 会話が一つあるデータと、gitの作業フォルダ。
 pub struct House {
-    dir: tempfile::TempDir,
+    dir: Folder,
     pub root: DataRoot,
     pub who: ThreadId,
     pub key: String,
     pub records: Records,
     kind: Kind,
     port: AtomicU32,
+    /// Tailscaleの口の番号。設定の `REMOTE_PORT` に入れる
+    remote: AtomicU32,
     starts: AtomicU32,
     said: std::sync::Mutex<Vec<String>>,
 }
@@ -153,7 +155,7 @@ impl House {
         // サーバーは、`git-remote-acz` を隣から見つける
         acz();
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Folder::new();
         let at = |name: &str| dir.path().join(name);
         for name in ["conf", "home", "work", "dst.git", "bin"] {
             std::fs::create_dir_all(at(name)).unwrap();
@@ -191,6 +193,7 @@ impl House {
             records,
             kind,
             port: AtomicU32::new(free_port()),
+            remote: AtomicU32::new(free_port()),
             starts: AtomicU32::new(0),
             said: std::sync::Mutex::default(),
             dir,
@@ -205,6 +208,15 @@ impl House {
         self.port.load(Ordering::Relaxed)
     }
 
+    pub fn remote_port(&self) -> u32 {
+        self.remote.load(Ordering::Relaxed)
+    }
+
+    /// 台本を置き直す。次にCLIを開くときから使う。
+    pub fn set_script(&self, script: &Script) {
+        std::fs::write(self.at("work").join(SCRIPT_FILE), script.to_string()).unwrap();
+    }
+
     pub fn use_port(&self, port: u32) {
         self.port.store(port, Ordering::Relaxed);
     }
@@ -217,6 +229,7 @@ impl House {
     /// 起動する。まだ待たない。
     pub fn spawn(&self) -> Live {
         let rest = std::fs::read_to_string(self.at("conf/rest.toml")).unwrap();
+        let rest = rest.replace("REMOTE_PORT", &self.remote_port().to_string());
         let text = format!("port = {}\n{rest}", self.port());
         std::fs::write(self.at("conf/acz.toml"), text).unwrap();
         self.spawn_with(&["--data", &self.root.path().to_string_lossy()], &[])
@@ -265,6 +278,7 @@ impl House {
                     // 空いていた番号を、ほかのプログラムが先に取った
                     if live.said().contains("待ち受けられない") {
                         self.use_port(free_port());
+                        self.remote.store(free_port(), Ordering::Relaxed);
                         break;
                     }
                     panic!("始まらない: {}", live.said());
@@ -310,23 +324,7 @@ impl House {
         path: &str,
         body: Option<&Value>,
     ) -> Option<Told> {
-        let url = format!("http://127.0.0.1:{}{path}", self.port());
-        let mut request = ureq::request(method, &url).timeout(LIMIT);
-        for (name, value) in headers.iter().filter(|(_, value)| !value.is_empty()) {
-            request = request.set(name, value);
-        }
-        let answer = match body {
-            Some(body) => request.send_json(body),
-            None => request.call(),
-        };
-        let answer = match answer {
-            Ok(answer) | Err(ureq::Error::Status(_, answer)) => answer,
-            Err(ureq::Error::Transport(_)) => return None,
-        };
-        let status = answer.status();
-        let body = answer.into_string().ok()?;
-        let body = serde_json::from_str(&body).unwrap_or(Value::Null);
-        Some(Told { status, body })
+        call_at(self.port(), method, headers, path, body)
     }
 
     /// 端末で `acz` を動かす。終了コードと、標準出力、標準エラー。
@@ -440,6 +438,38 @@ impl House {
         }
     }
 
+    /// 偽のCLIの台本が、その動きに来るまで待つ。来なければ、サーバーの側の様子も見せる。
+    #[track_caller]
+    pub fn wait_do(&self, name: &str) {
+        let waited = std::panic::AssertUnwindSafe(|| self.records.wait_do(name));
+        if let Err(why) = std::panic::catch_unwind(waited) {
+            eprintln!("{:?} {}\n{}", self.kind, self.picture(), self.processes());
+            std::panic::resume_unwind(why);
+        }
+    }
+
+    /// 固まったわけを探すための、gitと、この一時フォルダに関わるプロセスの一覧。
+    fn processes(&self) -> String {
+        let mark = self.dir.path().file_name().unwrap().to_string_lossy();
+        let mut command = if std::env::consts::OS == "windows" {
+            let list = format!(
+                "Get-CimInstance Win32_Process | Where-Object {{ $_.Name -like 'git*' -or \
+                 $_.CommandLine -like '*{mark}*' }} | ForEach-Object {{ \"$($_.ProcessId) \
+                 $($_.ParentProcessId) $($_.CreationDate) $($_.Name) $($_.CommandLine)\" }}"
+            );
+            let mut command = Command::new("powershell");
+            command.args(["-NoProfile", "-NonInteractive", "-Command", &list]);
+            command
+        } else {
+            let mut command = Command::new("ps");
+            command.args(["-eo", "pid,ppid,etime,args"]);
+            command
+        };
+        configure_background(&mut command);
+        let out = command.output().map(|out| out.stdout).unwrap_or_default();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
     pub fn picture(&self) -> String {
         let all = |sql: &str| self.one(&format!("SELECT group_concat(x, char(10)) FROM ({sql})"));
         let mut all = vec![
@@ -527,6 +557,33 @@ pub fn acz() -> String {
     let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli");
     binary_of("acz-cli", &cli, "git-remote-acz");
     binary_of("acz-cli", &cli, "acz")
+}
+
+/// Tailscaleの口のように、別の番号を呼ぶときにも使う。
+pub fn call_at(
+    port: u32,
+    method: &str,
+    headers: &[(&str, &str)],
+    path: &str,
+    body: Option<&Value>,
+) -> Option<Told> {
+    let url = format!("http://127.0.0.1:{port}{path}");
+    let mut request = ureq::request(method, &url).timeout(LIMIT);
+    for (name, value) in headers.iter().filter(|(_, value)| !value.is_empty()) {
+        request = request.set(name, value);
+    }
+    let answer = match body {
+        Some(body) => request.send_json(body),
+        None => request.call(),
+    };
+    let answer = match answer {
+        Ok(answer) | Err(ureq::Error::Status(_, answer)) => answer,
+        Err(ureq::Error::Transport(_)) => return None,
+    };
+    let status = answer.status();
+    let body = answer.into_string().ok()?;
+    let body = serde_json::from_str(&body).unwrap_or(Value::Null);
+    Some(Told { status, body })
 }
 
 fn bearer(key: Option<&str>) -> String {

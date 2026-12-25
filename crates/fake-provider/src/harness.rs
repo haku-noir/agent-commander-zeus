@@ -11,6 +11,41 @@ use crate::{RECORD_ENV, SCRIPT_ENV};
 /// あるので、長くする。短いと、遅いだけなのか、固まったのかを、見分けられない。
 pub const LIMIT: Duration = Duration::from_secs(120);
 
+/// 捨てると消える、一時フォルダ。
+///
+/// 止めたCLIと、閉じかけているDBがフォルダをつかんでいる間は、Windowsでは消せない。離れるまで待って消す。
+/// フォルダの中を開いているものより、後に捨てられる所に置く。
+#[derive(Debug)]
+pub struct Folder(PathBuf);
+
+impl Folder {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let made = tempfile::tempdir().expect("一時フォルダを作る");
+        Self(made.keep())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while let Err(error) = std::fs::remove_dir_all(&self.0) {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return;
+            }
+            if Instant::now() >= end {
+                eprintln!("一時フォルダが残った: {}: {error}", self.0.display());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 /// 台本。行の番号は 1 から。
 #[derive(Debug, Clone, Default)]
 pub struct Script(Vec<Value>);

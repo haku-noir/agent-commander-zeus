@@ -11,7 +11,7 @@ use super::{TurnError, Want, time};
 use crate::StoreError;
 use crate::db::Writer;
 
-const AUTO_RESUME: &str = "auto_resume";
+pub(super) const AUTO_RESUME: &str = "auto_resume";
 
 /// 解除を待って続けられるThread。ほかに止める理由のあるものと、解除の時刻が分からないものは入らない
 #[derive(Debug, Clone, PartialEq, Eq)]

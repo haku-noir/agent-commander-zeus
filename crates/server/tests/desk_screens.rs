@@ -225,6 +225,10 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
     let approval = "/api/v1/approvals/00000000000000000000000001";
     vec![
         ("GET", "/api/v1/state".into()),
+        ("PATCH", "/api/v1/settings".into()),
+        ("POST", "/api/v1/tickets".into()),
+        ("GET", "/api/v1/notices".into()),
+        ("POST", "/api/v1/notices/read".into()),
         ("GET", "/api/v1/workspaces".into()),
         ("POST", "/api/v1/workspaces".into()),
         ("GET", "/api/v1/threads".into()),
@@ -237,6 +241,7 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", one("inputs")),
         ("POST", one("inputs/00000000000000000000000001/withdraw")),
         ("POST", one("stop")),
+        ("POST", one("close")),
         ("POST", one("release")),
         ("POST", one("resolve")),
         ("GET", "/api/v1/approvals".into()),
@@ -261,7 +266,7 @@ fn acz_53_no_screen_route_answers_an_agent() {
     let house = House::new(kind, &script);
     let _live = house.start();
     house.say("一番");
-    house.records.wait_do("hold");
+    house.wait_do("hold");
     let opened = house.records.of("command").pop().unwrap().to_string();
     assert!(opened.contains("needs_person"), "{opened}");
     assert!(!opened.contains("#open="), "{opened}");
@@ -415,6 +420,17 @@ fn acz_56_every_change_is_done_once() {
     let model = json!({ "model": "m2" });
     twice("PATCH", &house.thread(""), model, json!({ "model": null }));
 
+    let mode = json!({ "approval_mode": "turbo", "auto_resume": false });
+    twice(
+        "PATCH",
+        "/api/v1/settings",
+        mode,
+        json!({ "approval_mode": "auto" }),
+    );
+    let state = house.get("/api/v1/state");
+    let set = (&state["approval_mode"], &state["auto_resume"]);
+    assert_eq!(set, (&json!("turbo"), &json!(false)));
+
     let inputs = house.thread("inputs");
     twice(
         "POST",
@@ -422,7 +438,7 @@ fn acz_56_every_change_is_done_once() {
         json!({ "text": "一番" }),
         json!({ "text": "違う" }),
     );
-    house.records.wait_do("hold");
+    house.wait_do("hold");
     let wait = json!({ "text": "二番" });
     twice("POST", &inputs, wait, json!({ "now": true }));
     let turns = house.get(&house.thread("turns"));
@@ -657,6 +673,7 @@ fn a_long_read_does_not_hold_back_a_save() {
         config: house.at("conf"),
         url: "http://127.0.0.1:1".into(),
         screens: vec![],
+        remote: None,
         push_broker: false,
         push_hook: false,
         connected: vec![],

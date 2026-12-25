@@ -170,10 +170,7 @@ impl Inner {
             },
             ask,
         );
-        // 読めない名前なら、最も多く尋ねるモードにする
-        let mode = facts.approval_mode.as_deref();
-        let mode = mode.map_or(Some(ApprovalMode::default()), ApprovalMode::parse);
-        let mode = mode.unwrap_or(ApprovalMode::RequestReview);
+        let mode = ApprovalMode::in_use(facts.approval_mode.as_deref());
         match rule_under(judged, mode) {
             Ruling::Allow if unread => ask_person(
                 ApprovalKind::Run,

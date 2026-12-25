@@ -25,7 +25,7 @@ fn acz_7_killed_while_answering() {
         let house = House::new(kind, &script.with(text("続き")).then("complete"));
         let live = house.start();
         house.say("一番");
-        house.records.wait_do("hold");
+        house.wait_do("hold");
         house.until(RECEIVED, "11");
         house.say("二番");
         let before = house.cli_pids();
@@ -52,7 +52,7 @@ fn acz_7_killed_before_the_receipt() {
         let house = House::new(kind, &script);
         let live = house.start();
         house.say("一番");
-        house.records.wait_do("hold");
+        house.wait_do("hold");
         house.say("二番");
         let before = house.cli_pids();
         live.kill();
@@ -113,7 +113,7 @@ fn acz_7_killed_while_stopping() {
         let house = House::new(kind, &script);
         let live = house.start();
         house.say("一番");
-        house.records.wait_do("hold");
+        house.wait_do("hold");
         house.until(RECEIVED, "11");
         house.stop_talk();
         house.say("二番");
@@ -175,7 +175,7 @@ fn acz_7_killed_while_leaving() {
         let house = House::new(kind, &script);
         let live = house.start();
         house.say("一番");
-        house.records.wait_do("hold");
+        house.wait_do("hold");
         house.until(RECEIVED, "11");
         live.ask_to_stop();
         live.until_said("応答が終わるのを待って止める", 1);
@@ -204,7 +204,7 @@ fn a_planned_stop_waits_for_the_answer() {
         let key = house.root.sky().join("local.key");
         assert_eq!(std::fs::read_to_string(&key).unwrap().len(), 64);
         house.say("一番");
-        house.records.wait_do("wait");
+        house.wait_do("wait");
         house.until(RECEIVED, "11");
         live.ask_to_stop();
         live.until_said("応答が終わるのを待って止める", 1);
@@ -233,7 +233,7 @@ fn a_second_request_does_not_wait() {
     let house = House::new(kind, &script);
     let live = house.start();
     house.say("一番");
-    house.records.wait_do("hold");
+    house.wait_do("hold");
     house.until(RECEIVED, "11");
     live.ask_to_stop();
     live.until_said("応答が終わるのを待って止める", 1);
@@ -263,7 +263,7 @@ fn a_push_is_asked_and_never_sent() {
         let house = House::new(kind, &script);
         let live = house.start();
         house.say("一番");
-        house.records.wait_do("hold");
+        house.wait_do("hold");
         let ran = house.records.of("command");
         assert_eq!(ran.len(), 1, "{ran:?}");
         assert!(ran[0].to_string().contains("ACZ: 確認を求めた"), "{ran:?}");

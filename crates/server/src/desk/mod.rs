@@ -6,8 +6,10 @@
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
 //! - `shell`：Claudeのシェルの現在地。
 //! - `http`：受け付けの入口。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。
+//! - `changes`：画面への、変わったことの知らせ。
 //! - `talks`：実行係を使う、ただ一つの口。
 
+pub mod changes;
 pub mod env;
 pub mod gate;
 pub mod http;
@@ -30,12 +32,13 @@ use acz_provider_acp::link::AgyConnector;
 use acz_provider_claude::link::ClaudeConnector;
 use acz_provider_codex::link::CodexConnector;
 use acz_provider_traits::link::Connector;
-use acz_rules::ThreadId;
+use acz_rules::{RestartKind, ThreadId};
 use acz_runner::{News, Parts, Runner};
 use acz_store::{DataRoot, Programs, Reader, Settings, Started, TurnError, Ulid, Writer};
 use acz_tool_rules::SCRATCH_ENV;
 use acz_workspace_git::UserConfig;
 
+use changes::Changes;
 use gate::RuleGate;
 use keys::Keys;
 use pushes::Pushes;
@@ -55,6 +58,8 @@ pub struct Here {
     pub url: String,
     /// 画面の口の全部。`127.0.0.1:<番号>` か、Tailscaleの口の名前。
     pub screens: Vec<String>,
+    /// Tailscaleの口の、ブラウザから見た場所。開いていなければ `None`
+    pub remote: Option<String>,
     /// pushを、仲介役が受けられる（`acz_broker::check_equipment`）。
     pub push_broker: bool,
     /// 送る直前のフックも働く。
@@ -92,7 +97,11 @@ pub struct Desk {
     pub keys: Keys,
     pub talks: Talks,
     pub pushes: Pushes,
-    pub links: open::Links,
+    pub links: open::Codes,
+    pub tickets: open::Codes,
+    pub changes: Changes,
+    /// 始めたときの様子。
+    pub started: RestartKind,
     /// 最後に使った時刻を、DBに書いた時。
     browsers: Mutex<HashMap<Ulid, Instant>>,
     /// 画面のために読む口。許可の判断と会話の準備は、それぞれ別の口を使う。
@@ -115,16 +124,22 @@ impl Desk {
         let scene = TalkScene::new(here.clone(), shared.clone(), read()?, keys.clone());
         let gate = RuleGate::new(here.clone(), read()?);
         let reader = Mutex::new(read()?);
+        let changes = Changes::default();
+        let telling = changes.clone();
+        let told = move |one: News| {
+            telling.hear(&one);
+            news(one);
+        };
         let parts = Parts {
             connectors: connectors(&settings.programs),
             scene: Arc::new(scene),
             gate: Arc::new(gate),
-            news: Box::new(news),
+            news: Box::new(told),
             waits: settings.into(),
         };
         let started = Runner::start(writer, parts).map_err(|error| error.to_string());
         let (runner, started) = started?;
-        let talks = Talks::new(runner);
+        let talks = Talks::new(runner, changes.clone());
         let broker = Broker::new(acz_broker::Parts {
             books: talks.clone(),
             data: here.data.clone(),
@@ -138,7 +153,10 @@ impl Desk {
             keys,
             talks,
             pushes,
-            links: open::Links::default(),
+            links: open::Codes::links(),
+            tickets: open::Codes::tickets(),
+            changes,
+            started: started.kind,
             browsers: Mutex::default(),
             reader,
         };

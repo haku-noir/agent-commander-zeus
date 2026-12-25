@@ -3,10 +3,10 @@
 use acz_provider_traits::TurnInput;
 use acz_rules::Withdrawer;
 use acz_rules::{Hold, InputId, Op, ReleasedBy, ResolveTarget, Source, Stopper, ThreadId, TurnNo};
-use acz_runner::{Kept, LinkState, Linked, Request, Runner, Steered};
+use acz_runner::{Request, Runner, Steered};
 use acz_store::{
-    Content, EventRow, Fresh, NewThread, Operation, Source as _, SystemSource, ThreadChange,
-    ThreadRow, TurnRow, Ulid, With, Writer,
+    Applied, Content, EventRow, Fresh, NewThread, Operation, Source as _, SystemSource,
+    ThreadChange, ThreadRow, TurnRow, Ulid, With, Writer,
 };
 use axum::Router;
 use axum::extract::Path;
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use super::{Done, Range, number, short};
 use crate::desk::PROVIDERS;
+use crate::desk::changes::Link;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::talks::settled;
 
@@ -30,6 +31,7 @@ pub(super) fn router() -> Router<Hub> {
         .route(&one("/inputs"), post(say))
         .route(&one("/inputs/{input}/withdraw"), post(withdraw))
         .route(&one("/stop"), post(stop))
+        .route(&one("/close"), post(close))
         .route(&one("/release"), post(release))
         .route(&one("/resolve"), post(resolve))
 }
@@ -46,35 +48,6 @@ struct Shown {
     thread: ThreadRow,
     /// CLIの様子。開いていなければ `null`
     link: Option<Link>,
-}
-
-/// 停止を保存した後は、`sent` がなくても `stopping` の間は、CLIがまだ動いている。
-#[derive(Serialize)]
-struct Link {
-    now: &'static str,
-    /// 使っていないのに閉じないわけ。`working`、`booked`、`unknown`
-    kept: Option<&'static str>,
-    /// 裏で動いている処理の数。分からなければ `null`
-    running: Option<u32>,
-}
-
-impl From<&LinkState> for Link {
-    fn from(state: &LinkState) -> Self {
-        Self {
-            now: match state.now {
-                Linked::Idle => "idle",
-                Linked::Answering => "answering",
-                Linked::Stopping => "stopping",
-                Linked::Closing => "closing",
-            },
-            kept: state.kept().map(|kept| match kept {
-                Kept::Working(_) => "working",
-                Kept::Booked => "booked",
-                Kept::Unknown => "unknown",
-            }),
-            running: state.left.running,
-        }
-    }
 }
 
 fn shown(screen: &Screen, rows: Vec<ThreadRow>) -> Vec<Shown> {
@@ -197,6 +170,18 @@ fn provider(name: String) -> Result<String, Refused> {
     }
 }
 
+/// 今作った会話。
+fn made(done: &Applied) -> Vec<ThreadId> {
+    let Applied::First(items) = done else {
+        return vec![];
+    };
+    let ids = items
+        .iter()
+        .filter_map(|item| item.reference.rsplit('/').next());
+    let ids = ids.filter_map(|id| id.parse::<Ulid>().ok());
+    ids.map(|id| ThreadId(id.number())).collect()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Add {
@@ -239,9 +224,13 @@ async fn add(screen: Screen, Body(add): Body<Add>) -> Result<Json<Done>, Refused
             };
             writer.add_thread(&operation, &new)
         };
-        settled(screen.desk.talks.ask(|runner| runner.save(add)))
+        let done = settled(screen.desk.talks.ask(|runner| runner.save(add)))?;
+        for one in made(&done) {
+            screen.desk.changes.thread(one);
+        }
+        Ok::<_, Refused>(Json(done.into()))
     };
-    Ok(Json(blocking(work).await??.into()))
+    blocking(work).await?
 }
 
 /// 書いてあれば `Some`。`null` は「初めの値に戻す」なので、書いていないことと分ける。
@@ -305,9 +294,11 @@ async fn change(
             input: &input,
         };
         let change = |writer: &mut Writer| writer.change_thread(&operation, who, &change);
-        settled(screen.desk.talks.ask(|runner| runner.save(change)))
+        let done = settled(screen.desk.talks.ask(|runner| runner.save(change)))?;
+        screen.desk.changes.thread(who);
+        Ok::<_, Refused>(Json(done.into()))
     };
-    Ok(Json(blocking(work).await??.into()))
+    blocking(work).await?
 }
 
 // ── 入力 ──
@@ -348,8 +339,9 @@ fn once(
         input,
     };
     let save = |writer: &mut Writer| writer.turn_once(&operation, who, op, with);
-    let done = screen.desk.talks.ask(|runner| runner.save(save));
-    Ok(settled(done)?.into())
+    let done = settled(screen.desk.talks.ask(|runner| runner.save(save)))?;
+    screen.desk.changes.thread(who);
+    Ok(done.into())
 }
 
 /// 入力する（T1）か、差し込む（T13）。題がなければ、最初の入力から付ける。
@@ -434,6 +426,7 @@ fn name_talk(screen: &Screen, who: ThreadId, text: &str) {
     };
     let save = |writer: &mut Writer| writer.change_thread(&operation, who, &change);
     let _ = screen.desk.talks.ask(|runner| runner.save(save));
+    screen.desk.changes.thread(who);
 }
 
 /// 最初の、空でない行の初めの部分。
@@ -493,9 +486,34 @@ async fn stop(
     };
     let work = move || {
         let stop = |runner: &Runner| runner.stop(who, Stopper::User, request);
-        settled(screen.desk.talks.ask(stop))
+        let done = settled(screen.desk.talks.ask(stop))?;
+        screen.desk.changes.thread(who);
+        Ok::<_, Refused>(Json(done.into()))
     };
-    Ok(Json(blocking(work).await??.into()))
+    blocking(work).await?
+}
+
+/// 使っていないCLIを閉じる。裏の処理と予約は失われるので、`link.kept` を示してから頼む。次の入力は、同じ会話の
+/// 続きから開き直して送る。
+async fn close(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Body(ask): Body<Only>,
+) -> Result<Json<Done>, Refused> {
+    let who = talk(&thread)?;
+    let request = Request {
+        id: number(&ask.operation, "操作")?,
+        name: "close".into(),
+        caller: screen.caller(),
+        input: json!({ "thread": thread }),
+    };
+    let work = move || {
+        row(&screen, who)?;
+        let close = |runner: &Runner| runner.close_link(who, request);
+        let done = settled(screen.desk.talks.ask(close))?;
+        Ok(Json(done.into()))
+    };
+    blocking(work).await?
 }
 
 #[derive(Deserialize)]
@@ -542,8 +560,9 @@ async fn release(
                 error => error,
             })
         };
-        let done = screen.desk.talks.ask(|runner| runner.save(save));
-        Ok(Json(settled(done)?.into()))
+        let done = settled(screen.desk.talks.ask(|runner| runner.save(save)))?;
+        screen.desk.changes.thread(who);
+        Ok(Json(done.into()))
     };
     blocking(work).await?
 }

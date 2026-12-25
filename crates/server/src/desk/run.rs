@@ -23,7 +23,7 @@ use acz_store::{
     settings,
 };
 use tokio::runtime::Runtime;
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::http::{self, Hub};
@@ -118,10 +118,10 @@ fn unopened(data: &DataRoot, error: &StoreError) -> String {
 }
 
 /// 口の番号を取る。まだ受け付けないが、来た接続は待たされる。
-fn listen(port: u16) -> Result<TcpListener, String> {
+fn listen(port: u16, name: &str) -> Result<TcpListener, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port));
     listener.map_err(|error| {
-        format!("127.0.0.1:{port} で待ち受けられない。`acz.toml` の `port` で変えられる: {error}")
+        format!("127.0.0.1:{port} で待ち受けられない。`acz.toml` の `{name}` で変えられる: {error}")
     })
 }
 
@@ -131,8 +131,11 @@ fn serve(places: Places, settings: &Settings) -> Result<(), String> {
     }
     let data = &places.data.at;
     let writer = Writer::open(data, SystemSource).map_err(|error| unopened(data, &error))?;
-    let listener = listen(settings.port)?;
-    let mut server = Server::prepare(&places, settings, listener)?;
+    let mut listeners = vec![listen(settings.port, "port")?];
+    if let Some(remote) = &settings.remote {
+        listeners.push(listen(remote.port, "remote.port")?);
+    }
+    let mut server = Server::prepare(&places, settings, listeners)?;
     let mut writer = Some(writer);
     let mut failed: Vec<Instant> = vec![];
     while let Some(ready) = writer.take() {
@@ -183,8 +186,8 @@ struct Server<'a> {
     hub: Hub,
     tell: Sender<Event>,
     events: Receiver<Event>,
-    /// 受け付けを始めるまで、ここに置く。
-    listener: Option<TcpListener>,
+    /// 受け付けを始めるまで、ここに置く。このPCの中の口、あればTailscaleの口の順
+    listeners: Vec<TcpListener>,
     accepting: Option<Accepting>,
     // 最後に捨てる。答えの途中のものは待たない
     runtime: Option<Runtime>,
@@ -192,8 +195,8 @@ struct Server<'a> {
 
 /// 受け付けと、その間だけ使える `sky/local.key`。
 struct Accepting {
-    stop: oneshot::Sender<()>,
-    serving: JoinHandle<std::io::Result<()>>,
+    stop: watch::Sender<bool>,
+    serving: Vec<JoinHandle<std::io::Result<()>>>,
     _key: LocalKey,
 }
 
@@ -220,7 +223,7 @@ impl<'a> Server<'a> {
     fn prepare(
         places: &Places,
         settings: &'a Settings,
-        listener: TcpListener,
+        listeners: Vec<TcpListener>,
     ) -> Result<Self, String> {
         let not_started = |error: std::io::Error| format!("サーバーを始められない: {error}");
         let runtime = Runtime::new().map_err(not_started)?;
@@ -247,11 +250,19 @@ impl<'a> Server<'a> {
             );
         }
         let screen = format!("127.0.0.1:{}", settings.port);
+        let mut screens = vec![screen.clone()];
+        let remote = settings.remote.as_ref().map(|remote| remote.origin.clone());
+        if let (Some(origin), Some(listener)) = (&remote, listeners.get(1)) {
+            // 外から見た名前でも、このPCの中の番号でも、エージェントには呼ばせない
+            screens.extend(origin.strip_prefix("https://").map(String::from));
+            screens.push(listener.local_addr().map_err(not_started)?.to_string());
+        }
         let here = Here {
             data,
             config: places.config.at.clone(),
             url: format!("http://{screen}"),
-            screens: vec![screen],
+            screens,
+            remote,
             push_broker: equipment.helper,
             push_hook: equipment.hook,
             connected: vec![],
@@ -263,7 +274,7 @@ impl<'a> Server<'a> {
             hub: Hub::default(),
             tell,
             events,
-            listener: Some(listener),
+            listeners,
             accepting: None,
             runtime: Some(runtime),
         })
@@ -281,31 +292,42 @@ impl<'a> Server<'a> {
         let (desk, started) = opened.map_err(|why| format!("実行係を始められない: {why}"))?;
         let desk = Arc::new(desk);
         self.hub.show(Some(desk.clone()));
-        if let Some(listener) = self.listener.take() {
-            let accepting = self.accept(listener);
+        if !self.listeners.is_empty() {
+            let listeners = std::mem::take(&mut self.listeners);
+            let accepting = self.accept(listeners);
             let accepting = accepting.map_err(|error| format!("受け付けを始められない: {error}"));
             self.accepting = Some(accepting?);
         }
         println!("待ち受け: {}", self.here.url);
+        if let Some(remote) = &self.here.remote {
+            println!("Tailscaleの口: {remote}");
+        }
         self.tell_how(&started);
         Ok(desk)
     }
 
-    fn accept(&self, listener: TcpListener) -> std::io::Result<Accepting> {
+    fn accept(&self, listeners: Vec<TcpListener>) -> std::io::Result<Accepting> {
         let runtime = self.runtime.as_ref();
         let runtime = runtime.ok_or_else(|| std::io::Error::other("もう終えている"))?;
         let key = LocalKey::make(&self.here.data.sky(), &self.hub)?;
-        listener.set_nonblocking(true)?;
         let _inside = runtime.enter();
-        let listener = tokio::net::TcpListener::from_std(listener)?;
-        let (stop, stopped) = oneshot::channel::<()>();
-        let app = http::local(self.hub.clone());
-        let serving = axum::serve(listener, app).with_graceful_shutdown(async move {
-            let _ = stopped.await;
-        });
+        let stop = watch::Sender::new(false);
+        let remote = self.settings.remote.as_ref();
+        let mut apps = vec![http::local(self.hub.clone())];
+        apps.extend(remote.map(|remote| http::remote(self.hub.clone(), remote)));
+        let mut serving = vec![];
+        for (listener, app) in listeners.into_iter().zip(apps) {
+            listener.set_nonblocking(true)?;
+            let listener = tokio::net::TcpListener::from_std(listener)?;
+            let mut stopped = stop.subscribe();
+            let served = axum::serve(listener, app).with_graceful_shutdown(async move {
+                let _ = stopped.wait_for(|stopped| *stopped).await;
+            });
+            serving.push(runtime.spawn(async move { served.await }));
+        }
         Ok(Accepting {
             stop,
-            serving: runtime.spawn(async move { serving.await }),
+            serving,
             _key: key,
         })
     }
@@ -329,6 +351,7 @@ impl<'a> Server<'a> {
     /// 実行係を終える。返すのは、まだ使っているものを確かめる口。
     fn close(&self, desk: Arc<Desk>) -> Users {
         self.hub.show(None);
+        desk.changes.close();
         let users = desk.talks.users();
         desk.talks.close();
         users
@@ -380,9 +403,14 @@ impl<'a> Server<'a> {
             }
         }
         if let (Some(accepting), Some(runtime)) = (self.accepting.take(), &self.runtime) {
-            let _ = accepting.stop.send(());
-            let waiting = async { tokio::time::timeout(LAST_ANSWERS, accepting.serving).await };
-            let _ = runtime.block_on(waiting);
+            desk.changes.close();
+            accepting.stop.send_replace(true);
+            let last = async {
+                for one in accepting.serving {
+                    let _ = one.await;
+                }
+            };
+            let _ = runtime.block_on(async { tokio::time::timeout(LAST_ANSWERS, last).await });
         }
         self.close(desk);
         // 止める間に失敗したものは、ここまでに届いている

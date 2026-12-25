@@ -155,7 +155,6 @@ dependencies = [
  "acz-store",
  "rusqlite",
  "serde_json",
- "tempfile",
  "thiserror",
 ]
 
