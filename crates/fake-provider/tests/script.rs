@@ -2,8 +2,12 @@
 
 mod common;
 
+use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
+use acz_fake_provider::harness::Records;
+use acz_fake_provider::{RECORD_ENV, SCRIPT_ENV, SCRIPT_FILE, SESSION_ENV};
 use common::*;
 use serde_json::{Value, json};
 
@@ -108,4 +112,61 @@ fn each_launch_has_its_own_record() {
         records(dir.path(), 1)[0]["pid"],
         records(dir.path(), 2)[0]["pid"]
     );
+}
+
+/// 作業フォルダに置いた台本で動かすと、別のフォルダの会話とも、同じフォルダの次の会話とも、番号が重ならない。
+/// 付いた番号で、続きから開ける
+#[test]
+fn a_session_never_shares_its_number_with_another() {
+    let folders = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    for program in [CLAUDE, CODEX, ACP] {
+        let mut ids = Vec::new();
+        for folder in &folders {
+            let place = folder
+                .path()
+                .join(program.rsplit(['/', '\\']).next().unwrap());
+            std::fs::create_dir(&place).unwrap();
+            std::fs::write(place.join(SCRIPT_FILE), "").unwrap();
+            ids.extend([opened(program, &place, None), opened(program, &place, None)]);
+            let last = ids.last().unwrap().clone();
+            assert_eq!(opened(program, &place, Some(&last)), last);
+        }
+        let count = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "{program}: {ids:?}");
+    }
+}
+
+/// 会話を開き、その番号を返す。`resume` なら、その会話の続き。
+fn opened(program: &str, place: &Path, resume: Option<&str>) -> String {
+    let resume_args = resume.map(|id| ["--resume", id]);
+    let args = resume_args.iter().flatten().filter(|_| program == CLAUDE);
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(place)
+        .env_remove(SCRIPT_ENV)
+        .env_remove(RECORD_ENV)
+        .env_remove(SESSION_ENV)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let request = |method: &str, id: &str| {
+        let params = json!({ id: resume, "cwd": ".", "approvalsReviewer": "user" });
+        json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })
+    };
+    let open = match (program, resume) {
+        (CODEX, None) => request("thread/start", "x"),
+        (CODEX, Some(_)) => request("thread/resume", "threadId"),
+        (ACP, None) => request("session/new", "x"),
+        (ACP, Some(_)) => request("session/load", "sessionId"),
+        // Claudeは、起動したときに開く
+        _ => json!({}),
+    };
+    writeln!(child.stdin.take().unwrap(), "{open}").unwrap();
+    child.wait().unwrap();
+    let records = Records::new(place.join(format!("{SCRIPT_FILE}.records")));
+    let session = records.of("session").pop().expect("会話を開いた");
+    session["id"].as_str().unwrap().into()
 }

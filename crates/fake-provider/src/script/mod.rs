@@ -14,11 +14,11 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::{Provider, RECORD_ENV};
+use crate::{Provider, RECORD_ENV, SESSION_ENV};
 use parse::{Action, Line, Status, SteerMode};
 use record::Record;
 use session::{Open, Past, Session};
@@ -158,7 +158,7 @@ impl State {
     /// 会話を開き、この回の台本を選ぶ。
     fn open_session(&mut self, how: Open, instructions: Option<String>) -> Result<(), String> {
         let (number, claimed) = record::claim(&self.dir, "open-").map_err(|e| e.to_string())?;
-        let id = format!("fake-session-{number}");
+        let id = session_id(number);
         // 開けなかった会話は、回数に数えない。
         self.session =
             Session::open(&self.dir, self.provider, id, how, instructions).inspect_err(|_| {
@@ -328,6 +328,16 @@ fn complete(
         });
         state.session.save(&state.dir);
     }
+}
+
+/// `number` 回目に開いた会話の番号。回数は作業フォルダごとに数えるので、それだけでは、別のフォルダの会話と重なる。
+fn session_id(number: u32) -> String {
+    if let Ok(head) = std::env::var(SESSION_ENV) {
+        return format!("{head}-{number}");
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |now| now.as_nanos());
+    format!("fake-session-{number}-{now:x}-{:x}", std::process::id())
 }
 
 /// 台本を進められなくなった理由。
