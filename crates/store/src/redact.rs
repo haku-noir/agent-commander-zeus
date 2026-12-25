@@ -783,6 +783,8 @@ pub struct Erasing {
     guards: Vec<Guard>,
     /// 消したすぐ後にも残っていた所
     kept: Vec<Place>,
+    /// まだ保存していないものが残っていて、後から書かれ得る
+    unsettled: bool,
 }
 
 impl Writer {
@@ -966,11 +968,20 @@ impl Writer {
             places,
             guards,
             kept,
+            unsettled: false,
         })
     }
 }
 
 impl Erasing {
+    /// 保存していない文章を持ったままの会話がある。消し終えても、終わったことにせず、続きを待つ
+    pub fn unsettled(self) -> Self {
+        Self {
+            unsettled: true,
+            ..self
+        }
+    }
+
     /// 控えを直し、古い結果のファイルを消し、残っていないことを確かめる。会話は続けられる
     pub fn finish(self) -> Result<Erased, RedactError> {
         let Self {
@@ -982,6 +993,7 @@ impl Erasing {
             places,
             guards,
             mut kept,
+            unsettled,
         } = self;
         let Prepared {
             store,
@@ -1082,8 +1094,10 @@ impl Erasing {
         #[cfg(test)]
         crate::stop::at("redact:checked");
 
-        let clean =
-            checked.left.is_empty() && checked.unread.is_empty() && entry.stage >= Stage::Compacted;
+        let clean = !unsettled
+            && checked.left.is_empty()
+            && checked.unread.is_empty()
+            && entry.stage >= Stage::Compacted;
         let pending = !clean || !accepted.is_empty();
         let op = entry.op.clone();
         // 会話の保存が続いて、書く順番が回ってこなければ、途中の印を残し、次に開いたときに書く。

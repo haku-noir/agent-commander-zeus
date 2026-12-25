@@ -37,6 +37,7 @@ pub const QUICK: Waits = Waits {
     keep: Duration::ZERO,
     unused: Duration::from_secs(600),
     vague: Duration::from_secs(600),
+    pour: Duration::from_secs(20),
 };
 
 /// データを置くフォルダ。作った側だけが、捨てるときに消す。

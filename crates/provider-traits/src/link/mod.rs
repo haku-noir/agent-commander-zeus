@@ -17,7 +17,7 @@ use std::time::Duration;
 
 pub use acz_os_platform::ProcessId;
 pub use acz_rules::Token;
-use acz_rules::{VEIL, veil};
+use acz_rules::{VEIL, undecided, veil_after};
 
 pub use asks::{Asked, Asks, Dropped, Question};
 pub use process::{Exit, Heard, Launch, LineReader, LinkProcess};
@@ -76,11 +76,41 @@ impl EnvVars {
 
     /// 文章の中の鍵の値と、鍵らしい文字列を伏せる。
     pub fn redact(&self, text: &str) -> String {
-        let mut text = text.to_string();
-        for secret in self.secrets() {
-            text = text.replace(secret, VEIL);
+        self.redact_after("", text)
+    }
+
+    /// 続きの部分だけを、もう出した分（`acz_rules::trail`）とつないで見て伏せる。
+    pub fn redact_after(&self, before: &str, text: &str) -> String {
+        let (whole, from) = ([before, text].concat(), before.len());
+        let hits = self.secrets().flat_map(|secret| {
+            let hits = whole.match_indices(secret);
+            hits.map(|(at, _)| (at, at + secret.len()))
+        });
+        let mut hits: Vec<_> = hits.filter(|(_, end)| *end > from).collect();
+        hits.sort_unstable();
+        let (mut out, mut at) = (String::with_capacity(text.len()), from);
+        for (start, end) in hits {
+            if start >= at || at == from {
+                out.push_str(&whole[at..start.max(at)]);
+                out.push_str(VEIL);
+            }
+            at = at.max(end);
         }
-        veil(&text)
+        out.push_str(&whole[at..]);
+        veil_after(before, &out)
+    }
+
+    /// 続きが届くと鍵になり得るので、まだ保存できない終わりの、始まり。なければ `tail` の長さ。
+    pub fn undecided(&self, before: &str, tail: &str) -> usize {
+        // 初めの数文字だけなら、続きを伏せれば足りる。鍵の値の多くが当たるので、残すと、いつも待つことになる
+        const PART: usize = 4;
+        let begins = |(at, _): &(usize, char)| {
+            let part = &tail[*at..];
+            let mut secrets = self.secrets();
+            part.len() >= PART && secrets.any(|own| own.len() > part.len() && own.starts_with(part))
+        };
+        let known = tail.char_indices().find(begins).map(|(at, _)| at);
+        undecided(before, tail).min(known.unwrap_or(tail.len()))
     }
 }
 

@@ -109,6 +109,47 @@ fn pem(text: &str) -> Vec<Range<usize>> {
     found
 }
 
+/// 行を、語の順に読む途中。
+#[derive(Clone, Copy, Default)]
+struct Reading {
+    /// 前の語が `Bearer`。
+    bearer: bool,
+    /// 前の語が、`token:` か `token =` の、名前の所。
+    named: bool,
+}
+
+impl Reading {
+    /// 語の中の、伏せる所。
+    fn next(&mut self, word: &str) -> Option<Range<usize>> {
+        let pair = word.split_once(['=', ':']);
+        let whole = 0..word.len();
+        let hidden = if self.bearer {
+            Some(whole)
+        } else if self.named && looks_like_a_value(word) {
+            let inside = word.trim_matches(|c| QUOTES.contains(c));
+            let from = inside.as_ptr() as usize - word.as_ptr() as usize;
+            Some(from..from + inside.len())
+        } else if let Some(key) = key_in(word) {
+            Some(key)
+        } else {
+            pair.filter(|(key, value)| !value.is_empty() && names_a_secret(key))
+                .map(|(key, _)| key.len() + 1..word.len())
+        };
+        // 空白を挟まない文章では、前の文に続けて書かれる
+        let before = word.len().checked_sub("bearer".len());
+        let parts = before.and_then(|at| word.split_at_checked(at));
+        self.bearer = parts.is_some_and(|(before, word)| {
+            word.eq_ignore_ascii_case("bearer") && !before.ends_with(in_a_key)
+        });
+        // `=` だけの語は、前の名前を引き継ぐ
+        self.named = match word {
+            "=" | ":" => self.named,
+            _ => names_a_secret(word) && pair.is_none_or(|(_, value)| value.is_empty()),
+        };
+        hidden
+    }
+}
+
 /// 伏せる所。始まりの順に並び、重ならない。
 fn spans(text: &str) -> Vec<Range<usize>> {
     let mut found = pem(text);
@@ -117,29 +158,10 @@ fn spans(text: &str) -> Vec<Range<usize>> {
         *next += line.len() + 1;
         Some((start, line))
     }) {
-        let (mut bearer, mut named) = (false, false);
+        let mut reading = Reading::default();
         for (at, word) in words(line) {
             let at = start + at;
-            let pair = word.split_once(['=', ':']);
-            let whole = 0..word.len();
-            let hidden = if core::mem::take(&mut bearer) {
-                Some(whole)
-            } else if named && looks_like_a_value(word) {
-                let inside = word.trim_matches(|c| QUOTES.contains(c));
-                let from = inside.as_ptr() as usize - word.as_ptr() as usize;
-                Some(from..from + inside.len())
-            } else if let Some(key) = key_in(word) {
-                Some(key)
-            } else {
-                pair.filter(|(key, value)| !value.is_empty() && names_a_secret(key))
-                    .map(|(key, _)| key.len() + 1..word.len())
-            };
-            bearer = word.eq_ignore_ascii_case("bearer");
-            // `token:` と `token =` の次の語。`=` だけの語は、前の名前を引き継ぐ
-            named = match word {
-                "=" | ":" => named,
-                _ => names_a_secret(word) && pair.is_none_or(|(_, value)| value.is_empty()),
-            };
+            let hidden = reading.next(word);
             found.extend(hidden.map(|own| at + own.start..at + own.end));
         }
     }
@@ -152,6 +174,107 @@ fn spans(text: &str) -> Vec<Range<usize>> {
         }
     }
     merged
+}
+
+/// 続きが届くと鍵になり得るので、まだ保存できない終わりの、始まり。なければ `tail` の長さ。
+///
+/// `before` は、同じ文章の、もう出した分（[`trail`]）。`password=` の後やPEMの中のように、続きだけを伏せれば足りる
+/// ものは、残さなくてよい。[`veil_after`] が、`before` とつないで見つける。
+pub fn undecided(before: &str, tail: &str) -> usize {
+    let whole = [before, tail].concat();
+    let hidden = spans(&whole)
+        .last()
+        .is_some_and(|own| own.end == whole.len());
+    if hidden || whole.ends_with(char::is_whitespace) {
+        return tail.len();
+    }
+    let start = whole.rfind('\n').map_or(0, |at| at + 1);
+    let (mut reading, mut last) = (Reading::default(), None);
+    for (at, word) in words(&whole[start..]) {
+        last = Some((start + at, word, reading.named));
+        reading.next(word);
+    }
+    let Some((at, word, named)) = last else {
+        return tail.len();
+    };
+    let value = named && word.is_ascii() && !matches!(word, "=" | ":");
+    let heads = HEADS.iter().flat_map(|head| word.match_indices(head));
+    let begun = heads
+        .filter(|(at, _)| !word[..*at].ends_with(in_a_key) && word[*at..].chars().all(in_a_key));
+    let begun = begun.map(|(inside, _)| at + inside);
+    let from = begun.chain(value.then_some(at)).min();
+    let from = from.map_or(tail.len(), |from| from.saturating_sub(before.len()));
+    from.min(tail.len())
+}
+
+/// 続きを伏せるのに要る、出した分の終わり。文章が届くたびに見るので、短くする。
+///
+/// 要るのは、終わりの語と、その前の語（`Bearer` か、`token =` の名前）。伏せている途中なら、何の続きかが分かる分。
+pub fn trail(text: &str) -> String {
+    /// 終わりの語が長いとき
+    const LONGEST: usize = 512;
+    /// 伏せている途中の、初めと終わり。終わりは、PEMの終わりの行が切れ目にかかっても分かる長さ
+    const MARK: usize = 64;
+    let last = |text: &str, most: usize| -> String {
+        text[text.ceil_char_boundary(text.len().saturating_sub(most))..].into()
+    };
+    if let Some(open) = pem(text).last().filter(|own| own.end == text.len()) {
+        let inside = &text[open.start..];
+        let name = "PRIVATE KEY-----";
+        if let Some(at) = inside.find(name) {
+            let (head, body) = inside.split_at(at + name.len());
+            return [head, "\n", &last(body, MARK)].concat();
+        }
+    }
+    let line = text.rfind('\n').map_or(0, |at| at + 1);
+    let all: Vec<_> = words(&text[line..]).collect();
+    let done = text.ends_with(char::is_whitespace);
+    let (word, before) = match all.split_last() {
+        Some(((at, _), before)) if !done => (line + at, before),
+        _ => (text.len(), &all[..]),
+    };
+    // 前の語。間の `=` だけの語は、名前を引き継ぐ
+    let named = before
+        .iter()
+        .rposition(|(_, word)| !matches!(*word, "=" | ":"));
+    let start = named.map_or(word, |at| line + before[at].0);
+    // PEMの見出しの途中かもしれない
+    let begun = text[line..word].rfind("-----BEGIN");
+    let start = begun.map_or(start, |at| start.min(line + at));
+    let kept = [&last(&text[start..word], LONGEST), &text[word..]].concat();
+    let from = kept.len() - (text.len() - word);
+    let hidden = spans(&kept)
+        .pop()
+        .filter(|own| own.end == kept.len() && own.start >= from);
+    match hidden {
+        // 長い値は、初めだけで、同じように伏せられる。数字を足すのは、値と見分けるのに要ることがあるため
+        Some(own) if own.len() > MARK => {
+            let value = &kept[own.start..kept.floor_char_boundary(own.start + MARK)];
+            [&last(&kept[..own.start], LONGEST), value, "0"].concat()
+        }
+        Some(_) => kept,
+        None => [&kept[..from], &last(&kept[from..], LONGEST)].concat(),
+    }
+}
+
+/// 続きの部分だけを、前とつないで見て伏せる。前から続く鍵は、残りを消す。
+pub fn veil_after(before: &str, text: &str) -> String {
+    let whole = [before, text].concat();
+    let from = before.len();
+    // 前の部分を出したときに、終わりまで伏せてあったか
+    let shown = spans(before).last().is_some_and(|own| own.end == from);
+    let (mut out, mut at) = (String::with_capacity(text.len()), from);
+    for own in spans(&whole).into_iter().filter(|own| own.end > from) {
+        if own.start >= from {
+            out.push_str(&whole[at..own.start]);
+        }
+        if own.start >= from || !shown {
+            out.push_str(VEIL);
+        }
+        at = own.end;
+    }
+    out.push_str(&whole[at..]);
+    out
 }
 
 /// 秘密らしい文字列を [`VEIL`] に替える。

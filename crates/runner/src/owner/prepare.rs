@@ -31,6 +31,8 @@ pub(super) struct Prep {
     pub stage: Stage,
     /// あきらめる時刻。あきらめた後は `None` で、スレッドが戻るのだけを待つ。
     until: Option<Instant>,
+    /// 読んだ後に、秘密を消した。使わずに、作り直す（`pour.rs`）。
+    pub stale: bool,
 }
 
 pub(super) enum Stage {
@@ -116,6 +118,7 @@ impl Owner {
             turn,
             stage: Stage::Thinking,
             until: Some(Instant::now() + self.shared.waits.prepare),
+            stale: false,
         });
         let scene = self.shared.scene.clone();
         self.away("acz-prepare", move || {
@@ -142,7 +145,10 @@ impl Owner {
     }
 
     /// この準備が、今もDBで準備中か。止めた、取り下げた、自分から始まる応答が入った、のどれかなら偽。
-    pub(super) fn still_wanted(&self) -> Result<bool, End> {
+    pub(super) fn still_wanted(&mut self) -> Result<bool, End> {
+        if self.drop_stale()? {
+            return Ok(false);
+        }
         let thread = self.shared.db.with(|writer| writer.thread(self.who))?;
         let now = thread.and_then(|t| t.preparing()).map(|(_, id)| id);
         let mine = self.prep.as_ref().filter(|prep| prep.until.is_some());
@@ -260,11 +266,13 @@ impl Owner {
                 id,
                 turn,
                 until,
+                stale,
             }) => {
                 self.prep = Some(Prep {
                     id,
                     turn,
                     until,
+                    stale,
                     stage: Stage::Thinking,
                 });
                 match self.still_wanted()? {

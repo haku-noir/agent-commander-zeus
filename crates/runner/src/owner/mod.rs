@@ -5,6 +5,7 @@
 
 mod leaving;
 mod orders;
+mod pour;
 mod prepare;
 mod signals;
 
@@ -34,6 +35,7 @@ use crate::{
     Heard, LinkState, Linked, News, NotClosed, OpenAs, PrepareError, Ready, Request, Steered,
 };
 pub(crate) use orders::Steer;
+pub(crate) use pour::Told;
 use prepare::Prep;
 pub(crate) use signals::LIMIT_MARGIN;
 
@@ -84,6 +86,12 @@ pub(crate) enum Msg {
     Signal { live: u64, signal: Signal },
     /// 合図の列が閉じた。
     Over { live: u64 },
+    /// 秘密を消すので、メモリに持っているものを書き出す。
+    Pour {
+        /// DBから、もう消した。前に読んだものを使わない。
+        erased: bool,
+        reply: Sender<(ThreadId, Told)>,
+    },
     /// 計画した停止。待つ時刻は [`Shared::leaving`]。
     Leave,
     /// 閉じて終わる。
@@ -279,6 +287,10 @@ impl Owner {
                 Msg::Signal { live, signal } if self.is_live(live) => self.on_signal(signal)?,
                 Msg::Over { live } if self.is_live(live) => self.force_exit()?,
                 Msg::Signal { .. } | Msg::Over { .. } => {}
+                Msg::Pour { erased, reply } => {
+                    let told = self.on_pour(erased)?;
+                    let _ = reply.send((self.who, told));
+                }
                 Msg::Leave => {
                     if let Some(until) = self.shared.leaving() {
                         self.on_leave(until)?;

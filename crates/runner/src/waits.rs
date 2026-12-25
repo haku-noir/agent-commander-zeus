@@ -25,6 +25,8 @@ pub struct Waits {
     pub unused: Duration,
     /// 中に残っているか分からないCLIを、使わないまま閉じるまで。
     pub vague: Duration,
+    /// 秘密を消すときに、会話の持ち主が、メモリの分を書き出すのを待つ上限。
+    pub pour: Duration,
 }
 
 /// 範囲は、設定を読むときに確かめてある。
@@ -40,6 +42,7 @@ impl From<&Settings> for Waits {
             keep: process.keep_after_answer,
             unused: process.close_unused,
             vague: process.close_unknown,
+            pour: Duration::from_secs(10),
         }
     }
 }
