@@ -120,6 +120,7 @@
 | `POST /agent/v1/thread/start` | `profile`（名前）、`workspace`、`provider`、`title`、`confirm`、`body` | 起動して、最初の依頼を送る |
 | `POST /agent/v1/thread/stop` | `thread` | 止める。応答の終わりは待たない |
 | `POST /agent/v1/thread/status` | `thread`、`limit`、`after`、`untold` | ほかの会話の様子。読む口なので、`operation` はない |
+| `POST /agent/v1/now` | `untold` | 今の仕事（Task、現在地、知識）を取り直す。読む口だが、返したものを今のTurnの一覧に残す |
 
 - 返すのは、`items`、`again`、`warnings`（記号 `code`、説明 `message`）。`receiver_held` は、相手が止まっていて、まだ読まないこと。`receiver_unknown` は、それを確かめられなかったこと。
 - 本文と返事の型は、`acz-cli` の `ask.rs`、`letters.rs`、`threads.rs` にあり、`acz` とサーバーで同じものを使う。

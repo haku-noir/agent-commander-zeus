@@ -254,6 +254,12 @@ fn what_cannot_be_sent_is_not_handed_over() {
         assert!(new.contains("（Turn 2 は、渡していない）"), "{new}");
         let why = "SELECT group_concat(reason || ref) FROM given_items WHERE how = 'omitted'";
         assert!(house.one(why).starts_with("unsendable") && house.one(why).ends_with("#turn=2-2"));
+        // 利用者には、抜いたことも伝える
+        let told = house.one(WHY);
+        assert!(
+            told.contains("Turn 2 は、送ってよいか確かめられないので"),
+            "{told}"
+        );
         // 抜いたTurnの制限は、新しい会話に付かない。その続きも、抜いたまま送る
         house.say("四番の依頼");
         house.until(STATES, "completed completed completed completed");
@@ -333,4 +339,75 @@ fn a_moved_talk_starts_a_new_session_there() {
     let theirs = acz_fake_provider::harness::Records::new(records);
     let input: String = theirs.of("stdin").iter().map(Value::to_string).collect();
     assert!(input.contains("一番の依頼") && input.contains("並びは新しい順"));
+}
+
+/// 上限を超えたら、送らずに止めて知らせる。縮めたら、一度だけ試し直す。まだ超えていれば、また止まる
+#[test]
+fn a_talk_over_the_limit_waits_until_something_is_made_smaller() {
+    let kind = Kind::Claude;
+    let house = House::new(kind, &answers(kind, &[&["一番の返答"]]));
+    let _live = house.start();
+    let holds = "SELECT group_concat(reason) FROM thread_holds";
+    let told = "SELECT count(*) FROM notifications WHERE kind = 'too_large'";
+    let write = |size: usize| {
+        let seen = house.get("/api/v1/instructions")["instructions"][0]["seen"].clone();
+        let body = json!({ "operation": new_operation(), "seen": seen, "text": "決".repeat(size) });
+        let done = house.change("PUT", "/api/v1/instructions", &body);
+        assert_eq!(done.status, 200, "{done:?}");
+    };
+    write(2700);
+    house.say("一番の依頼");
+    house.until(holds, "too_large");
+    house.until(told, "1");
+    let why = house.one("SELECT body FROM notifications WHERE kind = 'too_large'");
+    assert!(
+        why.contains("守ること") && why.contains("上限は8192バイト"),
+        "{why}"
+    );
+    write(2650);
+    house.until(told, "2");
+    house.until(holds, "too_large");
+    assert_eq!(house.arrivals("一番の依頼"), 0);
+    write(100);
+    house.until(STATES, "completed");
+    assert_eq!(
+        (house.one(holds), house.one(told)),
+        (String::new(), "2".into())
+    );
+    house.check();
+}
+
+/// `acz now` は、今の現在地を返し、渡したものの一覧に残す
+#[test]
+fn acz_24_what_is_opened_again_is_listed() {
+    each(|kind| {
+        let run = json!({ "do": "run", "argv": ["acz", "now"] });
+        let script = kind.begin(Script::new().with(launch(1)));
+        let script = script
+            .with(text("一番の返答。どちらにしますか"))
+            .then("complete");
+        let script = kind
+            .begin(script.with(launch(2)))
+            .with(run)
+            .then("complete");
+        let house = House::new(kind, &script);
+        let live = house.start();
+        house.say("一番の依頼");
+        house.until(STATES, "completed");
+        live.kill();
+        write_note(&house, 901, &line(NoteKind::Decided, "並びは新しい順"));
+        let _live = house.start();
+        house.say("二番の依頼");
+        house.until(STATES, "completed completed");
+        let ran = house.records.of("command").pop().unwrap();
+        let said = ran["stdout"].as_str().unwrap();
+        assert!(
+            said.contains("## 今の仕事：現在地") && said.contains("並びは新しい順"),
+            "{ran}"
+        );
+        assert!(!said.contains("今回の依頼（"), "{said}");
+        let listed = "SELECT group_concat(turn || how || section || range || (enforced_ai NOTNULL)) FROM given_items
+                      WHERE section = 'note' AND range NOTNULL";
+        assert_eq!(house.one(listed), "2openednotev11", "{kind:?}");
+    });
 }

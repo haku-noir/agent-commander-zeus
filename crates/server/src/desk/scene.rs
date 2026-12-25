@@ -4,15 +4,18 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use acz_provider_traits::link::{Aside, EnvVars};
-use acz_rules::ThreadId;
+use acz_rules::{ThreadId, wanted};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
 use acz_store::{Again, CutTurn, Reader, SentLetter, Session, SharedRow, TurnError, Ulid};
 
 use super::env::pick;
+use super::handover::{self, Work};
 use super::rules::{self, Now, Opened};
-use super::{Here, Keys, handover, letters};
+use super::sources::{Ask, LIMIT};
+use super::{Here, Keys, letters};
 
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
 #[derive(Clone)]
@@ -145,9 +148,10 @@ impl Scene for TalkScene {
             // 続けるSessionがなければ、伝えてあるものもない
             let squeezed = again == Again::Note;
             let told = session.map(|_| reader.told_rules(who, &provider, squeezed));
-            Ok((now.transpose()?, told.transpose()?.flatten()))
+            let size = (reader.value_now(who)?, reader.unreflected(who)?);
+            Ok((now.transpose()?, told.transpose()?.flatten(), size))
         });
-        let (now, told) = found.map_err(PrepareError::Materials)?;
+        let (now, told, (own, unreflected)) = found.map_err(PrepareError::Materials)?;
         let now = now.ok_or_else(|| cannot("この会話のProfileを読めない"))?;
         let run = &now.profile.content.run;
         let (model, effort) = run.on(&provider);
@@ -174,12 +178,41 @@ impl Scene for TalkScene {
             None => handover::why_new(turn, known.is_some(), &before),
         };
         let left_out = before.left_out.clone();
+        let context = &now.profile.content.context;
+        let scene = handover::scene(&before, again, session.is_some());
+        let ask = Ask {
+            thread: who,
+            provider: &provider,
+            wants: wanted(scene).work,
+            until: Instant::now() + LIMIT,
+        };
+        let both = self
+            .here
+            .sources
+            .read(&ask, context.knowledge != Some(false));
+        let work = Work::of(both, &own, &|value| value.allows(&provider));
+        if work.denied {
+            let why = format!("この会話のTaskを、{provider} に送ってよいか確かめられない");
+            let inputs = vec![];
+            return Err(PrepareError::ConfirmSend { why, inputs });
+        }
+        // 依頼の最初のTurnは、Taskを取得できるまで送らない（8章）
+        let first = turn.inputs.iter().any(|input| input.kind == "request");
+        if let Some(why) = work.unread.as_ref().filter(|_| first) {
+            return Err(PrepareError::Materials(format!(
+                "Taskを取得できない：{why}"
+            )));
+        }
+        let ask_note = handover::ask_for_note(&rules, unreflected);
         let around = handover::Around {
             who,
             rules: instructions.as_ref().map_or(0, String::len),
-            limits: &handover::limits(&now.profile.content.context),
+            limits: &handover::limits(context),
             cut,
             news,
+            ask_note,
+            scene,
+            work,
             request: std::mem::take(&mut input.text),
             rooms: &self.here.data.sky().join("push"),
             place: &cwd,

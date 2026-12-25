@@ -49,6 +49,16 @@ impl AiValue {
         self.all
     }
 
+    /// このプロバイダに送ってよい
+    pub fn allows(&self, provider: &str) -> bool {
+        self.of(provider) == Access::Allow
+    }
+
+    /// どのプロバイダにも、これから増えるものにも送ってよい
+    pub fn is_open(&self) -> bool {
+        *self == Self::open()
+    }
+
     /// どのプロバイダにも送れる
     pub(crate) fn open() -> Self {
         Self {

@@ -14,6 +14,7 @@ use acz_rules::{Note, NoteEdit, NoteItem, NoteKind, NoteLine, ThreadId, TurnNo, 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
+use super::freeze::{self, Resized};
 use super::names::id;
 use super::places::{ChangeError, item};
 use super::read::rows;
@@ -394,6 +395,22 @@ pub(super) fn read_with(
 }
 
 impl Writer {
+    /// エージェントが、応答中に開いたもの。今のTurnの一覧に足し、Turnの値も厳しくする。応答したことのない会話なら、
+    /// 残せないので偽。残せなければ、中身を返さない
+    pub fn opened(&mut self, who: ThreadId, given: Vec<GivenItem>) -> Result<bool, TurnError> {
+        self.change(|tx| {
+            let Some(seat) = seat(tx.conn(), &id(who.0))? else {
+                return Ok(false);
+            };
+            let records = Records {
+                given,
+                ..Records::default()
+            };
+            with::records(tx, who, TurnNo(seat.turn.cast_unsigned()), &records)?;
+            Ok(true)
+        })
+    }
+
     /// 現在地を直す。中身が変わったときだけ、版を足す。`seen` は、見ていたもの（[`NoteRow::seen`]）。
     ///
     /// `keys` は、文の中の、秘密らしい文字列のある行（1から）を返す。エージェントが書くときの、Turnと読んだ数は、
@@ -420,6 +437,7 @@ impl Writer {
             let created = new.is_some();
             if let Some(new) = new {
                 version = add(tx, who, by, &was, &new)?;
+                freeze::try_again(tx, &Resized::Thread(&me))?;
             }
             let mut done = item("thread", &me, None, created);
             done.version = Some(version.cast_unsigned());

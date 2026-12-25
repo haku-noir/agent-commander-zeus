@@ -628,10 +628,14 @@ impl Owner {
     }
 
     fn cannot_start_notice(&self, why: &str) -> Notice {
+        self.why_notice("cannot_start", why)
+    }
+
+    fn why_notice(&self, kind: &str, why: &str) -> Notice {
         let why = self.env.redact(why);
         let why = &why[..why.floor_char_boundary(2048)];
         Notice {
-            kind: "cannot_start".into(),
+            kind: kind.into(),
             thread: Some(self.who),
             body: json!({ "why": why }),
             once: None,
