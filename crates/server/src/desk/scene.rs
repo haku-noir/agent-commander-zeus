@@ -1,4 +1,5 @@
-//! 会話の開き方と、渡す文章。入力の文章は、そのまま渡す。前の応答が途中で終わっていれば、ACZからの一文を前に添える。
+//! 会話の開き方と、渡す文章。入力の文章は、そのまま渡す。前の応答が途中で終わっているか、「守ること」が変わって
+//! いれば、ACZからの文を前に添える。
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -7,9 +8,10 @@ use std::sync::{Mutex, PoisonError};
 use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{ThreadId, TurnSet};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare, plain_text};
-use acz_store::{CutTurn, GivenItem, Reader, TurnError};
+use acz_store::{CutTurn, GivenItem, Reader, SharedRow, TurnError, Ulid};
 
 use super::env::pick;
+use super::rules::{self, Now};
 use super::{Here, Keys};
 
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
@@ -86,13 +88,13 @@ impl TalkScene {
 impl Scene for TalkScene {
     fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError> {
         let who = turn.thread;
+        let cannot = |why: &str| PrepareError::CannotStart(why.into());
         let found = self.read(|reader| {
             let row = reader.thread_row(who)?;
             let place = reader.gate_facts(who)?.map(|facts| facts.place);
             Ok((row.zip(place), reader.pass_names()?, reader.cut_turn(who)?))
         });
-        let (found, names, cut) = found.map_err(PrepareError::Materials)?;
-        let cannot = |why: &str| PrepareError::CannotStart(why.into());
+        let (found, mut names, cut) = found.map_err(PrepareError::Materials)?;
         let (row, place) = found.ok_or_else(|| cannot("この会話は、もうない"))?;
         let provider = row
             .provider
@@ -106,30 +108,60 @@ impl Scene for TalkScene {
             .map_err(|why| cannot(&format!("一時フォルダを用意できない: {why}")))?;
         let workspace = row.workspace.parse();
         let workspace = workspace.map_err(|_| cannot("作業場所の番号を読めない"))?;
+        let profile = row.profile.parse();
+        let profile: Ulid = profile.map_err(|_| cannot("Profileの番号を読めない"))?;
+        let found = self.read(|reader| {
+            let now = reader.profile(profile)?.map(|profile| {
+                Ok::<_, TurnError>(Now {
+                    shared: reader.instructions(None)?,
+                    local: reader.instructions(Some(workspace))?,
+                    profile,
+                })
+            });
+            Ok((now.transpose()?, reader.told_rules(who, &provider)?))
+        });
+        let (now, told) = found.map_err(PrepareError::Materials)?;
+        let now = now.ok_or_else(|| cannot("この会話のProfileを読めない"))?;
+        let run = &now.profile.content.run;
+        let (model, effort) = run.on(&provider);
+        names.extend(run.env.iter().cloned());
+
+        // 新しい会話なら、指示欄だけで伝わる。続ける会話の欄は替わらないので、変わった部分を入力に添える
+        let rules = rules::parts(&now, &provider, &self.here.connected);
+        let instructions = rules::field(&rules);
+        let versions = |shared: &SharedRow| (shared.version > 0).then_some(shared.version);
+        let (shared, local) = (versions(&now.shared), versions(&now.local));
+        let changed = told.map(|told| rules::changed(&now, &rules, &told));
         let mut input = plain_text(&turn.inputs);
-        let added = cut.map(|cut| cut_words(&cut));
-        if let Some(added) = &added {
+        let cut = cut.map(|cut| cut_words(&cut));
+        let news = changed.as_deref().and_then(rules::words);
+        for added in [&news, &cut].into_iter().flatten() {
             input.text = format!("{added}\n\n{}", input.text);
+        }
+        let mut given: Vec<GivenItem> = cut.map(GivenItem::from_acz).into_iter().collect();
+        match changed {
+            Some(changed) => given.extend(rules::given(changed, true)),
+            None => given.extend(rules::given(rules, false)),
         }
         Ok(Ready {
             open: OpenAs {
                 env: self.env(&names, self.here.given(who, &provider)),
                 provider,
                 cwd,
-                model: row.model,
-                effort: row.effort,
-                instructions: None,
+                model: row.model.or(model),
+                effort: row.effort.or(effort),
+                instructions,
                 writable: vec![scratch],
-                web_search: false,
+                web_search: run.web_search,
                 stamp: String::new(),
             },
             input,
-            given: added.map(GivenItem::from_acz).into_iter().collect(),
+            given,
             left_out: TurnSet::default(),
             workspace,
-            profile: None,
-            shared: None,
-            local: None,
+            profile: Some((profile, now.profile.version)),
+            shared,
+            local,
         })
     }
 

@@ -1,4 +1,4 @@
-//! Profileと、共通の指示（7章）。エージェントは、この口を呼べない（ACZ-27）。
+//! Profile、共通の指示、「守ること」の分量（7章）。エージェントは、この口を呼べない（ACZ-27）。
 
 use std::collections::BTreeMap;
 
@@ -15,15 +15,16 @@ use serde_json::{Value, json};
 use super::{Done, number, provider, short, variable_names};
 use crate::desk::changes::Change;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
+use crate::desk::rules::{self, LIMIT, LIMIT_NAME, Now};
 use crate::desk::talks::settled;
 
 /// 一つの文の長さ（バイト）。これを超えると、ほかに何もなくても、「守ること」に収まらない。
-const LONGEST: usize = 8 * 1024;
+const LONGEST: usize = LIMIT as usize;
 /// スキルと、代わりの候補の数。
 const MOST: usize = 100;
 /// 上限を上書きできるまとまり（8章「分量」）と、その値の範囲（バイト）。
 const LIMITS: [&str; 6] = [
-    "rules",
+    LIMIT_NAME,
     "work",
     "knowledge",
     "history",
@@ -38,6 +39,7 @@ pub(super) fn router() -> Router<Hub> {
         .route("/api/v1/profiles/{profile}", get(show).patch(change))
         .route("/api/v1/profiles/{profile}/archive", post(archive))
         .route("/api/v1/instructions", get(instructions).put(instruct))
+        .route("/api/v1/rules", get(rules_now))
 }
 
 // ── Profile ──
@@ -349,6 +351,82 @@ async fn instruct(screen: Screen, Body(ask): Body<Instruct>) -> Result<Json<Done
         once(&screen, asked, |writer, op| {
             writer.change_instructions(op, place, &ask.seen, &text)
         })
+    };
+    blocking(work).await?
+}
+
+// ── 「守ること」 ──
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct For {
+    profile: String,
+    /// 書かなければ、作業場所の指示を除く。
+    workspace: Option<String>,
+    /// 書かなければ、Profileの値。それもなければ、`claude`。
+    provider: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Rules {
+    parts: Vec<PartRow>,
+    /// 全部を渡すときの分量。
+    bytes: u64,
+    /// 超えると、ほかに渡せるものが減る。
+    limit: u64,
+}
+
+#[derive(Serialize)]
+struct PartRow {
+    name: &'static str,
+    title: &'static str,
+    version: Option<i64>,
+    bytes: u64,
+    text: String,
+}
+
+/// 今の設定で、会話を開くときに渡す「守ること」。
+async fn rules_now(screen: Screen, Params(ask): Params<For>) -> Result<Json<Rules>, Refused> {
+    let profile = number(&ask.profile, "Profile")?;
+    let place = ask.workspace.as_deref().map(|id| number(id, "作業場所"));
+    let place = place.transpose()?;
+    let asked = ask.provider.map(provider).transpose()?;
+    let work = move || {
+        let desk = &screen.desk;
+        let (profile, shared, local) = desk.read(|reader| {
+            let local = place.map(|place| reader.instructions(Some(place)));
+            Ok((
+                reader.profile(profile)?,
+                reader.instructions(None)?,
+                local.transpose()?.unwrap_or_else(SharedRow::unwritten),
+            ))
+        })?;
+        let profile = profile.ok_or_else(|| Refused::not_found("そのProfileはない"))?;
+        let content = &profile.content;
+        let provider = asked.or(content.run.provider.clone());
+        let limit = content.context.limits.get(LIMIT_NAME).copied();
+        let now = Now {
+            shared,
+            local,
+            profile,
+        };
+        let provider = provider.as_deref().unwrap_or("claude");
+        let parts = rules::parts(&now, provider, &desk.here.connected);
+        let bytes = |text: &str| text.len() as u64;
+        Ok(Json(Rules {
+            bytes: rules::field(&parts).map_or(0, |all| bytes(&all)),
+            limit: limit.unwrap_or(LIMIT),
+            parts: {
+                let parts = parts.into_iter().map(|part| PartRow {
+                    name: part.name,
+                    title: part.title,
+                    version: part.version,
+                    bytes: bytes(&part.text),
+                    text: part.text,
+                });
+                parts.collect()
+            },
+        }))
     };
     blocking(work).await?
 }

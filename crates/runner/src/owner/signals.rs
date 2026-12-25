@@ -152,7 +152,7 @@ impl Owner {
                 session: Some(live.session),
                 model: live.open.model.clone(),
                 effort: live.open.effort.clone(),
-                profile: None,
+                profile: live.profile,
             }),
             ..With::default()
         };

@@ -407,6 +407,7 @@ impl Owner {
             session: id,
             name: session.as_ref().and_then(|s| s.name.clone()),
             needs_context: session.as_ref().is_none_or(|s| s.needs_context),
+            profile: ready.profile,
             model: None,
             running: Running::default(),
             stopping: None,
@@ -443,9 +444,10 @@ impl Owner {
 
     /// 送ると決めて保存し（T3）、権利を使い切ってから、一度だけ書く（T4）。
     fn commit(&mut self, ready: Ready) -> Result<(), End> {
-        let (Some(prep), Some(live)) = (self.prep.take(), &self.live) else {
+        let (Some(prep), Some(live)) = (self.prep.take(), &mut self.live) else {
             return Ok(());
         };
+        live.profile = ready.profile;
         let turn = prep.turn;
         let with = With {
             sending: Some(SendWith {

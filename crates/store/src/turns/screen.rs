@@ -2,6 +2,7 @@
 //!
 //! IDと時刻は、DBに書いたままの文字で返す。会話の値（送ってよいか）は、まだ返さない。
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use acz_rules::{ThreadId, Turn, TurnNo};
@@ -12,7 +13,7 @@ use serde_json::Value;
 use super::names::{self, id};
 use super::places::{APPROVAL_MODE, PASS_NAMES};
 use super::read::{self, Depth, rows};
-use super::with::ADDED;
+use super::with::{ADDED, IN_FIELD, ON_CHANGE, RULES};
 use super::{Together, TurnError, Want, limit, send_why_words};
 use crate::ai::{Access, AiValue};
 use crate::db::Reader;
@@ -52,6 +53,17 @@ pub struct CutTurn {
     pub why: String,
     /// 止めた会話
     pub by: Option<String>,
+}
+
+/// 今の会話に伝えてある「守ること」
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToldRules {
+    /// 部分の名前と、渡した文。まだ何も送っていなければ空
+    pub parts: BTreeMap<String, String>,
+    /// 会話を開いたときに、指示欄に入れた版
+    pub profile: Option<(String, i64)>,
+    pub shared: Option<i64>,
+    pub local: Option<i64>,
 }
 
 /// 会話の一行。一覧と、開いた会話の上に出す
@@ -440,9 +452,13 @@ impl Reader {
                 })
             })?;
             // 待ちに戻して送り直すと、同じ文がもう一行できる
-            let sql = "SELECT text FROM given_texts WHERE id IN (SELECT text_id FROM given_items
-                           WHERE thread_id = ?1 AND turn = ?2 AND section = ?3) ORDER BY id";
-            turn.added = rows(&self.conn, sql, params![me, no, ADDED], |row| row.get(0))?;
+            let sql =
+                "SELECT t.text FROM given_items AS g JOIN given_texts AS t ON t.id = g.text_id
+                       WHERE g.thread_id = ?1 AND g.turn = ?2 AND (g.section = ?3
+                           OR (g.section GLOB ?4 || '*' AND g.reason = ?5))
+                       GROUP BY t.id ORDER BY min(g.position)";
+            let which = params![me, no, ADDED, RULES, ON_CHANGE];
+            turn.added = rows(&self.conn, sql, which, |row| row.get(0))?;
         }
         Ok((found, more))
     }
@@ -462,6 +478,48 @@ impl Reader {
             Ok(why.map(|why| CutTurn { number, why, by }))
         });
         Ok(last.optional()?.flatten())
+    }
+
+    /// 今の会話に、もう伝えてある「守ること」。続けるSessionがなければ `None`。
+    ///
+    /// 指示欄に入れたものは、会話の最初に固定される。入力に添えたものは、受領されたものだけを数える。受領されずに
+    /// 終わったTurnの分は、読まれたか分からないため
+    pub fn told_rules(
+        &self,
+        who: ThreadId,
+        provider: &str,
+    ) -> Result<Option<ToldRules>, TurnError> {
+        let me = id(who.0);
+        let sql = "SELECT id, profile_id, profile_version, shared_version, workspace_version
+                   FROM sessions WHERE thread_id = ?1 AND provider = ?2 AND ended_at IS NULL
+                   ORDER BY id DESC LIMIT 1";
+        let mut read = self.conn.prepare_cached(sql)?;
+        let found = read.query_row([&me, provider], |row| {
+            let profile: Option<String> = row.get(1)?;
+            let told = ToldRules {
+                parts: BTreeMap::new(),
+                profile: profile.zip(row.get(2)?),
+                shared: row.get(3)?,
+                local: row.get(4)?,
+            };
+            Ok((row.get::<_, String>(0)?, told))
+        });
+        let Some((session, mut told)) = found.optional()? else {
+            return Ok(None);
+        };
+        let sql = "SELECT substr(g.section, length(?3) + 1), t.text
+                   FROM turns AS u JOIN given_items AS g ON (g.thread_id, g.turn) = (u.thread_id, u.number)
+                       JOIN given_texts AS t ON t.id = g.text_id
+                   WHERE u.thread_id = ?1 AND u.session_id = ?2 AND g.section GLOB ?3 || '*'
+                       AND (g.reason = ?4 OR u.received_at IS NOT NULL)
+                   ORDER BY u.answer_order, g.position";
+        let parts: Vec<(String, String)> =
+            rows(&self.conn, sql, [&me, &session, RULES, IN_FIELD], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        // 同じ部分は、後のものが残る
+        told.parts = parts.into_iter().collect();
+        Ok(Some(told))
     }
 
     /// 会話の記録を、書いた順に返す。まだ先（終わりの方から読むなら、前）があれば真

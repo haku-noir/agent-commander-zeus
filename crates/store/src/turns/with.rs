@@ -104,6 +104,13 @@ pub enum How {
 /// [`GivenItem::from_acz`] の `section`
 pub(super) const ADDED: &str = "acz";
 
+/// [`GivenItem::rule`] の `section` の始まり
+pub(super) const RULES: &str = "rules:";
+/// 指示欄に入れて渡した
+pub(super) const IN_FIELD: &str = "field";
+/// 変わったので、入力に添えて渡した
+pub(super) const ON_CHANGE: &str = "changed";
+
 #[derive(Debug, Clone)]
 pub struct GivenItem {
     pub how: How,
@@ -147,6 +154,17 @@ impl GivenItem {
                 enforced: Some(AiValue::open()),
             },
             ..Self::new(How::Given)
+        }
+    }
+
+    /// 「守ること」の一つの部分。`version` は、元の版。`changed` が偽なら指示欄に入れ、真なら入力に添えた
+    pub fn rule(part: &str, text: String, version: Option<i64>, changed: bool) -> Self {
+        let reason = if changed { ON_CHANGE } else { IN_FIELD };
+        Self {
+            section: Some(format!("{RULES}{part}")),
+            range: version.map(|version| format!("v{version}")),
+            reason: Some(reason.into()),
+            ..Self::from_acz(text)
         }
     }
 }

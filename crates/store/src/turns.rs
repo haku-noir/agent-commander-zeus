@@ -52,7 +52,7 @@ pub use pushed::{
 pub use restart::Started;
 pub use screen::{
     ApprovalRow, CutResult, CutTurn, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow, InputRow,
-    NoticeRow, Page, PushRow, RepositoryRow, ThreadRow, TurnRow, WorkspaceRow,
+    NoticeRow, Page, PushRow, RepositoryRow, ThreadRow, ToldRules, TurnRow, WorkspaceRow,
 };
 pub use session::Session;
 pub use view::{InputText, Standing, Watched};

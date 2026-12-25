@@ -99,6 +99,8 @@ struct Live {
     /// プロバイダ側のID。
     name: Option<String>,
     needs_context: bool,
+    /// 最後に渡した「守ること」の、Profileの版。自分から始まる応答にも、これを残す。
+    profile: Option<(Ulid, i64)>,
     model: Option<String>,
     /// プロバイダが、まだ終えていないもの。DBのTurnが先に終わっていても（停止）、終わりの知らせまで残る。
     running: Running,

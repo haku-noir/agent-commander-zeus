@@ -6,6 +6,7 @@
 |---|---|
 | `run.rs` | 始める順、始め直し、止める順 |
 | `scene.rs`、`env.rs`、`keys.rs` | 会話の開き方、渡す環境変数、会話の鍵 |
+| `rules.rs`、`first.rs` | 「守ること」の組み立てと、変わった部分。新しいデータに入れる、初めのProfileと共通の指示 |
 | `gate.rs`、`shell.rs` | 道具の許可の判断、シェルの現在地 |
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
 | `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵）、札 |
@@ -56,6 +57,7 @@
 | `POST …/archive` | | 片付ける。新しい会話で選べなくなる。使っている会話は、そのまま続く |
 | `GET /api/v1/instructions` | | 共通の指示。先頭が全体、続きが作業場所ごと。`unwritten` は、まだ書いていない所を書くときの `seen` |
 | `PUT /api/v1/instructions` | `workspace`、`seen`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの |
+| `GET /api/v1/rules` | `profile`、`workspace`、`provider` | 会話を開くときに渡す「守ること」。部分ごとの文と分量（`bytes`）、上限（`limit`） |
 | `GET /api/v1/approvals`、`/{許可}` | `waiting`、`limit` | 許可と確認。新しい順 |
 | `POST /api/v1/approvals/{許可}/answer` | `allow`、`text` | 許可に答える。一度だけ決まるので、`operation` は要らない。同じ答えの送り直しは受ける。pushの確認には使えない |
 | `POST /api/v1/approvals/{許可}/push/allow` | `hours`、`every_thread` | pushを許す。`hours`（1、4、8）を書くと、続くpushもまとめて許す。送るのは裏で、結果は `push.send_state` に出る。`operation` は要らず、同じ許し方の送り直しは受ける |
@@ -75,10 +77,10 @@
 - 断る答えは `{"error": <記号>, "message": <わけ>, "rule": <決まりの番号>}`。記号は `contracts/COMMON-CONTRACT.md` の2章と同じ。鍵がないか使えなければ `unauthorized`。
 - **pushを許せないとき**は `blocked` で断り、`needs` に、先に要るものを並べる。`audience`（公開の区分を決める）、`findings`（見つけたものの全部に印を付ける）、`scan`（調べ終わるのを待つ）、`once`（まとめては許せない。1回だけなら許せる）。
 - pushの許可、断り、凍結、解除などは、前に落ちたときの片付けが済むまで待たせ、サーバーを止める準備を始めたら `unavailable` で断る。
-- 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。
+- 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。会話を開くときに指示欄へ入れたものは、出さない。
 - 画面の口を足すときは、`screens/` に置く。鍵の確かめと入口の検査が、まとめて掛かる。`tests/desk_screens.rs` の `routes` にも足す。
 
-### Profile
+### Profileと「守ること」
 
 | 欄 | 中身 |
 |---|---|
@@ -89,6 +91,8 @@
 | `skills`、`context` | スキルの名前と、Contextの方針（`knowledge`、`limits`）。保存だけで、まだ使っていない |
 
 - 見た後にほかの操作で変わっていれば、`conflict` で断る。読み直して、もう一度直す。
+- 直したものは、使っている会話でも、次の応答から効く。会話の途中では指示欄が替わらないので、変わった部分を、次の入力に添えて渡す（応答の `added` に出る）。CLIは、同じ会話の続きから開き直す。
+- モデルと努力度は、会話の値、その会話のプロバイダについてProfileに書いた値、プロバイダの初めの値の順に決まる。
 
 ### 長くかかる仕事
 
