@@ -136,7 +136,7 @@ fn what_was_listed_is_used_only_once_and_soon() {
 
     listed(&broker, &forced);
     place.git("dst.git", &["update-ref", "refs/heads/main", &old]);
-    broker.0.lately.pass(Duration::from_secs(61));
+    broker.0.lately.pass();
     assert_eq!(why(&broker.offer(WHO, &forced)), ASKED);
     assert_eq!(place.one(BEFORE), old, "時間が過ぎた後");
 }

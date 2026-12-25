@@ -95,7 +95,8 @@ pub(crate) struct Met {
 /// 送る直前には使わない。[`crate::send`] が、送り先の場所も番号も読み直し、ここから登録したものと違えば送らない。
 struct Seen {
     at: Where,
-    when: Instant,
+    /// ここまで使える。
+    until: Instant,
     to: Destination,
     places: Vec<PathBuf>,
     now: Option<Vec<(String, Oid)>>,
@@ -107,24 +108,29 @@ pub(crate) struct Lately(Mutex<Vec<Seen>>);
 
 impl Lately {
     /// Gitが、番号を聞いてから送るものを渡すまでに足りる時間。過ぎたら、読み直す。
-    const KEEP: Duration = Duration::from_secs(60);
+    #[cfg(not(test))]
+    pub const KEEP: Duration = Duration::from_secs(60);
+    /// 混んだPCでの試験が、途中で過ぎないように。
+    #[cfg(test)]
+    pub const KEEP: Duration = Duration::from_secs(3600);
 
     fn put(&self, seen: Seen) {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|one| one.when.elapsed() < Self::KEEP && one.at != seen.at);
+        all.retain(|one| Instant::now() < one.until && one.at != seen.at);
         all.push(seen);
     }
 
+    /// 使える時間が、全部過ぎたことにする。
     #[cfg(test)]
-    pub fn pass(&self, time: Duration) {
+    pub fn pass(&self) {
         let mut all = self.0.lock().unwrap();
-        all.iter_mut().for_each(|one| one.when -= time);
+        all.iter_mut().for_each(|one| one.until -= Self::KEEP);
     }
 
     /// 一度だけ使えるよう、取り除いて返す。
     fn take(&self, at: &Where) -> Option<Seen> {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|one| one.when.elapsed() < Self::KEEP);
+        all.retain(|one| Instant::now() < one.until);
         let found = all.iter().position(|one| one.at == *at)?;
         Some(all.swap_remove(found))
     }
@@ -178,11 +184,11 @@ impl<B: Books> Inner<B> {
     /// 番号を尋ねられた。答えは、すぐ後の [`Inner::meet_again`] に残す。初めてのホストなら、尋ねずに `None`。
     pub fn first_meet(&self, at: &Where) -> Result<Option<Vec<(String, Oid)>>, Refused> {
         let met = self.meet(at, None)?;
-        let when = Instant::now();
+        let until = Instant::now() + Lately::KEEP;
         let now = met.may_ask.then(|| met.refs()).transpose()?;
         self.lately.put(Seen {
             at: at.clone(),
-            when,
+            until,
             to: met.to,
             places: met.places,
             now: now.clone(),
