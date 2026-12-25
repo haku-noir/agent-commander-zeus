@@ -17,6 +17,7 @@ pub mod gate;
 pub mod http;
 pub mod keys;
 mod letters;
+pub mod notes;
 pub mod open;
 pub mod pushes;
 pub mod rules;

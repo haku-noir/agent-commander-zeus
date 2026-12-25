@@ -88,9 +88,10 @@ pub use turns::{
 pub use turns::{
     Allowing, ApprovalRow, ChangeError, CheckList, ContextPolicy, CutResult, CutTurn, EventRow,
     GateFacts, GitPlace, GrantRow, GrantedPush, HoldRow, InputRow, MOST_WORDS, NewProfile,
-    NewThread, NewWord, NewWorkspace, NoticeRow, Page, ProfileChange, ProfileContent, ProfileRow,
-    PushRow, RepositoryChange, RepositoryPlace, RepositoryRow, RunAs, RunChoice, SendEnd,
-    SettingChange, SharedRow, StoredRef, ThreadChange, ThreadRow, ToSend, Together, ToldRules,
-    TurnRow, UnsettledPush, VersionRow, WordRow, WorkspaceRow, permissions_named, push_step_name,
+    NewThread, NewWord, NewWorkspace, NoteBy, NoteEntry, NoteRow, NoteVersion, NoticeRow, Page,
+    ProfileChange, ProfileContent, ProfileRow, PushRow, RepositoryChange, RepositoryPlace,
+    RepositoryRow, RunAs, RunChoice, SendEnd, SettingChange, SharedRow, StoredRef, ThreadChange,
+    ThreadRow, ToSend, Together, ToldRules, TurnRow, UnsettledPush, VersionRow, WordRow,
+    WorkspaceRow, note_kind_name, note_kind_named, permissions_named, push_step_name,
     send_why_words,
 };

@@ -635,7 +635,10 @@ fn acz_35_a_kill_while_freezing_or_thawing_leaves_no_half() {
     yard.say("二番");
     yard.settle();
     assert_eq!(yard.arrivals("二番"), 1);
-    assert_eq!(yard.one(STATES), "interrupted:server_crash completed");
+    // 初めに落とすのは、凍結が応答を止める前のことも、止めた後のこともある
+    let states = yard.one(STATES);
+    let either = ["server_crash", "stopped"].map(|why| format!("interrupted:{why} completed"));
+    assert!(either.contains(&states), "{states}");
     yard.check();
 }
 

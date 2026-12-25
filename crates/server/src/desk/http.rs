@@ -14,7 +14,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Router, middleware};
 use serde::de::DeserializeOwned;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
@@ -244,7 +244,7 @@ impl<T: DeserializeOwned> FromRequestParts<Hub> for Params<T> {
     }
 }
 
-/// 断った答え。本文は `{"error": <記号>, "message": <わけ>, "rule": <決まりの番号>, "needs": [<先に要るもの>]}`。記号は、製品間の約束の
+/// 断った答え。本文は `{"error": <記号>, "message": <わけ>, "rule": <決まりの番号>, "needs": [<先に要るもの>], "detail": {<直す所など>}}`。記号は、製品間の約束の
 /// 2章に合わせる。鍵のないものだけは `unauthorized`。DBの誤りの中身と、ほかの会話のことは入れない。
 #[derive(Debug)]
 pub struct Refused {
@@ -254,6 +254,8 @@ pub struct Refused {
     rule: Option<Rule>,
     /// 先に要るもの。
     needs: Vec<&'static str>,
+    /// 直す所など、画面が使うもの。書かれた文は入れない。
+    detail: Option<Value>,
 }
 
 impl Refused {
@@ -264,7 +266,13 @@ impl Refused {
             say: say.into(),
             rule: None,
             needs: vec![],
+            detail: None,
         }
+    }
+
+    pub fn with(self, detail: Value) -> Self {
+        let detail = Some(detail);
+        Self { detail, ..self }
     }
 
     pub fn invalid(say: impl Into<String>) -> Self {
@@ -368,11 +376,13 @@ impl From<ChangeError> for Refused {
             | ChangeError::TooManyWords { .. }
             | ChangeError::LocalOnly
             | ChangeError::NoProvider
+            | ChangeError::NotAnswering
             | ChangeError::Taken => Self::blocked(error.to_string()),
             ChangeError::NotPermitted | ChangeError::Wider => {
                 Self::not_permitted(error.to_string())
             }
             ChangeError::Stale => Self::conflict(error.to_string()),
+            ChangeError::Note(why) => super::screens::note_refusal(&why),
             ChangeError::Store(error) => error.into(),
         }
     }
@@ -430,6 +440,9 @@ impl IntoResponse for Refused {
         }
         if !self.needs.is_empty() {
             body["needs"] = json!(self.needs);
+        }
+        if let Some(detail) = self.detail {
+            body["detail"] = detail;
         }
         (self.status, Json(body)).into_response()
     }
