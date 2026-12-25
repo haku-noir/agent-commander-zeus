@@ -5,7 +5,6 @@ use acz_rules::Provider;
 use super::*;
 use crate::{Reading, StatusRow, Statuses};
 
-const OPEN: &str = r#"{"all":"allow"}"#;
 const NOT_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
 const NOT_CLAUDE: &str = r#"{"all":"allow","except":{"claude":"deny"}}"#;
 
@@ -30,18 +29,12 @@ fn value(place: &Place, who: u128, value: &str) {
     ));
 }
 
-/// 応答したTurnに、値を付ける。書くのはACZ-10
-fn valued(place: &Place) {
-    place.raw(&format!("UPDATE turns SET ai = '{OPEN}' WHERE ai IS NULL"));
-}
-
 /// 送れない会話は件数だけ、今の値より厳しくなる会話は番号だけ。選んで開けば、厳しくなるものも返す
 #[test]
 fn acz_23_47_a_list_shows_only_what_does_not_tighten_the_talk() {
     let place = talk();
     let mut writer = place.open().unwrap();
     answer(&mut writer, A);
-    valued(&place);
     place.raw("UPDATE threads SET title = '会話' || CAST(id AS INTEGER)");
     let all = list(&place, "claude");
     assert_eq!((ids(&all.rows).len(), all.withheld), (2, 0));
@@ -113,16 +106,27 @@ fn what_cannot_be_sent_does_not_move_the_order_or_the_time() {
         answer(&mut writer, who);
         tick(&mut writer);
     }
-    valued(&place);
     let before = list(&place, "claude");
     assert_eq!(ids(&before.rows), [4, 5], "最後に動いた順");
 
     // Aは、Claudeに送れないものを読んだ。そこから4へ届いた連絡も、送れない
     say(&mut writer, A, "続き");
     answering(&mut writer, A);
-    place.raw(&format!(
-        "UPDATE turns SET ai = '{NOT_CLAUDE}' WHERE thread_id = printf('%026d', 1) AND number = 2"
-    ));
+    let opened = GivenItem {
+        reference: Some("wmh:task/1".into()),
+        value: crate::Checked {
+            source: None,
+            enforced: Some(NOT_CLAUDE.parse().unwrap()),
+        },
+        ..GivenItem::new(How::Opened)
+    };
+    let records = Records {
+        given: vec![opened],
+        ..Records::default()
+    };
+    writer.record(A, TurnNo(2), &records).unwrap();
+    let mut words = letter(2, "送れない質問");
+    words.letter.as_mut().unwrap().reads = 1;
     let id = new_id(&mut writer);
     let ask = MessageOp::Send {
         id: MessageId(id),
@@ -130,7 +134,7 @@ fn what_cannot_be_sent_does_not_move_the_order_or_the_time() {
         from: A,
         to: four,
     };
-    writer.message(|_| ask, &letter(2, "送れない質問")).unwrap();
+    writer.message(|_| ask, &words).unwrap();
     let all = list(&place, "claude");
     assert_eq!(
         (ids(&all.rows), all.withheld),

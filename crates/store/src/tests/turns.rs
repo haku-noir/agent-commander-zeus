@@ -24,6 +24,7 @@ mod restored;
 mod running;
 mod same;
 mod status;
+mod values;
 
 pub(super) use erased::erase_b;
 pub(super) use pushed::{allow as allow_push, end as end_push};
@@ -815,11 +816,9 @@ fn of_two_operations_at_once_the_later_one_sees_the_earlier() {
     }
 }
 
-/// Aに、終わったTurnが `turns` 件ある
-fn long_talk(turns: u32) -> Place {
-    let place = talk();
+/// 一件ずつ確かめるトリガーを外して、まとめて入れる
+fn fill(place: &Place, rows: &str) {
     let conn = place.direct();
-    // 一件ずつ確かめるトリガーは、まとめて入れる間だけ外す
     let sql = "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name IN ('turns', 'turn_inputs')";
     let mut triggers = conn.prepare(sql).unwrap();
     let triggers = triggers
@@ -831,19 +830,24 @@ fn long_talk(turns: u32) -> Place {
         .map(|(name, _)| format!("DROP TRIGGER {name};"))
         .collect();
     let make: String = triggers.iter().map(|(_, sql)| format!("{sql};")).collect();
+    conn.execute_batch(&format!("BEGIN; {drop} {rows} {make} COMMIT;"))
+        .unwrap();
+}
+
+/// Aに、終わったTurnが `turns` 件ある
+fn long_talk(turns: u32) -> Place {
+    let place = talk();
     let body = "本文".repeat(300);
-    conn.execute_batch(&format!(
-        "BEGIN; {drop}
-         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {turns})
+    let rows = format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {turns})
          INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, ended_at,
              tokens, answer_order, included, ai)
          SELECT printf('%026d', 1), i, 'completed', 'x', 'x', 'x', 'x', json_array(printf('%026d', i)),
              i, iif(i = 1, '[]', json_array(json_array(1, i - 1))), '{{\"all\":\"allow\"}}' FROM n;
          INSERT INTO turn_inputs (id, thread_id, turn, kind, body, created_at)
-         SELECT printf('%026d', number), thread_id, number, 'user', '{body}', 'x' FROM turns;
-         {make} COMMIT;"
-    ))
-    .unwrap();
+         SELECT printf('%026d', number), thread_id, number, 'user', '{body}', 'x' FROM turns;"
+    );
+    fill(&place, &rows);
     place
 }
 

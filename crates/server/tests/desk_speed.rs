@@ -9,8 +9,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use acz_fake_provider::harness::Script;
-use acz_rules::{ThreadId, TurnNo};
-use acz_store::{Reader, Ulid};
+use acz_rules::{Provider, Reader as For, ThreadId, TurnNo};
+use acz_store::{Reader, Reading, Ulid};
 use rusqlite::OpenFlags;
 
 use common::live::*;
@@ -118,6 +118,11 @@ fn reading_stays_quick_with_many_talks() {
             assert_eq!(held, []);
         },
     );
+    let claude = Reading::by(For::Ai(Provider("claude".into())));
+    let listed = measure("会話からの一覧（acz thread status）", || {
+        let all = reader.statuses(who, 50, None, &claude).unwrap();
+        assert_eq!((all.rows.len(), all.withheld), (50, 0));
+    });
     let start = Instant::now();
     let _live = house.start();
     println!("起動: {:?}", start.elapsed());
@@ -125,8 +130,11 @@ fn reading_stays_quick_with_many_talks() {
     let first = house.get(&house.thread("events"));
     let before = first["events"][0]["seq"].as_i64().unwrap();
     // 準備の初めに待つ上限（2秒）に、収まること
-    let slow = (checked > Duration::from_secs(2)).then(|| "送ってよいか".to_string());
-    let mut slow: Vec<String> = slow.into_iter().collect();
+    let long = [("送ってよいか", checked), ("会話からの一覧", listed)];
+    let long = long
+        .iter()
+        .filter(|(_, took)| *took > Duration::from_secs(2));
+    let mut slow: Vec<String> = long.map(|(what, _)| what.to_string()).collect();
     let mut reads = |what: &str, path: &str| {
         let took = measure(what, || drop(house.get(path)));
         slow.extend((took > Duration::from_millis(500)).then(|| what.to_string()));

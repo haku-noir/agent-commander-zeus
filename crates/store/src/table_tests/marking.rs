@@ -75,6 +75,11 @@ const LEFT: &[(&str, &str, &str)] = &[
         "thread_id state why stopped_by prep_id returned tokens created_at sent_at received_at ended_at session_id model actual_model effort profile_id profile_version resumed answer_order included undone end_note",
     ),
     (
+        "入力までの値。Turnの値の一部で、送るか差し込むときに、一緒に書く。その後の分は、入力も書いた文も、戻すとなくなる",
+        "turns",
+        "ai_start",
+    ),
+    (
         "戻すと、すべての会話を止める",
         "thread_holds",
         "thread_id reason peer until tries at",

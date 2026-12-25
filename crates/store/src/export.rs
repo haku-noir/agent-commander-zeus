@@ -312,7 +312,7 @@ pub(crate) const LEFT_OUT: &[(&str, &str, &str)] = &[
     ("`path` から決まる照合キー", "workspaces", "path_key"),
     ("`path` から決まる照合キー", "path_rules", "path_key"),
     ("行の `ai` に出す", "threads", "ai"),
-    ("行の `ai` に出す", "turns", "ai"),
+    ("行の `ai` に出す", "turns", "ai ai_start"),
     (
         "その時だけの番号。準備と、プロバイダへ渡した入力の番号",
         "turns",

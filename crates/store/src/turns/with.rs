@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::names::id;
 use super::{Mismatch, Standing, TurnError, time};
 use crate::db::WriteTx;
-use crate::{AiValue, Kept, StoreError, Ulid, digest};
+use crate::{AiValue, Kept, StoreError, Ulid, digest, values};
 
 #[derive(Debug, Clone, Default)]
 pub struct With {
@@ -281,9 +281,7 @@ pub(super) fn records(
             }
         });
     }
-    for given in &records.given {
-        give(tx, &me, no, given)?;
-    }
+    give(tx, &me, no, &records.given)?;
     for usage in &records.usage {
         let (id, at) = (tx.new_id().map_err(StoreError::from)?, tx.now());
         let count = |n: Option<u64>| n.map(u64::cast_signed);
@@ -313,13 +311,37 @@ pub(super) fn records(
     Ok(made)
 }
 
-fn give(tx: &mut WriteTx<'_>, me: &str, no: i64, given: &GivenItem) -> Result<(), TurnError> {
+/// 渡したものと開いたものを足し、同じ保存でTurnの値も厳しくする。**`given_items` に足すのは、ここだけ**
+fn give(tx: &mut WriteTx<'_>, me: &str, no: i64, all: &[GivenItem]) -> Result<(), TurnError> {
+    let mut read = vec![];
+    for given in all {
+        let reference = given.reference.as_deref();
+        let mut value = given.value.clone();
+        if given.how != How::Omitted {
+            value.enforced = values::of_reference(tx.conn(), reference, value.enforced.as_ref())?;
+            read.push(values::of_item(reference, value.enforced.as_ref()));
+        }
+        add_given(tx, me, no, given, &value)?;
+    }
+    if !read.is_empty() {
+        values::opened(tx.conn(), me, no, &read)?;
+    }
+    Ok(())
+}
+
+fn add_given(
+    tx: &mut WriteTx<'_>,
+    me: &str,
+    no: i64,
+    given: &GivenItem,
+    value: &Checked,
+) -> Result<(), TurnError> {
     let text = given
         .text
         .as_ref()
         .map(|text| keep_text(tx, text))
         .transpose()?;
-    let (source, at, enforced) = checked(&given.value)?;
+    let (source, at, enforced) = checked(value)?;
     // 待ちに戻したTurn（T8）をもう一度送るときも、前の回の行は残るので、続きの番号から足す
     one(
         tx,

@@ -5,6 +5,9 @@
 //!
 //! 一つのTurnが読んだものは、保存してあるTurnの値、届いた入力、渡したものと開いたもの（`given_items`）の順に並べる。
 //! 依頼、返信、現在地の「それまでに読んだものの数」は、`given_items` の、省いていない行の数を指す。
+//!
+//! 保存するTurnの値は、[`sent`] と [`opened`] が、直接つながるものの保存してある値だけから決める。[`Computed`]
+//! は全部の会話を読むので、保存の中では使わない。保存した後に元が厳しくなった分は、[`Computed`] がたどる。
 
 use std::collections::BTreeMap;
 
@@ -12,7 +15,7 @@ use acz_rules::{
     BrokenFlow, CanGive, Item, Kept, Provider, Sending, ThreadFlow, ThreadId, TurnFlow, TurnNo,
     TurnSet, Values, Visibility, Written, combine, compute,
 };
-use rusqlite::{Connection, Row};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::ai::{Access, AiValue};
 use crate::{StoreError, Ulid, digest};
@@ -73,7 +76,7 @@ enum Read {
     },
 }
 
-/// 一つのTurnが読んだもの
+/// 一つのTurnが読んだもの。初めに入力までの値、終わりに保存してあるTurnの値が付く
 #[derive(Default)]
 struct Reads {
     all: Vec<Read>,
@@ -190,16 +193,16 @@ fn number(turn: i64) -> TurnNo {
 
 /// 行の数を、読んだものの数に直す。記録より多ければ、確かめられない
 fn resolve(upto: &BTreeMap<At, Vec<usize>>, at: At, rows: Option<u64>) -> Written {
-    // 何も読んでいないTurnには、保存してある値だけがある
     let known = upto.get(&at).map_or(&[0][..], Vec::as_slice);
+    // 初めの一つは、入力までの値。終わりの一つは、保存してあるTurnの値
     let reads = match rows {
-        None => known.last().copied(),
-        Some(rows) => usize::try_from(rows)
-            .ok()
-            .and_then(|rows| known.get(rows).copied()),
+        None => known.last().map(|all| all + 2),
+        Some(rows) => {
+            let rows = usize::try_from(rows).ok();
+            rows.and_then(|rows| known.get(rows)).map(|some| some + 1)
+        }
     };
-    // 初めの一つは、保存してあるTurnの値
-    let reads = reads.map_or(usize::MAX, |reads| reads + 1);
+    let reads = reads.unwrap_or(usize::MAX);
     Written {
         thread: at.0,
         turn: at.1,
@@ -310,33 +313,51 @@ fn given(
     Ok(())
 }
 
-/// ACZの中の参照なら、書いた所。たどれない形なら `None`
-fn inside(
-    reference: &str,
-    messages: &BTreeMap<String, Message>,
-    last: Option<&Visibility>,
-) -> Option<Vec<Read>> {
+/// ACZの中の参照
+enum Inside<'a> {
+    /// 役割と作業場所。値がない
+    Plain,
+    Message(&'a str),
+    /// 会話と、Turnの範囲
+    Turns(&'a str, u64, u64),
+}
+
+/// たどれない形なら `None`
+fn acz(reference: &str) -> Option<Inside<'_>> {
     let (kind, rest) = reference.strip_prefix("acz:")?.split_once('/')?;
     match kind {
-        // 役割と作業場所には、値がない
-        "profile" | "workspace" => Some(vec![]),
-        "message" => Some(of_message(messages.get(rest)?, last.cloned())),
+        "profile" | "workspace" => Some(Inside::Plain),
+        "message" => Some(Inside::Message(rest)),
         "thread" => {
             let (thread, turns) = rest.split_once("#turn=")?;
             let (first, end) = turns.split_once('-').unwrap_or((turns, turns));
             let (first, end): (u64, u64) = (first.parse().ok()?, end.parse().ok()?);
             // 広すぎる範囲は、たどらずに、確かめた値だけを使う
-            let turns = (first..=end).take(1000);
+            (end.checked_sub(first)? < 1000).then_some(Inside::Turns(thread, first, end))
+        }
+        _ => None,
+    }
+}
+
+/// ACZの中の参照なら、書いた所
+fn inside(
+    reference: &str,
+    messages: &BTreeMap<String, Message>,
+    last: Option<&Visibility>,
+) -> Option<Vec<Read>> {
+    Some(match acz(reference)? {
+        Inside::Plain => vec![],
+        Inside::Message(id) => of_message(messages.get(id)?, last.cloned()),
+        Inside::Turns(thread, first, end) => {
             let thread = thread_id(thread);
             let one = |turn| Read::Written {
                 at: (thread, TurnNo(turn)),
                 rows: None,
                 last: last.cloned(),
             };
-            (end.checked_sub(first)? < 1000).then(|| turns.map(one).collect())
+            (first..=end).map(one).collect()
         }
-        _ => None,
-    }
+    })
 }
 
 fn flows(conn: &Connection, reads: &BTreeMap<At, Reads>) -> Result<Vec<ThreadFlow>, StoreError> {
@@ -353,7 +374,7 @@ fn flows(conn: &Connection, reads: &BTreeMap<At, Reads>) -> Result<Vec<ThreadFlo
         let turns = vec![];
         threads.insert(id, ThreadFlow { id, value, turns });
     }
-    let sql = "SELECT thread_id, number, ai, answer_order, included, undone FROM turns
+    let sql = "SELECT thread_id, number, ai, answer_order, included, undone, ai_start FROM turns
                ORDER BY thread_id, answer_order IS NULL, answer_order, number";
     let mut statement = conn.prepare(sql)?;
     let mut rows = statement.query([])?;
@@ -381,14 +402,14 @@ fn flows(conn: &Connection, reads: &BTreeMap<At, Reads>) -> Result<Vec<ThreadFlo
             },
         };
         last = sending.order;
-        let stored = read(row.get(2)?);
-        let stored = match (stored, order) {
+        let end = read(row.get(2)?);
+        let start = match (read(row.get(6)?).or_else(|| end.clone()), order) {
             // 送ったのに値がなければ、確かめたことがない
             (None, Some(_)) => Kept::default(),
             (None, None) => Kept::new(None, Some(Visibility::open())),
             (value, _) => Kept::new(None, value),
         };
-        let mut items = vec![Item::Source(stored)];
+        let mut items = vec![Item::Source(start)];
         for one in reads.get(&(id, no)).map_or(&[][..], |reads| &reads.all) {
             items.push(match one.clone() {
                 Read::Source(kept) => Item::Source(kept),
@@ -398,6 +419,8 @@ fn flows(conn: &Connection, reads: &BTreeMap<At, Reads>) -> Result<Vec<ThreadFlo
                 },
             });
         }
+        let end = end.unwrap_or_else(Visibility::open);
+        items.push(Item::Source(Kept::new(None, Some(end))));
         flow.turns.push(TurnFlow {
             no,
             sending,
@@ -412,4 +435,197 @@ fn ranges(text: &str) -> Result<TurnSet, StoreError> {
     let ranges: Vec<(u64, u64)> = serde_json::from_str(text)?;
     let ranges = ranges.into_iter().map(|(a, b)| (TurnNo(a), TurnNo(b)));
     Ok(TurnSet::from_ranges(ranges))
+}
+
+// ── 保存する値 ──
+
+/// Turnの値を保存する。**`turns` の値を書くのは、ここだけ。** 厳しくする向きにしか変えない。
+/// 値が厳しくなったときに一緒に保存するものは、ここに足す
+fn tighten(
+    conn: &Connection,
+    (thread, turn): (&str, i64),
+    start: &Visibility,
+    end: &Visibility,
+) -> Result<(), StoreError> {
+    let sql = "SELECT ai_start, ai FROM turns WHERE thread_id = ?1 AND number = ?2";
+    let mut find = conn.prepare_cached(sql)?;
+    let (old_start, old_end) = find.query_row(params![thread, turn], |row| {
+        Ok((read(row.get(0)?), read(row.get(1)?)))
+    })?;
+    let start = combine([start].into_iter().chain(&old_start));
+    let end = combine([&start, end].into_iter().chain(&old_end));
+    if (Some(&start), Some(&end)) == (old_start.as_ref(), old_end.as_ref()) {
+        return Ok(());
+    }
+    let sql = "UPDATE turns SET ai_start = ?3, ai = ?4 WHERE thread_id = ?1 AND number = ?2";
+    let (start, end) = (from_rules(&start), from_rules(&end));
+    conn.prepare_cached(sql)?
+        .execute(params![thread, turn, start, end])?;
+    Ok(())
+}
+
+/// 送ったTurnの値を決める。送ったとき（T3、T6、T14）と、応答中に差し込んだとき（T13）に、入力を書いた後に呼ぶ
+pub(crate) fn sent(conn: &Connection, thread: &str, turn: i64) -> Result<(), StoreError> {
+    let sql = "SELECT threads.ai, answer_order, included FROM turns JOIN threads ON id = thread_id
+               WHERE thread_id = ?1 AND number = ?2 AND answer_order IS NOT NULL";
+    let mut find = conn.prepare_cached(sql)?;
+    let found = find.query_row(params![thread, turn], |row| {
+        Ok((read(row.get(0)?), row.get(1)?, row.get(2)?))
+    });
+    let Some((own, order, included)) = found.optional()? else {
+        return Ok(());
+    };
+    let mut parts = vec![own.unwrap_or_else(closed)];
+    parts.extend(context(conn, thread, order, included)?);
+
+    let sql =
+        "SELECT message_id, kind IN ('request', 'question', 'reply', 'notice'), origin_ref IS NOT NULL,
+                      source_ai, enforced_ai
+               FROM turn_inputs WHERE thread_id = ?1 AND turn = ?2 AND withdrawn_at IS NULL";
+    let mut inputs = conn.prepare_cached(sql)?;
+    let mut rows = inputs.query(params![thread, turn])?;
+    while let Some(row) = rows.next()? {
+        // ACZの知らせ（催促など）と取り下げは、本文を渡さない
+        if row.get(1)?
+            && let Some(id) = row.get::<_, Option<String>>(0)?
+        {
+            parts.push(letter(conn, &id)?);
+        }
+        if row.get(2)? {
+            parts.push(kept(row, 3)?.usable());
+        }
+    }
+    let start = combine(&parts);
+    let end = combine(&items(conn, thread, turn, None)?);
+    tighten(conn, (thread, turn), &start, &end)
+}
+
+/// 送ったTurnに、渡したものか開いたものを足した。`all` は、その値
+pub(crate) fn opened(
+    conn: &Connection,
+    thread: &str,
+    turn: i64,
+    all: &[Visibility],
+) -> Result<(), StoreError> {
+    let sql = "SELECT ai_start FROM turns WHERE thread_id = ?1 AND number = ?2 AND answer_order IS NOT NULL";
+    let mut find = conn.prepare_cached(sql)?;
+    let start = find.query_row(params![thread, turn], |row| Ok(read(row.get(0)?)));
+    match start.optional()?.flatten() {
+        Some(start) => tighten(conn, (thread, turn), &start, &combine(all)),
+        // まだ送っていないTurnでは、送るときに合わせる。送ったのに値がなければ、もうどこにも送れない
+        None => Ok(()),
+    }
+}
+
+/// 一覧に残す値。ACZの中のもので、まだ確かめていなければ、元の値を写す。後で元をたどらずに済むように
+pub(crate) fn of_reference(
+    conn: &Connection,
+    reference: Option<&str>,
+    own: Option<&AiValue>,
+) -> Result<Option<AiValue>, StoreError> {
+    let found = match (own, reference.and_then(acz)) {
+        (Some(own), _) => return Ok(Some(own.clone())),
+        (None, None | Some(Inside::Plain)) => return Ok(None),
+        (None, Some(Inside::Message(id))) => letter(conn, id)?,
+        (None, Some(Inside::Turns(thread, first, end))) => {
+            let ranges = TurnSet::from_ranges([(TurnNo(first), TurnNo(end))]);
+            combine(&turns(conn, thread, &ranges)?)
+        }
+    };
+    Ok(Some(from_rules(&found)))
+}
+
+/// 一覧の一行の値
+pub(crate) fn of_item(reference: Option<&str>, own: Option<&AiValue>) -> Visibility {
+    match (own, reference) {
+        (Some(own), _) => to_rules(own),
+        (None, None) => Visibility::open(),
+        (None, Some(reference)) => match acz(reference) {
+            Some(Inside::Plain) => Visibility::open(),
+            _ => closed(),
+        },
+    }
+}
+
+/// 会話に入っている前のTurnの値
+fn context(
+    conn: &Connection,
+    thread: &str,
+    order: i64,
+    included: Option<String>,
+) -> Result<Vec<Visibility>, StoreError> {
+    if let Some(included) = included {
+        return turns(conn, thread, &ranges(&included)?);
+    }
+    let sql = "SELECT DISTINCT ai FROM turns WHERE thread_id = ?1 AND answer_order < ?2";
+    let mut find = conn.prepare_cached(sql)?;
+    let found = find.query_map(params![thread, order], |row| Ok(read(row.get(0)?)))?;
+    found
+        .map(|one| Ok(one?.unwrap_or_else(closed)))
+        .collect::<Result<_, _>>()
+}
+
+/// 送ったTurnの値。記録のないTurnがあれば、確かめられない
+fn turns(conn: &Connection, thread: &str, of: &TurnSet) -> Result<Vec<Visibility>, StoreError> {
+    let sql = "SELECT ai, count(*) FROM turns
+               WHERE thread_id = ?1 AND number BETWEEN ?2 AND ?3 AND answer_order IS NOT NULL GROUP BY ai";
+    let mut find = conn.prepare_cached(sql)?;
+    let mut all = vec![];
+    for (first, last) in of.ranges() {
+        let (first, last) = (first.0.cast_signed(), last.0.cast_signed());
+        let mut known = 0;
+        let mut rows = find.query(params![thread, first, last])?;
+        while let Some(row) = rows.next()? {
+            all.push(read(row.get(0)?).unwrap_or_else(closed));
+            known += row.get::<_, i64>(1)?;
+        }
+        if known != last - first + 1 {
+            all.push(closed());
+        }
+    }
+    Ok(all)
+}
+
+/// 依頼か返信の値。書いた時までの値と、付いているTaskの値
+fn letter(conn: &Connection, id: &str) -> Result<Visibility, StoreError> {
+    let sql = "SELECT from_thread, from_turn, written_reads, task_ref IS NOT NULL, source_ai, enforced_ai,
+                   (SELECT ifnull(ai_start, ai) FROM turns WHERE thread_id = from_thread AND number = from_turn)
+               FROM messages WHERE id = ?1";
+    let mut find = conn.prepare_cached(sql)?;
+    let mut rows = find.query([id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(closed());
+    };
+    let (thread, turn, reads): (String, i64, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+    let mut parts = items(conn, &thread, turn, Some(reads))?;
+    if parts.len() as i64 != reads {
+        return Ok(closed());
+    }
+    parts.push(read(row.get(6)?).unwrap_or_else(closed));
+    if row.get(3)? {
+        parts.push(kept(row, 4)?.usable());
+    }
+    Ok(combine(&parts))
+}
+
+/// Turnで渡したものと開いたものの値。`first` があれば、初めのその数だけ
+fn items(
+    conn: &Connection,
+    thread: &str,
+    turn: i64,
+    first: Option<i64>,
+) -> Result<Vec<Visibility>, StoreError> {
+    let sql = "SELECT ref, enforced_ai FROM given_items
+               WHERE thread_id = ?1 AND turn = ?2 AND how <> 'omitted' ORDER BY position LIMIT ?3";
+    let mut find = conn.prepare_cached(sql)?;
+    // 負の数は、上限なし
+    let mut rows = find.query(params![thread, turn, first.unwrap_or(-1)])?;
+    let mut all = vec![];
+    while let Some(row) = rows.next()? {
+        let own: Option<String> = row.get(1)?;
+        let own = own.map(|own| own.parse().unwrap_or_else(|_| AiValue::closed()));
+        let reference: Option<String> = row.get(0)?;
+        all.push(of_item(reference.as_deref(), own.as_ref()));
+    }
+    Ok(all)
 }
