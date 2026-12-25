@@ -103,6 +103,35 @@ fn only_one_of_the_answers_given_at_once_takes_effect() {
     assert_eq!(house.records.of("command").len(), allowed);
 }
 
+/// 作業フォルダの中に書くのは尋ねず、外に書くのは尋ねて、許されるまで書かない
+#[test]
+fn a_file_outside_the_place_is_written_only_when_allowed() {
+    each(|kind| {
+        let writes = |script: Script, path: &str| {
+            script
+                .with(json!({ "do": "ask", "path": path }))
+                .with(json!({ "do": "run", "argv": ["git", "--version"] }))
+        };
+        let script = writes(kind.begin(Script::new()), "src/inside.txt");
+        let script = writes(script, "../elsewhere/a.txt").then("complete");
+        let house = House::new(kind, &script);
+        let _live = house.start();
+        house.say("一番");
+        let to = asked(&house);
+        assert_eq!(house.records.of("command").len(), 1, "{kind:?}");
+        let subject = house.one("SELECT subject FROM approvals");
+        let subject: Value = serde_json::from_str(&subject).unwrap();
+        assert_eq!(subject["act"]["do"], "write", "{kind:?} {subject}");
+        let path = subject["act"]["path"].as_str().unwrap();
+        assert!(path.contains("elsewhere"), "{kind:?} {subject}");
+        assert_ne!(subject["reasons"], json!([]), "{kind:?}");
+        let allow = json!({ "allow": true });
+        assert_eq!(house.change("POST", &to, &allow).status, 200);
+        house.until(STATES, "completed");
+        assert_eq!(house.records.of("command").len(), 2, "{kind:?}");
+    });
+}
+
 /// モードを緩めても、もう尋ねているものは、利用者の答えを待つ。次からは尋ねない
 #[test]
 fn a_looser_mode_leaves_what_was_already_asked() {
@@ -278,4 +307,53 @@ fn a_title_given_by_hand_stays() {
     let mut house = house;
     house.who = ThreadId(1);
     assert_eq!(name(&house, json!({ "title": "x" })), 404);
+}
+
+/// 作るときに付けた題も、発言で変わらない。空なら、付けていないのと同じ
+#[test]
+fn a_talk_is_made_with_or_without_a_title() {
+    let kind = Kind::Claude;
+    let mut house = House::new(kind, &kind.begin(Script::new()).then("complete"));
+    let _live = house.start();
+    let place = house.get("/api/v1/workspaces")["workspaces"][0]["id"].clone();
+    let make = |house: &House, title: &str| {
+        let body = json!({ "operation": new_operation(), "workspace": place,
+                           "provider": "claude", "title": title });
+        house.change("POST", "/api/v1/threads", &body)
+    };
+    assert_eq!(make(&house, &"a".repeat(201)).status, 400);
+    for (title, shown) in [("決めた題", "決めた題"), ("  ", "最初の発言")] {
+        let told = make(&house, title);
+        assert_eq!(told.status, 200, "{told:?}");
+        let id = told.body["items"][0]["ref"].as_str().unwrap();
+        let id: acz_store::Ulid = id.rsplit('/').next().unwrap().parse().unwrap();
+        house.who = ThreadId(id.number());
+        house.say("最初の発言");
+        house.until("SELECT count(*) FROM turns WHERE state <> 'completed'", "0");
+        assert_eq!(house.get(&house.thread(""))["title"], shown);
+    }
+}
+
+/// 保管した会話は、読めるが、入力も変更も受けない
+#[test]
+fn an_archived_talk_can_only_be_read() {
+    let kind = Kind::Claude;
+    let house = House::new(kind, &kind.begin(Script::new()).then("complete"));
+    let _live = house.start();
+    house.say("一番");
+    house.until(STATES, "completed");
+    house.sql("UPDATE threads SET archived_at = '2026-01-01T00:00:00.000Z'");
+    for (method, path, mut body) in [
+        ("POST", house.thread("inputs"), json!({ "text": "二番" })),
+        ("PATCH", house.thread(""), json!({ "title": "x" })),
+    ] {
+        body["operation"] = json!(new_operation());
+        let told = house.change(method, &path, &body);
+        let told = (told.status, told.body["error"].as_str());
+        assert_eq!(told, (409, Some("blocked")), "{path}");
+    }
+    let all = house.get("/api/v1/threads");
+    assert!(all["threads"][0]["archived_at"].is_string());
+    let turns = house.get(&house.thread("turns"));
+    assert_eq!(turns["turns"].as_array().unwrap().len(), 1);
 }

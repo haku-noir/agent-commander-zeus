@@ -286,4 +286,125 @@ mod tests {
         assert!(!is_loopback_origin("https://localhost:5173"));
         assert!(!is_loopback_origin("http://localhost@example.com"));
     }
+
+    const HOST: &str = "zeus.example.test:8443";
+    const HERE: &str = "https://zeus.example.test:8443";
+    const LOGIN: (&str, &str) = ("tailscale-user-login", "dev@example.test");
+
+    fn headers(all: &[(&'static str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in all {
+            headers.append(*name, value.parse().unwrap());
+        }
+        headers
+    }
+
+    fn remote(method: Method, all: &[(&'static str, &str)]) -> Result<Caller, Rejection> {
+        let config = RemoteConfig {
+            port: 4421,
+            origin: HERE.into(),
+            allowed_logins: vec!["dev@example.test".into(), "second@example.test".into()],
+        };
+        check_remote(&config, &method, "/api/v1/threads", &headers(all))
+    }
+
+    /// 名前の似たホスト、二つ以上のログイン名、許していないログイン名は、どれも受けない
+    #[test]
+    fn only_the_right_host_and_one_allowed_login_come_in() {
+        let ask = |host: &str, logins: &[&str]| {
+            let logins = logins.iter().map(|login| (LOGIN.0, *login));
+            let all: Vec<_> = [("host", host)].into_iter().chain(logins).collect();
+            remote(Method::GET, &all).err()
+        };
+        assert_eq!(ask(HOST, &[LOGIN.1]), None);
+        assert_eq!(ask(HOST, &["Second@example.test"]), None);
+        for host in [
+            "example.test",
+            "127.0.0.1:4421",
+            "localhost",
+            "zeus.example.test",
+            "zeus.example.test:9999",
+            "zeus.example.test.example.org:8443",
+        ] {
+            assert_eq!(
+                ask(host, &[LOGIN.1]),
+                Some(Rejection::HostMismatch),
+                "{host}"
+            );
+        }
+        assert_eq!(remote(Method::GET, &[LOGIN]), Err(Rejection::HostMismatch));
+        assert_eq!(ask(HOST, &[]), Some(Rejection::LoginMissing));
+        let two = [LOGIN.1, "second@example.test"];
+        assert_eq!(ask(HOST, &two), Some(Rejection::LoginAmbiguous));
+        for login in [
+            "",
+            "dev",
+            "dev@example.test.example.org",
+            "dev@example.test, second@example.test",
+        ] {
+            let told = ask(HOST, &[login]);
+            assert_eq!(told, Some(Rejection::LoginNotAllowed), "{login}");
+        }
+    }
+
+    /// 変えることと、知らせにつなぐことは、画面を配った場所からだけ受ける
+    #[test]
+    fn writes_and_sockets_come_only_from_the_screen_itself() {
+        let ask = |method: Method, more: &[(&'static str, &str)]| {
+            remote(method, &[&[("host", HOST), LOGIN], more].concat()).err()
+        };
+        let site = |site| ("sec-fetch-site", site);
+        for origin in [
+            "https://example.org",
+            "http://zeus.example.test:8443",
+            "https://zeus.example.test",
+            "https://zeus.example.test:8443.example.org",
+            "null",
+        ] {
+            let told = ask(Method::POST, &[("origin", origin), site("same-origin")]);
+            assert_eq!(told, Some(Rejection::OriginMismatch), "{origin}");
+        }
+        let without = ask(Method::POST, &[site("same-origin")]);
+        assert_eq!(without, Some(Rejection::OriginMismatch));
+        let here = ("origin", HERE);
+        assert_eq!(ask(Method::POST, &[here, site("same-origin")]), None);
+        let away = Some(Rejection::FetchMetadataMismatch);
+        for from in ["cross-site", "same-site", "none"] {
+            assert_eq!(ask(Method::POST, &[here, site(from)]), away, "{from}");
+        }
+        assert_eq!(ask(Method::POST, &[here]), away);
+        let socket = ("upgrade", "websocket");
+        assert_eq!(ask(Method::GET, &[socket, here]), None);
+        for wrong in [&[socket][..], &[socket, ("origin", "https://example.org")]] {
+            assert_eq!(ask(Method::GET, wrong), Some(Rejection::OriginMismatch));
+        }
+    }
+
+    #[test]
+    fn the_local_port_takes_only_what_comes_from_this_computer() {
+        let ask = |method, all: &[(&'static str, &str)]| check_local(&method, &headers(all)).err();
+        let host = ("host", "127.0.0.1:4420");
+        assert_eq!(ask(Method::GET, &[host]), None);
+        assert_eq!(ask(Method::GET, &[]), Some(Rejection::HostMismatch));
+        for name in [
+            "tailscale-user-login",
+            "tailscale-user-name",
+            "tailscale-headers-info",
+            "tailscale-anything-else",
+        ] {
+            let told = ask(Method::GET, &[host, (name, "x")]);
+            assert_eq!(told, Some(Rejection::TailscaleHeaderOnLocalPort), "{name}");
+        }
+        // ブラウザでない呼び出しと、このPCの中のページからは、変えられる
+        let own = ("origin", "http://127.0.0.1:4420");
+        assert_eq!(ask(Method::POST, &[host]), None);
+        let same = ("sec-fetch-site", "same-origin");
+        assert_eq!(ask(Method::POST, &[host, own, same]), None);
+        let page = ("origin", "http://localhost:3000");
+        let told = ask(
+            Method::POST,
+            &[host, page, ("sec-fetch-site", "cross-site")],
+        );
+        assert_eq!(told, Some(Rejection::FetchMetadataMismatch));
+    }
 }
