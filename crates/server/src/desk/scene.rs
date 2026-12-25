@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use acz_provider_traits::link::{Aside, EnvVars};
-use acz_rules::{ThreadId, TurnSet};
+use acz_rules::ThreadId;
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
-use acz_store::{CutTurn, GivenItem, Reader, SentLetter, SharedRow, TurnError, Ulid};
+use acz_store::{Again, CutTurn, Reader, SentLetter, Session, SharedRow, TurnError, Ulid};
 
 use super::env::pick;
 use super::rules::{self, Now, Opened};
-use super::{Here, Keys, letters};
+use super::{Here, Keys, handover, letters};
 
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
 #[derive(Clone)]
@@ -102,12 +102,27 @@ impl Scene for TalkScene {
         let provider = row
             .provider
             .ok_or_else(|| cannot("プロバイダが決まっていない"))?;
+        let workspace: Ulid = row
+            .workspace
+            .parse()
+            .map_err(|_| cannot("作業場所の番号を読めない"))?;
+        // 作業場所を移ったら、前のSessionは続けない
+        let known = turn.session(&provider);
+        let session = known.filter(|session| session.workspace == workspace);
+        let was_read = |session: &Session| self.read(|reader| reader.was_read(who, session.id));
+        let was_read = session.map(was_read).transpose();
+        let was_read = was_read.map_err(PrepareError::Materials)?.unwrap_or(false);
+        let again = handover::again(session, was_read);
         // 準備の初めに確かめる。送れないか、確かめられない依頼と返信があれば、何も渡さない（ACZ-23、ACZ-24）
-        let unsendable = |reader: &Reader| reader.unsendable(who, turn.turn, &provider);
-        let inputs = self.read(unsendable).map_err(PrepareError::Materials)?;
-        if !inputs.is_empty() {
-            let why =
-                format!("ほかの会話から届いたものを、{provider} に送ってよいか確かめられない");
+        let before = self.read(|reader| reader.before_sending(who, turn.turn, &provider, again));
+        let before = before.map_err(PrepareError::Materials)?;
+        if !before.unsendable.is_empty() || before.denied {
+            let what = match before.unsendable.is_empty() {
+                true => "この会話を",
+                false => "ほかの会話から届いたものを",
+            };
+            let why = format!("{what}、{provider} に送ってよいか確かめられない");
+            let inputs = before.unsendable;
             return Err(PrepareError::ConfirmSend { why, inputs });
         }
         let cwd = PathBuf::from(place);
@@ -117,8 +132,6 @@ impl Scene for TalkScene {
         let scratch = self.here.scratch(who);
         own_folder(&scratch)
             .map_err(|why| cannot(&format!("一時フォルダを用意できない: {why}")))?;
-        let workspace = row.workspace.parse();
-        let workspace = workspace.map_err(|_| cannot("作業場所の番号を読めない"))?;
         let profile = row.profile.parse();
         let profile: Ulid = profile.map_err(|_| cannot("Profileの番号を読めない"))?;
         let found = self.read(|reader| {
@@ -129,7 +142,10 @@ impl Scene for TalkScene {
                     profile,
                 })
             });
-            Ok((now.transpose()?, reader.told_rules(who, &provider)?))
+            // 続けるSessionがなければ、伝えてあるものもない
+            let squeezed = again == Again::Note;
+            let told = session.map(|_| reader.told_rules(who, &provider, squeezed));
+            Ok((now.transpose()?, told.transpose()?.flatten()))
         });
         let (now, told) = found.map_err(PrepareError::Materials)?;
         let now = now.ok_or_else(|| cannot("この会話のProfileを読めない"))?;
@@ -153,10 +169,23 @@ impl Scene for TalkScene {
         let mut input = letters::text(&turn.inputs);
         let cut = cut.map(|(cut, sent)| cut_words(&cut, &sent));
         let news = changed.as_deref().and_then(rules::words);
-        for added in [&news, &cut].into_iter().flatten() {
-            input.text = format!("{added}\n\n{}", input.text);
-        }
-        let mut given: Vec<GivenItem> = cut.map(GivenItem::from_acz).into_iter().collect();
+        let why_new = match session {
+            Some(_) => None,
+            None => handover::why_new(turn, known.is_some(), &before),
+        };
+        let left_out = before.left_out.clone();
+        let around = handover::Around {
+            who,
+            rules: instructions.as_ref().map_or(0, String::len),
+            limits: &handover::limits(&now.profile.content.context),
+            cut,
+            news,
+            request: std::mem::take(&mut input.text),
+            rooms: &self.here.data.sky().join("push"),
+            place: &cwd,
+        };
+        let (text, mut given) = handover::text(before, around).map_err(PrepareError::TooLarge)?;
+        input.text = text;
         match changed {
             Some(changed) => given.extend(rules::given(changed, true)),
             None => given.extend(rules::given(rules, false)),
@@ -173,9 +202,11 @@ impl Scene for TalkScene {
                 web_search: run.web_search,
                 stamp: String::new(),
             },
+            session: session.map(|session| session.id),
+            why_new,
             input,
             given,
-            left_out: TurnSet::default(),
+            left_out,
             workspace,
             profile: Some((profile, now.profile.version)),
             shared,

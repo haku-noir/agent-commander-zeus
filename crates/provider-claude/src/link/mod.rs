@@ -17,13 +17,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    Aside, AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, Out, ProcessId,
-    Signal, Talk, Token, Unwritten, Verdict, Wrote, token_text, why_not_opened,
+    Aside, AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, NotOpened, OpenSpec, Out,
+    ProcessId, Signal, Talk, Token, Unwritten, Verdict, Wrote, not_opened, token_text,
 };
 use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::{Value, json};
 
-use reader::{ClaudeReader, Reply, Setup};
+use reader::{ClaudeReader, Setup};
 use report::unknown_quota;
 
 /// CLI が、フックの答えを待つ上限（秒）。過ぎた後に何が起きるかには頼らない。
@@ -152,7 +152,7 @@ fn launch_args(spec: &OpenSpec) -> Result<Vec<String>, ProviderError> {
 }
 
 /// 利用者の設定に頼らず、すべての道具を受けるフックを登録する。
-fn initialize(talk: &Talk<ClaudeReader>) -> Reply {
+fn initialize(talk: &Talk<ClaudeReader>) -> Result<(), NotOpened> {
     let (sender, reply) = channel();
     talk.lock().wait_for(INITIALIZE, sender);
     let hook = json!({ "matcher": null, "hookCallbackIds": ["acz-pre-tool-use"],
@@ -161,11 +161,12 @@ fn initialize(talk: &Talk<ClaudeReader>) -> Reply {
         "request": { "subtype": "initialize", "hooks": { "PreToolUse": [hook] } } });
     match talk.write(&request.to_string()) {
         Wrote::Written => {}
-        other => return Err(format!("起動の要求を書けません: {other:?}")),
+        other => return Err(format!("起動の要求を書けません: {other:?}").into()),
     }
-    reply
-        .recv_timeout(INITIALIZE_LIMIT)
-        .unwrap_or_else(|_| Err("起動の返事がありません".into()))
+    match reply.recv_timeout(INITIALIZE_LIMIT) {
+        Ok(answer) => answer.map(|_| ()).map_err(NotOpened::refused),
+        Err(_) => Err("起動の返事がありません".into()),
+    }
 }
 
 struct ClaudeLink(Arc<Talk<ClaudeReader>>);
@@ -273,6 +274,7 @@ impl Connector for ClaudeConnector {
 
     fn open(&self, spec: OpenSpec) -> Result<(Arc<dyn Link>, Receiver<Signal>), ProviderError> {
         let args = launch_args(&spec)?;
+        let how = spec.how.clone();
         let (process, lines) = LinkProcess::spawn(&Launch {
             program: &self.program,
             args: &args,
@@ -284,7 +286,7 @@ impl Connector for ClaudeConnector {
             new_token: spec.new_token,
             env: spec.env,
             effort: spec.effort,
-            parent: match spec.how {
+            parent: match how.clone() {
                 How::Fork { native_id, .. } => Some(native_id),
                 _ => None,
             },
@@ -296,7 +298,7 @@ impl Connector for ClaudeConnector {
         let link = ClaudeLink(talk.clone());
         if let Err(why) = initialize(&talk) {
             talk.close();
-            return Err(ProviderError::Spawn(why_not_opened(&why, &signals)));
+            return Err(not_opened(why, &how, &signals));
         }
         // 知らせが来るのは、変わったときだけ。始めは何も残っていないことを、先に伝える
         talk.act(|reader| {

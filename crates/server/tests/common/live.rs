@@ -523,6 +523,17 @@ impl House {
         all.matches(words).count()
     }
 
+    /// 依頼として届いた回数。新しいSessionに渡した、これまでの会話の中のものは数えない。
+    pub fn requests(&self, words: &str) -> usize {
+        let all = self.records.of("stdin");
+        let all = all.iter().map(Value::to_string);
+        let asked = all.map(|one| match one.rsplit_once("## 今回の依頼（指示）") {
+            Some((_, asked)) => asked.matches(words).count(),
+            None => one.matches(words).count(),
+        });
+        asked.sum()
+    }
+
     pub fn cli_pids(&self) -> Vec<u32> {
         let starts = self.records.of("start");
         let pids = starts.iter().filter_map(|one| one["pid"].as_u64());
@@ -558,7 +569,7 @@ impl House {
         for words in &said {
             let kept = format!("SELECT count(*) FROM turn_inputs WHERE body = '{words}'");
             assert_eq!(self.one(&kept), "1", "{words}\n{}", self.picture());
-            let times = self.arrivals(words);
+            let times = self.requests(words);
             assert!(times <= 1, "{words} が{times}回届いた\n{}", self.picture());
             // 終わったTurnの入力は、届いている
             let done = format!(

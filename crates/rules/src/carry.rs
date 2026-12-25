@@ -54,7 +54,7 @@ pub struct TalkTurn {
 /// 続きの材料。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Talk {
-    /// 巻き戻しで取り消したTurnは入れない。渡すのは、番号の順。
+    /// 応答した順。番号の順とは、違うことがある。巻き戻しで取り消したTurnは入れない。
     pub turns: Vec<TalkTurn>,
     /// 現在地に反映した、記録の位置。
     pub reflected: i64,
@@ -91,8 +91,7 @@ type Chosen = BTreeMap<usize, Option<String>>;
 impl Talk {
     fn pieces(&self) -> Vec<Piece<'_>> {
         let shown = |turn: &&TalkTurn| !self.withheld.contains(turn.no);
-        let mut turns: Vec<&TalkTurn> = self.turns.iter().filter(shown).collect();
-        turns.sort_by_key(|turn| turn.no);
+        let turns: Vec<&TalkTurn> = self.turns.iter().filter(shown).collect();
         // 反映した位置は、どのTurnの中か。それより前のTurnは、すべて反映してある
         let at = |turn: &&TalkTurn| turn.began.is_some_and(|began| began <= self.reflected);
         let border = turns.iter().rposition(at);
@@ -222,6 +221,8 @@ pub fn carry(talk: &Talk, limit: usize) -> Carried {
 struct Source<'a> {
     pieces: &'a [Piece<'a>],
     turns: TurnSet,
+    /// 応答した順と、番号の順が同じ。
+    in_order: bool,
     /// それぞれの発言より前の、発言の量（バイト）。
     before: Vec<usize>,
     /// それぞれの発言の後の、次のTurnの初めの発言。
@@ -245,6 +246,7 @@ impl<'a> Source<'a> {
         Self {
             pieces,
             turns: pieces.iter().map(|piece| piece.turn.no).collect(),
+            in_order: pieces.is_sorted_by_key(|piece| piece.turn.no),
             before,
             next,
         }
@@ -294,7 +296,10 @@ impl<'a> Source<'a> {
             return;
         }
         let no = |n: usize| self.pieces[n].turn.no;
-        let turns = TurnSet::from_ranges([(no(from), no(to - 1))]).and(&self.turns);
+        let turns = match self.in_order {
+            true => self.turns.within(no(from), no(to - 1)),
+            false => (from..to).map(no).collect(),
+        };
         let (turns, count) = (turn_words(&turns), to - from);
         let bytes = self.before[to] - self.before[from];
         out.push_str(&format!(

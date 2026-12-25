@@ -19,8 +19,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    Aside, AskId, Connector, Heard, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, Out,
-    ProcessId, Signal, Talk, Token, Unwritten, Verdict, Wrote, why_not_opened,
+    Aside, AskId, Connector, Heard, How, Launch, Link, LinkProcess, NoSteer, NotOpened, OpenSpec,
+    Out, ProcessId, Signal, Talk, Token, Unwritten, Verdict, Wrote, not_opened,
 };
 use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::{Value, json};
@@ -186,17 +186,17 @@ impl Link for AgyLink {
 }
 
 /// 会話を開くまでの要求。返事を待つ。
-fn call(talk: &Talk<AcpReader>, method: &str, params: Value) -> Result<Value, String> {
+fn call(talk: &Talk<AcpReader>, method: &str, params: Value) -> Result<Value, NotOpened> {
     let (sender, reply) = channel();
     let (_, line) = talk.lock().rpc.request(method, params, Call::Open(sender));
     match talk.write(&line) {
         Wrote::Written => {}
-        other => return Err(format!("{method} を書けません: {other:?}")),
+        other => return Err(format!("{method} を書けません: {other:?}").into()),
     }
     match reply.recv_timeout(OPEN_LIMIT) {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(format!("{method}: {}", error.message)),
-        Err(_) => Err(format!("{method} の返事がありません")),
+        Ok(Err(error)) => Err(NotOpened::refused(format!("{method}: {}", error.message))),
+        Err(_) => Err(format!("{method} の返事がありません").into()),
     }
 }
 
@@ -205,7 +205,7 @@ fn open_session(
     talk: &Talk<AcpReader>,
     spec: &OpenSpec,
     greeted: &Value,
-) -> Result<(String, Value), String> {
+) -> Result<(String, Value), NotOpened> {
     let mut place = json!({ "cwd": spec.cwd, "mcpServers": [] });
     if let Some(text) = &spec.instructions {
         // 渡しても効かない版では、守ることが伝わらない。
@@ -223,7 +223,7 @@ fn open_session(
     let id_of = |created: &Value| {
         let id = created["sessionId"].as_str().unwrap_or_default().trim();
         match id.is_empty() {
-            true => Err("会話の番号が返りませんでした".to_string()),
+            true => Err(NotOpened::from("会話の番号が返りませんでした")),
             false => Ok(id.to_string()),
         }
     };
@@ -233,7 +233,7 @@ fn open_session(
             Ok((id_of(&created)?, created))
         }
         How::Resume { .. } if greeted["agentCapabilities"]["loadSession"] != true => {
-            Err("この版の agy は、会話を再開できません".into())
+            Err(NotOpened::refused("この版の agy は、会話を再開できません"))
         }
         How::Resume { native_id } => Ok((native_id.clone(), load(native_id)?)),
         How::Fork { native_id, through } => {
@@ -258,13 +258,13 @@ fn open_session(
 }
 
 /// 設定の選択肢を選ぶ。
-fn choose(talk: &Talk<AcpReader>, id: &str, option: &str, value: &str) -> Result<Value, String> {
+fn choose(talk: &Talk<AcpReader>, id: &str, option: &str, value: &str) -> Result<Value, NotOpened> {
     let params = json!({ "sessionId": id, "configId": option, "value": value });
     call(talk, "session/set_config_option", params)
 }
 
 /// 挨拶から、会話が開いて、尋ねるモードになっていると確かめるまで。
-fn greet(talk: &Talk<AcpReader>, spec: &OpenSpec) -> Result<Accepts, String> {
+fn greet(talk: &Talk<AcpReader>, spec: &OpenSpec) -> Result<Accepts, NotOpened> {
     let greeted = call(
         talk,
         "initialize",
@@ -275,7 +275,7 @@ fn greet(talk: &Talk<AcpReader>, spec: &OpenSpec) -> Result<Accepts, String> {
     )?;
     let version = greeted["protocolVersion"].as_i64().unwrap_or(-1);
     if !SUPPORTED_PROTOCOL_VERSIONS.contains(&version) {
-        return Err(format!("ACP の版 {version} には対応していません"));
+        return Err(format!("ACP の版 {version} には対応していません").into());
     }
     let (id, opened) = open_session(talk, spec, &greeted)?;
 
@@ -305,7 +305,7 @@ fn greet(talk: &Talk<AcpReader>, spec: &OpenSpec) -> Result<Accepts, String> {
         let set = choose(talk, &id, &option.id, value)?;
         // モデルを替えると、モードが変わる版があっても、見落とさない。
         if mode_of(&set) != Some(ASKING) {
-            return Err(format!("{what}を決めた後に、尋ねるモードでなくなりました"));
+            return Err(format!("{what}を決めた後に、尋ねるモードでなくなりました").into());
         }
         options = ConfigOptions::of(&set["configOptions"]);
     }
@@ -418,7 +418,7 @@ impl Connector for AgyConnector {
             }
             Err(why) => {
                 talk.close();
-                return Err(ProviderError::Spawn(why_not_opened(&why, &signals)));
+                return Err(not_opened(why, &spec.how, &signals));
             }
         }
         Ok((Arc::new(link), signals))

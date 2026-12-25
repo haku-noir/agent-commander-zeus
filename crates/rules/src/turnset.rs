@@ -41,6 +41,12 @@ impl TurnSet {
         self.0.iter().flat_map(|(a, b)| (a.0..=b.0).map(TurnNo))
     }
 
+    /// `first` から `last` までの分。
+    pub fn within(&self, first: TurnNo, last: TurnNo) -> Self {
+        let ranges = self.0.iter().map(|(a, b)| (*a.max(&first), *b.min(&last)));
+        Self(ranges.filter(|(a, b)| a <= b).collect())
+    }
+
     pub fn and(&self, other: &Self) -> Self {
         Self::from_ranges(self.0.iter().chain(&other.0).copied())
     }

@@ -8,19 +8,25 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
 
+use acz_provider_traits::ProviderError;
 use acz_provider_traits::link::{EnvVars, How, Leftover, OpenSpec, Unwritten, Wrote};
 use acz_rules::{
     Act, Hold, NextStep, Op, PrepId, ReturnProof, Spent, TurnNo, WritePermit, next_step,
 };
-use acz_store::{NewSession, Records, SendWith, Session, SessionChange, Standing, With};
+use acz_store::{NewSession, Records, SendWith, Session, SessionChange, Standing, Ulid, With};
 
 use super::{Done, Live, Msg, Opened, Owner};
 use crate::db::End;
 use crate::linked::Running;
+use crate::records::said;
 use crate::{Heard, Opening, PrepareError, Ready, ToPrepare};
 
 /// 続けて書けなかったら、起動できないとして止める回数。
 const FAILURES: u32 = 3;
+
+const NO_NAME: &str = "プロバイダ側の番号を保存する前に、CLIが終わった";
+/// 使わないまま残っていたSessionを、終わりにするわけ。
+const NOT_USED: &str = "新しい会話で始めた";
 
 /// このプロセスの間だけ持つもの。捨てると、渡した鍵が無効になる。
 pub(super) type Keep = Option<Box<dyn Send>>;
@@ -29,6 +35,10 @@ pub(super) struct Prep {
     pub id: PrepId,
     pub turn: TurnNo,
     pub stage: Stage,
+    /// 続きを開くのを断られたSessionと、わけ。
+    refused: Option<(Ulid, String)>,
+    /// 組み立て始めたときの、接続の番号と、圧縮した回数。
+    seen: Option<(u64, u64)>,
     /// あきらめる時刻。あきらめた後は `None` で、スレッドが戻るのだけを待つ。
     until: Option<Instant>,
     /// 読んだ後に、秘密を消した。使わずに、作り直す（`pour.rs`）。
@@ -89,7 +99,7 @@ impl Owner {
         };
         for act in acts {
             if let Act::Prepare { turn, prep } = act {
-                self.think(turn, prep)?;
+                self.think(turn, prep, None)?;
             }
         }
         Ok(())
@@ -105,18 +115,44 @@ impl Owner {
         })
     }
 
-    fn think(&mut self, turn: TurnNo, id: PrepId) -> Result<(), End> {
-        let read = |w: &mut acz_store::Writer| w.turn_inputs(self.who, turn);
-        let inputs = self.shared.db.with(read)?;
+    fn think(
+        &mut self,
+        turn: TurnNo,
+        id: PrepId,
+        refused: Option<(Ulid, String)>,
+    ) -> Result<(), End> {
+        let read = |w: &mut acz_store::Writer| {
+            Ok((w.turn_inputs(self.who, turn)?, w.open_sessions(self.who)?))
+        };
+        let (inputs, mut sessions) = self.shared.db.with(read)?;
+        let live = self.live.as_ref().filter(|live| live.closing.is_none());
+        let mut lost = None;
+        sessions.retain(|one| match &refused {
+            Some((id, why)) if *id == one.id => {
+                lost = Some(why.clone());
+                false
+            }
+            _ if one.name.is_some() || live.is_some_and(|live| live.session == one.id) => true,
+            // プロバイダ側の番号が分からなければ、続けられない
+            _ => {
+                lost.get_or_insert_with(|| NO_NAME.into());
+                false
+            }
+        });
         let ask = ToPrepare {
             thread: self.who,
             turn,
             inputs,
+            sessions,
+            lost,
         };
+        let seen = live.map(|live| (live.number, live.squeezed));
         self.prep = Some(Prep {
             id,
             turn,
             stage: Stage::Thinking,
+            refused,
+            seen,
             until: Some(Instant::now() + self.shared.waits.prepare),
             stale: false,
         });
@@ -174,9 +210,10 @@ impl Owner {
             let why = format!("接続がありません: {}", ready.open.provider);
             return self.not_ready(PrepareError::CannotStart(why));
         }
+        let same = |live: &Live| live.open == ready.open && ready.session == Some(live.session);
         match &self.live {
             // 閉じている途中の接続には、書かない
-            Some(live) if live.open == ready.open && live.closing.is_none() => self.commit(*ready),
+            Some(live) if same(live) && live.closing.is_none() => self.commit(*ready),
             // 閉じるのは、応答が終わってから少し経った後（`quiet_until`）
             Some(_) => {
                 self.stage(Stage::Closing(ready));
@@ -192,6 +229,14 @@ impl Owner {
             // 前のプロセスの終わりは、別の上限で待つ
             let waits = &self.shared.waits;
             prep.until = Some(Instant::now() + waits.prepare + waits.keep + waits.exit);
+        }
+    }
+
+    /// 同じTurnを、今のSessionの様子から、組み立て直す。
+    fn think_again(&mut self, refused: Option<(Ulid, String)>) -> Result<(), End> {
+        match self.prep.take() {
+            Some(prep) => self.think(prep.turn, prep.id, refused.or(prep.refused)),
+            None => Ok(()),
         }
     }
 
@@ -271,12 +316,16 @@ impl Owner {
                 stage: Stage::Closing(ready),
                 id,
                 turn,
+                refused,
+                seen,
                 until,
                 stale,
             }) => {
                 self.prep = Some(Prep {
                     id,
                     turn,
+                    refused,
+                    seen,
                     until,
                     stale,
                     stage: Stage::Thinking,
@@ -298,13 +347,12 @@ impl Owner {
 
     fn open(&mut self, ready: Box<Ready>) -> Result<(), End> {
         let provider = ready.open.provider.clone();
-        let read = |w: &mut acz_store::Writer| w.session(self.who, &provider);
-        let mut session = self.shared.db.with(read)?;
-        // プロバイダ側のIDが分からないまま終わった会話は、続けられない
-        if let Some(lost) = session.take_if(|session| session.name.is_none()) {
-            let ended = SessionChange::Ended("プロバイダ側の番号が分からない".into());
-            let save = |w: &mut acz_store::Writer| w.change_session(lost.id, &ended);
-            self.shared.db.with(save)?;
+        let read = |w: &mut acz_store::Writer| w.open_sessions(self.who);
+        let mut sessions = self.shared.db.with(read)?.into_iter();
+        let session = sessions.find(|one| Some(one.id) == ready.session);
+        // 組み立てている間に、番号の分からないまま、プロセスが終わった。続きのつもりの文章では始めない
+        if ready.session.is_some() && session.as_ref().is_none_or(|one| one.name.is_none()) {
+            return self.think_again(None);
         }
         let how = match session.as_ref().and_then(|s| s.name.clone()) {
             Some(native_id) => How::Resume { native_id },
@@ -334,9 +382,11 @@ impl Owner {
         self.away("acz-open", move || {
             let open = || connector.map(|c| c.open(spec));
             let result = match catch_unwind(AssertUnwindSafe(open)) {
-                Ok(Some(opened)) => opened.map_err(|error| error.to_string()),
-                Ok(None) => Err("接続がありません".into()),
-                Err(_) => Err("接続を開く間に、異常に終わりました".into()),
+                Ok(Some(opened)) => opened,
+                Ok(None) => Err(ProviderError::Spawn("接続がありません".into())),
+                Err(_) => Err(ProviderError::Spawn(
+                    "接続を開く間に、異常に終わりました".into(),
+                )),
             };
             Msg::Opened { prep: id, result }
         });
@@ -346,7 +396,7 @@ impl Owner {
     pub(super) fn on_opened(
         &mut self,
         id: PrepId,
-        result: Result<Opened, String>,
+        result: Result<Opened, ProviderError>,
     ) -> Result<(), End> {
         if !self.is_mine(id) {
             return Ok(());
@@ -361,7 +411,19 @@ impl Owner {
         };
         let (link, signals) = match result {
             Ok(opened) => opened,
-            Err(why) if wanted => return self.give_up(id, PrepareError::CannotStart(why)),
+            // 新しい会話なら、開けるかもしれない。前のSessionは、新しい方が開けたときにだけ終わりにする
+            Err(ProviderError::Resume(why)) if wanted && session.is_some() => {
+                let why = self.env.redact(&why);
+                let refused = session.map(|session| (session.id, why));
+                return self.think(prep.turn, id, refused);
+            }
+            Err(why) if wanted => {
+                let mut why = why.to_string();
+                if let Some((_, before)) = &prep.refused {
+                    why.push_str(&format!("\n（前の会話の続きも、開けなかった：{before}）"));
+                }
+                return self.give_up(id, PrepareError::CannotStart(why));
+            }
             // 止めた後に開けなかった。知らせることはない
             Err(_) => return self.forget_prep(),
         };
@@ -402,9 +464,10 @@ impl Owner {
         };
         let known = session.as_ref().map(|s| s.id);
         let id = self.shared.db.with(|writer| {
+            let why = ready.why_new.as_deref().unwrap_or(NOT_USED);
             let id = match known {
                 Some(id) => id,
-                None => writer.start_session(&new)?,
+                None => writer.start_instead(&new, why)?,
             };
             let change = SessionChange::Process {
                 pid: process.pid,
@@ -421,6 +484,9 @@ impl Owner {
             session: id,
             name: session.as_ref().and_then(|s| s.name.clone()),
             needs_context: session.as_ref().is_none_or(|s| s.needs_context),
+            given_by: None,
+            squeezed: 0,
+            why_new: ready.why_new.clone().filter(|_| session.is_none()),
             profile: ready.profile,
             model: None,
             running: Running::default(),
@@ -462,6 +528,14 @@ impl Owner {
             return Ok(());
         };
         live.profile = ready.profile;
+        // 組み立てた後に圧縮されていれば、渡すものは、その分を補っていない
+        let whole = prep
+            .seen
+            .is_none_or(|(number, squeezed)| number != live.number || squeezed == live.squeezed);
+        let started = live.why_new.clone().map(|why| {
+            let text = format!("新しいSessionで始めた。わけ：{why}");
+            said("new_session", Some(text), None)
+        });
         let turn = prep.turn;
         let with = With {
             sending: Some(SendWith {
@@ -473,6 +547,7 @@ impl Owner {
             records: Some((
                 turn,
                 Records {
+                    events: started.into_iter().collect(),
                     given: ready.given,
                     ..Records::default()
                 },
@@ -501,7 +576,13 @@ impl Owner {
             _ => None,
         });
         match permit {
-            Some(permit) => self.write(permit, turn, &ready.input),
+            Some(permit) => {
+                if let Some(live) = &mut self.live {
+                    live.why_new = None;
+                    live.given_by = (live.needs_context && whole).then(|| permit.token());
+                }
+                self.write(permit, turn, &ready.input)
+            }
             None => Ok(()),
         }
     }

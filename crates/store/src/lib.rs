@@ -84,10 +84,11 @@ pub use restore::{
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
-    About, Answer, Approval, ApprovalKind, Asked, Checked, Content, Event, Found, Fresh, GivenItem,
-    Handed, How, InputText, KnownRepository, Letter, Limited, Mismatch, NewApproval, NewPush,
-    NewSession, Notice, Once, PushFrom, Records, Removal, ScanSettings, SendWith, Session,
-    SessionChange, Standing, Startable, Started, TurnError, Unscanned, Usage, Watched, With,
+    About, Again, Answer, Approval, ApprovalKind, Asked, Before, Checked, Content, Event, Found,
+    Fresh, GivenItem, Handed, How, InputText, KnownRepository, Letter, Limited, Mismatch,
+    NewApproval, NewPush, NewSession, NoteToGive, Notice, Once, PushFrom, Records, Removal,
+    ScanSettings, SendWith, Session, SessionChange, Standing, Startable, Started, TurnError,
+    Unscanned, Usage, Watched, With,
 };
 pub use turns::{
     Allowing, ApprovalRow, ChangeError, CheckList, ContextPolicy, CutResult, CutTurn, EventRow,

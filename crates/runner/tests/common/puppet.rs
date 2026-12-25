@@ -40,7 +40,7 @@ struct Plan {
     /// 終わりを知らせずに、合図の列が閉じる接続を開く。
     mute: bool,
     /// 次に開くときの誤り。
-    refusals: VecDeque<String>,
+    refusals: VecDeque<ProviderError>,
     /// 次に開くのを、試験が許すまで待たせる。
     opening: Option<(Sender<()>, Receiver<()>)>,
     /// 枠を読みに来たことの知らせと、返す値。
@@ -118,7 +118,11 @@ impl Puppet {
     }
 
     pub fn next_open_fails(&self, why: &str) {
-        self.plan.lock().unwrap().refusals.push_back(why.into());
+        self.next_open_is(ProviderError::Spawn(why.into()));
+    }
+
+    pub fn next_open_is(&self, error: ProviderError) {
+        self.plan.lock().unwrap().refusals.push_back(error);
     }
 
     /// 枠を読めるようにする。返すのは、読みに来た回数だけ届く口と、値を渡す口。値を渡すまで、読む側は待つ。
@@ -177,7 +181,7 @@ impl Connector for Puppet {
             wait.recv().unwrap();
         }
         if let Some(why) = self.plan.lock().unwrap().refusals.pop_front() {
-            return Err(ProviderError::Spawn(why));
+            return Err(why);
         }
         let (signals, received) = channel();
         let (did, done) = channel();

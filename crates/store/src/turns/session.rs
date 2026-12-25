@@ -40,6 +40,16 @@ impl Writer {
         Ok(found.pop())
     }
 
+    /// 終わっていないSession。プロバイダごとに、いちばん新しいもの
+    pub fn open_sessions(&self, who: ThreadId) -> Result<Vec<Session>, TurnError> {
+        let all = self.sessions("thread_id = ?1", params![id(who.0)])?;
+        let newest = |one: &&Session| {
+            let mut same = all.iter().filter(|other| other.provider == one.provider);
+            same.all(|other| other.id <= one.id)
+        };
+        Ok(all.iter().filter(newest).cloned().collect())
+    }
+
     fn sessions(
         &self,
         wanted: &str,

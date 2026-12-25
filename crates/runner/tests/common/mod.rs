@@ -259,8 +259,11 @@ impl Plain {
 impl Scene for Plain {
     fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError> {
         let open = (self.prepare)(turn, self.open.clone())?;
+        let session = turn.session(&open.provider).map(|one| one.id);
         Ok(Ready {
             open,
+            session,
+            why_new: turn.lost.clone(),
             input: plain_text(&turn.inputs),
             given: vec![],
             left_out: TurnSet::default(),

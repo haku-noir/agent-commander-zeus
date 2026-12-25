@@ -15,6 +15,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Instant;
 
 use acz_os_platform::stop_same_process;
+use acz_provider_traits::ProviderError;
 use acz_provider_traits::link::{AskId, EnvVars, Leftover, Link, Signal, Token, Verdict, Wrote};
 use acz_rules::{
     Act, Cause, Hold, InputId, Op, Refusal, Sent, SteerFate, Stopper, ThreadId, TurnNo, TurnSet,
@@ -80,7 +81,7 @@ pub(crate) enum Msg {
     /// CLIが開いた。
     Opened {
         prep: acz_rules::PrepId,
-        result: Result<Opened, String>,
+        result: Result<Opened, ProviderError>,
     },
     /// `live` は、どの接続からの合図か。前の接続の分は読まない。
     Signal { live: u64, signal: Signal },
@@ -107,6 +108,12 @@ struct Live {
     /// プロバイダ側のID。
     name: Option<String>,
     needs_context: bool,
+    /// 失われたものを渡し直した入力。読まれたら、`needs_context` を外す。
+    given_by: Option<Token>,
+    /// 圧縮した回数。
+    squeezed: u64,
+    /// これまでの会話を引き継いだ。最初に送るTurnに、わけを残す。
+    why_new: Option<String>,
     /// 最後に渡した「守ること」の、Profileの版。自分から始まる応答にも、これを残す。
     profile: Option<(Ulid, i64)>,
     model: Option<String>,
@@ -129,6 +136,13 @@ struct Live {
 }
 
 impl Live {
+    /// 読まれた入力の中に、失われたものを渡し直したものがあれば、印を外す。
+    fn context_was_read(&mut self, read: &[Token]) -> Option<(Ulid, SessionChange)> {
+        self.given_by.take_if(|token| read.contains(token))?;
+        self.needs_context = false;
+        Some((self.session, SessionChange::NeedsContext(false)))
+    }
+
     /// 次に手を打つ時刻。
     fn until(&self) -> Option<Instant> {
         self.closing.or(self.stopping)

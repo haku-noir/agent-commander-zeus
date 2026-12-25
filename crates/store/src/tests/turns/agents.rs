@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::{
-    Applied, ChangeError, NewThread, Operation, ProfileChange, Reader, RunAs, permissions_named,
+    Again, Applied, ChangeError, NewThread, Operation, ProfileChange, Reader, RunAs,
+    permissions_named,
 };
 
 const LEAD: u128 = 1;
@@ -493,8 +494,9 @@ fn acz_23_24_what_cannot_be_given_is_found_before_the_turn() {
     let held = |provider: &str| {
         let reader = Reader::open(&place.root).unwrap();
         reader
-            .unsendable(worker, TurnNo(2), provider)
+            .before_sending(worker, TurnNo(2), provider, Again::Changed)
             .unwrap()
+            .unsendable
             .len()
     };
     say(&mut writer, worker, "次");
@@ -606,8 +608,8 @@ fn acz_24_a_letter_before_the_receipt_also_carries_the_answer_before_it() {
     assert_eq!(place.one(state), "waiting");
     let reader = Reader::open(&place.root).unwrap();
     let held = |provider| {
-        let held = reader.unsendable(worker, TurnNo(2), provider);
-        held.unwrap().len()
+        let held = reader.before_sending(worker, TurnNo(2), provider, Again::Changed);
+        held.unwrap().unsendable.len()
     };
     assert_eq!((held("claude"), held("codex")), (0, 1));
 }

@@ -1,13 +1,12 @@
 //! 実行係が、準備と見張りのために読む口。
 
-use acz_rules::{CanGive, InputId, ThreadId, TurnNo};
+use acz_rules::{InputId, ThreadId, TurnNo};
 use rusqlite::params;
 
 use super::names::{id, number};
 use super::with::{self, Notice};
 use super::{TurnError, pushed, read};
 use crate::db::{Reader, Writer};
-use crate::values::Computed;
 use crate::{StoreError, Ulid};
 
 /// Turnに入っている、取り下げていない入力
@@ -147,35 +146,6 @@ impl Writer {
 }
 
 impl Reader {
-    /// このTurnの依頼、質問、返信、連絡のうち、このプロバイダに渡してはいけないもの。送れないものと、
-    /// 確かめられないものの両方（ACZ-23、ACZ-24）。
-    ///
-    /// 値の計算は、全部の会話を読む。やり取りの入力がなければ、計算しない
-    pub fn unsendable(
-        &self,
-        who: ThreadId,
-        turn: TurnNo,
-        provider: &str,
-    ) -> Result<Vec<InputId>, TurnError> {
-        let sql = "SELECT id, message_id FROM turn_inputs WHERE thread_id = ?1 AND turn = ?2
-                   AND withdrawn_at IS NULL AND kind IN ('request', 'question', 'reply', 'notice')
-                   ORDER BY id";
-        // 届いたものと、それを書いたTurnの値を、同じ時点で読む
-        let tx = self.conn.unchecked_transaction()?;
-        let turn = turn.0.cast_signed();
-        let letters: Vec<(String, String)> =
-            read::rows(&tx, sql, params![id(who.0), turn], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
-        if letters.is_empty() {
-            return Ok(vec![]);
-        }
-        let all = Computed::read(&tx)?;
-        let held = letters.iter();
-        let held = held.filter(|(_, message)| all.can_give(message, who, provider) != CanGive::Yes);
-        held.map(|(input, _)| Ok(InputId(number(input)?))).collect()
-    }
-
     /// `message` の、`me` でない方の会話。`me` のものでなければ `None`
     pub fn other_end(&self, message: Ulid, me: ThreadId) -> Result<Option<ThreadId>, TurnError> {
         let sql = "SELECT iif(to_thread = ?2, reply_thread, to_thread) FROM messages
