@@ -276,17 +276,35 @@ fn agent_origin(
         lost.push(turn);
     }
     if !seat.received {
-        // 前の応答の、裏の処理かもしれない。その応答で読んだものも、書いた中身に混ざり得る
-        let sql = "SELECT number FROM turns WHERE thread_id = ?1 AND received_at IS NOT NULL
-                   ORDER BY answer_order DESC LIMIT 1";
-        let mut read = tx.conn().prepare_cached(sql)?;
-        let last = read.query_row([&me], |row| row.get(0)).optional()?;
+        let last = last_received(tx.conn(), &me)?;
         lost.extend(last.filter(|turn| !lost.contains(turn)));
     }
-    let given: Vec<GivenItem> = lost
-        .into_iter()
+    let reads = read_with(tx, who, seat.turn, &lost, "note")?;
+    Ok(Some((seat.turn, reads)))
+}
+
+/// 最後に受領したTurn。受領する前のTurnで何かを書いたのは、このTurnの、裏の処理かもしれない。そこで読んだものも、
+/// 書いた中身に混ざり得る
+pub(super) fn last_received(conn: &Connection, me: &str) -> Result<Option<i64>, TurnError> {
+    let sql = "SELECT number FROM turns WHERE thread_id = ?1 AND received_at IS NOT NULL
+               ORDER BY answer_order DESC LIMIT 1";
+    let mut read = conn.prepare_cached(sql)?;
+    Ok(read.query_row([me], |row| row.get(0)).optional()?)
+}
+
+/// `before` のTurnも、`turn` で読んだものとして残す。返すのは、`turn` でそれまでに読んだものの数
+pub(super) fn read_with(
+    tx: &mut WriteTx<'_>,
+    who: ThreadId,
+    turn: i64,
+    before: &[i64],
+    section: &str,
+) -> Result<i64, TurnError> {
+    let me = id(who.0);
+    let given: Vec<GivenItem> = before
+        .iter()
         .map(|turn| GivenItem {
-            section: Some("note".into()),
+            section: Some(section.into()),
             reference: Some(format!("acz:thread/{me}#turn={turn}")),
             ..GivenItem::new(How::Opened)
         })
@@ -296,13 +314,12 @@ fn agent_origin(
             given,
             ..Records::default()
         };
-        with::records(tx, who, TurnNo(seat.turn.cast_unsigned()), &records)?;
+        with::records(tx, who, TurnNo(turn.cast_unsigned()), &records)?;
     }
     let sql =
         "SELECT count(*) FROM given_items WHERE thread_id = ?1 AND turn = ?2 AND how <> 'omitted'";
     let mut read = tx.conn().prepare_cached(sql)?;
-    let reads = read.query_row(params![me, seat.turn], |row| row.get(0))?;
-    Ok(Some((seat.turn, reads)))
+    Ok(read.query_row(params![me, turn], |row| row.get(0))?)
 }
 
 impl Writer {

@@ -557,3 +557,41 @@ fn acz_11_a_reply_to_a_sender_who_is_gone_leaves_nothing() {
         (true, Some("thread_gone"))
     );
 }
+
+/// 送ってから受領するまでの間に送ったものは、前の応答の、裏の処理が書いたのかもしれない。そのTurnが待ちに戻って、
+/// 会話の記録が外れても、前の応答で読んだものまでたどれる
+#[test]
+fn acz_24_a_letter_before_the_receipt_also_carries_the_answer_before_it() {
+    let (place, mut writer) = scene();
+    let (lead, worker) = (at(1), at(2));
+    place.raw(
+        r#"UPDATE turns SET ai = '{"all":"allow","except":{"codex":"deny"}}' WHERE thread_id = printf('%026d', 1)"#,
+    );
+    let token = match writer.thread(lead).unwrap().unwrap().sent() {
+        Some((_, Sent::Received { tokens, .. })) => tokens.as_slice()[0],
+        other => panic!("{other:?}"),
+    };
+    complete(&mut writer, lead, token);
+    say(&mut writer, lead, "次");
+    prepare(&mut writer, lead);
+    let then = commit(&mut writer, lead, &With::default());
+    let notice = MessageKind::Notice;
+    assert_eq!(mail(&mut writer, 600, (lead, worker), notice), Ok(true));
+    for act in then {
+        if let (_, Act::Write(permit)) = act {
+            op(
+                &mut writer,
+                lead,
+                Op::Return(ReturnProof::Unwritten(permit)),
+            );
+        }
+    }
+    let state = "SELECT state FROM turns WHERE thread_id = printf('%026d', 1) AND number = 2";
+    assert_eq!(place.one(state), "waiting");
+    let reader = Reader::open(&place.root).unwrap();
+    let held = |provider| {
+        let held = reader.unsendable(worker, TurnNo(2), provider);
+        held.unwrap().len()
+    };
+    assert_eq!((held("claude"), held("codex")), (0, 1));
+}

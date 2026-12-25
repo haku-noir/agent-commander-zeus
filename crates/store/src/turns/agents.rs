@@ -12,11 +12,12 @@ use acz_rules::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::names::id;
+use super::notes;
 use super::places::{ChangeError, NewThread, make_thread, pass_names};
 use super::profiles::{self, ProfileContent};
 use super::with::{self, Letter, With};
 use super::{Answer, Ask, Checked, Fresh, Once, Standing, TurnError, save_step};
-use crate::db::{Reader, Writer};
+use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation};
 
 struct Seat {
@@ -121,23 +122,27 @@ fn own(conn: &Connection, rule: Rule, me: ThreadId, message: MessageId) -> Resul
 /// 会話が書いたもの。書いたTurnは、今応答しているTurn。応答していなければ、書いた所が決まらず、値をたどれない
 /// ので、断る（9章）
 pub(super) fn written(
-    conn: &Connection,
+    tx: &mut WriteTx<'_>,
     rule: Rule,
-    me: ThreadId,
+    who: ThreadId,
     body: &str,
 ) -> Result<With, TurnError> {
-    let me = id(me.0);
-    caller(conn, &me, rule)?;
+    let me = id(who.0);
+    caller(tx.conn(), &me, rule)?;
     let sql =
-        "SELECT number, (SELECT count(*) FROM given_items AS g WHERE g.thread_id = t.thread_id
-                               AND g.turn = t.number AND g.how <> 'omitted')
-               FROM turns AS t WHERE thread_id = ?1 AND state = 'sent'";
-    let mut read = conn.prepare_cached(sql)?;
-    let now = read.query_row([&me], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-    });
-    let not = || TurnError::Refused(rule, Refusal::NotAnswering);
-    let (turn, reads) = now.optional()?.ok_or_else(not)?;
+        "SELECT number, received_at IS NOT NULL FROM turns WHERE thread_id = ?1 AND state = 'sent'";
+    let now = {
+        let mut read = tx.conn().prepare_cached(sql)?;
+        read.query_row([&me], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?
+    };
+    let (turn, received): (i64, bool) =
+        now.ok_or(TurnError::Refused(rule, Refusal::NotAnswering))?;
+    let before = match received {
+        true => None,
+        false => notes::last_received(tx.conn(), &me)?,
+    };
+    let reads = notes::read_with(tx, who, turn, before.as_slice(), "letter")?;
     Ok(With {
         letter: Some(Letter {
             turn: TurnNo(turn.cast_unsigned()),
@@ -237,7 +242,7 @@ impl Writer {
             let place = start_place(tx.conn(), &mine, &own, &new.workspace.to_string())?;
             let check =
                 |conn: &Connection, role: &ProfileContent| may_start(conn, place, &own, role);
-            let with = written(tx.conn(), Rule::M1, me, request)?;
+            let with = written(tx, Rule::M1, me, request)?;
             let (to, mut items) = make_thread(tx, new, Some(me), check)?;
             let mut fresh = Fresh::new(tx);
             let send = MessageOp::Send {

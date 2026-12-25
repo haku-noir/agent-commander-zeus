@@ -170,8 +170,8 @@ impl Writer {
                 return Err(TurnError::Refused(Rule::M1, Refusal::NotSender));
             }
             let with = match op {
-                MessageOp::Send { .. } => written(tx.conn(), Rule::M1, me, body)?,
-                MessageOp::Reply { .. } => written(tx.conn(), Rule::M2, me, body)?,
+                MessageOp::Send { .. } => written(tx, Rule::M1, me, body)?,
+                MessageOp::Reply { .. } => written(tx, Rule::M2, me, body)?,
                 _ => With::default(),
             };
             step(tx, Ask::Message(op), &with)
