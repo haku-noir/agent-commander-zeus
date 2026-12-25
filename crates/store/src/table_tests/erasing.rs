@@ -95,6 +95,7 @@ pub(crate) const ERASABLE: &[(&str, &str, &str)] = &[
     ("outbox", "result", "{\"x\":\"秘密\"}"),
     ("changes", "source", "wmh:doc/1#sec=秘密"),
     ("erasures", "reason", "秘密"),
+    ("erasures", "outside", "[{\"x\":\"秘密\"}]"),
     ("browsers", "name", "秘密"),
     ("usage_records", "model", "秘密"),
     ("notifications", "body", "秘密"),
@@ -186,6 +187,7 @@ const NO_SECRET: &[(&str, &[&str])] = &[
             "notifications.once",
             "feed_positions.position",
             "erasures.places",
+            "erasures.result",
             "settings.key",
         ],
     ),
@@ -224,7 +226,7 @@ pub(super) fn filled() -> Db {
          INSERT INTO awaited VALUES ('#aw', '#a', 'wmh:question/1', '@5', NULL);
          INSERT INTO browsers VALUES ('#br', '机', zeroblob(32), '@1', '@1');
          INSERT INTO delivered VALUES ('op', 'wmh:question/1', '#a', 'ruling', '@1');
-         INSERT INTO erasures VALUES ('#er', '[\"events:1\"]', 'x', 'wmh:actor/1', '@1', NULL)",
+         INSERT INTO erasures VALUES ('#er', '[\"events:1\"]', 'x', 'wmh:actor/1', '@1', NULL, NULL, '[]')",
     );
     db
 }
@@ -434,6 +436,7 @@ fn the_gate_opens_only_the_words() {
         "UPDATE messages SET task_version = 2 WHERE id = '#m'",
         "UPDATE changes SET first_turn = NULL",
         "UPDATE erasures SET places = '[\"x\"]'",
+        "UPDATE erasures SET finished_at = '@9', result = '{}'; UPDATE erasures SET result = NULL",
         "DELETE FROM requests",
         "DELETE FROM erasures",
         "DELETE FROM changes",
@@ -546,7 +549,7 @@ fn an_erasure_is_recorded_apart_from_changes() {
     db.completed("a", 1);
     let record = |op: &str, places: &str| {
         format!(
-            "INSERT OR REPLACE INTO erasures VALUES ('#{op}', '{places}', NULL, 'wmh:actor/1', '@6', NULL)"
+            "INSERT OR REPLACE INTO erasures VALUES ('#{op}', '{places}', NULL, 'wmh:actor/1', '@6', NULL, NULL, NULL)"
         )
     };
     db.accept(&record("e1", "[\"settings:x\"]"));
@@ -556,7 +559,17 @@ fn an_erasure_is_recorded_apart_from_changes() {
     }
     db.accept(&record("e3", "[]"));
     db.refuse("erasures", "UPDATE erasures SET at = '@9'");
-    db.accept("UPDATE erasures SET finished_at = '@7'");
+    // 結果は、終わるまで書き直せる。終わった後は、口を開けて、届かない所の名前を消せるだけ
+    db.accept("UPDATE erasures SET result = '{}', outside = '[]'");
+    for bad in ["result = '[]'", "result = 'x'", "outside = '{}'"] {
+        assert!(
+            db.run(&format!("UPDATE erasures SET {bad}")).is_err(),
+            "{bad}"
+        );
+    }
+    db.accept("UPDATE erasures SET finished_at = '@7', result = '{\"pending\":false}'");
+    db.refuse("erasures", "UPDATE erasures SET result = '{}'");
+    db.refuse("erasures", "UPDATE erasures SET outside = '[1]'");
     db.refuse("erasures", "UPDATE erasures SET finished_at = '@8'");
     db.refuse("erasures", "UPDATE erasures SET finished_at = NULL");
     db.refuse("erasures", "DELETE FROM erasures");

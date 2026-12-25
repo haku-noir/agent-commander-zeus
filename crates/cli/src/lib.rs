@@ -5,6 +5,7 @@
 //! - `acz` の `send`、`reply`、`withdraw`：エージェントが、ほかの会話とやり取りする（`letters`）。
 //!   ほかの会話の起動、停止、様子は `threads`。サーバーに頼む
 //!   共通の部分は `ask`。
+//! - `acz redact`：利用者が、書いてしまった秘密を消す（`redact`）。サーバーの口も、同じ部品で答える。
 //!   引数の読み方は `args`、返す形は `reply` に、一つずつ置く。
 //! - `git-remote-acz`：エージェントの `git push` を受けて、サーバーへ渡す（`push`）。
 
@@ -13,6 +14,7 @@ pub mod ask;
 pub mod letters;
 pub mod push;
 pub mod read;
+pub mod redact;
 mod reply;
 pub mod terminal;
 pub mod threads;

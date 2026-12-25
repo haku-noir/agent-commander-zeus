@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use acz_store::{ConfigError, Given, OsPlaces, Places, locate, settings};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::ENV_TOKEN;
@@ -101,30 +102,72 @@ fn link(args: &[String]) -> Result<(String, bool), Refused> {
         }
     }
     let places = places(data)?;
+    let made: Result<OpenLink, _> = post(&places, LINKS_PATH, None::<&()>, LIMIT);
+    let made = made.map_err(|why| match why {
+        Unanswered::Said(why) => why,
+        Unanswered::NotRunning | Unanswered::Silent => {
+            let say = "サーバーが動いていない。先に `acz-server` を起動する";
+            Refused("unavailable", say.into())
+        }
+    })?;
+    Ok((made.link, print))
+}
+
+/// サーバーに頼んで、答えをもらえなかったわけ。
+pub(crate) enum Unanswered {
+    /// 渡していないと言い切れる。
+    NotRunning,
+    /// 行われたか分からない。
+    Silent,
+    Said(Refused),
+}
+
+impl<T: Into<Refused>> From<T> for Unanswered {
+    fn from(why: T) -> Self {
+        Self::Said(why.into())
+    }
+}
+
+/// 動いているサーバーの、端末の口に頼む。`sky/local.key` を読めることが、利用者であることの印。
+pub(crate) fn post<T: DeserializeOwned>(
+    places: &Places,
+    path: &str,
+    body: Option<&impl Serialize>,
+    limit: Duration,
+) -> Result<T, Unanswered> {
     let port = settings(&places.config.at)?.port;
-    let not_running = |_| {
-        let say = "サーバーが動いていない。先に `acz-server` を起動する";
-        Refused("unavailable", say.into())
-    };
     let key = std::fs::read_to_string(places.data.at.sky().join("local.key"));
-    let key = key.map_err(not_running)?;
+    let key = key.map_err(|_| Unanswered::NotRunning)?;
     // 鍵を、別の所へ回させない
     let agent = ureq::AgentBuilder::new().redirects(0).build();
-    let answer = agent
-        .post(&format!("http://127.0.0.1:{port}{LINKS_PATH}"))
-        .timeout(LIMIT)
-        .set("Authorization", &format!("Bearer {}", key.trim()))
-        .call();
+    let request = agent
+        .post(&format!("http://127.0.0.1:{port}{path}"))
+        .timeout(limit)
+        .set("Authorization", &format!("Bearer {}", key.trim()));
+    let unread = |_| Refused("internal", "サーバーの返事を読めない".into());
+    let answer = match body {
+        None => request.call(),
+        Some(body) => {
+            // 出してはいけない文章が入ることがある
+            let mut bytes = serde_json::to_vec(body).map_err(unread)?;
+            let request = request.set("Content-Type", "application/json");
+            let answer = request.send_bytes(&bytes);
+            bytes.fill(0);
+            std::hint::black_box(bytes.as_slice());
+            answer
+        }
+    };
     let answer = answer.map_err(|error| match error {
         ureq::Error::Status(code, _) => {
             let say = format!("サーバーが断った（HTTP {code}）。`--data` と `ACZ_CONFIG` が、動いているサーバーと同じかを確かめる");
-            Refused("unavailable", say)
+            Unanswered::Said(Refused("unavailable", say))
         }
-        ureq::Error::Transport(_) => not_running(std::io::Error::other("")),
+        ureq::Error::Transport(error) => match error.kind() {
+            ureq::ErrorKind::ConnectionFailed => Unanswered::NotRunning,
+            _ => Unanswered::Silent,
+        },
     })?;
-    let made: Result<OpenLink, _> = answer.into_json();
-    let made = made.map_err(|_| Refused("internal", "サーバーの返事を読めない".into()))?;
-    Ok((made.link, print))
+    answer.into_json().map_err(|_| Unanswered::Silent)
 }
 
 fn usage() -> Refused {

@@ -72,9 +72,9 @@ pub use open::{
 };
 pub use reapply::Reapplied;
 pub use redact::{
-    Effect, Erased, Erasing, Guard, Left, Look, OtherAttachment, Past, Pending, Place, Prepared,
-    Ready, RedactError, Redacted, Redactor, Searched, Secrets, Sent, TooPlain, Unfound, Unusable,
-    Wish, pending_erasures,
+    Beyond, BeyondKind, Effect, Erased, Erasing, Field, Guard, Left, Look, OtherAttachment, Past,
+    Pending, Place, Prepared, Ready, RedactError, Redacted, Redactor, Searched, Secrets, Sent,
+    Spot, Told, TooPlain, Unfound, Unusable, Wish, Workspaces, pending_erasures,
 };
 pub use requests::{Applied, Item, Operation};
 pub use restore::{

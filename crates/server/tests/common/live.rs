@@ -1,5 +1,6 @@
 //! 本物のサーバーの実行ファイルを、一時フォルダのデータと、偽のCLIで動かす。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -350,6 +351,16 @@ impl House {
 
     /// 端末で `acz` を動かす。終了コードと、標準出力、標準エラー。
     pub fn acz(&self, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        self.acz_with(args, env, "")
+    }
+
+    /// 標準入力に `input` を渡して動かす。
+    pub fn acz_with(
+        &self,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: &str,
+    ) -> (Option<i32>, String, String) {
         let mut command = Command::new(acz());
         command
             .args(args)
@@ -357,9 +368,14 @@ impl House {
             .env("ACZ_DATA", self.root.path())
             .env_remove("ACZ_TOKEN")
             .envs(env.iter().copied())
-            .stdin(Stdio::null());
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         configure_background(&mut command);
-        let out = command.output().unwrap();
+        let mut child = command.spawn().unwrap();
+        // 読まずに終わることもある
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let out = child.wait_with_output().unwrap();
         let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
         (out.status.code(), text(out.stdout), text(out.stderr))
     }

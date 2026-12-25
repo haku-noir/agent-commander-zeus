@@ -285,7 +285,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "erasures",
         "erasure",
         Belongs::Nowhere(None),
-        "op_id places reason actor at finished_at",
+        "op_id places reason actor at finished_at result outside",
         "op_id",
     ),
 ];
@@ -392,6 +392,8 @@ const JSON: &[&str] = &[
     "commits",
     "findings",
     "places",
+    "result",
+    "outside",
 ];
 
 #[derive(Debug, thiserror::Error)]

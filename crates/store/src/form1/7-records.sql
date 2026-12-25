@@ -2,14 +2,18 @@
 
 -- 秘密を消した記録。places は消した場所で、`events:12` のように表と番号だけを書き、中身は書かない。DBと
 -- 控えのほかだけにあった消去では、空になる。finished_at は、控えを直し、全ファイルを確かめ終えた時刻。
--- 空なら、まだ残っているかもしれない
+-- 空なら、まだ残っているかもしれない。result は、見つけた所と件数。ACZの決めた言葉と番号だけで、中身は書かない。
+-- outside は、消去が届かない所の一覧。場所の名前が入るので、後の消去で消す。どちらも、確かめ終えるまで書き直せる。
+-- 控えから戻して、前のDBも読めなかったものは、空になる
 CREATE TABLE erasures (
     op_id  TEXT NOT NULL PRIMARY KEY CHECK (length(op_id) = 26),
     places TEXT NOT NULL CHECK (json_valid(places) AND json_type(places) = 'array'),
     reason TEXT,
     actor  TEXT NOT NULL,
     at     TEXT NOT NULL,
-    finished_at TEXT
+    finished_at TEXT,
+    result  TEXT CHECK (json_valid(result) AND json_type(result) = 'object'),
+    outside TEXT CHECK (json_valid(outside) AND json_type(outside) = 'array')
 ) STRICT, WITHOUT ROWID;
 
 CREATE TRIGGER erasures_no_replace BEFORE INSERT ON erasures
@@ -19,8 +23,11 @@ BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は変えられない'); END
 CREATE TRIGGER erasures_no_update BEFORE UPDATE ON erasures
 WHEN (NEW.op_id, NEW.places, NEW.actor, NEW.at) IS NOT (OLD.op_id, OLD.places, OLD.actor, OLD.at)
      OR (NEW.reason IS NOT OLD.reason AND NOT EXISTS (SELECT 1 FROM erase_gate))
-     -- 終わったことだけは、後から一度だけ書ける
-     OR (OLD.finished_at IS NOT NULL AND NEW.finished_at IS NOT OLD.finished_at)
+     -- 終わったことと、その時の結果だけは、後から一度だけ書ける
+     OR (OLD.finished_at IS NOT NULL
+         AND (NEW.finished_at, NEW.result) IS NOT (OLD.finished_at, OLD.result))
+     OR (OLD.finished_at IS NOT NULL AND NEW.outside IS NOT OLD.outside
+         AND NOT EXISTS (SELECT 1 FROM erase_gate))
 BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は変えられない'); END;
 
 CREATE TRIGGER erasures_no_delete BEFORE DELETE ON erasures

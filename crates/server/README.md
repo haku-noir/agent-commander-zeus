@@ -13,6 +13,7 @@
 | `others.rs` | 会話から、ほかの会話を起動する、止める、様子を見る口 |
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
 | `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵）、札 |
+| `redact.rs` | 秘密を消す、端末の口。答えは `acz-cli` の `redact` が作る |
 | `changes.rs` | 変わったことの知らせ（WebSocket） |
 | `screens/` | 画面の口 |
 | `works.rs` | 長くかかる仕事の様子（凍結、解除、確かめ） |
@@ -27,6 +28,7 @@
 | 口 | 鍵 | すること |
 |---|---|---|
 | `POST /terminal/v1/links` | `sky/local.key` | 60秒の間に一度だけ使えるリンクを作る。`acz open` が呼ぶ |
+| `POST /terminal/v1/redact` | `sky/local.key` | 秘密を消す。`acz redact` が呼ぶ。終わるまで返らない。本文に消す文字列が入るので、読めない本文のわけを返さない |
 | `POST /api/v1/browsers` | なし | リンクの符号（`code`）と名前（`name`）を渡し、ブラウザの鍵を受け取る |
 | `POST /agent/v1/push/list`、`offer` | 会話の鍵 | `git-remote-acz` が呼ぶ |
 

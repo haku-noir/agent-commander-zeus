@@ -386,10 +386,12 @@ fn acz_53_no_screen_route_answers_an_agent() {
     }
     // リンクを作る口は、端末の鍵だけ。リンクを受ける口と、ない口にも、入口の検査が効く
     let links = "/terminal/v1/links";
-    for (key, status) in [(&agent, 403), (&known, 401)] {
-        assert_eq!(ask("POST", links, &[("Authorization", key)]).0, status);
+    for path in [links, "/terminal/v1/redact"] {
+        for (key, status) in [(&agent, 403), (&known, 401)] {
+            assert_eq!(ask("POST", path, &[("Authorization", key)]).0, status);
+        }
+        assert_eq!(ask("POST", path, &[]).0, 401);
     }
-    assert_eq!(ask("POST", links, &[]).0, 401);
     let browsers = "/api/v1/browsers";
     let code = json!({ "code": "x", "name": "x" });
     let told = house.call("POST", &[("Authorization", &agent)], browsers, Some(&code));
