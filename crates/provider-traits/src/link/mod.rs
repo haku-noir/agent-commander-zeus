@@ -5,6 +5,7 @@
 
 mod asks;
 mod process;
+mod redact;
 mod rpc;
 mod signal;
 mod talk;
@@ -79,7 +80,7 @@ impl EnvVars {
         for secret in self.secrets() {
             text = text.replace(secret, "[伏せた値]");
         }
-        acz_core_domain::handoff::redact_secrets(&text)
+        redact::redact_secrets(&text)
     }
 }
 

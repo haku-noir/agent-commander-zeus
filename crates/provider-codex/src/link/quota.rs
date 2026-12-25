@@ -58,7 +58,7 @@ impl QuotaBook {
         let update = ProviderQuotaSnapshot {
             provider: "codex".into(),
             windows,
-            observed_at_ms: acz_core_domain::now_ms(),
+            observed_at_ms: acz_provider_traits::quota::now_ms(),
             source: source.to_string(),
         };
         let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());

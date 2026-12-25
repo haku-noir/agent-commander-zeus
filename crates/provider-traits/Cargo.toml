@@ -10,7 +10,6 @@ authors.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-acz-core-domain.workspace = true
 acz-os-platform.workspace = true
 acz-rules.workspace = true
 

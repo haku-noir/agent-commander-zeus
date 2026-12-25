@@ -34,15 +34,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "acz-core-domain"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
 name = "acz-fake-provider"
 version = "0.1.0"
 dependencies = [
@@ -79,7 +70,6 @@ dependencies = [
 name = "acz-provider-acp"
 version = "0.1.0"
 dependencies = [
- "acz-core-domain",
  "acz-fake-provider",
  "acz-os-platform",
  "acz-provider-traits",
@@ -91,7 +81,6 @@ dependencies = [
 name = "acz-provider-claude"
 version = "0.1.0"
 dependencies = [
- "acz-core-domain",
  "acz-fake-provider",
  "acz-provider-traits",
  "serde_json",
@@ -102,7 +91,6 @@ dependencies = [
 name = "acz-provider-codex"
 version = "0.1.0"
 dependencies = [
- "acz-core-domain",
  "acz-fake-provider",
  "acz-os-platform",
  "acz-provider-traits",
@@ -114,7 +102,6 @@ dependencies = [
 name = "acz-provider-traits"
 version = "0.1.0"
 dependencies = [
- "acz-core-domain",
  "acz-fake-provider",
  "acz-os-platform",
  "acz-rules",

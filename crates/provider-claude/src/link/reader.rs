@@ -642,7 +642,7 @@ impl ClaudeReader {
             let mut known = self.setup.quota.lock().unwrap_or_else(|p| p.into_inner());
             let update = ProviderQuotaSnapshot {
                 windows,
-                observed_at_ms: acz_core_domain::now_ms(),
+                observed_at_ms: acz_provider_traits::quota::now_ms(),
                 ..known.clone()
             };
             *known = known.merged_with(&update);

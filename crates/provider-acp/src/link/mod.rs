@@ -371,7 +371,7 @@ fn usage(
         false => Ok(ProviderQuotaSnapshot {
             provider: "agy".into(),
             windows,
-            observed_at_ms: acz_core_domain::now_ms(),
+            observed_at_ms: acz_provider_traits::quota::now_ms(),
             source: "usage --json".into(),
         }),
     }

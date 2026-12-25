@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/core-domain",
     "crates/rules",
     "crates/os-platform",
     "crates/store",
@@ -28,7 +27,6 @@ license = "Apache-2.0"
 authors = ["haku-noir"]
 
 [workspace.dependencies]
-acz-core-domain = { path = "crates/core-domain" }
 acz-rules = { path = "crates/rules" }
 acz-os-platform = { path = "crates/os-platform" }
 acz-store = { path = "crates/store" }
