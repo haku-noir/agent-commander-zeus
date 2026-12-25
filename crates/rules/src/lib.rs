@@ -16,6 +16,7 @@
 //! - [`interest`]、[`to_deliver`]：届ける知らせ
 //! - [`extend_ceiling`]：使ってよい番号の上限。[`numbers_after_restore`]：復元の後の番号
 //! - [`bind_actor`]：担当の結び付け
+//! - [`change_note`]：現在地の変更
 //! - [`Permissions`]：権限
 //! - [`proxy_origin`]：代理の記録の発端
 //! - [`decide_push`]：pushの扱い。[`check_before_send`]、[`arrival`]：送る直前と、送った後の確かめ
@@ -34,6 +35,7 @@ mod follow;
 mod input;
 mod limit;
 mod next;
+mod note;
 mod permission;
 mod place;
 mod proxy;
@@ -65,6 +67,10 @@ pub use follow::{find_cycles, follow_up};
 pub use input::{ApprovalId, Input, InputId, Inputs, Mail, MessageId, Own, Source, ThreadId};
 pub use limit::{AfterLimit, LIMITS_IN_A_ROW, NoResume, QuotaSeen, after_limit_is_lifted};
 pub use next::{NextStep, Reason, next_step};
+pub use note::{
+    NOTE_LIMIT, NOTE_MOST, Note, NoteEdit, NoteItem, NoteKind, NoteLine, NoteRefusal, NoteSpot,
+    NoteWeight, change_note,
+};
 pub use permission::{Denied, Permissions, Permit, Range, StartPlace, needed_to_send};
 pub use place::{Slot, place};
 pub use proxy::{OriginRefusal, proxy_origin};
