@@ -460,6 +460,46 @@ fn acz_23_24_what_cannot_be_checked_is_not_handed_over() {
     );
 }
 
+/// 送れない依頼を、送り手が取り下げたら、受け手は、利用者を待たずに動ける
+#[test]
+fn acz_23_a_withdrawn_request_lets_the_receiver_go_on() {
+    let kind = Kind::Claude;
+    let mine = |peer: &str| {
+        let send = [
+            "send",
+            "--to",
+            peer,
+            "--kind",
+            "request",
+            "--body",
+            "値のない依頼",
+        ];
+        let script = kind.begin(Script::new()).with(acz_run(&send));
+        let withdraw = acz_run(&["withdraw", "<id.txt"]);
+        idle(
+            kind,
+            script.with(wait("1.go")).with(withdraw).then("complete"),
+        )
+    };
+    let pair = Pair::new(kind, mine, &idle(kind, Script::new()));
+    let _live = pair.house.start();
+    pair.house.say("始めて");
+    pair.house.until(&pair.holds(), "confirm_send");
+    let body = json!({ "operation": new_operation(), "text": "待っていた入力" });
+    pair.house.change("POST", &pair.talk("inputs"), &body);
+    let id = pair.house.one("SELECT id FROM messages");
+    std::fs::write(pair.house.at("work/id.txt"), id).unwrap();
+    pair.house.go("1.go");
+    pair.theirs.wait_do("complete");
+    let theirs = arrived(&pair.theirs);
+    assert_eq!(theirs.matches("待っていた入力").count(), 1);
+    assert!(
+        !theirs.contains("値のない依頼") && !theirs.contains("取り下げ"),
+        "{theirs}"
+    );
+    assert_eq!(pair.house.one(&pair.holds()), "");
+}
+
 /// 断る答えの記号、終了コード、決まりの番号。断った操作は、何も残さない
 #[test]
 fn what_the_server_refuses_comes_back_in_the_words_of_the_contract() {
