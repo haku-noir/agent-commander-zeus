@@ -16,6 +16,7 @@ mod counting;
 mod freezing;
 mod granting;
 mod recovering;
+mod reusing;
 mod sending;
 
 const WHO: ThreadId = ThreadId(1);

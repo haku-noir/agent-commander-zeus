@@ -103,6 +103,11 @@ impl Running {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn kill(&self) {
+        stop_tree(self.child.id());
+    }
+
     /// 終わりまで読んだ後に、成功で終わったか。
     pub fn succeeded(&mut self) -> bool {
         let ended = self.ended(Instant::now() + LOCAL);
@@ -164,6 +169,13 @@ pub(crate) struct Heard {
     chunk: Vec<u8>,
     at: usize,
     over: bool,
+}
+
+#[cfg(test)]
+impl Heard {
+    pub(crate) fn wait_only(&mut self, silent: Duration) {
+        self.silent = silent;
+    }
 }
 
 impl Read for Heard {

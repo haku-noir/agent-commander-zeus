@@ -103,7 +103,7 @@ impl<B: Books> Broker<B> {
         let Places { found, gone } = self.0.places(repository)?;
         let places = found.into_iter().map(|path| {
             let reading = Reading::open(&self.0.rooms, &path).ok();
-            let here = reading.filter(|here| here.top().is_some_and(|top| real(&top) == path));
+            let here = reading.filter(|here| here.top().is_some_and(|top| real(top) == path));
             PlaceBefore {
                 unsaved: here.and_then(|here| here.unsaved().ok()),
                 path: shown(&path),
@@ -337,14 +337,9 @@ impl<B: Books> Inner<B> {
     }
 
     fn around(&self, reading: &Reading, path: &Path, places: &mut Places) {
-        let whole = |path: &Path, reading: &Reading| real(&reading.top().unwrap_or(path.into()));
+        let whole = |path: &Path, reading: &Reading| real(reading.top().unwrap_or(path));
         places.found.push(whole(path, reading));
-        let Ok(common) = reading.common_dir().map(|common| real(&common)) else {
-            places
-                .gone
-                .push(unreached(path, "リポジトリの本体が分からない"));
-            return;
-        };
+        let common = real(reading.common_dir());
         // 本体が別の場所にあるとき（別のリポジトリの中の、部分モジュールなど）は、その実体だけを止める。
         places.found.push(common.clone());
         let Ok(homes) = reading.homes() else {
@@ -354,6 +349,10 @@ impl<B: Books> Inner<B> {
             return;
         };
         for home in homes {
+            // 今見た場所。
+            if real(&home) == real(path) {
+                continue;
+            }
             if !home.is_dir() {
                 places.gone.push(unreached(&home, "worktreeが見つからない"));
                 continue;
@@ -362,7 +361,7 @@ impl<B: Books> Inner<B> {
             let there = Reading::open(&self.rooms, &home);
             let there = there
                 .ok()
-                .filter(|there| there.common_dir().is_ok_and(|other| real(&other) == common));
+                .filter(|there| real(there.common_dir()) == common);
             match there {
                 Some(there) => places.found.push(whole(&home, &there)),
                 None => places

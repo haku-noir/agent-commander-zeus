@@ -5,6 +5,7 @@ use acz_workspace_git::tally;
 use super::freezing::cage;
 use super::granting::{MINE, permit};
 use super::recovering::close;
+use super::reusing::listed;
 use super::*;
 
 impl Place {
@@ -37,59 +38,95 @@ impl Place {
 
 /// Gitが `git push` で行うのと同じに、送り先の番号を尋ねてから、送るものを渡す。
 fn push(broker: &Broker<Shelf>, offer: &PushOffer) -> PushAnswer {
-    let listed = broker.list(&PushList {
-        at: offer.at.clone(),
-    });
-    assert_eq!(listed.refused, None);
+    listed(broker, offer);
     broker.offer(WHO, offer)
 }
 
+/// 送り先に一度届いていて、続きをまとめて許してあり、新しいコミットがある。初めに `git` を起動する分は、済ませてある
+fn going_on(text: &str) -> (Place, Broker<Shelf>) {
+    let place = Place::new();
+    let broker = place.broker();
+    permit(&place, &broker, &place.main(), MINE);
+    place.commit("src", "a.txt", text);
+    place.started();
+    (place, broker)
+}
+
+fn with_key() -> String {
+    format!("鍵 {}\n", ["ghp_", &"a7".repeat(18)].concat())
+}
+
 #[test]
-fn a_push_starts_only_a_few_gits() {
+fn a_first_push_starts_only_a_few_gits() {
     let place = Place::new();
     let broker = place.broker();
     // 空のリポジトリを作る一回は、初めてのpushだけ
-    broker.list(&PushList {
-        at: place.main().at,
-    });
+    let at = place.main().at;
+    broker.list(&PushList { at });
     place.started();
-
     assert_eq!(why(&push(&broker, &place.main())), ASKED);
-    place.counted("受け付け（新しいブランチ）", 24);
-    assert_eq!(broker.deny(place.last(), None), Ok(true));
-    permit(&place, &broker, &place.main(), MINE);
-    place.started();
+    place.counted("受け付け（新しいブランチ）", 12);
+}
 
-    place.commit("src", "a.txt", "二つ目\n");
+#[test]
+fn a_granted_push_starts_only_a_few_gits() {
+    let (place, broker) = going_on("二つ目\n");
     assert!(push(&broker, &place.main()).results[0].ok);
-    place.counted("受け付けと、許しでの送信（早送り）", 37);
+    place.counted("受け付けと、許しでの送信（早送り）", 18);
+}
 
-    let key = ["ghp_", &"a7".repeat(18)].concat();
-    place.commit("src", "a.txt", &format!("鍵 {key}\n"));
+#[test]
+fn a_push_to_ask_about_starts_only_a_few_gits() {
+    let (place, broker) = going_on(&with_key());
     assert_eq!(why(&push(&broker, &place.main())), ASKED);
-    place.counted("受け付け（早送り）", 27);
+    place.counted("受け付け（早送り）", 12);
     assert_eq!(place.allowed(&broker, place.last()), "sent");
-    place.counted("許可の後の送信（早送り）", 10);
+    place.counted("許可の後の送信（早送り）", 8);
+}
 
-    place.commit("src", "a.txt", "四つ目\n");
+#[test]
+fn a_push_by_the_hook_starts_only_a_few_gits() {
+    let (place, broker) = going_on("二つ目\n");
     let mut hook = place.main();
     hook.by_hook = true;
     hook.refs[0].from = place.oid("src", "main");
     assert_eq!(why(&broker.offer(WHO, &hook)), ASKED);
-    place.counted("受け付け（フック、早送り）", 22);
+    place.counted("受け付け（フック、早送り）", 11);
+}
+
+/// ブランチの数が増えても、起動する数は増えない
+#[test]
+fn many_branches_start_no_more_gits() {
+    let (place, broker) = going_on("二つ目\n");
+    let names = (0..20).map(|at| format!("main:refs/heads/b{at}"));
+    let names: Vec<String> = names.collect();
+    let mut refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    refs.push("main:refs/heads/main");
+    // 短く書いた名前を番号に直すのに、もう一回
+    let offer = place.offer("src", "../dst.git", &refs);
+    place.started();
+    assert_eq!(why(&push(&broker, &offer)), ASKED);
+    place.counted("受け付け（21のブランチ）", 13);
 }
 
 #[test]
-fn a_recovery_starts_only_a_few_gits() {
+fn a_scan_done_again_starts_only_a_few_gits() {
     let place = Place::new();
     killed_at(&place, "registered");
     let broker = place.broker();
     assert_eq!(broker.recover(RestartKind::Normal), Ok(1));
     close(broker);
     place.counted("検査のやり直し", 6);
+}
 
-    place.sql("UPDATE repositories SET audience = 'private', push_policy = 'confirm'");
+#[test]
+fn a_recovery_starts_only_a_few_gits() {
+    let place = Place::new();
+    let broker = place.broker();
+    place.asked(&broker, WHO, &place.main());
+    close(broker);
     killed_while(&place, "allow", "sent");
+    place.started();
     let broker = place.broker();
     assert_eq!(broker.recover(RestartKind::Normal), Ok(1));
     close(broker);
@@ -104,9 +141,9 @@ fn looking_for_what_to_freeze_starts_only_a_few_gits() {
     place.started();
     // 登録した作業場所と、worktreeが一つ
     broker.check_frozen(&id).unwrap();
-    place.counted("凍結の場所の調べ", 16);
+    place.counted("凍結の場所の調べ", 6);
     broker.before_freeze(&id).unwrap();
-    place.counted("凍結の前の調べ", 22);
+    place.counted("凍結の前の調べ", 10);
 }
 
 /// 混んだPCでの、一回のpushの時間。`ACZ_PUSHES_AT_ONCE` 人が、同時に続けてpushする。
@@ -124,7 +161,6 @@ fn measure() {
                 let place = Place::new();
                 let broker = place.broker();
                 permit(&place, &broker, &place.main(), MINE);
-                let key = ["ghp_", &"a7".repeat(18)].concat();
                 let offer = place.main();
                 let times = (0..EACH).map(|at| {
                     let took = |text: String| {
@@ -136,7 +172,7 @@ fn measure() {
                     };
                     let (granted, answer) = took(format!("{at}つ目\n"));
                     assert!(answer.results[0].ok, "{answer:?}");
-                    let (asked, answer) = took(format!("鍵 {key} {at}\n"));
+                    let (asked, answer) = took(format!("{at} {}", with_key()));
                     assert_eq!(why(&answer), ASKED);
                     // 鍵のあるコミットは、送らずに捨てる
                     place.git("src", &["reset", "-q", "--hard", "HEAD~1"]);

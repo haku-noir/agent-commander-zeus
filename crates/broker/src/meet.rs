@@ -1,9 +1,11 @@
 //! 送る元と送り先を見分ける。
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use acz_cli::push::{PushOffer, Where};
+use acz_cli::push::{OfferedRef, PushOffer, Where};
 use acz_guard::{Finder, WordKind};
 use acz_os_platform::workspace_path_key;
 use acz_rules::{PushDenied, PushRef, PushStep, Repositories};
@@ -80,10 +82,52 @@ pub(crate) struct Met {
     pub finder: Finder,
     /// 送り先に尋ねてよい。このPCの中か、知っているホスト。
     pub may_ask: bool,
-    ask_limit: std::time::Duration,
+    ask_limit: Duration,
     place: String,
     /// このPCの中の送り先が、書き込む場所。
-    places: Vec<std::path::PathBuf>,
+    places: Vec<PathBuf>,
+    /// 同じpushの初めに、送り先が示した番号。
+    now: Option<Vec<(String, Oid)>>,
+}
+
+/// 送り先について読んだもの。Gitは一回のpushで、番号を尋ね、すぐ後に送るものを渡すので、その間だけ使い回す。
+///
+/// 送る直前には使わない。[`crate::send`] が、送り先の場所も番号も読み直し、ここから登録したものと違えば送らない。
+struct Seen {
+    at: Where,
+    when: Instant,
+    to: Destination,
+    places: Vec<PathBuf>,
+    now: Option<Vec<(String, Oid)>>,
+}
+
+/// 番号を尋ねた後、まだ送るものを渡していないpush。
+#[derive(Default)]
+pub(crate) struct Lately(Mutex<Vec<Seen>>);
+
+impl Lately {
+    /// Gitが、番号を聞いてから送るものを渡すまでに足りる時間。過ぎたら、読み直す。
+    const KEEP: Duration = Duration::from_secs(60);
+
+    fn put(&self, seen: Seen) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|one| one.when.elapsed() < Self::KEEP && one.at != seen.at);
+        all.push(seen);
+    }
+
+    #[cfg(test)]
+    pub fn pass(&self, time: Duration) {
+        let mut all = self.0.lock().unwrap();
+        all.iter_mut().for_each(|one| one.when -= time);
+    }
+
+    /// 一度だけ使えるよう、取り除いて返す。
+    fn take(&self, at: &Where) -> Option<Seen> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|one| one.when.elapsed() < Self::KEEP);
+        let found = all.iter().position(|one| one.at == *at)?;
+        Some(all.swap_remove(found))
+    }
 }
 
 /// 送るものの一つ。
@@ -131,8 +175,33 @@ impl<B: Books> Inner<B> {
         Finder::new(words, settings.addresses).map_err(|_| Refused::Words)
     }
 
+    /// 番号を尋ねられた。答えは、すぐ後の [`Inner::meet_again`] に残す。初めてのホストなら、尋ねずに `None`。
+    pub fn first_meet(&self, at: &Where) -> Result<Option<Vec<(String, Oid)>>, Refused> {
+        let met = self.meet(at, None)?;
+        let when = Instant::now();
+        let now = met.may_ask.then(|| met.refs()).transpose()?;
+        self.lately.put(Seen {
+            at: at.clone(),
+            when,
+            to: met.to,
+            places: met.places,
+            now: now.clone(),
+        });
+        Ok(now)
+    }
+
+    /// 送るものを受けた。同じpushの [`Inner::first_meet`] で読んだものがあれば、使う。
+    pub fn meet_again(&self, offer: &PushOffer) -> Result<Met, Refused> {
+        // フックの前には、番号を尋ねない。残っているのは、別のpushのもの。
+        let seen = match offer.by_hook {
+            true => None,
+            false => self.lately.take(&offer.at),
+        };
+        self.meet(&offer.at, seen)
+    }
+
     /// 送り先とは、まだ通信しない。
-    pub fn meet(&self, at: &Where) -> Result<Met, Refused> {
+    fn meet(&self, at: &Where, seen: Option<Seen>) -> Result<Met, Refused> {
         let finder = self.finder()?;
         // 場所の側に書いた鍵。普通の長い名前を断らないよう、形のはっきりしたものだけを見る。
         let no_key_in = |url: &str| match finder.finds_key(url) {
@@ -147,17 +216,20 @@ impl<B: Books> Inner<B> {
         if let Ok(given) = Destination::read(&at.url, base) {
             self.no_key(&finder, &given)?;
         }
-        let to = outside
-            .expand(&at.url, base)
-            .map_err(Refused::Destination)?;
+        let expand = || outside.expand(&at.url, base).map_err(Refused::Destination);
+        let (to, seen) = match seen {
+            Some(seen) => (seen.to, Some((seen.places, seen.now))),
+            None => (expand()?, None),
+        };
         self.no_key(&finder, &to)?;
         no_key_in(to.url())?;
-        let mut places = vec![];
-        if to.host().is_none() {
-            places = outside.places(&to).map_err(Refused::Remote)?;
-            if places.iter().any(|place| within(place, &self.data)) {
-                return Err(Refused::InData);
-            }
+        let (places, now) = match seen {
+            Some(seen) => seen,
+            None if to.host().is_some() => (vec![], None),
+            None => (outside.places(&to).map_err(Refused::Remote)?, None),
+        };
+        if places.iter().any(|place| within(place, &self.data)) {
+            return Err(Refused::InData);
         }
         Ok(Met {
             may_ask: self.is_known(&to)?,
@@ -168,6 +240,7 @@ impl<B: Books> Inner<B> {
             ask_limit: self.limits.ask_remote,
             place: at.place.clone(),
             places,
+            now,
         })
     }
 
@@ -225,33 +298,43 @@ pub(crate) fn lease(text: &str) -> Option<(&str, Option<&str>)> {
 }
 
 impl Met {
-    pub fn refs(&self) -> Result<Vec<(String, Oid)>, Refused> {
+    fn refs(&self) -> Result<Vec<(String, Oid)>, Refused> {
         let refs = self.outside.refs(&self.to, self.ask_limit);
         refs.map_err(Refused::Remote)
     }
 
     /// 名前を、ここで一度だけ番号に直す。この後は、番号だけを使う。
     pub fn push<B: Books>(&self, inner: &Inner<B>, offer: &PushOffer) -> Result<Pushing, Refused> {
-        let mut after = Vec::new();
         let mut names = BTreeSet::new();
-        for one in &offer.refs {
-            if !is_ref_name(&one.to) || !names.insert(&one.to) {
-                return Err(Refused::Name);
-            }
-            after.push(match one.from.is_empty() {
-                true => None,
-                false => Some(self.reading.resolve(&one.from).map_err(|e| match e {
-                    ReadError::Missing => Refused::NoSource,
-                    other => Refused::Read(other),
-                })?),
-            });
+        let good = |one: &&OfferedRef| is_ref_name(&one.to) && names.insert(one.to.clone());
+        let good = offer.refs.iter().take_while(good).count();
+        // 断るわけは、初めの一つのもの。
+        let from = offer.refs[..good].iter().map(|one| one.from.as_str());
+        let sources: Vec<&str> = from.clone().filter(|from| !from.is_empty()).collect();
+        let mut found = self.reading.resolve_all(&sources)?.into_iter();
+        let after = from.map(|from| match from.is_empty() {
+            true => Ok(None),
+            false => found.next().flatten().map(Some).ok_or(Refused::NoSource),
+        });
+        let after = after.collect::<Result<Vec<_>, _>>()?;
+        if good < offer.refs.len() {
+            return Err(Refused::Name);
         }
         #[cfg(test)]
         inner.stop.at("resolved");
-        let now = match self.may_ask {
-            true => self.refs()?,
-            false => vec![],
+        let mut now = match (self.may_ask, &self.now) {
+            (true, Some(now)) => now.clone(),
+            (true, None) => self.refs()?,
+            (false, _) => vec![],
         };
+        // 送るものがないとは、今の番号を読まずに言わない。前に聞いた後で、送り先が動いたかもしれない。
+        let same = |(one, after): (&OfferedRef, &Option<Oid>)| {
+            let held = now.iter().find(|(name, _)| *name == one.to);
+            held.map(|(_, oid)| oid) == after.as_ref()
+        };
+        if self.may_ask && self.now.is_some() && offer.refs.iter().zip(&after).any(same) {
+            now = self.refs()?;
+        }
         let held: HashMap<&str, &Oid> =
             now.iter().map(|(name, oid)| (name.as_str(), oid)).collect();
         for text in &offer.leases {
@@ -293,10 +376,9 @@ impl Met {
         }
 
         let tips: Vec<Oid> = refs.iter().filter_map(|r| r.after.clone()).collect();
-        let sending = self.reading.roots(&tips)?;
-        let here = self.reading.roots(&self.reading.local_tips()?)?;
-        let roots: BTreeSet<&Oid> = sending.found.iter().chain(&here.found).collect();
-        let roots: Vec<String> = roots.into_iter().map(Oid::to_string).collect();
+        let here = self.reading.local_tips()?;
+        let (sending, all_here) = self.reading.roots_of_both(&tips, &here)?;
+        let roots: Vec<String> = all_here.found.iter().map(Oid::to_string).collect();
         let homes = self.reading.homes()?;
         let homes = homes
             .iter()
@@ -311,7 +393,7 @@ impl Met {
         };
         // 削除だけなら、送るコミットがないので、手元の履歴で見分ける。
         let own = match sending.found.is_empty() {
-            true => &here.found,
+            true => &all_here.found,
             false => &sending.found,
         };
         let from = match (found.first(), own.first()) {
@@ -338,7 +420,7 @@ impl Met {
         let mut known = inner.sent_to(&self.to)?;
         known.extend(now.iter().map(|(_, oid)| oid.clone()));
         Ok(Pushing {
-            repositories: repositories_of(sending.cut || here.cut, &found),
+            repositories: repositories_of(all_here.cut, &found),
             mixed: sending.cut || strange,
             from,
             all,
