@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::names::id;
 use super::places::{APPROVAL_MODE, PASS_NAMES};
 use super::read::{self, Depth, rows};
+use super::with::ADDED;
 use super::{TurnError, Want, limit};
 use crate::ai::{Access, AiValue};
 use crate::db::Reader;
@@ -28,6 +29,16 @@ pub struct WorkspaceRow {
     pub push_policy: Option<String>,
     pub frozen: bool,
     pub archived: bool,
+}
+
+/// 途中で終わった、直前の応答
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CutTurn {
+    pub number: TurnNo,
+    /// `turns.why` の名前
+    pub why: String,
+    /// 止めた会話
+    pub by: Option<String>,
 }
 
 /// 会話の一行。一覧と、開いた会話の上に出す
@@ -83,6 +94,8 @@ pub struct TurnRow {
     pub received_at: Option<String>,
     pub ended_at: Option<String>,
     pub inputs: Vec<InputRow>,
+    /// ACZが添えて渡した文。利用者の入力ではない
+    pub added: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -368,6 +381,7 @@ impl Reader {
                 received_at: row.get(12)?,
                 ended_at: row.get(13)?,
                 inputs: vec![],
+                added: vec![],
             })
         })?;
         let (mut found, more) = cut(found, limit, back);
@@ -389,8 +403,28 @@ impl Reader {
                     at: row.get(7)?,
                 })
             })?;
+            // 待ちに戻して送り直すと、同じ文がもう一行できる
+            let sql = "SELECT text FROM given_texts WHERE id IN (SELECT text_id FROM given_items
+                           WHERE thread_id = ?1 AND turn = ?2 AND section = ?3) ORDER BY id";
+            turn.added = rows(&self.conn, sql, params![me, no, ADDED], |row| row.get(0))?;
         }
         Ok((found, more))
+    }
+
+    /// 今の会話に入っている、最後の応答が、受領の後に途中で終わったなら、そのTurn。続けて応答していれば `None`
+    pub fn cut_turn(&self, who: ThreadId) -> Result<Option<CutTurn>, TurnError> {
+        let sql =
+            "SELECT number, why, stopped_by, state = 'interrupted' AND received_at IS NOT NULL
+                   FROM turns WHERE thread_id = ?1 AND answer_order IS NOT NULL AND undone = 0
+                   ORDER BY answer_order DESC LIMIT 1";
+        let mut read = self.conn.prepare_cached(sql)?;
+        let last = read.query_row([id(who.0)], |row| {
+            let cut: bool = row.get(3)?;
+            let why = row.get::<_, Option<String>>(1)?.filter(|_| cut);
+            let (number, by) = (TurnNo(count(row, 0)?), row.get(2)?);
+            Ok(why.map(|why| CutTurn { number, why, by }))
+        });
+        Ok(last.optional()?.flatten())
     }
 
     /// 会話の記録を、書いた順に返す。まだ先（終わりの方から読むなら、前）があれば真

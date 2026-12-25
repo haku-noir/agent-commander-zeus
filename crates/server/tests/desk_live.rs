@@ -333,3 +333,53 @@ fn acz_53_a_key_is_given_to_the_cli_and_shown_nowhere() {
         house.check();
     });
 }
+
+/// 前の応答が受領の後に切れたら、次の入力に、ACZからの一文を添える。利用者の文とは分けて残し、送り直しても一つ
+#[test]
+fn acz_7_the_next_input_says_that_the_answer_before_was_cut() {
+    const NOTE: &str = "途中で終わっている。最後に行っていた操作は";
+    each(|kind| {
+        let script = Script::new().with(launch(1));
+        let script = kind.begin(script).with(text("途中")).then("hold");
+        // 二つ目は、何も出さずに終わる。待ちに戻り、もう一度送られる
+        let script = script
+            .with(launch(2))
+            .with(json!({ "do": "await_input", "silent": true }))
+            .then("exit");
+        let script = kind.begin(script.with(launch(3))).then("complete");
+        let script = kind.begin(script).then("complete");
+        let house = House::new(kind, &script);
+        let live = house.start();
+        house.say("一番");
+        house.wait_do("hold");
+        house.until("SELECT count(received_at) FROM turns", "1");
+        live.kill();
+        let _live = house.start();
+        house.until(STATES, "interrupted:server_crash");
+        house.post(
+            Some(&house.key),
+            &house.thread("inputs"),
+            &json!({ "operation": new_operation(), "text": "二番" }),
+        );
+        house.until(STATES, "interrupted:server_crash completed");
+        // どちらの回にも一度ずつ。続きの応答には、もう添えない
+        assert_eq!(house.arrivals("二番"), 2, "{kind:?}");
+        assert_eq!(house.arrivals(NOTE), 2, "{kind:?}");
+        house.say("三番");
+        house.until(STATES, "interrupted:server_crash completed completed");
+        assert_eq!(house.arrivals(NOTE), 2, "{kind:?}");
+
+        let turns = house.get(&house.thread("turns"));
+        let added = |at: usize| turns["turns"][at]["added"].as_array().unwrap().clone();
+        assert_eq!(
+            (added(0).len(), added(1).len(), added(2).len()),
+            (0, 1, 0),
+            "{turns}"
+        );
+        assert!(
+            added(1)[0].as_str().unwrap().contains("ACZが落ちた"),
+            "{turns}"
+        );
+        assert_eq!(turns["turns"][1]["inputs"][0]["body"], json!("二番"));
+    });
+}

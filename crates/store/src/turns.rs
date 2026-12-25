@@ -44,7 +44,7 @@ pub use pushed::{
 };
 pub use restart::Started;
 pub use screen::{
-    ApprovalRow, CutResult, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow, InputRow,
+    ApprovalRow, CutResult, CutTurn, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow, InputRow,
     NoticeRow, Page, PushRow, ThreadRow, TurnRow, WorkspaceRow,
 };
 pub use session::Session;

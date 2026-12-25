@@ -77,8 +77,8 @@ pub use restore::{
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
-    Allowing, ApprovalRow, ChangeError, CutResult, EventRow, GateFacts, GitPlace, GrantRow,
-    GrantedPush, HoldRow, InputRow, NewThread, NewWorkspace, NoticeRow, Page, PushRow,
+    Allowing, ApprovalRow, ChangeError, CutResult, CutTurn, EventRow, GateFacts, GitPlace,
+    GrantRow, GrantedPush, HoldRow, InputRow, NewThread, NewWorkspace, NoticeRow, Page, PushRow,
     RepositoryPlace, SendEnd, SettingChange, StoredRef, ThreadChange, ThreadRow, ToSend, Together,
     TurnRow, UnsettledPush, WorkspaceRow, push_step_name, send_why_words,
 };

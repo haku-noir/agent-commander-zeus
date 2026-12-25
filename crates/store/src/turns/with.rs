@@ -101,6 +101,9 @@ pub enum How {
     Opened,
 }
 
+/// [`GivenItem::from_acz`] の `section`
+pub(super) const ADDED: &str = "acz";
+
 #[derive(Debug, Clone)]
 pub struct GivenItem {
     pub how: How,
@@ -130,6 +133,20 @@ impl GivenItem {
             reason: None,
             title: None,
             value: Checked::default(),
+        }
+    }
+
+    /// ACZが入力に添えた文。会話の中身を入れないので、どのプロバイダにも送れる
+    pub fn from_acz(text: String) -> Self {
+        Self {
+            section: Some(ADDED.into()),
+            bytes: Some(text.len() as u64),
+            text: Some(text),
+            value: Checked {
+                source: None,
+                enforced: Some(AiValue::open()),
+            },
+            ..Self::new(How::Given)
         }
     }
 }
