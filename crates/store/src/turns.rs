@@ -40,6 +40,7 @@ pub use freeze::RepositoryPlace;
 pub use grants::Together;
 pub use limit::Limited;
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
+pub(crate) use places::PASS_NAMES;
 pub use places::{
     ChangeError, GitPlace, NewThread, NewWorkspace, RepositoryChange, SettingChange, ThreadChange,
 };
@@ -48,6 +49,7 @@ pub use profiles::{
     ContextPolicy, NewProfile, ProfileChange, ProfileContent, ProfileRow, RunAs, RunChoice,
     SharedRow, VersionRow, permissions_named,
 };
+pub(crate) use profiles::{common_names, narrowed};
 pub use push::{Asked, Found, KnownRepository, NewPush, PushFrom, ScanSettings, Unscanned};
 pub use pushed::{
     Allowing, SendEnd, StoredRef, ToSend, UnsettledPush, push_step_name, send_why_words,

@@ -332,8 +332,7 @@ impl Beside for RealDb {
                 );
                 // 規則は、止める側が片付いているかを見ない。それを断るのは、権限の確かめ
                 let gone = |who: &ThreadId| before.thread(*who).thread().gone();
-                let refused =
-                    matches!(op, Op::Stop { by: Stopper::Thread(by), .. } if gone(by));
+                let refused = matches!(op, Op::Stop { by: Stopper::Thread(by), .. } if gone(by));
                 if refused {
                     let told = self.writer().turn(who, |_| self::copy(op), &with);
                     assert!(matches!(

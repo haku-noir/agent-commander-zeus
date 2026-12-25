@@ -182,6 +182,34 @@ fn read_permissions(text: &str) -> Result<Permissions, TurnError> {
     Ok(pairs.collect())
 }
 
+/// 控えから戻すときに、二つの版の、実行設定と権限の両方にある許しだけを残す。`copy` のままでよければ `None`。
+///
+/// `now` を読めなければ、何も許していないものとする
+pub(crate) fn narrowed(copy: (&str, &str), now: (&str, &str)) -> Option<(String, String)> {
+    let mut run: RunAs = json("実行設定", copy.0).ok()?;
+    let permissions = read_permissions(copy.1).ok()?;
+    let allowed: RunAs = json("実行設定", now.0).unwrap_or_default();
+    let now = read_permissions(now.1).unwrap_or_default();
+    let left: Permissions = permissions
+        .iter()
+        .filter(|(act, range)| now.has(*act, *range))
+        .collect();
+    let was = run.clone();
+    run.env = common_names(&run.env, &allowed.env);
+    run.web_search &= allowed.web_search;
+    if left == permissions && run == was {
+        return None;
+    }
+    let left = serde_json::to_string(&permission_names(&left)).ok()?;
+    Some((serde_json::to_string(&run).ok()?, left))
+}
+
+/// 両方にある、環境変数の名前。大文字と小文字は区別しない
+pub(crate) fn common_names(one: &[String], other: &[String]) -> Vec<String> {
+    let known = |name: &&String| other.iter().any(|one| one.eq_ignore_ascii_case(name));
+    one.iter().filter(known).cloned().collect()
+}
+
 /// 誤りに、中身を入れない
 fn json<T: serde::de::DeserializeOwned>(what: &str, text: &str) -> Result<T, TurnError> {
     let read = serde_json::from_str(text);

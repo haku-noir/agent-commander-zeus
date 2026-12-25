@@ -17,7 +17,7 @@ use crate::db::{WriteTx, Writer};
 use crate::{Applied, Item, Operation, StoreError, Ulid};
 
 pub(super) const APPROVAL_MODE: &str = "approval_mode";
-pub(super) const PASS_NAMES: &str = "pass_names";
+pub(crate) const PASS_NAMES: &str = "pass_names";
 
 /// 変えられなかったわけ。何も変えていない
 #[derive(Debug, thiserror::Error)]
