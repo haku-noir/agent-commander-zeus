@@ -157,14 +157,6 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&unfinished, path)
 }
 
-/// アプリのデータを置く既定のディレクトリ。環境変数 `ACZ_DATA_DIR` があればそれを使う。
-pub fn default_data_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("ACZ_DATA_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    imp::default_data_dir()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

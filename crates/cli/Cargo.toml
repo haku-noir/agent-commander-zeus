@@ -16,12 +16,10 @@ name = "git-remote-acz"
 path = "src/bin/git-remote-acz.rs"
 
 [dependencies]
-acz-core-domain.workspace = true
 acz-os-platform.workspace = true
 acz-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]

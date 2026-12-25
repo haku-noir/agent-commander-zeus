@@ -85,17 +85,6 @@ pub(crate) fn cosmos_bases() -> (Option<PathBuf>, Option<PathBuf>) {
     )
 }
 
-pub(crate) fn default_data_dir() -> Option<PathBuf> {
-    let from = |name: &str| {
-        std::env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    from("XDG_DATA_HOME")
-        .or_else(|| from("HOME").map(|home| home.join(".local").join("share")))
-        .map(|base| base.join("acz"))
-}
-
 pub(crate) fn is_in_use(_: &std::io::Error) -> bool {
     false
 }

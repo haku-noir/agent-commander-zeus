@@ -67,12 +67,6 @@ pub(crate) fn cosmos_bases() -> (Option<PathBuf>, Option<PathBuf>) {
     (crate::place_in("LOCALAPPDATA"), crate::place_in("APPDATA"))
 }
 
-pub(crate) fn default_data_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|v| !v.is_empty())
-        .map(|base| PathBuf::from(base).join("acz"))
-}
-
 pub(crate) fn is_in_use(error: &std::io::Error) -> bool {
     const ERROR_SHARING_VIOLATION: i32 = 32;
     const ERROR_LOCK_VIOLATION: i32 = 33;
