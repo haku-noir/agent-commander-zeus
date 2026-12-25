@@ -96,7 +96,8 @@ fn acz_41_a_push_within_the_grant_goes_after_the_scan() {
     assert_eq!(why(&broker.offer(WHO, &place.far(&more))), ASKED);
     assert_eq!(why(&broker.offer(ThreadId(2), &place.far(&TWO))), ASKED);
     assert_eq!(place.heads(), before);
-    assert!(broker.offer(WHO, &place.far(&TWO)).results[0].ok);
+    let answer = broker.offer(WHO, &place.far(&TWO));
+    assert!(answer.results[0].ok, "{answer:?}");
     assert_ne!(place.heads(), before);
     // 同じブランチの、待っていた確認は、取り下げる。別の会話のものは残る
     assert_eq!(place.one(WAITING), "1");
