@@ -971,7 +971,8 @@ fn a_planned_stop_before_the_receipt_is_unknown() {
 /// 待つ間に自分から始まった応答は、続けさせずに止め、起動した後に続ける
 #[test]
 fn a_self_started_answer_during_a_planned_stop_is_put_off() {
-    let play = play_with(waits(3_000, 600_000));
+    // 合図を届け終える前に、使っていないCLIとして閉じられないように、長く待たせる
+    let play = play_with(waits(20_000, 600_000));
     let stage = play.answered();
     // 確かめに使う入力で、Turnが始まらないようにする
     let hold = Hold::ConfirmSend;
@@ -981,7 +982,7 @@ fn a_self_started_answer_during_a_planned_stop_is_put_off() {
     };
     save(&play.runner, Op::Hold(hold));
     std::thread::scope(|all| {
-        let down = all.spawn(|| play.runner.wind_down(Duration::from_secs(30)));
+        let down = all.spawn(|| play.runner.wind_down(Duration::from_secs(90)));
         // 同じ受け箱に入れるので、断られ方が変わった時には、計画した停止がもう届いている
         for n in 1.. {
             let content = Content {
