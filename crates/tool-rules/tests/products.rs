@@ -304,6 +304,15 @@ fn what_only_a_person_may_do_is_denied_with_the_place() {
         ("wmh backup create --to D:/a", "--to"),
         ("wmh redact --match - --reason x", "利用者に伝える"),
         ("acz redact --match -", "利用者に伝える"),
+        // 会話の鍵を外して、利用者の端末に見せかけても
+        ("env -u ACZ_TOKEN acz redact --match -", "利用者に伝える"),
+        ("env -i acz redact --match - --dry-run", "利用者に伝える"),
+        ("unset ACZ_TOKEN; acz redact --match -", "利用者に伝える"),
+        ("echo x | ACZ_TOKEN= acz redact --match -", "利用者に伝える"),
+        (
+            "bash -c 'unset ACZ_TOKEN; acz --json redact'",
+            "利用者に伝える",
+        ),
         ("acz open", "端末"),
         ("acz open --print", "端末"),
         ("acz setup", "端末"),

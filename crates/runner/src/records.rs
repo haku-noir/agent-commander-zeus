@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use acz_provider_traits::link::{EnvVars, Item, Permission};
-use acz_rules::TurnNo;
+use acz_rules::{TurnNo, trail};
 use acz_store::{Event, Records, ResultStore, StoreError, Usage};
 use serde_json::{Value, json};
 
@@ -21,7 +21,16 @@ pub(crate) struct Pending {
     records: Records,
     /// 鍵の途中かもしれない終わりの部分。
     tail: String,
+    /// 同じTurnの、もう出した発言の終わり。伏せる前のまま持ち、続きを伏せるのに使う。保存も表示もしない。
+    before: (Option<TurnNo>, String),
     since: Option<Instant>,
+}
+
+/// 頼まれて書き出したもの。
+pub(crate) struct Poured {
+    pub records: Option<(TurnNo, Records, String)>,
+    /// 鍵の途中に見えるので、まだ持っているものがある。
+    pub held: bool,
 }
 
 /// 鍵になり得る文字の続き。ここで切ると、伏せられない。
@@ -76,7 +85,22 @@ impl Pending {
 
     fn start(&mut self, turn: TurnNo) {
         self.turn = Some(turn);
+        if self.before.0 != Some(turn) {
+            self.before = (Some(turn), String::new());
+        }
         self.since.get_or_insert_with(Instant::now);
+    }
+
+    /// 終わりの部分の、初めの `end` バイトを出す。
+    fn emit(&mut self, end: usize, env: &EnvVars) -> String {
+        if end == 0 {
+            return String::new();
+        }
+        let raw: String = self.tail.drain(..end).collect();
+        let safe = env.redact_after(&self.before.1, &raw);
+        self.before.1 = trail(&[&self.before.1, raw.as_str()].concat());
+        self.say(&safe);
+        safe
     }
 
     /// 出来事を足す。返すのは、その前に出し切った文章。
@@ -121,17 +145,12 @@ impl Pending {
             true => self.tail.len(),
             false => end,
         };
-        let safe = env.redact(&self.tail[..end]);
-        self.tail.drain(..end);
-        self.say(&safe);
-        safe
+        self.emit(end, env)
     }
 
     /// 残した終わりの部分も出す。文章の続きが、もう来ないとき。
     pub fn release(&mut self, env: &EnvVars) -> String {
-        let rest = env.redact(&std::mem::take(&mut self.tail));
-        self.say(&rest);
-        rest
+        self.emit(self.tail.len(), env)
     }
 
     /// 応答の中身を足す。返すのは、画面に流してよい文章。大きな結果は、ここでDBの外に置く。
@@ -194,6 +213,19 @@ impl Pending {
             }
         }
         Ok(shown)
+    }
+
+    /// 今持っているものを、待たずに取り出す。残すのは、続きが届くと鍵になり得る終わりだけ。残したものは、次の
+    /// 出来事か、応答の終わりで出る。
+    pub fn pour(&mut self, env: &EnvVars) -> Poured {
+        let end = env.undecided(&self.before.1, &self.tail);
+        let mut shown = self.emit(end, env);
+        let held = !self.tail.is_empty();
+        let records = self.take(false, env).map(|(turn, records, more)| {
+            shown.push_str(&more);
+            (turn, records, shown)
+        });
+        Poured { records, held }
     }
 
     /// 保存する分を取り出す。`all` でなければ、鍵の途中かもしれない終わりは残す。続きがいつ来るかは
@@ -260,6 +292,33 @@ mod tests {
         saved.extend(texts(&records));
         assert_eq!(shown, "鍵は [伏せた値] です。終わり [伏せた値]");
         assert_eq!(saved.concat().replace("agent:", ""), shown);
+    }
+
+    /// 頼まれたら、語の途中でも出す。渡した鍵と、鍵の形の途中だけは残し、後から、つないで伏せる
+    #[test]
+    fn what_is_asked_for_is_poured_out_but_never_a_piece_of_a_key() {
+        let (env, mut pending) = (env(), Pending::default());
+        let pour = |pending: &mut Pending, piece: &str| {
+            pending.text(TURN, piece, &env);
+            let poured = pending.pour(&env);
+            let saved = poured
+                .records
+                .map(|(_, records, _)| texts(&records).concat());
+            (saved.unwrap_or_default().replace("agent:", ""), poured.held)
+        };
+        for (piece, saved, held) in [
+            ("鍵は hidden-word", "鍵は hidden-word", false),
+            ("-77 fictional", "-77 ", true),
+            ("-key-0123 ", "[伏せた値] ", false),
+            ("password=", "password=", false),
+            ("made", "[伏せた値]", false),
+            ("-up と ghp", " と ghp", false),
+            ("_a1a1", "", true),
+        ] {
+            assert_eq!(pour(&mut pending, piece), (saved.into(), held), "{piece}");
+        }
+        let (_, records, _) = pending.take(true, &env).unwrap();
+        assert_eq!(texts(&records), ["agent:_a1a1"], "鍵にならずに終わった");
     }
 
     /// 道具の呼び出しの前に、それまでの文章を置く

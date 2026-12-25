@@ -5,6 +5,7 @@
 //! 別の一つのスレッド（探す係）が、毎回DBから探す。守っている順番とそのわけは `README.md` に示す。
 
 mod db;
+mod erase;
 mod gate;
 mod limits;
 mod linked;
@@ -18,6 +19,7 @@ mod scene;
 mod shared;
 mod waits;
 
+pub use erase::{Cleared, Memory};
 pub use gate::{AskAlways, Gate, Heard, Ruling};
 pub use linked::{Kept, LinkState, Linked};
 pub use news::News;
