@@ -7,14 +7,11 @@
 //! ときにだけ読む。広げた先は利用者に見せて決めるので、書き換えられていても、黙って別の所へは送らない。
 
 use std::collections::BTreeSet;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc::channel;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
-use acz_os_platform::{AgentProcess, spawn_agent};
-
+use crate::bounded::{LOCAL, Unheard, outside};
 use crate::outgoing::{Oid, ReadError, Reading, plain_git, room};
 
 /// 読む設定の場所。`None` なら、Gitの決まった場所。
@@ -475,10 +472,10 @@ impl Outside {
             Ok(command) => command,
             Err(why) => return Pushed::NotStarted(why),
         };
-        let (ok, told) = match finish(command, limit) {
-            Ok(done) => done,
-            Err(RemoteError::Spawn) => return Pushed::NotStarted(RemoteError::Spawn),
-            Err(why) => return Pushed::Unclear(why),
+        let (ok, told) = match outside(command, limit) {
+            Ok((status, told)) => (status.success(), told),
+            Err(Unheard::Spawn) => return Pushed::NotStarted(RemoteError::Spawn),
+            Err(why) => return Pushed::Unclear(why.into()),
         };
         // `<印>\t<元>:<先>\t<まとめ>`。まとめには相手の文が入るので、印だけを見る。
         let told = String::from_utf8_lossy(&told);
@@ -572,50 +569,21 @@ impl Outside {
     }
 }
 
-/// 通信しない命令を待つ上限。
-const LOCAL: Duration = Duration::from_secs(60);
-
-/// 読む返事の大きさの上限。
-const MOST: u64 = 64 << 20;
-
 /// 失敗で終わったら `Unreachable`。
 fn run(command: Command, limit: Duration) -> Result<Vec<u8>, RemoteError> {
-    match finish(command, limit)? {
-        (true, told) => Ok(told),
-        (false, _) => Err(RemoteError::Unreachable),
+    let (status, told) = outside(command, limit)?;
+    match status.success() {
+        true => Ok(told),
+        false => Err(RemoteError::Unreachable),
     }
 }
 
-/// 子孫ごと、`limit` までに終わらせる。成功したかと、標準出力を返す。
-fn finish(mut command: Command, limit: Duration) -> Result<(bool, Vec<u8>), RemoteError> {
-    let end = Instant::now() + limit;
-    command.stdin(Stdio::null()).stdout(Stdio::piped());
-    let AgentProcess {
-        mut child, group, ..
-    } = spawn_agent(&mut command).map_err(|_| RemoteError::Spawn)?;
-    let output = child.stdout.take().ok_or(RemoteError::Spawn)?;
-    let (tell, told) = channel();
-    std::thread::spawn(move || {
-        let mut all = Vec::new();
-        let read = output.take(MOST + 1).read_to_end(&mut all);
-        let _ = tell.send(read.map(|_| all));
-    });
-    let stop = |mut child: std::process::Child, why| {
-        let _ = group.stop();
-        let _ = child.wait();
-        Err(why)
-    };
-    let all = match told.recv_timeout(limit) {
-        Ok(Ok(all)) if all.len() as u64 <= MOST => all,
-        Ok(_) => return stop(child, RemoteError::Unreadable),
-        Err(_) => return stop(child, RemoteError::TooLong),
-    };
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok((status.success(), all)),
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(5)),
-            Ok(None) => return stop(child, RemoteError::TooLong),
-            Err(_) => return stop(child, RemoteError::Spawn),
+impl From<Unheard> for RemoteError {
+    fn from(why: Unheard) -> Self {
+        match why {
+            Unheard::Spawn => Self::Spawn,
+            Unheard::TooLong => Self::TooLong,
+            Unheard::Unreadable => Self::Unreadable,
         }
     }
 }
