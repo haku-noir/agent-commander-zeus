@@ -721,3 +721,16 @@ proptest! {
         prop_assert!(matches!(judged, Judged::Always { .. }), "{whole}: {judged:?}");
     }
 }
+
+/// 本文を渡す先のないパイプは、3製品の呼び出しと見なさない。
+#[test]
+fn a_text_piped_to_nothing_is_not_allowed() {
+    let place = shared();
+    let judge = |text: &str| {
+        let judged = place.shell(Shell::PowerShell, text);
+        judged.under(ApprovalMode::RequestReview)
+    };
+    for text in ["''|", "'a' |", "\"a\"|"] {
+        assert_ne!(judge(text), Verdict::Allow, "{text}");
+    }
+}
