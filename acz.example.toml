@@ -1,67 +1,55 @@
-# ACZ サーバーの設定例。
-# 写して acz.toml として使う（acz.toml は Git に入れない）。
-# 起動: acz-server <このファイルの場所>
-
-# ローカル口のポート。127.0.0.1 だけで待ち受ける。
-local_port = 4420
-
-# DB などを置くディレクトリ。省略すると OS ごとの既定の場所を使う。
-# data_dir = "<データを置くディレクトリ>"
-
-# ビルド済みの Web UI のディレクトリ（apps/web で npm run build した結果）。
-# web_dist = "<リポジトリの場所>/apps/web/dist"
-
-# 画面を表示している間に、プロバイダの利用枠（5 時間の枠、週間の枠）を読みに行く間隔（秒）。
-# quota_poll_seconds = 300
-
-# 新しいスレッドの作業フォルダを選ぶ画面に、見せてよい場所。書くと、その中だけを見せる。
-# 書かなければ、登録済みのプロジェクトの親、ホームの dev を使う。
-# browse_roots = ["<作業フォルダを置いている場所>"]
-
-# 全体の既定の役割プロファイル（書式は model-profiles.example.toml）。
-# プロジェクトの .acz/profiles.toml が、その上に重なる。
-# profiles_file = "<model-profiles.toml の場所>"
-
-# 有効にするプロバイダ。書いたものだけが使える（claude、codex、agy）。
-# program を省くと、claude と agy は PATH から、codex は PATH、次にアプリのパッケージの中から探す。
-# [providers.claude]
-# program = "claude"
-# model = "<モデル名>"
-# effort = "high"
-# # 画面の切替の欄で選べるモデルと努力度。既定のモデルと、役割の表にあるモデルは、書かなくても選べる。
-# # efforts を書かなければ、low、medium、high、xhigh、max を出す。
-# models = ["<モデル名>", "<別のモデル名>"]
-# efforts = ["low", "medium", "high"]
+# ACZの設定の例。
 #
-# [providers.codex]
-# program = "<codex の実行ファイルの場所>"
+# `acz.toml` の名前で写して使う（Gitには入れない）。書かなくても、初めの値で動く。
+# 置く場所は、OSごとの設定のフォルダの `cosmos/`。環境変数 `ACZ_CONFIG` で、別のフォルダにできる。
+#   Windows: %APPDATA%\cosmos    macOS: ~/Library/Application Support/cosmos    Linux: ~/.config/cosmos
 #
-# [providers.agy]
-# program = "agy"
-# args = ["acp", "--stdio"]
+# `#` を外した行だけが効く。書いてある数は、初めの値。知らない項目と、範囲の外の値があると、始めずに、どれが違うかを示す。
+# 範囲と細かい意味は、docs/DETAIL.md の3章。承認モードなど、動かしながら変えるものは、画面で決める。
+#
+# データの場所は、ここには書かない。同じフォルダの `cosmos.toml` に、3製品で共通のものを書く。
+#   data_root = '<データの根元の絶対パス>'
 
-# プロバイダを指定していないスレッドが使うプロバイダ。
-# default_provider = "claude"
+# 待ち受けの番号。127.0.0.1 だけで待ち受ける。
+# port = 4420
 
-# 役割の名前から、プロバイダ・モデル・努力度を引く表。
-# 統括が acz spawn --profile <名前> で使う。provider は claude、codex、agy のどれか。
-# [profiles.implementer]
-# provider = "codex"
-# model = "<モデル名>"
-# effort = "high"
+# CLIの場所。絶対パスで書く。書かなければ `PATH` から探す（Codexは、アプリの中も探す）。
+# [programs]
+# claude = '<claude の実行ファイルの絶対パス>'
+# codex = '<codex の実行ファイルの絶対パス>'
+# agy = '<agy の実行ファイルの絶対パス>'
 
-# コマンド実行の承認モードの、起動したときの値。画面からも切り替えられる（切り替えた値が優先される）。
-#   request_review: すべての操作を確認する
-#   default:        危険な操作の一覧に当たるものだけを確認する
-#   auto:           この PC の中で完結する操作（作業フォルダの外への書き込みなど）は確認しない。rm -rf、評価できないコマンド、通信は確認する
-#   turbo:          通信も確認しない
-#   full_access:    対象が不明な操作やプロジェクトの規則を読めない場合も、確認せずに通す
-# どのモードでも、規則が拒否と判定した操作はすべて拒否する。git push は、いまはどのモードでも拒否する。
-# approval_mode = "default"
+# 秒で書く。
+# [intervals]
+# rescan_seconds = 5               # 始めてよい会話を探し直す間隔
 
-# Tailscale Serve 専用の口。この節を書いたときだけ、2 つ目のポートを開く。
-# Tailscale Serve の転送先を、ここで指定したポートに向ける。
+# [deadlines]
+# push_grant_seconds = 14400       # pushをまとめて許す時間の、初めの値。8時間まで
+
+# プロバイダのプロセスを待つ時間と、閉じる時期。秒で書く。
+# [process]
+# save_output_seconds = 1          # ためた出力を保存するまで
+# prepare_limit_seconds = 300      # 応答の準備の上限
+# stop_limit_seconds = 15          # 停止を求めてから、応答が終わるのを待つ上限
+# exit_limit_seconds = 30          # 止めたプロセスの終わりを待つ上限
+# keep_after_answer_seconds = 10   # 応答が終わってから、プロセスを閉じるまでの最短
+# close_unused_seconds = 600       # 使わないプロセスを閉じるまで
+# close_unknown_seconds = 86400    # 裏の処理が残っているか分からないプロセスを、閉じるまで
+# planned_stop_seconds = 600       # サーバーを止めるとき、応答が終わるのを待つ上限
+
+# pushを受けて、調べて、送るときの上限。
+# [push]
+# ask_remote_seconds = 10          # 送り先に尋ねて待つ
+# wait_scan_seconds = 20           # `git push` を、検査が終わるまで待たせる
+# wait_send_seconds = 60           # まとめての許しで送るとき、送り終えるまで待たせる
+# send_limit_seconds = 600         # 許可の後、送り終えるのを待つ
+# scans_at_once = 2                # 同時に行う検査の数
+# file_mb = 5                      # 調べるファイル一つの大きさ
+# total_mb = 50                    # 調べる、加わった行の合計
+# read_mb = 2048                   # 加わった行を求めるために読む、ファイルの合計
+
+# Tailscaleの口。書いたときだけ開く。Tailscale Serveの転送先を、この番号に向ける。
 # [remote]
 # port = 4421
-# origin = "https://<Tailscale で配るホスト名>:8443"
-# allowed_logins = ["<Tailscale のログイン名>"]
+# origin = 'https://<Tailscaleで配るホスト名>:8443'
+# allowed_logins = ['<Tailscaleのログイン名>']

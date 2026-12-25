@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::{made, operation};
 
-const SERVER: &str = env!("CARGO_BIN_EXE_acz-server-desk");
+const SERVER: &str = env!("CARGO_BIN_EXE_acz-server");
 /// 必ず利用者に尋ねるコマンド。
 pub const ASKED: &str = "npm publish";
 
