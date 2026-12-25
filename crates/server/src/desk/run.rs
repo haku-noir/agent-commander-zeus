@@ -304,6 +304,7 @@ impl<'a> Server<'a> {
             push_hook: equipment.hook,
             push_grant: settings.deadlines.push_grant,
             connected: vec![],
+            sources: Default::default(),
         };
         Ok(Self {
             settings,

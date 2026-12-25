@@ -9,6 +9,7 @@ use acz_rules::Permissions;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, Serializer};
 
+use super::freeze::{self, Resized};
 use super::names::{self, id, number};
 use super::places::{ChangeError, item};
 use super::read::rows;
@@ -423,6 +424,7 @@ impl Writer {
             }
             if content != *old {
                 add_version(tx, &me, was.version + 1, &content)?;
+                freeze::try_again(tx, &Resized::Profile(&me))?;
             }
             if content != *old || name != was.name {
                 let sql = "UPDATE profiles SET name = ?2, rev = rev + 1 WHERE id = ?1";
@@ -476,6 +478,8 @@ impl Writer {
             }
             if was.text != text {
                 add_shared(tx, place.as_deref(), was.version + 1, text)?;
+                let of = place.as_deref().map_or(Resized::All, Resized::Workspace);
+                freeze::try_again(tx, &of)?;
             }
             Ok(vec![])
         })

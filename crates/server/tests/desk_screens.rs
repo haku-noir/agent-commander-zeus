@@ -805,6 +805,7 @@ fn a_long_read_does_not_hold_back_a_save() {
         push_hook: false,
         push_grant: Duration::from_secs(4 * 3600),
         connected: vec![],
+        sources: Default::default(),
     };
     let shared = Shared::of(&house.at("bin/git-remote-acz"), "");
     let writer = Writer::open(&house.root, SystemSource).unwrap();

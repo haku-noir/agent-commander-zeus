@@ -3,12 +3,16 @@
 use std::path::Path;
 
 use acz_rules::{
-    Composed, ContextLimits, Handling, Listed, Materials, Section, ThreadId, TooLarge, TurnNo,
-    TurnSet, compose,
+    Composed, ContextLimits, Got, Handling, Knowledge, Listed, Materials, Scene, Section, Task,
+    ThreadId, TooLarge, TurnNo, TurnSet, compose, turn_words,
 };
 use acz_runner::ToPrepare;
-use acz_store::{Again, Before, ContextPolicy, GivenItem, How, Session, Ulid};
+use acz_store::{Again, AiValue, Before, Checked, ContextPolicy, GivenItem, How, Session, Ulid};
 use acz_workspace_git::Reading;
+
+use super::PROVIDERS;
+use super::rules::Part;
+use super::sources::{Both, Read, Unread};
 
 /// 会話に、何を渡し直すか。`session` は、続けるSession。
 pub fn again(session: Option<&Session>, was_read: bool) -> Again {
@@ -23,11 +27,183 @@ pub fn again(session: Option<&Session>, was_read: bool) -> Again {
 }
 
 /// これまでの会話があるのに、新しいSessionで始めるわけ。
+/// 送れないTurnを抜いたなら、そのことも書く。利用者に見せるもので、プロバイダには渡さない。
 pub fn why_new(turn: &ToPrepare, moved: bool, before: &Before) -> Option<String> {
     before.talk.as_ref()?;
     let moved = moved.then(|| "作業場所を移った".into());
     let why = turn.lost.clone().or(moved).or(before.last_end.clone());
-    Some(why.unwrap_or_else(|| "続けられるSessionがない".into()))
+    let mut why = why.unwrap_or_else(|| "続けられるSessionがない".into());
+    if !before.left_out.is_empty() {
+        let turns = turn_words(&before.left_out);
+        why.push_str(&format!(
+            "。{turns} は、送ってよいか確かめられないので、渡していない"
+        ));
+    }
+    Some(why)
+}
+
+/// どの場面か。集める材料は、規則（[`wanted`]）が決める。
+pub fn scene(before: &Before, again: Again, goes_on: bool) -> Scene {
+    match (before.talk.is_some(), again) {
+        (true, _) => Scene::Fresh,
+        (false, Again::Note) => Scene::Compacted,
+        (false, Again::Changed) if goes_on => Scene::Continue,
+        // 開いただけの会話も、まだ何も渡していない
+        (false, _) => Scene::New,
+    }
+}
+
+/// 反映していない会話が、これを超えたら、現在地の更新を頼む（バイト）。
+const UNREFLECTED: usize = 18 * 1024;
+
+/// 現在地の更新を頼む文。`rules` に `acz note` の案内がなければ、直し方を知らないので、頼まない。
+pub fn ask_for_note(rules: &[Part], unreflected: usize) -> Option<String> {
+    let knows = rules.iter().any(|part| part.text.contains("`acz note"));
+    (knows && unreflected > UNREFLECTED).then(|| {
+        format!(
+            "[ACZからの知らせ。利用者の文ではない]\n現在地に反映していない会話が、約{}KBたまった。区切りのよいところで、\
+             `acz note` で、目的、決まったこと、未決、次の一手、触れてはいけないことを直す。圧縮や引き継ぎの後には、\
+             現在地に書いていないことが失われ得る。\n[知らせの終わり]",
+            unreflected / 1024
+        )
+    })
+}
+
+/// WMHとKBPから読んだもの。送ってよいかを確かめてある。
+#[derive(Default)]
+pub struct Work {
+    task: Option<Got<Task>>,
+    task_value: Checked,
+    knowledge: Option<Got<Vec<Knowledge>>>,
+    more: usize,
+    /// 知識の参照と、題、値。
+    known: Vec<(String, String, Checked)>,
+    /// 送れない知識の参照。
+    withheld: Vec<String>,
+    /// Taskを、このプロバイダに送れない。
+    pub denied: bool,
+    /// Taskを取得できなかったわけ。
+    pub unread: Option<String>,
+}
+
+/// 使う値。相手の値を初めて読んだときは、そのまま使う。
+fn settled(value: Checked) -> Checked {
+    let read = value.source.as_ref().map(|(value, _)| value.clone());
+    Checked {
+        enforced: value.enforced.or(read),
+        ..value
+    }
+}
+
+impl Work {
+    /// `own` は会話の今の値、`may` は渡してよい値か。確かめたことのない値は、渡さない（ACZ-23）。
+    pub fn of(both: Both, own: &AiValue, may: &dyn Fn(&AiValue) -> bool) -> Self {
+        let mut work = Self::default();
+        let fine = |value: &Checked| value.enforced.as_ref().is_some_and(may);
+        let put = |work: &mut Self, read: Read<Task>, unchecked: Option<String>| {
+            let value = settled(read.value);
+            work.denied = !fine(&value);
+            let what = Task {
+                unchecked,
+                ..read.what
+            };
+            work.task = Some(match work.denied {
+                true => Err("送ってよいか確かめられない".into()),
+                false => Ok(what),
+            });
+            work.task_value = value;
+        };
+        match both.task {
+            None => {}
+            Some(Ok(read)) => put(&mut work, read, None),
+            Some(Err(Unread { why, last })) => {
+                work.unread = Some(why.clone());
+                match last {
+                    Some(last) => put(&mut work, *last, Some(why)),
+                    None => work.task = Some(Err(why)),
+                }
+            }
+        }
+        work.knowledge = both.known.map(|found| {
+            let found = found?;
+            work.more = found.more;
+            let mut all = vec![];
+            for read in found.all {
+                let value = settled(read.value);
+                let mut one = read.what;
+                if !fine(&value) {
+                    work.withheld.push(one.reference);
+                    continue;
+                }
+                // 渡すと、この会話が新しく送れなくなるプロバイダ
+                let closes = |to: &&&str| {
+                    own.allows(to)
+                        && !value
+                            .enforced
+                            .as_ref()
+                            .is_some_and(|value| value.allows(to))
+                };
+                let closes = PROVIDERS.iter().filter(closes);
+                one.closes = closes.map(ToString::to_string).collect();
+                let title = one.title.clone();
+                work.known.push((one.reference.clone(), title, value));
+                all.push(one);
+            }
+            Ok(all)
+        });
+        work
+    }
+
+    pub fn put(&self, from: &mut Materials) {
+        from.task = self.task.clone();
+        from.knowledge = self.knowledge.clone();
+        from.more_knowledge = self.more;
+    }
+
+    /// 渡したものの一覧に残す行。題を隠した知識は、読んだものに数えない（ACZ-47）。
+    pub fn given(&self, made: &Composed) -> Vec<GivenItem> {
+        let mut all = vec![];
+        let item = |how, section: &str, reference: &str| {
+            let mut item = GivenItem::new(how);
+            item.section = Some(section.into());
+            item.reference = Some(reference.into());
+            item
+        };
+        let omitted = |reference: &str, why: &str| {
+            let mut item = item(How::Omitted, "knowledge", reference);
+            item.reason = Some(why.into());
+            item
+        };
+        if let Some(Ok(task)) = &self.task {
+            let mut item = item(How::Given, "task", &task.reference);
+            item.title = Some(task.title.clone());
+            item.value = self.task_value.clone();
+            all.push(item);
+        }
+        let hidden = |reference: &str| {
+            let mut known = self.knowledge.iter().flatten().flatten();
+            known.any(|one| one.reference == reference && !one.is_told())
+        };
+        for (reference, title, value) in &self.known {
+            let given = made.listed.iter().any(|one| {
+                one.section == Section::Knowledge
+                    && one.how == Handling::Given
+                    && one.what.as_ref() == Some(reference)
+            });
+            all.push(match (given, hidden(reference)) {
+                (true, false) => {
+                    let mut item = item(How::Given, "knowledge", reference);
+                    item.title = Some(title.clone());
+                    item.value = value.clone();
+                    item
+                }
+                (true, true) => omitted(reference, "closes"),
+                (false, _) => omitted(reference, "limit"),
+            });
+        }
+        all.extend(self.withheld.iter().map(|one| omitted(one, "unsendable")));
+        all
+    }
 }
 
 /// Profileの上書きを当てた上限。
@@ -68,6 +244,10 @@ pub struct Around<'a> {
     pub cut: Option<String>,
     /// 変わった「守ること」。
     pub news: Option<String>,
+    /// 現在地の更新を頼む文。
+    pub ask_note: Option<String>,
+    pub scene: Scene,
+    pub work: Work,
     pub request: String,
     pub rooms: &'a Path,
     pub place: &'a Path,
@@ -76,7 +256,9 @@ pub struct Around<'a> {
 /// 渡す文と、渡したものの一覧。「守ること」の行は入らない。
 pub fn text(before: Before, around: Around<'_>) -> Result<(String, Vec<GivenItem>), String> {
     let Around { who, request, .. } = around;
-    let from = Materials {
+    let (scene, work) = (around.scene, around.work);
+    let notices = [&around.cut, &around.news, &around.ask_note];
+    let mut from = Materials {
         rules_in_field: around.rules,
         note: before.note.as_ref().map(|n| (n.note.clone(), n.version)),
         note_withheld: before.note_withheld,
@@ -84,26 +266,38 @@ pub fn text(before: Before, around: Around<'_>) -> Result<(String, Vec<GivenItem
             .talk
             .is_some()
             .then(|| folder(around.rooms, around.place)),
-        again: before.talk.is_none(),
+        again: matches!(scene, Scene::Continue | Scene::Compacted),
         talk: before.talk,
-        notices: around.cut.iter().chain(&around.news).cloned().collect(),
+        notices: notices.into_iter().flatten().cloned().collect(),
         request,
         ..Materials::default()
     };
+    work.put(&mut from);
     let made = compose(&from, around.limits).map_err(|over| too_large(&over))?;
     let mut given = vec![];
     // これまでの会話を渡すときは、文の全体を残す。ほかに原本がない
     let added = made.text.strip_suffix(&from.request).unwrap_or_default();
     match from.talk {
-        Some(_) => given.push(GivenItem::from_acz(added.trim_end().into())),
-        None => given.extend(around.cut.map(GivenItem::from_acz)),
+        Some(_) => {
+            let whole = GivenItem::from_acz(added.trim_end().into());
+            given.push(match around.ask_note {
+                Some(_) => whole.asks_for_note(),
+                None => whole,
+            });
+        }
+        None => {
+            given.extend(around.cut.map(GivenItem::from_acz));
+            let asked = around.ask_note.map(GivenItem::from_acz);
+            given.extend(asked.map(GivenItem::asks_for_note));
+        }
     }
+    given.extend(work.given(&made));
     given.extend(before.note.map(|note| note.given(who)));
     given.extend(talk(who, &made, &before.left_out));
     Ok((made.text, given))
 }
 
-fn too_large(over: &TooLarge) -> String {
+pub fn too_large(over: &TooLarge) -> String {
     let TooLarge {
         section,
         bytes,
@@ -168,6 +362,25 @@ mod tests {
         let limits = limits(&policy);
         assert_eq!((limits.history, limits.rules), (4096, 2048));
         assert_eq!(limits.total, ContextLimits::default().total);
+    }
+
+    /// 直し方の案内がない会話と、まだ少ない会話には、現在地の更新を頼まない
+    #[test]
+    fn a_note_is_asked_for_only_when_it_can_be_written_and_much_was_said() {
+        let part = |text: &str| Part {
+            name: "operations",
+            title: "使える操作",
+            version: None,
+            text: text.into(),
+        };
+        let knows = [part("- `acz note add` で足す。")];
+        assert_eq!(
+            ask_for_note(&[part("- `acz now` で取り直せる。")], 40_000),
+            None
+        );
+        assert_eq!(ask_for_note(&knows, 18 * 1024), None);
+        let asked = ask_for_note(&knows, 40_000).unwrap();
+        assert!(asked.contains("約39KB") && asked.starts_with("[ACZからの知らせ"));
     }
 
     #[test]

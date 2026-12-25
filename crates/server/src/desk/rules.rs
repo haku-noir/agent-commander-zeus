@@ -100,6 +100,8 @@ fn operations(opened: Opened<'_>) -> String {
         "- `git push` は、ACZが受けて調べ、利用者に確かめる。「確認を求めた」と断られたら、もう一度行わない。\
          許されればACZが送り、結果を後の入力で知らせる。"
             .into(),
+        "- `acz now` で、今の仕事（Task、現在地、当てはまる知識）を取り直せる。会話が圧縮されて、分からなくなったときに使う。"
+            .into(),
     ];
     let named = |names: &[&str]| {
         let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();

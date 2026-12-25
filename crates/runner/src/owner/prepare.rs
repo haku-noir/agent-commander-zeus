@@ -281,7 +281,10 @@ impl Owner {
                     PrepareError::ConfirmSend { why, inputs } => {
                         with.notices.push(self.confirm_send_notice(why, inputs));
                     }
-                    PrepareError::Materials(_) | PrepareError::TooLarge(_) => {}
+                    PrepareError::TooLarge(why) => {
+                        with.notices.push(self.why_notice("too_large", why));
+                    }
+                    PrepareError::Materials(_) => {}
                 }
                 &with
             },

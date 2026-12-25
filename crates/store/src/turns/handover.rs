@@ -16,7 +16,7 @@ use super::read::rows;
 use super::{GivenItem, How, TurnError};
 use crate::db::Reader;
 use crate::values::Computed;
-use crate::{StoreError, Ulid};
+use crate::{AiValue, StoreError, Ulid};
 
 /// 会話に渡し直すもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,9 +52,24 @@ pub struct Before {
 pub struct NoteToGive {
     pub note: Note,
     pub version: i64,
+    /// 中身の値。計算したときだけ
+    pub value: Option<AiValue>,
     reflected: i64,
     /// 値の元のTurn
     from: Option<i64>,
+}
+
+/// 現在地の更新を頼んだ文の印。渡したものの一覧の `reason` に入れる
+pub(super) const ASKED: &str = "note_asked";
+
+impl GivenItem {
+    /// ACZが添えた文に、現在地の更新を頼むものが入っている
+    pub fn asks_for_note(self) -> Self {
+        Self {
+            reason: Some(ASKED.into()),
+            ..self
+        }
+    }
 }
 
 impl NoteToGive {
@@ -93,6 +108,49 @@ impl Reader {
         was_read(&self.conn, &id(who.0), Some(session.to_string()))
     }
 
+    /// 保存してある、会話の今の値。会話の値と、最後に応答したTurnの値
+    pub fn value_now(&self, who: ThreadId) -> Result<AiValue, TurnError> {
+        let sql = "SELECT ai, (SELECT ai FROM turns WHERE thread_id = threads.id AND answer_order IS NOT NULL
+                       ORDER BY answer_order DESC LIMIT 1),
+                   EXISTS (SELECT 1 FROM turns WHERE thread_id = threads.id AND answer_order IS NOT NULL)
+                   FROM threads WHERE id = ?1";
+        let read = |text: Option<String>| text.and_then(|text| text.parse().ok());
+        let mut find = self.conn.prepare_cached(sql)?;
+        Ok(find.query_row([id(who.0)], |row| {
+            let own: Option<AiValue> = read(row.get(0)?);
+            let own = own.unwrap_or_else(AiValue::closed);
+            let last: Option<AiValue> = read(row.get(1)?);
+            Ok(match (last, row.get(2)?) {
+                (Some(last), _) => own.strictest(&last),
+                (None, true) => AiValue::closed(),
+                (None, false) => own,
+            })
+        })?)
+    }
+
+    /// 現在地に反映していない会話の量（バイト）。前に更新を頼んだ後の分だけを数え、たまるまでは、また頼まない
+    pub fn unreflected(&self, who: ThreadId) -> Result<usize, TurnError> {
+        let me = &id(who.0);
+        // 頼んだTurnの初めの記録。読まれなかったものは、頼んでいないのと同じ
+        let sql = "SELECT max(
+                ifnull((SELECT reflected FROM notes WHERE thread_id = ?1 ORDER BY version DESC LIMIT 1), 0),
+                ifnull((SELECT min(e.seq) FROM events AS e WHERE e.thread_id = ?1 AND e.turn = (
+                    SELECT max(g.turn) FROM given_items AS g
+                        JOIN turns AS t ON (t.thread_id, t.number) = (g.thread_id, g.turn)
+                    WHERE g.thread_id = ?1 AND g.reason = ?2 AND t.received_at IS NOT NULL)), 0))";
+        let mut read = self.conn.prepare_cached(sql)?;
+        let after: i64 = read.query_row(params![me, ASKED], |row| row.get(0))?;
+        // 入力には位置がないので、それより後に返答のあるTurnのものを数える
+        let sql = "SELECT ifnull((SELECT sum(octet_length(text)) FROM events
+                       WHERE thread_id = ?1 AND seq > ?2 AND kind = 'agent'), 0)
+                   + ifnull((SELECT sum(octet_length(body)) FROM turn_inputs
+                       WHERE thread_id = ?1 AND kind = 'user' AND withdrawn_at IS NULL AND turn IN (
+                           SELECT turn FROM events WHERE thread_id = ?1 AND seq > ?2 AND kind = 'agent')), 0)";
+        let mut read = self.conn.prepare_cached(sql)?;
+        let bytes: i64 = read.query_row(params![me, after], |row| row.get(0))?;
+        Ok(usize::try_from(bytes).unwrap_or(usize::MAX))
+    }
+
     /// 準備の初めに確かめ、渡し直すものを集める。すべて、同じ時点のもの
     pub fn before_sending(
         &self,
@@ -112,9 +170,9 @@ impl Reader {
             })?;
         let (answered, left_out) = answered(&tx, me)?;
         // 何も読まれていなければ、引き継ぐものもない
-        let again = match was_read(&tx, me, None)? {
-            true => again,
-            false => Again::Changed,
+        let again = match again == Again::All && !was_read(&tx, me, None)? {
+            true => Again::Changed,
+            false => again,
         };
         let mut before = Before {
             left_out,
@@ -142,14 +200,25 @@ impl Reader {
                     && let Some(check) = &check
                 {
                     // 「ここまでで続ける」と同じ。送れないTurnの後は、その内容を読んで応答している
-                    before.left_out = check.leave_out().clone();
+                    // 値の計算には、これから送るTurnも入っている
+                    let after = answered
+                        .iter()
+                        .filter(|no| check.leave_out().contains(**no));
+                    before.left_out = after.copied().collect();
                 }
                 before.note = notes::newest(&tx, me, |turn, reads| {
                     // 抜いたTurnで書いたものは、たどらなくても渡せない
                     !before.left_out.contains(TurnNo(turn.cast_unsigned()))
                         && all.can_give_note(who, turn, reads, provider)
                 })?
-                .map(Into::into);
+                .map(|found| {
+                    let origin = found.origin;
+                    let value = origin.map(|(turn, reads)| all.written(me, turn, Some(reads)));
+                    NoteToGive {
+                        value: Some(value.unwrap_or_else(AiValue::open)),
+                        ..found.into()
+                    }
+                });
                 before.note_withheld = before.note.is_none() && notes::exists(&tx, me)?;
             }
         }
@@ -174,6 +243,7 @@ impl From<notes::Newest> for NoteToGive {
         Self {
             note: found.note,
             version: found.version,
+            value: None,
             reflected: found.reflected,
             from: found.origin.map(|(turn, _)| turn),
         }

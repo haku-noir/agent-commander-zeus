@@ -86,6 +86,7 @@ impl Desk {
             push_hook: true,
             push_grant: std::time::Duration::from_secs(4 * 3600),
             connected: vec![],
+            sources: Default::default(),
         };
         change(&mut here);
         let gate = RuleGate::new(here.clone(), Reader::open(&root).unwrap());

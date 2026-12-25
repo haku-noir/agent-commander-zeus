@@ -12,7 +12,9 @@ use std::sync::Arc;
 use acz_broker::Broker;
 use acz_rules::{MessageId, MessageOp, Provider, Reader as For, Stopper, ThreadId};
 use acz_runner::{Request, Runner};
-use acz_store::{Fresh, NewThread, Once, OpenError, Operation, Reader, TurnError, Ulid, Writer};
+use acz_store::{
+    Fresh, GivenItem, NewThread, Once, OpenError, Operation, Reader, TurnError, Ulid, Writer,
+};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use serde::Serialize;
@@ -92,6 +94,27 @@ impl Agent {
             let provider = self.check(&claims)?;
             let read = |reader: &Reader| read(reader, self.who, provider);
             Ok(self.desk.read_apart(read)?)
+        })
+        .await?
+    }
+
+    /// 自分の会話の材料を開く。`read` は、返すものと、渡したものの一覧に残す行を返す。返す前に残し、残せなければ
+    /// 返さない（ACZ-24）。
+    pub(super) async fn open<T: Send + 'static>(
+        self,
+        claims: Claims,
+        read: impl FnOnce(&Desk, ThreadId, &str) -> Result<(T, Vec<GivenItem>), Refused>
+        + Send
+        + 'static,
+    ) -> Result<T, Refused> {
+        blocking(move || {
+            let provider = self.check(&claims)?.ok_or_else(Refused::unknown_caller)?;
+            let (answer, given) = read(&self.desk, self.who, &provider)?;
+            let save = |writer: &mut Writer| writer.opened(self.who, given);
+            match settled(self.desk.talks.ask(|runner| runner.save(save)))? {
+                true => Ok(answer),
+                false => Err(Refused::blocked("応答していない会話では使えない")),
+            }
         })
         .await?
     }
