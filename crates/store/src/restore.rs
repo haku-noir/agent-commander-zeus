@@ -104,7 +104,7 @@ pub struct Restored {
     pub lost_turns: Vec<LostTurns>,
     /// 全文のファイルが欠けている、ツールの結果
     pub lost_results: Vec<LostResult>,
-    /// 番号を、前のDBから引き継げず、上限の先まで飛ばした
+    /// 番号を、前のDBから引き継げず、上限か、時刻から決めた数の先まで飛ばした
     pub skipped: bool,
     /// 控えの後に厳しくしたことと消したことが、すべては分からないまま戻した
     pub accepted_loss: bool,
@@ -263,7 +263,7 @@ pub fn restore(
         info: &info,
         at: &at,
         readable: matches!(current, Current::Readable(..)),
-        now,
+        now: now && !outside.guessed(),
         ceilings: outside.ceilings(),
         skipped: false,
     };
@@ -453,13 +453,13 @@ fn lost_results(conn: &Connection, results: &Results) -> Result<Vec<LostResult>,
 /// 番号を使い回さないように決める（手順の2、ACZ-42）。計算は `acz-rules`
 struct Numbering<'a> {
     outside: &'a Outside,
-    /// 控えが、ほかの場所で作られた。その場所で使った番号は、控えの記録の上限から長めに数える
+    /// 控えが、ほかの場所で作られた。その場所で使った番号は、上限に入っていない
     foreign: bool,
     info: &'a BackupInfo,
     at: &'a str,
     /// 今のDBが読める
     readable: bool,
-    /// 今のDBが最新。最後の番号をそのまま引き継げる
+    /// 今のDBが最新で、上限とも合う。最後の番号をそのまま引き継げる
     now: bool,
     ceilings: Ceilings,
     skipped: bool,
@@ -484,7 +484,12 @@ impl Numbering<'_> {
         if before.is_some() || own.is_some() {
             candidates.push((before, own));
         }
-        if self.foreign || candidates.is_empty() {
+        // この場所で使い続けてきた上限か、最新のDBの番号がなければ、時刻から決める
+        let sure = match own {
+            Some(ceiling) => matches!(ceiling, Ceiling::Here(_)),
+            None => before.is_some() && self.now,
+        };
+        if self.foreign || !sure {
             candidates.push((None, copied()));
         }
         self.skipped |= candidates.iter().any(|(_, ceiling)| ceiling.is_some());
@@ -495,7 +500,10 @@ impl Numbering<'_> {
                 before,
                 ceiling,
             });
-            let one = one.map_err(|_| StoreError::NumbersUsedUp)?;
+            let one = one.map_err(|refused| match refused {
+                NumbersRefusal::Clock => StoreError::ClockBehind,
+                NumbersRefusal::Exhausted | NumbersRefusal::Unknown => StoreError::NumbersUsedUp,
+            })?;
             if found.is_none_or(|found| found.next < one.next) {
                 found = Some(one);
             }
@@ -510,9 +518,7 @@ impl Numbering<'_> {
     fn extend(ceiling: &mut u64, upto: u64) -> Result<(), StoreError> {
         match extend_ceiling(upto, Some(*ceiling)) {
             Ok(next) => *ceiling = next.unwrap_or(*ceiling),
-            Err(NumbersRefusal::Exhausted | NumbersRefusal::Unknown) => {
-                return Err(StoreError::NumbersUsedUp);
-            }
+            Err(_) => return Err(StoreError::NumbersUsedUp),
         }
         Ok(())
     }

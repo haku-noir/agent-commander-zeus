@@ -14,8 +14,8 @@
 //! DBを手で古いものに替えると、`meta` の値が合わなくなる。ただし、次の三つは見分けられない。
 //!
 //! - 替えたものが、上限も印も同じだった頃のもの。初めから合ってしまう。
-//! - 替えたものが、印の一つだけ前のもの。印を書いた後、確定する前に落ちたのと同じに見え、最後の印が無効に
-//!   なる。
+//! - 替えたものが、印の一つだけ前のもので、上限は合う。印を書いた後、確定する前に落ちたのと同じに見え、最後の
+//!   印が無効になる。
 //! - 替えた後、控えから戻す前に、ふつうに使い続けた。次に上限か印を書いた時点で、合うようになる。
 
 use std::cmp::Ordering;
@@ -23,7 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use acz_rules::{Ceiling, NumbersRefusal, extend_ceiling};
+use acz_rules::{Ceiling, extend_ceiling};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
@@ -66,11 +66,14 @@ struct Place {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Numbers {
     place: Place,
-    /// 書いた時刻。写した時刻は分からないので、写してからの日数は、ここから長めに数える
+    /// 書いた時刻
     at: String,
     ceilings: Ceilings,
     /// 一つ前の上限。書いた後、DBに確定する前に落ちたことを見分ける
     before: Ceilings,
+    /// 失われたか古い写しに替わった後に、DBから作り直した。どこまで使ったかを、確かには表さない
+    #[serde(default)]
+    guessed: bool,
 }
 
 /// `place.json` の中身
@@ -142,6 +145,8 @@ pub(crate) struct Ledger {
     folder: String,
     place: Place,
     ceilings: Ceilings,
+    /// 上限を、DBから作り直した（`Numbers::guessed`）。控えから戻すまで続く
+    guessed: bool,
     marks: MarkEnd,
     /// 印の、最後の番号。無効にしたものも数える
     last: u64,
@@ -239,10 +244,15 @@ impl Outside {
         numbers.map_or_else(Ceilings::default, |numbers| numbers.ceilings)
     }
 
+    /// 上限を、DBから作り直した。DBも古いものに替わっているかもしれない
+    pub(crate) fn guessed(&self) -> bool {
+        self.numbers.as_ref().is_some_and(|numbers| numbers.guessed)
+    }
+
     pub(crate) fn ceiling(&self, of: fn(Ceilings) -> u64, now: &str) -> Option<Ceiling> {
         let numbers = self.numbers.as_ref()?;
         let ceiling = of(numbers.ceilings);
-        Some(if self.here() {
+        Some(if self.here() && !numbers.guessed {
             Ceiling::Here(ceiling)
         } else {
             copied(ceiling, &numbers.at, now)
@@ -303,13 +313,13 @@ impl Outside {
     }
 }
 
-/// ほかの場所から写した上限。日数は、書いた時刻から数える
-pub(crate) fn copied(ceiling: u64, at: &str, now: &str) -> Ceiling {
-    let ms = |at| ms_of(at).unwrap_or(0);
-    let days = ms(now).saturating_sub(ms(at)) / 86_400_000;
+/// 続けて使ってきたか分からない上限。`made` は、控えか上限を書いた時刻。読めない時刻なら、番号を決めずに
+/// 断ることになる
+pub(crate) fn copied(ceiling: u64, made: &str, now: &str) -> Ceiling {
     Ceiling::Copied {
         ceiling,
-        days: u32::try_from(days).unwrap_or(u32::MAX),
+        made: ms_of(made).unwrap_or(u64::MAX),
+        now: ms_of(now).unwrap_or(0),
     }
 }
 
@@ -336,6 +346,7 @@ impl Ledger {
             },
             folder,
             ceilings: Ceilings::default(),
+            guessed: false,
             marks: MarkEnd::default(),
             last: 0,
             lock,
@@ -384,6 +395,7 @@ impl Ledger {
             },
             folder: outside.folder.clone(),
             ceilings: outside.ceilings(),
+            guessed: outside.guessed(),
             last: outside.lines.max().max(end.last),
             marks: tail.unwrap_or(end),
             lock,
@@ -433,6 +445,8 @@ impl Ledger {
         extra: Vec<Mark>,
         at: &str,
     ) -> Result<(), StoreError> {
+        // どの番号も、この上限の次から始まる
+        self.guessed = false;
         self.write_numbers(ceilings, at.to_owned())?;
         let one = Arc::clone(&self.lock);
         let _one = locked(&one);
@@ -505,15 +519,18 @@ impl Ledger {
         let one_step = numbers.as_ref().is_none_or(|numbers| {
             numbers.ceilings == saved.ceilings || numbers.before == saved.ceilings
         });
+        // 上限が揃っていれば、印の一つ前で止まったDBは、書いた後に落ちたもの。揃っていなければ、一つ前の頃の
+        // 古いものかもしれないので、最後の印を残す
+        let sure = first || numbers.as_ref().is_some_and(|numbers| !numbers.guessed);
         // DBの最後の印が、ファイルの最後か、書いた後に落ちた分の一つ前か
         let agrees = match (&tail, &end) {
             (Some(tail), _) => {
                 saved.series.as_ref() == Some(&tail.series)
-                    && (tail.live == saved.mark || tail.before == Some(saved.mark))
+                    && (tail.live == saved.mark || (sure && tail.before == Some(saved.mark)))
             }
             (None, Some(end)) => {
                 saved.series.as_ref() == Some(&end.series)
-                    && (end.last == saved.mark || end.before == saved.mark)
+                    && (end.last == saved.mark || (sure && end.before == saved.mark))
             }
             // 比べるものがない
             (None, None) => true,
@@ -542,6 +559,10 @@ impl Ledger {
         }
         let written = numbers.as_ref().map(|numbers| numbers.ceilings);
         self.ceilings = saved.ceilings.max(written.unwrap_or_default());
+        self.guessed = match &numbers {
+            Some(numbers) => numbers.guessed || (!latest && written != Some(self.ceilings)),
+            None => !first,
+        };
         let agreed = Saved {
             series: Some(self.marks.series.clone()),
             mark: self.marks.last,
@@ -641,6 +662,7 @@ impl Ledger {
             at,
             ceilings,
             before: self.ceilings,
+            guessed: self.guessed,
         };
         sealed::write(&self.numbers_file, &numbers)?;
         self.ceilings = ceilings;
@@ -666,9 +688,7 @@ impl Ledger {
         let (turns, numbers, seen) = marks::used(conn)?;
         let extend = |upto, now| match extend_ceiling(upto, Some(now)) {
             Ok(next) => Ok(next.unwrap_or(now)),
-            Err(NumbersRefusal::Exhausted | NumbersRefusal::Unknown) => {
-                Err(StoreError::NumbersUsedUp)
-            }
+            Err(_) => Err(StoreError::NumbersUsedUp),
         };
         let ceilings = Ceilings {
             turns: extend(turns, self.ceilings.turns)?,

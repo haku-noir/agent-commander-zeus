@@ -30,6 +30,10 @@ pub enum StoreError {
     #[error("番号を使い切った")]
     NumbersUsedUp,
     #[error(
+        "PCの時計が、控えを作った時刻か、2026年より前になっているので、番号を決められない。時計を合わせてから、もう一度戻してください"
+    )]
+    ClockBehind,
+    #[error(
         "控えを作る間と書き出す間は、掃除も消去もできず、掃除と消去の間は、控えも書き出しも作れない"
     )]
     BackupRunning,
@@ -63,7 +67,7 @@ impl StoreError {
         match self {
             Self::Busy | Self::BackupRunning | Self::InUse => "busy",
             Self::NoBackup => "not_found",
-            Self::Missing | Self::OldForm => "unavailable",
+            Self::Missing | Self::OldForm | Self::ClockBehind => "unavailable",
             Self::AlreadyExists | Self::BackupUsable | Self::LossNotAccepted(_) => "blocked",
             Self::NotAcz | Self::TooNew { .. } | Self::OldSqlite(_) | Self::NoWal => "unsupported",
             Self::OpMismatch => "op_mismatch",
