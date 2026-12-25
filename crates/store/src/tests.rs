@@ -607,6 +607,12 @@ fn child() {
             let mut writer = Writer::open(&root, SystemSource).unwrap();
             turns::restart(&mut writer);
         }
+        "make-actor" => {
+            turns::make_actor(&mut Writer::open(&root, SystemSource).unwrap());
+        }
+        "answer-actor" => {
+            turns::answer_actor(&mut Writer::open(&root, SystemSource).unwrap());
+        }
         "allow_push" => turns::allow_push(&mut Writer::open(&root, SystemSource).unwrap()),
         "end_push" => turns::end_push(&mut Writer::open(&root, SystemSource).unwrap()),
         // 開けたら持ち続け、開けなければ、断られた記号を出す

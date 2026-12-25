@@ -9,6 +9,7 @@
 | `rules.rs`、`first.rs` | 「守ること」の組み立てと、変わった部分。新しいデータに入れる、初めのProfileと共通の指示 |
 | `gate.rs`、`shell.rs` | 道具の許可の判断、シェルの現在地 |
 | `agents.rs` | 会話からの操作の入口。鍵、名乗り、送り直し、権限、保存の順 |
+| `actors.rs` | 担当の登録。`wmh actor add` を呼ぶ口の約束と、答えが分かるまで呼び直す係 |
 | `letters.rs` | 会話の間のやり取りの口と、届いた依頼や返信を会話に渡す文 |
 | `others.rs` | 会話から、ほかの会話を起動する、止める、様子を見る口 |
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
@@ -44,9 +45,11 @@
 | `GET /api/v1/workspaces` | `archived` | 作業場所の一覧 |
 | `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す |
 | `GET /api/v1/threads` | | 会話の一覧。最後に入力のあった順 |
-| `POST /api/v1/threads` | `workspace`、`profile`、`provider`、`title`、`model`、`effort` | 会話を作る。`profile` を書かなければ、使えるもののうち、いちばん古いもの。`provider` を書かなければ、Profileの値。作った後は、Profileを直しても、プロバイダは替わらない |
+| `POST /api/v1/threads` | `workspace`、`profile`、`provider`、`title`、`model`、`effort`、`actor`、`actor_name` | 会話を作る。`actor` は下の「担当」。`profile` を書かなければ、使えるもののうち、いちばん古いもの。`provider` を書かなければ、Profileの値。作った後は、Profileを直しても、プロバイダは替わらない |
 | `GET /api/v1/threads/{会話}` | | 会話の行と、CLIの様子（`link`） |
 | `PATCH /api/v1/threads/{会話}` | `title`、`provider`、`model`、`effort` | 書いたものだけを変える。`model` と `effort` は、この会話だけの値。`null` は、Profileの値（なければ、プロバイダの初めの値）に戻す |
+| `POST …/actor` | `actor`、`actor_name` | 担当なしの会話に、後から付ける。登録を断られた会話で、選び直すときにも使う |
+| `GET /api/v1/actors` | `profile` | 今は使われていない担当（`actors`。最後に使ったものが先）と、新しい担当の初めの名前（`name`） |
 | `GET …/turns`、`…/events` | `before`、`after`、`limit` | 応答と、記録。何も書かなければ、終わりの方から100件。待ちの応答の `line` は、何番目に送るか（1から）。送り直したものが先になるので、番号の順とは違うことがある |
 | `GET …/results/{記録}` | | 大きな結果の全文 |
 | `POST …/inputs` | `text`、`now` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む |
@@ -104,6 +107,14 @@
 - 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。会話を開くときに指示欄へ入れたものは、出さない。
 - 画面の口を足すときは、`screens/` に置く。鍵の確かめと入口の検査が、まとめて掛かる。`tests/desk_screens.rs` の `routes` にも足す。
 
+### 担当
+
+- `actor` は、`new`（新しい担当を登録する）、`none`（担当なし）、`wmh:actor/<ID>`（今は使われていない担当）。書かなければ、WMHにつないでいるときは `new`、いないときは `none`。`actor_name` は、`new` の名前。
+- 会話の答えの `actor`（`ref`、`name`）は今の担当、`registering` は登録の様子（`name`、`state`、`code`、`message`、`at`、`trouble`）。`state` が `pending` なら答えを待っていて、`trouble` は最後に呼んだときに分からなかったわけ。`refused` なら断られていて、`code` と `message` がそのわけ。
+- 登録を待つ間は、`holds` に `actor_pending` が出る。「担当なしで始める」は、`POST …/release` で、この理由を外す。
+- **WMHにつないでいなければ、`actor` と `registering` は、欄ごと返さない。** `/actors` と `…/actor`、`none` のほかの `actor` は `unsupported` で断る。
+- 利用者の担当を結んでいなければ `needs` に `user_actor`。知らせの種類は、`actor_refused`（断られた。`code`）と `actor_free`（待つのをやめた後に登録できた。`actor`）。
+
 ### 会話からの操作
 
 `/agent/v1/` の口。会話の鍵で呼ぶ。変える操作の本文は、どれも同じ形にする。
@@ -117,7 +128,8 @@
 | `POST /agent/v1/send` | `to`、`kind`（`request`、`question`、`notice`）、`confirm`、`body` | ほかの会話に送る |
 | `POST /agent/v1/reply` | `message`、`as`（`accept`、`question`、`answer`、`decline`、`result`）、`body` | 依頼か質問に返す。`body` が空でよいのは `accept` だけ |
 | `POST /agent/v1/withdraw` | `message` | 送ったものを取り下げる |
-| `POST /agent/v1/thread/start` | `profile`（名前）、`workspace`、`provider`、`title`、`confirm`、`body` | 起動して、最初の依頼を送る |
+| `POST /agent/v1/thread/start` | `profile`（名前）、`workspace`、`provider`、`title`、`actor`、`actor_name`、`confirm`、`body` | 起動して、最初の依頼を送る。担当の登録を待つなら、`warnings` に `actor_pending` |
+| `POST /agent/v1/thread/start-without-actor` | `thread` | 起動した会話を、登録を待たずに、担当なしで始める |
 | `POST /agent/v1/thread/stop` | `thread` | 止める。応答の終わりは待たない |
 | `POST /agent/v1/thread/status` | `thread`、`limit`、`after`、`untold` | ほかの会話の様子。読む口なので、`operation` はない |
 | `POST /agent/v1/now` | `untold` | 今の仕事（Task、現在地、知識）を取り直す。読む口だが、返したものを今のTurnの一覧に残す |

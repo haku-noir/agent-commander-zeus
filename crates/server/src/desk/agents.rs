@@ -13,7 +13,8 @@ use acz_broker::Broker;
 use acz_rules::{MessageId, MessageOp, Provider, Reader as For, Stopper, ThreadId};
 use acz_runner::{Request, Runner};
 use acz_store::{
-    Fresh, GivenItem, NewThread, Once, OpenError, Operation, Reader, TurnError, Ulid, Writer,
+    ActorWish, Fresh, GivenItem, NewThread, Once, OpenError, Operation, Reader, TurnError, Ulid,
+    Writer,
 };
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -195,18 +196,30 @@ impl Acting<'_> {
         })
     }
 
-    /// 起動して、最初の依頼を送る。
-    /// `profile` は、Profileの名前。
+    /// 起動して、最初の依頼を送る。`profile` は、Profileの名前。`actor` は、付ける担当で、書かなければ初めの値。
     pub fn start(
         &self,
         new: &NewThread,
         profile: &str,
+        actor: Option<ActorWish>,
         confirm: bool,
         request: &str,
     ) -> Result<Done, Refused> {
-        self.once(|writer, operation| {
-            writer.start_thread(operation, self.me, new, profile, confirm, request)
-        })
+        let choosing = self.desk.choosing(actor);
+        let done = self.once(|writer, operation| {
+            writer.start_thread(
+                operation, self.me, new, profile, &choosing, confirm, request,
+            )
+        });
+        self.desk.actors.wake();
+        done
+    }
+
+    /// 起動した相手を、担当の登録を待たずに、担当なしで始める（7章）。
+    pub fn start_without_actor(&self, to: ThreadId) -> Result<Done, Refused> {
+        let done =
+            self.once(|writer, operation| writer.start_without_actor(operation, self.me, to));
+        done.map_err(|why| self.unseen(to, why))
     }
 
     /// 相手を止める（T12、T7）。応答の終わりは待たない。

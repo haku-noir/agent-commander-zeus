@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    Again, Applied, ChangeError, NewThread, Operation, ProfileChange, Reader, RunAs,
+    Again, Applied, ChangeError, Choosing, NewThread, Operation, ProfileChange, Reader, RunAs,
     permissions_named,
 };
 
@@ -315,7 +315,17 @@ fn begin(
         WORKER => "担当",
         _ => "ない役割",
     };
-    writer.start_thread(&asked(number, &input), me, &new, name, false, "最初の依頼")
+    let none = Choosing::default();
+    let request = "最初の依頼";
+    writer.start_thread(
+        &asked(number, &input),
+        me,
+        &new,
+        name,
+        &none,
+        false,
+        request,
+    )
 }
 
 /// 起動は、会話、最初の依頼、操作IDを一度に残す。断ったら、どれも残さない

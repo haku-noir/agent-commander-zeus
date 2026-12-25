@@ -84,6 +84,10 @@ pub use restore::{
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
+    ACTOR_NAME, ActorRefusal, ActorRow, ActorWish, Choosing, Registered, RegisteringRow,
+    Registration, is_actor,
+};
+pub use turns::{
     About, Again, Answer, Approval, ApprovalKind, Asked, Before, Checked, Content, Event, Found,
     Fresh, GivenItem, Handed, How, InputText, KnownRepository, Letter, Limited, Mismatch,
     NewApproval, NewPush, NewSession, NoteToGive, Notice, Once, PushFrom, Records, Removal,

@@ -1,10 +1,11 @@
 //! 作業場所、会話、設定、覚えたブラウザを、作る口と変える口。Turnの状態は変えない。
 
 use acz_os_platform::workspace_path_key;
-use acz_rules::{Audience, PushPolicy, RepositoryRule, ThreadId};
+use acz_rules::{Audience, BindScene, Chooser, PushPolicy, RepositoryRule, ThreadId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
+use super::actors::{self, ActorRefusal, Choosing};
 use super::checks::MOST_WORDS;
 use super::freeze::fit_holds;
 use super::freeze::{self, Resized};
@@ -58,6 +59,8 @@ pub enum ChangeError {
     Note(acz_rules::NoteRefusal),
     #[error("まだ一度も応答していない会話では、エージェントは現在地を書けない")]
     NotAnswering,
+    #[error(transparent)]
+    Actor(#[from] ActorRefusal),
     #[error(transparent)]
     Store(#[from] TurnError),
 }
@@ -271,14 +274,26 @@ impl Writer {
         })
     }
 
-    /// 利用者が、会話を作る。値は、どのプロバイダにも送れるもので始める（9章）
+    /// 利用者が、担当なしの会話を作る。値は、どのプロバイダにも送れるもので始める（9章）
     pub fn add_thread(
         &mut self,
         operation: &Operation<'_>,
         new: &NewThread,
     ) -> Result<Applied, ChangeError> {
+        self.add_thread_with(operation, new, &Choosing::default())
+    }
+
+    /// 担当も選んで、会話を作る。新しい担当は、利用者が登録する
+    pub fn add_thread_with(
+        &mut self,
+        operation: &Operation<'_>,
+        new: &NewThread,
+        choosing: &Choosing,
+    ) -> Result<Applied, ChangeError> {
         self.apply(operation, |tx| {
-            make_thread(tx, new, None, |_, _| Ok(())).map(|(_, items)| items)
+            let (who, items) = make_thread(tx, new, None, |_, _| Ok(()))?;
+            actors::choose(tx, who, BindScene::UserCreates, Chooser::User, choosing)?;
+            Ok(items)
         })
     }
 
