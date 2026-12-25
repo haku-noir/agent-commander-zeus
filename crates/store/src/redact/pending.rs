@@ -40,7 +40,8 @@ pub(super) struct Entry {
     pub(super) op: String,
     /// DBを確定するのに使う操作。続きを別の操作で行うと、`op` とは違う
     pub(super) by: String,
-    /// これまでに行った操作のすべて。直し終えた控えに、済ませた消去として残す
+    /// これまでに確定した分のすべての番号。同じ操作の続きでも、確定するたびに違う。直し終えた控えに、済ませた
+    /// 消去として残す
     pub(super) ops: Vec<String>,
     pub(super) at: String,
     pub(super) stage: Stage,

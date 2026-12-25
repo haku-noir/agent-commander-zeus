@@ -99,6 +99,11 @@ impl DataRoot {
         self.sky().join("backup")
     }
 
+    /// 済ませた戻す操作の記録
+    pub(crate) fn restores(&self) -> PathBuf {
+        self.backup().join("restores.json")
+    }
+
     pub(crate) fn lock(&self) -> PathBuf {
         self.sky().join("lock")
     }

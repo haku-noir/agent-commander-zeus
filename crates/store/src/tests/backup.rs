@@ -307,14 +307,14 @@ fn marks_older_than_every_backup_are_forgotten() {
 
     fs::write(place.root.db(), "壊れた").unwrap();
     let from = |info: &BackupInfo| crate::RestoreFrom::Here(id(info));
-    let done = crate::restore(&place.root, SystemSource, &from(&next), None, false).unwrap();
+    let done = restore(&place.root, SystemSource, &from(&next), None, false).unwrap();
     assert!(!done.accepted_loss && !done.reapplied.is_empty());
-    let gone = crate::restore(&place.root, SystemSource, &from(&old), None, true);
+    let gone = restore(&place.root, SystemSource, &from(&old), None, true);
     assert_eq!(code(gone), "not_found");
     // 写してあった古い控えの後の印は、もう揃っていない
     fs::write(place.root.db(), "壊れた").unwrap();
     let old = crate::RestoreFrom::Folder(elsewhere.path().into(), id(&old));
-    let refused = crate::restore(&place.root, SystemSource, &old, None, false);
+    let refused = restore(&place.root, SystemSource, &old, None, false);
     let Err(StoreError::LossNotAccepted(unsure)) = refused else {
         panic!("{refused:?}")
     };

@@ -33,6 +33,7 @@ mod keep;
 mod ledger;
 mod marks;
 mod note;
+mod once;
 mod reapply;
 mod redact;
 mod requests;
@@ -64,6 +65,7 @@ pub use export::{EXPORT_NOTICE, ExportError, ExportPlace, Exported, Exporting};
 pub use id::{IdError, Source, SystemSource, Ulid};
 pub use keep::Day;
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
+pub use once::RestoredBefore;
 pub use reapply::Reapplied;
 pub use redact::{
     Effect, Erased, Erasing, Guard, Left, Look, OtherAttachment, Past, Pending, Place, Prepared,
@@ -72,7 +74,8 @@ pub use redact::{
 };
 pub use requests::{Applied, Item, Operation};
 pub use restore::{
-    DataLack, LostResult, LostTurns, MarksLack, Previous, RestoreFrom, Restored, Unsure, restore,
+    DataLack, LostResult, LostTurns, MarksLack, Previous, RestoreDone, RestoreFrom, Restored,
+    Restoring, Unsure, restore,
 };
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};

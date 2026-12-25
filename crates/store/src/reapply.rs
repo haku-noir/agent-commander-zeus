@@ -9,10 +9,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::StoreError;
 use crate::ai::AiValue;
 use crate::id::{Ids, ms_of, rfc3339};
-use crate::marks::{ERASED, Guarded, Mark, VALUES};
+use crate::marks::{ERASED, Guarded, Mark, VALUES, with_origins};
+use crate::{StoreError, Ulid};
 
 /// 消した文の代わりに置く文字
 pub(crate) const SIGN: &str = "［消去］";
@@ -70,7 +70,16 @@ pub(crate) struct Fixed {
     pub(crate) repositories: BTreeSet<String>,
     /// 当て直したことの、印の形
     pub(crate) marks: Vec<Mark>,
+    /// そのうち、元の今の値から決めたもの。`backup/` の印には、まだない
+    pub(crate) spread: Vec<Mark>,
 }
+
+/// ほかの製品の対象を指す列
+const SOURCES: &[(&str, &str)] = &[
+    ("given_items", "ref"),
+    ("turn_inputs", "origin_ref"),
+    ("messages", "task_ref"),
+];
 
 pub(crate) struct Fix<'a> {
     pub(crate) copy: &'a Connection,
@@ -78,6 +87,10 @@ pub(crate) struct Fix<'a> {
     pub(crate) at: &'a str,
     /// 今のDBがつないであり、最新だと確かめてある。中身を写してよい
     pub(crate) now: bool,
+    /// 今のDBがつないである。古いかもしれないので、中身は写さず、そこに残る厳しさだけを使う
+    pub(crate) seen: bool,
+    /// 今のDBにある、最も大きい番号。これより前にできた行は、今のDBが知っているはず
+    pub(crate) newest: Option<Ulid>,
     /// 控えを取ってから、一度も戻していない。今のDBに行がなければ、消したことになる
     pub(crate) direct: bool,
     pub(crate) fixed: Fixed,
@@ -183,6 +196,7 @@ impl Fix<'_> {
     /// 印と、今のDBの両方から、厳しい方を当てる
     pub(crate) fn reapply(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
         self.values(marks)?;
+        self.sources()?;
         self.talks(marks)?;
         self.erase(marks)?;
         self.repositories(marks)?;
@@ -203,7 +217,7 @@ impl Fix<'_> {
                 found.push((table, Value::from(row.clone()).to_string(), ai.clone()));
             }
         }
-        if self.now {
+        if self.seen {
             for (table, keys, column) in VALUES {
                 let sql = format!(
                     "SELECT {}, n.{column} FROM main.{table} AS c JOIN now.{table} AS n ON {}
@@ -222,7 +236,7 @@ impl Fix<'_> {
                 }
             }
         }
-        if self.now {
+        if self.seen {
             // 移したか送り直した入力の値は、元の入力にも当てる。写しにあるのは、元の方だけのことがある
             let mut read = self.copy.prepare(
                 "WITH RECURSIVE up (leaf, id) AS (
@@ -244,6 +258,64 @@ impl Fix<'_> {
                 found.push(("turn_inputs", row, ai));
             }
         }
+        self.tighten(found)
+    }
+
+    /// 戻って来た行の元が、その後に読み直したら送れなくなっていた。今のDBに同じ行がなくても、同じ元を指す行の、
+    /// 最後に確かめた値から分かる。緩くなった分は使わない
+    fn sources(&mut self) -> Result<(), StoreError> {
+        if !self.seen {
+            return Ok(());
+        }
+        let mut last: BTreeMap<String, (String, AiValue)> = BTreeMap::new();
+        for (table, of) in SOURCES {
+            let sql = format!(
+                "SELECT {of}, source_checked_at, source_ai FROM now.{table}
+                 WHERE {of} IS NOT NULL AND source_ai IS NOT NULL"
+            );
+            let mut read = self.copy.prepare(&sql)?;
+            let mut rows = read.query([])?;
+            while let Some(row) = rows.next()? {
+                let (of, at): (String, String) = (row.get(0)?, row.get(1)?);
+                if last.get(&of).is_none_or(|(before, _)| *before < at) {
+                    let ai: String = row.get(2)?;
+                    let ai = ai.parse().unwrap_or_else(|_| AiValue::closed());
+                    last.insert(of, (at, ai));
+                }
+            }
+        }
+        let mut found = vec![];
+        for (table, of) in SOURCES {
+            let (_, keys, column) = VALUES
+                .iter()
+                .find(|(name, ..)| name == table)
+                .expect("元を持つ表には、値がある");
+            let sql = format!(
+                "SELECT {}, c.{of}, c.source_checked_at FROM main.{table} AS c
+                 WHERE c.{of} IS NOT NULL AND c.{column} IS NOT NULL",
+                key("c", keys)
+            );
+            let mut read = self.copy.prepare(&sql)?;
+            let mut rows = read.query([])?;
+            while let Some(row) = rows.next()? {
+                let (of, at): (String, Option<String>) = (row.get(1)?, row.get(2)?);
+                if let Some((later, ai)) = last.get(&of)
+                    && at.is_none_or(|at| at < *later)
+                {
+                    found.push((*table, row.get(0)?, ai.clone()));
+                }
+            }
+        }
+        let before = self.fixed.marks.len();
+        self.tighten(found)?;
+        let spread = with_origins(self.copy, self.fixed.marks.split_off(before))?;
+        self.fixed.marks.extend(spread.iter().cloned());
+        self.fixed.spread = spread;
+        Ok(())
+    }
+
+    /// 写しの値を、`found` の値と合わせて、厳しい方にする
+    fn tighten(&mut self, found: Vec<(&str, String, AiValue)>) -> Result<(), StoreError> {
         for (table, row, ai) in found {
             let Some((_, keys, column)) = VALUES.iter().find(|(name, ..)| *name == table) else {
                 continue;
@@ -300,7 +372,7 @@ impl Fix<'_> {
                 _ => None,
             })
             .collect();
-        if self.now {
+        if self.seen {
             gone.extend(self.strings("SELECT id FROM now.threads WHERE deleted_at IS NOT NULL")?);
         }
         for thread in gone {
@@ -346,7 +418,7 @@ impl Fix<'_> {
                 }
             }
         }
-        if self.now {
+        if self.seen {
             for (table, keys, columns) in ERASED.iter().filter(|(table, ..)| *table != "requests") {
                 if INHERITED.contains(table) {
                     continue;
@@ -537,7 +609,7 @@ impl Fix<'_> {
             .filter(|mark| matches!(mark, Mark::Repository { .. }))
             .cloned()
             .collect();
-        if self.now {
+        if self.seen {
             for id in self.strings("SELECT id FROM now.repositories")? {
                 let old = Guarded::read(self.copy, "main", &id)?;
                 let now = Guarded::read(self.copy, "now", &id)?;
@@ -603,9 +675,12 @@ impl Fix<'_> {
                 _ => None,
             })
             .collect();
-        if self.now {
+        if self.seen {
             let sql = "SELECT id FROM main.browsers WHERE id NOT IN (SELECT id FROM now.browsers)";
-            gone.extend(self.strings(sql)?);
+            // 古いDBより後に足したものは、外したのではない
+            let known =
+                |id: &String| self.now || id.parse().is_ok_and(|id: Ulid| Some(id) <= self.newest);
+            gone.extend(self.strings(sql)?.into_iter().filter(known));
         }
         for id in gone {
             if self

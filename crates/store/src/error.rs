@@ -53,6 +53,11 @@ pub enum StoreError {
     NotRestored(&'static str),
     #[error("IDを作れない: {0}")]
     Id(#[from] IdError),
+    /// なくなったのでも、壊れたのでもないかもしれない。ほかのプロセスが開いているか、権限がない
+    #[error(
+        "データのファイルを、今は読めない。使っているものを閉じてから、もう一度行ってください: {0}"
+    )]
+    CannotRead(std::io::Error),
     #[error("保存の入出力に失敗した: {0}")]
     Io(#[from] std::io::Error),
     #[error("DBの操作に失敗した: {0}")]
@@ -67,7 +72,9 @@ impl StoreError {
         match self {
             Self::Busy | Self::BackupRunning | Self::InUse => "busy",
             Self::NoBackup => "not_found",
-            Self::Missing | Self::OldForm | Self::ClockBehind => "unavailable",
+            Self::Missing | Self::OldForm | Self::ClockBehind | Self::CannotRead(_) => {
+                "unavailable"
+            }
             Self::AlreadyExists | Self::BackupUsable | Self::LossNotAccepted(_) => "blocked",
             Self::NotAcz | Self::TooNew { .. } | Self::OldSqlite(_) | Self::NoWal => "unsupported",
             Self::OpMismatch => "op_mismatch",

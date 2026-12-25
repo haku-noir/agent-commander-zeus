@@ -1,9 +1,10 @@
 //! 会話を消す。
 
 use super::*;
+use crate::tests::restore;
 use crate::{
     ApprovalKind, BackupReason, DataRoot, Item, NewApproval, Notice, Operation, RestoreFrom,
-    Standing, backups, restore, talk_traces, turns,
+    Standing, backups, talk_traces, turns,
 };
 
 const PERSON: &str = "wmh:actor/1";

@@ -11,12 +11,13 @@
 //!   印の世代と番号も持ち、印のファイルが短い写しに替わったことに気づく。
 //!   フォルダごと複製して両方を使い始めた場合は、見分けられない。同じ番号が、両方で別の内容を指す。
 //!
-//! DBを手で古いものに替えると、`meta` の値が合わなくなる。ただし、次の三つは見分けられない。
+//! DBを手で古いものに替えると、`meta` の値が合わなくなる。そのまま使い続けても、控えから戻すまで、合わないまま
+//! にしておく。手元の控えより後戻りしていることからも分かる。ただし、次の二つは、手元の控えがどれもDBより前の
+//! ものなら、見分けられない。
 //!
 //! - 替えたものが、上限も印も同じだった頃のもの。初めから合ってしまう。
 //! - 替えたものが、印の一つだけ前のもので、上限は合う。印を書いた後、確定する前に落ちたのと同じに見え、最後の
 //!   印が無効になる。
-//! - 替えた後、控えから戻す前に、ふつうに使い続けた。次に上限か印を書いた時点で、合うようになる。
 
 use std::cmp::Ordering;
 use std::fs;
@@ -28,8 +29,9 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
-use crate::backup::BackupInfo;
+use crate::backup::{BackupInfo, position};
 use crate::config::DataRoot;
+use crate::db::generation;
 use crate::digest;
 use crate::id::{Ids, ms_of};
 use crate::journal::{self, Kind, Line, Lines, State, Tail};
@@ -81,6 +83,10 @@ struct Numbers {
 struct PlaceFile {
     place: Place,
     marks: MarkEnd,
+    /// 古いと分かったDBの世代。使い続けて控えの位置を追い越すか、欠けた印を書き始め直すと、比べても分からなく
+    /// なるので、控えから戻して世代が替わるまで覚えておく
+    #[serde(default)]
+    doubted: Option<String>,
 }
 
 /// 最後に書いた印
@@ -153,8 +159,11 @@ pub(crate) struct Ledger {
     lock: MarksLock,
     /// ファイルに書いた後、DBに確定したと分かっていない
     unsettled: bool,
-    /// 開いたとき、DBとファイルが合っていた。合わなければ、手で古いものに替えられたおそれがある
+    /// 開いたとき、DBとファイルが合っていた。合わなければ、手で古いものに替えられたおそれがある。その間は、
+    /// `meta` を合わせない。合わせると、このDBと、そこから取った控えが、入っていない印まで持つように見える
     latest: bool,
+    /// `PlaceFile::doubted`
+    doubted: Option<String>,
 }
 
 /// フォルダの場所の照合値
@@ -176,6 +185,41 @@ fn reaches(tail: &Tail, place: Option<&MarkEnd>, saved: &Saved) -> bool {
     };
     by_place && (!same || tail.max >= saved.mark)
 }
+
+/// 手元の控えに、今のDBより先に進んだものがあるか。印と場所の印が失われていても、DBだけが古いものに替わった
+/// ことに気づける。`place` の分からないときは、どの控えとも比べる
+fn behind(
+    conn: &Connection,
+    place: Option<&Place>,
+    kept: &[BackupInfo],
+) -> Result<bool, StoreError> {
+    let (saved, now) = (Saved::read(conn)?, generation(conn)?.to_string());
+    let position = position(conn)?;
+    let mut counts = vec![];
+    for table in NEVER_FEWER {
+        let sql = format!("SELECT count(*) FROM {table}");
+        let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
+        counts.push((table, count.cast_unsigned()));
+    }
+    let mut kept = kept
+        .iter()
+        .filter(|info| place.is_none_or(|place| place.id == info.place));
+    Ok(kept.any(|info| match info.generation.cmp(&now) {
+        // 戻すたびに、手元のどの控えよりも後の世代になる
+        Ordering::Greater => true,
+        Ordering::Less => false,
+        Ordering::Equal => {
+            info.position > position
+                || (info.series == saved.series && info.mark > saved.mark)
+                || counts
+                    .iter()
+                    .any(|(table, count)| info.counts.get(*table).is_some_and(|n| n > count))
+        }
+    }))
+}
+
+/// 行を消すことのない表
+const NEVER_FEWER: [&str; 3] = ["threads", "turns", "messages"];
 
 /// 控えから戻すときに読む、DBの外のもの。読むだけで、直さない
 pub(crate) struct Outside {
@@ -324,12 +368,13 @@ pub(crate) fn copied(ceiling: u64, made: &str, now: &str) -> Ceiling {
 }
 
 impl Ledger {
-    /// DBと突き合わせて開く。鍵を取り、DBの形を整えた後に呼ぶ
+    /// DBと突き合わせて開く。鍵を取り、DBの形を整えた後に呼ぶ。`kept` は、残っている控え
     pub(crate) fn open(
         root: &DataRoot,
         lock: MarksLock,
         conn: &mut Connection,
         ids: &mut Ids,
+        kept: &[BackupInfo],
     ) -> Result<Self, StoreError> {
         let sky = root.sky();
         fs::create_dir_all(root.backup())?;
@@ -352,7 +397,15 @@ impl Ledger {
             lock,
             unsettled: false,
             latest: false,
+            doubted: None,
         };
+        let place = match sealed::read::<PlaceFile>(&ledger.place_file)? {
+            Found::Good(file) => Some(file.place),
+            _ => None,
+        };
+        if behind(conn, place.as_ref(), kept)? {
+            ledger.doubted = Some(generation(conn)?.to_string());
+        }
         ledger.settle(conn, ids)?;
         marks::watch(conn)?;
         Ok(ledger)
@@ -401,6 +454,7 @@ impl Ledger {
             lock,
             unsettled: false,
             latest: false,
+            doubted: None,
         })
     }
 
@@ -447,6 +501,7 @@ impl Ledger {
     ) -> Result<(), StoreError> {
         // どの番号も、この上限の次から始まる
         self.guessed = false;
+        self.place.folder.clone_from(&self.folder);
         self.write_numbers(ceilings, at.to_owned())?;
         let one = Arc::clone(&self.lock);
         let _one = locked(&one);
@@ -496,10 +551,14 @@ impl Ledger {
         let one = Arc::clone(&self.lock);
         let _one = locked(&one);
         let saved = Saved::read(conn)?;
-        let (place, end) = match sealed::read::<PlaceFile>(&self.place_file)? {
-            Found::Good(file) => (Some(file.place), Some(file.marks)),
-            _ => (None, None),
+        let (place, end, doubted) = match sealed::read::<PlaceFile>(&self.place_file)? {
+            Found::Good(file) => (Some(file.place), Some(file.marks), file.doubted),
+            _ => (None, None, None),
         };
+        let doubted_before = doubted == Some(generation(conn)?.to_string());
+        if doubted_before {
+            self.doubted = doubted;
+        }
         let numbers = match sealed::read::<Numbers>(&self.numbers_file)? {
             Found::Good(numbers) => Some(numbers),
             Found::Missing => None,
@@ -522,20 +581,26 @@ impl Ledger {
         // 上限が揃っていれば、印の一つ前で止まったDBは、書いた後に落ちたもの。揃っていなければ、一つ前の頃の
         // 古いものかもしれないので、最後の印を残す
         let sure = first || numbers.as_ref().is_some_and(|numbers| !numbers.guessed);
+        let later = lines.later(saved.series.as_deref(), saved.mark);
         // DBの最後の印が、ファイルの最後か、書いた後に落ちた分の一つ前か
         let agrees = match (&tail, &end) {
             (Some(tail), _) => {
                 saved.series.as_ref() == Some(&tail.series)
                     && (tail.live == saved.mark || (sure && tail.before == Some(saved.mark)))
             }
+            // 印のファイルに欠けがあっても、読めた行がDBより先にあれば、DBの方が古い
             (None, Some(end)) => {
                 saved.series.as_ref() == Some(&end.series)
-                    && (end.last == saved.mark || (sure && end.before == saved.mark))
+                    && ((end.last == saved.mark && later == 0)
+                        || (sure && end.before == saved.mark && later <= 1))
             }
-            // 比べるものがない
-            (None, None) => true,
+            (None, None) => later == 0 && !lines.all_unread(),
         };
-        let latest = one_step && agrees;
+        let latest = one_step && agrees && self.doubted.is_none();
+        if !latest && tail.is_none() {
+            // 印を書き始め直すと、古いと分かったわけが、ファイルから消える
+            self.doubted = Some(generation(conn)?.to_string());
+        }
         self.latest = latest;
 
         if let Some(tail) = tail {
@@ -589,11 +654,20 @@ impl Ledger {
         if let Some(numbers) = &numbers {
             self.place.writes = self.place.writes.max(numbers.place.writes);
         }
+        if !known && !latest {
+            // 場所の印は、疑ったことを残すためだけに書く。使い続けてきた場所だとは言わない
+            self.place.folder = String::new();
+            if let Some(numbers) = &numbers {
+                self.place.id.clone_from(&numbers.place.id);
+            }
+        }
         if written != Some(self.ceilings) || (latest && !here) {
             self.place.folder = self.folder.clone();
             self.write_numbers(self.ceilings, ids.now())?;
             self.write_place()?;
-        } else if known && end.as_ref() != Some(&self.marks) {
+        } else if (known && end.as_ref() != Some(&self.marks))
+            || self.doubted.is_some() != doubted_before
+        {
             self.write_place()?;
         }
         self.unsettled = false;
@@ -675,6 +749,7 @@ impl Ledger {
         let file = PlaceFile {
             place: self.place.clone(),
             marks: self.marks.clone(),
+            doubted: self.doubted.clone(),
         };
         sealed::write(&self.place_file, &file)
     }
@@ -699,18 +774,20 @@ impl Ledger {
             return Ok(());
         }
         let n = self.last + 1;
-        let (series, mark) = if marks.is_empty() {
-            let saved = Saved::read(conn)?;
-            (saved.series, saved.mark)
-        } else {
-            (Some(self.marks.series.clone()), n)
-        };
-        let saved = Saved {
-            series,
-            mark,
-            ceilings,
-        };
-        saved.write(conn)?;
+        if self.latest {
+            let (series, mark) = if marks.is_empty() {
+                let saved = Saved::read(conn)?;
+                (saved.series, saved.mark)
+            } else {
+                (Some(self.marks.series.clone()), n)
+            };
+            let saved = Saved {
+                series,
+                mark,
+                ceilings,
+            };
+            saved.write(conn)?;
+        }
         self.unsettled = true;
         if ceilings != self.ceilings {
             self.write_numbers(ceilings, ids.now())?;

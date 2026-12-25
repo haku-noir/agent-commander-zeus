@@ -285,7 +285,7 @@ fn a_change_is_refused_when_its_mark_cannot_be_written() {
     fs::create_dir(&file).unwrap();
     assert_eq!(code(set_value(&mut writer, DENY)), "internal");
     assert!(!denied(&place));
-    assert_eq!(code(set_value(&mut writer, DENY)), "internal");
+    assert_eq!(code(set_value(&mut writer, DENY)), "unavailable");
     fs::remove_dir(&file).unwrap();
     fs::rename(&aside, &file).unwrap();
     set_value(&mut writer, DENY).unwrap();
@@ -517,7 +517,7 @@ fn how_long_many_marks_take() {
         drop(writer);
         let from = crate::RestoreFrom::Here(info.id.parse().unwrap());
         clock("戻す", &mut || {
-            crate::restore(&place.root, SystemSource, &from, None, false).unwrap();
+            restore(&place.root, SystemSource, &from, None, false).unwrap();
         });
     }
 }

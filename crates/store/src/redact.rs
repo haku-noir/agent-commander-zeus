@@ -450,7 +450,11 @@ impl Redactor {
             .as_ref()
             .filter(|_| same == Same::Yes)
             .map_or(vec![], |before| before.ops.clone());
-        ops.push(wish.op.to_string());
+        // 前に確定してあれば、この回の分には、確定するときに別の番号を付ける。前の番号のままだと、前の分だけを
+        // 直した控えに、この回の分も済んだように見える
+        if !stored_before && !ops.contains(&op) {
+            ops.push(op.clone());
+        }
         let hit = survey.papers.iter().filter(|(_, paper)| paper.count > 0);
         let mut papers: BTreeSet<String> = papers.into_iter().collect();
         papers.extend(hit.map(|(id, _)| id.clone()));
@@ -713,11 +717,16 @@ impl Writer {
             wish.op
         };
         let op = op.to_string();
+        if again {
+            // 控えを直すより先に残す。確定しなければ、この番号の印もない
+            entry.ops.push(op.clone());
+            set(&root, &entry.op, Some(entry.clone()))?;
+        }
         let gate = "INSERT INTO erase_gate DEFAULT VALUES";
         tx.conn().execute(gate, [])?;
         let widened = finder.erase(tx.conn(), &found, &at)?;
         let kept = finder.scan(tx.conn())?.places();
-        note_erasure(tx.conn(), &wish.op.to_string())?;
+        note_erasure(tx.conn(), &op)?;
         for wide in widened.iter().filter(|wide| !finder.in_mark(wide)) {
             note_path(tx.conn(), &wide.key, &wide.path, &wide.ai)?;
         }

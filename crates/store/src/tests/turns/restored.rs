@@ -10,10 +10,9 @@ use acz_rules::*;
 
 use super::same::world::{Asked, Beside, explore};
 use super::same::{BoardStore, Kinds, RealDb};
+use crate::tests::restore;
 use crate::turns::whole_board;
-use crate::{
-    BackupInfo, BackupReason, RestoreFrom, StoreError, SystemSource, Ulid, Writer, restore,
-};
+use crate::{BackupInfo, BackupReason, RestoreFrom, StoreError, SystemSource, Ulid, Writer};
 
 /// 種ごとに流す列の数
 const CASES: u32 = 6;
