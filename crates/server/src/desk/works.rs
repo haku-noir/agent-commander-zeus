@@ -87,11 +87,13 @@ impl Works {
     }
 
     /// 始める。同じ仕事が、もう動いていれば `None`
+    ///
+    /// 解除だけは、いつも始める。後の解除は、動いている解除をやめさせるので、任せると、誰も終わらせない。
     pub fn begin(&self, kind: Kind, of: &str) -> Option<u64> {
         let number = {
             let mut inside = self.inside();
             let same = |one: &Work| one.kind == kind && one.of == of && one.state == "running";
-            if inside.all.iter().any(same) {
+            if kind != Kind::Thaw && inside.all.iter().any(same) {
                 return None;
             }
             inside
@@ -167,8 +169,11 @@ mod tests {
         assert_eq!(works.begin(Kind::Freeze, "r"), None);
         let look = works.begin(Kind::Look, "r").unwrap();
         works.begin(Kind::Freeze, "other").unwrap();
-        let thaw = works.begin(Kind::Thaw, "r").unwrap();
+        let mut thaw = works.begin(Kind::Thaw, "r").unwrap();
         assert!(!works.is_wanted(first) && !works.step(first, "banning"));
+        // 解除は、続けて押しても、後のものに替わる
+        let before = std::mem::replace(&mut thaw, works.begin(Kind::Thaw, "r").unwrap());
+        assert!(!works.is_wanted(before) && works.is_wanted(thaw));
         works.end(first, Ok(Value::Null));
         works.end(thaw, Err("だめ".into()));
         assert!(works.is_wanted(look));

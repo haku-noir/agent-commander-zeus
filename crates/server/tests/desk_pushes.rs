@@ -542,6 +542,9 @@ fn acz_35_the_last_press_decides_everything() {
             ],
         ),
         (100, &["thaw", "freeze", "freeze", "thaw"]),
+        // 同じ方を続けて押す
+        (0, &["freeze", "thaw", "thaw"]),
+        (30, &["freeze", "freeze", "thaw", "thaw", "thaw"]),
     ] {
         for what in presses {
             yard.press(what);
