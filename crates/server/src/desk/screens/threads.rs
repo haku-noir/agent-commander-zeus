@@ -2,7 +2,9 @@
 
 use acz_provider_traits::TurnInput;
 use acz_rules::Withdrawer;
-use acz_rules::{Hold, InputId, Op, ReleasedBy, ResolveTarget, Source, Stopper, ThreadId, TurnNo};
+use acz_rules::{
+    Hold, InputId, MessageOp, Op, ReleasedBy, ResolveTarget, Source, Stopper, ThreadId, TurnNo,
+};
 use acz_runner::{Request, Runner, Steered};
 use acz_store::{
     Applied, Content, EventRow, Fresh, NewThread, Operation, Source as _, SystemSource,
@@ -29,6 +31,7 @@ pub(super) fn router() -> Router<Hub> {
         .route(&one("/results/{event}"), get(result))
         .route(&one("/inputs"), post(say))
         .route(&one("/inputs/{input}/withdraw"), post(withdraw))
+        .route(&one("/inputs/{input}/withhold"), post(withhold))
         .route(&one("/stop"), post(stop))
         .route(&one("/close"), post(close))
         .route(&one("/release"), post(release))
@@ -457,6 +460,33 @@ async fn withdraw(
         };
         let asked = (id, "withdraw", &asked);
         once(&screen, asked, who, withdraw, &With::default()).map(Json)
+    };
+    blocking(work).await?
+}
+
+/// 送ってよいか確かめられない依頼か返信を、届けないと決める（M8）。確認待ちも外れる。送り手には、断りか、
+/// 届けられなかったことだけを知らせる。
+async fn withhold(
+    screen: Screen,
+    Path((thread, input)): Path<(String, String)>,
+    Body(ask): Body<Only>,
+) -> Result<Json<Done>, Refused> {
+    let (who, id) = (talk(&thread)?, number(&ask.operation, "操作")?);
+    let input = InputId(number(&input, "入力")?.number());
+    let work = move || {
+        let caller = screen.caller();
+        let operation = Operation {
+            id,
+            name: "withhold",
+            caller: &caller,
+            input: &json!({ "thread": thread, "input": input.0.to_string() }),
+        };
+        let withhold = MessageOp::Withhold { thread: who, input };
+        let save =
+            |writer: &mut Writer| writer.message_once(&operation, |_| withhold, &With::default());
+        let done = settled(screen.desk.talks.ask(|runner| runner.save(save)))?;
+        screen.desk.changes.thread(who);
+        Ok(Json(done.into()))
     };
     blocking(work).await?
 }

@@ -117,6 +117,7 @@ function Opened({ id }: { id: string }) {
                 <b>{inputWords(input.kind)}{input.withdrawn && "（取り下げた）"}{input.steer && "（差し込み）"}</b>
                 <pre>{input.body}</pre>
                 {turn.state === "waiting" && !input.withdrawn && <button disabled={busy} onClick={() => act(() => change("POST", `${at}/inputs/${input.id}/withdraw`, {}))}>取り下げる</button>}
+                {turn.state === "waiting" && !input.withdrawn && input.from_thread && talk.holds.some((hold) => hold.reason === "confirm_send") && <button disabled={busy} onClick={() => act(() => change("POST", `${at}/inputs/${input.id}/withhold`, {}))}>送らずに、届けられなかったと知らせる</button>}
                 {input.steer === "unknown" && unsure(turn.number, input.id)}
               </div>
             ))}

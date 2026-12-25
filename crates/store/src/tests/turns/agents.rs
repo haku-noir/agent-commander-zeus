@@ -419,3 +419,47 @@ fn acz_16_a_wider_profile_is_not_started() {
     );
     assert!(!start(&mut writer, 605, WORKER));
 }
+
+/// 送れないものと、値を確かめたことのないものは、受け手のプロバイダに渡さない
+#[test]
+fn acz_23_24_what_cannot_be_given_is_found_before_the_turn() {
+    let (place, mut writer) = scene();
+    let (lead, worker) = (at(1), at(2));
+    let value = |text: &str| {
+        place.raw(&format!(
+            "UPDATE turns SET ai = '{text}' WHERE thread_id = printf('%026d', 1)"
+        ));
+    };
+    let held = |provider: &str| {
+        let reader = Reader::open(&place.root).unwrap();
+        reader
+            .unsendable(worker, TurnNo(2), provider)
+            .unwrap()
+            .len()
+    };
+    say(&mut writer, worker, "次");
+    assert_eq!(
+        held("claude"),
+        0,
+        "利用者の入力だけなら、確かめるものがない"
+    );
+    let notice = MessageKind::Notice;
+    assert_eq!(mail(&mut writer, 600, (lead, worker), notice), Ok(true));
+    assert_eq!(held("claude"), 1, "書いたTurnに、値がない");
+    value(r#"{"all":"allow","except":{"codex":"deny"}}"#);
+    assert_eq!((held("claude"), held("codex")), (0, 1));
+    // 読んだものの記録が足りなければ、確かめられない。送ってよいとは扱わない
+    let send = |new: &mut crate::Fresh<'_, '_>| MessageOp::Send {
+        id: new.message(),
+        kind: notice,
+        from: lead,
+        to: worker,
+    };
+    let mut unsure = letter(1, "記録の足りない連絡");
+    unsure.letter.as_mut().unwrap().reads = 9;
+    writer.message(send, &unsure).unwrap();
+    assert_eq!(held("claude"), 1);
+    // 送った後で、元の会話が厳しくなっても、渡す前に分かる
+    place.raw(r#"UPDATE threads SET ai = '{"all":"deny"}' WHERE id = printf('%026d', 1)"#);
+    assert_eq!(held("claude"), 2);
+}

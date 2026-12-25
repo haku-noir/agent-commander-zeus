@@ -47,6 +47,7 @@
 | `GET …/results/{記録}` | | 大きな結果の全文 |
 | `POST …/inputs` | `text`、`now` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む |
 | `POST …/inputs/{入力}/withdraw` | | まだ送っていない入力を取り下げる |
+| `POST …/inputs/{入力}/withhold` | | 送ってよいか確かめられない依頼か返信（`holds` が `confirm_send`）を、届けないと決める。確認待ちも外れ、送り手には、断りか、届けられなかったことだけが届く |
 | `POST …/stop` | | 応答をやめさせ、次を始めない |
 | `POST …/close` | | 使っていないCLIを閉じる。裏の処理と予約は失われる（`link.kept`） |
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |

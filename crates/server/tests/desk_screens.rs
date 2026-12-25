@@ -258,6 +258,7 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("GET", one("results/00000000000000000000000001")),
         ("POST", one("inputs")),
         ("POST", one("inputs/00000000000000000000000001/withdraw")),
+        ("POST", one("inputs/00000000000000000000000001/withhold")),
         ("POST", one("stop")),
         ("POST", one("close")),
         ("POST", one("release")),

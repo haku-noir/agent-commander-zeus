@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 
 use acz_rules::{
-    BrokenFlow, Item, Kept, Provider, Sending, ThreadFlow, ThreadId, TurnFlow, TurnNo, TurnSet,
-    Values, Visibility, Written, combine, compute,
+    BrokenFlow, CanGive, Item, Kept, Provider, Sending, ThreadFlow, ThreadId, TurnFlow, TurnNo,
+    TurnSet, Values, Visibility, Written, combine, compute,
 };
 use rusqlite::{Connection, Row};
 
@@ -164,6 +164,20 @@ impl Computed {
         let task = message.task.as_ref().map(Kept::usable);
         from_rules(&combine([&written].into_iter().chain(&task)))
     }
+
+    /// 依頼か返信を、`receiver` の会話で、このプロバイダに渡してよいか。付いているTaskも見る
+    pub(crate) fn can_give(&self, message: &str, receiver: ThreadId, to: &str) -> CanGive {
+        let Some(message) = self.messages.get(message) else {
+            return CanGive::Unverified;
+        };
+        let to = Provider(to.into());
+        let from = resolve(&self.upto, message.at, message.rows);
+        let denied = |task: &Kept| !task.usable().allows(&to);
+        match self.values.can_give(from, receiver, &to) {
+            CanGive::Yes if message.task.as_ref().is_some_and(denied) => CanGive::No,
+            answer => answer,
+        }
+    }
 }
 
 fn closed() -> Visibility {
@@ -234,15 +248,17 @@ fn inputs(
     conn: &Connection,
     messages: &BTreeMap<String, Message>,
 ) -> Result<BTreeMap<At, Reads>, StoreError> {
-    let sql = "SELECT thread_id, turn, message_id, from_thread IS NOT NULL, origin_ref IS NOT NULL,
-                      source_ai, enforced_ai FROM turn_inputs WHERE withdrawn_at IS NULL ORDER BY id";
+    let sql =
+        "SELECT thread_id, turn, message_id, kind IN ('request', 'question', 'reply', 'notice'),
+                      origin_ref IS NOT NULL, source_ai, enforced_ai
+               FROM turn_inputs WHERE withdrawn_at IS NULL ORDER BY id";
     let mut found: BTreeMap<At, Reads> = BTreeMap::new();
     let mut statement = conn.prepare(sql)?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let at = (thread_id(&row.get::<_, String>(0)?), number(row.get(1)?));
         let reads = found.entry(at).or_default();
-        // ACZの知らせ（催促など）は、本文を渡さない
+        // ACZの知らせ（催促など）と取り下げは、本文を渡さない
         if row.get(3)?
             && let Some(id) = row.get::<_, Option<String>>(2)?
         {

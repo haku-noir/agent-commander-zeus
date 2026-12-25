@@ -99,6 +99,14 @@ impl Scene for TalkScene {
         let provider = row
             .provider
             .ok_or_else(|| cannot("プロバイダが決まっていない"))?;
+        // 準備の初めに確かめる。送れないか、確かめられない依頼と返信があれば、何も渡さない（ACZ-23、ACZ-24）
+        let unsendable = |reader: &Reader| reader.unsendable(who, turn.turn, &provider);
+        let inputs = self.read(unsendable).map_err(PrepareError::Materials)?;
+        if !inputs.is_empty() {
+            let why =
+                format!("ほかの会話から届いたものを、{provider} に送ってよいか確かめられない");
+            return Err(PrepareError::ConfirmSend { why, inputs });
+        }
         let cwd = PathBuf::from(place);
         if !cwd.is_dir() {
             return Err(cannot("作業フォルダがないか、開けない"));

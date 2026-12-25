@@ -9,7 +9,7 @@ export interface Talk {
   sent: number | null; waiting: number; unknown: number; holds: Hold[]; link: Link | null;
 }
 
-export interface Input { id: string; kind: string; body: string | null; steer: string | null; withdrawn: boolean }
+export interface Input { id: string; kind: string; body: string | null; from_thread: string | null; steer: string | null; withdrawn: boolean }
 
 export interface Turn {
   number: number; state: string; why: string | null; preparing: boolean; undone: boolean; end_note: string | null;

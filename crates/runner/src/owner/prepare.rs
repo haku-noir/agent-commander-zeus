@@ -217,14 +217,20 @@ impl Owner {
                         thread.map(|t| t.holds().materials_failed(now))
                     }
                     PrepareError::TooLarge(_) => Some(Hold::TooLarge),
-                    PrepareError::ConfirmSend(_) => Some(Hold::ConfirmSend),
+                    PrepareError::ConfirmSend { .. } => Some(Hold::ConfirmSend),
                     PrepareError::CannotStart(_) => Some(Hold::CannotStart),
                 };
                 Op::AbandonPrep { prep, hold }
             },
             {
-                if let PrepareError::CannotStart(why) = &why {
-                    with.notices.push(self.cannot_start_notice(why));
+                match &why {
+                    PrepareError::CannotStart(why) => {
+                        with.notices.push(self.cannot_start_notice(why));
+                    }
+                    PrepareError::ConfirmSend { why, inputs } => {
+                        with.notices.push(self.confirm_send_notice(why, inputs));
+                    }
+                    PrepareError::Materials(_) | PrepareError::TooLarge(_) => {}
                 }
                 &with
             },

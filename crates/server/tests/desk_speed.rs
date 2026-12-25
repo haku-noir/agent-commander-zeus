@@ -1,7 +1,7 @@
-//! 会話500、記録50万行のときの、読む速さを測る。普段は流さない。
+//! 会話500、応答5万、記録50万行のときの、読む速さを測る。普段は流さない。製品と同じに、最適化して組み立てる。
 //!
 //! ```sh
-//! cargo test -p acz-server --test desk_speed -- --ignored --nocapture
+//! cargo test --release -p acz-server --test desk_speed -- --ignored --nocapture
 //! ```
 
 mod common;
@@ -9,6 +9,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use acz_fake_provider::harness::Script;
+use acz_rules::{ThreadId, TurnNo};
+use acz_store::{Reader, Ulid};
 use rusqlite::OpenFlags;
 
 use common::live::*;
@@ -33,7 +35,16 @@ const MANY: &str = "
             iif(value % 2, 'agent', 'tool_call'), created_at,
             iif(value % 2, '架空の返事 ' || hex(zeroblob(200)), NULL),
             iif(value % 2, NULL, json_object('call_id', 'c' || value, 'input', hex(zeroblob(200))))
-        FROM turns, generate_series(1, 10) ORDER BY number, thread_id;";
+        FROM turns, generate_series(1, 10) ORDER BY number, thread_id;
+    INSERT INTO messages (id, kind, from_thread, from_turn, reply_thread, to_thread, body, written_reads,
+            stage, ending, created_at, closed_at)
+        SELECT printf('05%024d', 1), 'notice', a.id, 100, a.id, b.id, '架空の連絡', 0, 'closed', 'notice',
+            a.created_at, a.created_at
+        FROM threads AS a, threads AS b WHERE a.id = printf('01%024d', 1) AND b.id = printf('01%024d', 2);
+    INSERT INTO turn_inputs (id, thread_id, turn, kind, from_thread, message_id, written_turn, written_reads,
+            token, created_at)
+        SELECT printf('06%024d', 1), to_thread, 100, 'notice', from_thread, id, 100, 0, 'x', created_at
+        FROM messages;";
 
 fn fill(house: &House) {
     let conn = house.db(OpenFlags::SQLITE_OPEN_READ_WRITE);
@@ -97,13 +108,25 @@ fn reading_stays_quick_with_many_talks() {
     let house = House::new(kind, &script);
     fill(&house);
     println!("記録: {}", house.one("SELECT count(*) FROM events"));
+    let reader = Reader::open(&house.root).unwrap();
+    let who = house.one("SELECT to_thread FROM messages").parse::<Ulid>();
+    let who = ThreadId(who.unwrap().number());
+    let checked = measure(
+        "届いたものを送ってよいか（準備のたび）",
+        || {
+            let held = reader.unsendable(who, TurnNo(100), "claude").unwrap();
+            assert_eq!(held, []);
+        },
+    );
     let start = Instant::now();
     let _live = house.start();
     println!("起動: {:?}", start.elapsed());
     let mine = house.thread("");
     let first = house.get(&house.thread("events"));
     let before = first["events"][0]["seq"].as_i64().unwrap();
-    let mut slow = vec![];
+    // 準備の初めに待つ上限（2秒）に、収まること
+    let slow = (checked > Duration::from_secs(2)).then(|| "送ってよいか".to_string());
+    let mut slow: Vec<String> = slow.into_iter().collect();
     let mut reads = |what: &str, path: &str| {
         let took = measure(what, || drop(house.get(path)));
         slow.extend((took > Duration::from_millis(500)).then(|| what.to_string()));
