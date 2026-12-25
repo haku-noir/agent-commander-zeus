@@ -325,6 +325,14 @@ fn connections_follow_the_rules() {
         .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
         .unwrap();
     assert_eq!(wait, 5000);
+    // 大きな並べ替えで、OSの一時フォルダに中身を書き出さない
+    let reader = crate::db::connect_to_read(&place.root.db()).unwrap();
+    for conn in [tx.conn(), &reader] {
+        let temp: i64 = conn
+            .query_row("PRAGMA temp_store", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(temp, 2);
+    }
     assert_eq!(code(check_sqlite(3_051_002, "3.51.2")), "unsupported");
     check_sqlite(3_051_003, "3.51.3").unwrap();
 }

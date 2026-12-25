@@ -8,6 +8,7 @@ use std::fmt;
 use std::ops::Range;
 
 use memchr::memmem;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::reapply::{SHORT_SIGN, SIGN};
 
@@ -104,7 +105,13 @@ impl Secrets {
             }
             forms.push(one);
         }
-        let mut made = Self::of(forms.into_iter());
+        // 濁点やアクセントを、文字とまとめた形と、分けた形のどちらで書かれていても見つける
+        let other = |one: &Vec<u8>| {
+            let text = std::str::from_utf8(one).expect("元は文字列");
+            [text.nfc().collect::<String>(), text.nfd().collect()].map(String::into_bytes)
+        };
+        let others: Vec<_> = forms.iter().flat_map(other).collect();
+        let mut made = Self::of(forms.into_iter().chain(others));
         made.1 = given;
         let plain = |one: &Vec<u8>| {
             let text = std::str::from_utf8(one).expect("元は文字列");
@@ -261,6 +268,12 @@ impl Secrets {
     /// 当たる数
     pub(crate) fn count(&self, text: &str, shape: impl Into<Shape>) -> u64 {
         self.edits(text, shape.into()).len() as u64
+    }
+
+    /// 当たる所の並び。同じ文章で、これが同じなら、同じ文字列
+    pub(crate) fn spots(&self, text: &str, shape: impl Into<Shape>) -> Vec<Range<usize>> {
+        let edits = self.edits(text, shape.into()).into_iter();
+        edits.map(|edit| edit.at).collect()
     }
 
     /// ACZが決めた項目の名前に当たる数。消さないので、別に示す

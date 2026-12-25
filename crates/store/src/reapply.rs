@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::ai::AiValue;
 use crate::id::{Ids, ms_of, rfc3339};
-use crate::marks::{ERASED, Guarded, Mark, VALUES, with_origins};
+use crate::marks::{ERASED, Guarded, Mark, Redaction, VALUES, with_origins};
 use crate::{StoreError, Ulid};
 
 /// 消した文の代わりに置く文字
@@ -72,6 +72,8 @@ pub(crate) struct Fixed {
     pub(crate) marks: Vec<Mark>,
     /// そのうち、元の今の値から決めたもの。`backup/` の印には、まだない
     pub(crate) spread: Vec<Mark>,
+    /// 控えの後の消去。戻した控えに、もう残っていなくても、消したことを知らせる
+    pub(crate) redactions: Vec<Redaction>,
 }
 
 /// ほかの製品の対象を指す列
@@ -94,6 +96,8 @@ pub(crate) struct Fix<'a> {
     /// 控えを取ってから、一度も戻していない。今のDBに行がなければ、消したことになる
     pub(crate) direct: bool,
     pub(crate) fixed: Fixed,
+    /// 途中で止まっていて、まだ消し終えていない消去の番号
+    pub(crate) unfinished: BTreeSet<String>,
     /// 会話を消したので、相手に知らせるもの。知らせるThreadと、終わったメッセージ
     pub(crate) notices: Vec<(String, String)>,
 }
@@ -201,7 +205,113 @@ impl Fix<'_> {
         self.erase(marks)?;
         self.repositories(marks)?;
         self.browsers(marks)?;
-        self.settings(marks)
+        self.settings(marks)?;
+        self.redactions(marks)
+    }
+
+    /// 控えの後の消去の記録を引き継ぐ。送り直されたときに、新しい消去として動いて、後から書いた文章まで
+    /// 消さないため
+    fn redactions(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
+        let mut all: BTreeMap<String, Redaction> = BTreeMap::new();
+        for mark in marks {
+            if let Mark::Redacted(one) = mark {
+                all.insert(one.op.clone(), one.clone());
+            }
+        }
+        if self.seen {
+            for one in self.redactions_now()? {
+                if !all.contains_key(&one.op) {
+                    self.fixed.marks.push(Mark::Redacted(one.clone()));
+                    all.insert(one.op.clone(), one);
+                }
+            }
+        }
+        for one in all.into_values() {
+            if one.asked {
+                let sql = "INSERT INTO main.requests (op_id, operation, digest, result, at)
+                           SELECT ?1, 'redact', zeroblob(32), ?2, ?3
+                           WHERE NOT EXISTS (SELECT 1 FROM main.requests WHERE op_id = ?1)";
+                let result = serde_json::to_string(&one.items())?;
+                if self.copy.execute(sql, params![one.op, result, one.at])? > 0 {
+                    // 内容は分からないので、照合値のないものにする。初めからないものは、表の決まりで足せない
+                    let sql = "UPDATE main.requests SET digest = NULL WHERE op_id = ?1";
+                    self.copy.execute(sql, [&one.op])?;
+                }
+            }
+            if one.found {
+                let known = if self.now {
+                    let sql = "SELECT places, reason FROM now.erasures WHERE op_id = ?1";
+                    let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+                    self.copy.query_row(sql, [&one.op], read).optional()?
+                } else {
+                    None
+                };
+                // 印には、場所も理由も書いていない
+                let (places, reason): (String, Option<String>) =
+                    known.unwrap_or_else(|| ("[]".into(), None));
+                let finished = (!self.unfinished.contains(&one.op)).then_some(&one.at);
+                self.copy.execute(
+                    "INSERT INTO main.erasures (op_id, places, reason, actor, at, finished_at)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6
+                     WHERE NOT EXISTS (SELECT 1 FROM main.erasures WHERE op_id = ?1)",
+                    params![one.op, places, reason, one.by, one.at, finished],
+                )?;
+            }
+            self.fixed.redactions.push(one);
+        }
+        Ok(())
+    }
+
+    /// 今のDBにある、消去の記録
+    fn redactions_now(&self) -> Result<Vec<Redaction>, StoreError> {
+        let mut talks: BTreeMap<String, Vec<(String, Option<i64>)>> = BTreeMap::new();
+        let mut read = self.copy.prepare(
+            "SELECT op_id, thread_id, first_turn FROM now.changes WHERE type = 'redacted'
+             ORDER BY op_id, thread_id",
+        )?;
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let of = talks.entry(row.get(0)?).or_default();
+            of.push((row.get(1)?, row.get(2)?));
+        }
+        // 何も当たらなかった消去には、頼まれた操作の記録だけがある。頼んだ人は、そこには残らない
+        let mut read = self.copy.prepare(
+            "SELECT ifnull(e.op_id, r.op_id), r.op_id IS NOT NULL, e.op_id IS NOT NULL,
+                    ifnull(e.actor, ''), ifnull(e.at, r.at)
+             FROM (SELECT * FROM now.requests WHERE operation = 'redact') AS r
+             FULL JOIN now.erasures AS e USING (op_id)",
+        )?;
+        let all = read.query_map([], |row| {
+            let op: String = row.get(0)?;
+            Ok(Redaction {
+                talks: talks.remove(&op).unwrap_or_default(),
+                op,
+                asked: row.get(1)?,
+                found: row.get(2)?,
+                by: row.get(3)?,
+                at: row.get(4)?,
+            })
+        })?;
+        Ok(all.collect::<Result<_, _>>()?)
+    }
+
+    /// 控えの後の消去を、変化の続きに足す。足した後の位置を返す。更新番号を決めた後に呼ぶ
+    pub(crate) fn tell_redactions(&self) -> Result<Option<u64>, StoreError> {
+        let mut last = None;
+        for one in &self.fixed.redactions {
+            for (thread, first) in &one.talks {
+                // 控えにある分は、もう知らせてある。消した会話は、失われたことを知らせてある
+                let sql = "INSERT INTO main.changes (type, thread_id, first_turn, actor, op_id, at)
+                           SELECT 'redacted', id, ?2, ?3, ?4, ?5 FROM main.threads
+                           WHERE id = ?1 AND deleted_at IS NULL AND NOT EXISTS (
+                               SELECT 1 FROM main.changes WHERE type = 'redacted' AND op_id = ?4 AND thread_id = ?1)";
+                let values = params![thread, first, one.by, one.op, one.at];
+                if self.copy.execute(sql, values)? > 0 {
+                    last = Some(self.copy.last_insert_rowid().cast_unsigned());
+                }
+            }
+        }
+        Ok(last)
     }
 
     fn strings(&self, sql: &str) -> Result<Vec<String>, StoreError> {

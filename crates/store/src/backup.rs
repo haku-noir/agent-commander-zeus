@@ -137,11 +137,15 @@ impl Files {
 
     /// 本体を広げ、開いて、記録と比べる
     pub(crate) fn unpack(&self, info: &BackupInfo, to: &Path) -> Result<(), StoreError> {
-        let mut packed = GzDecoder::new(File::open(self.of(&info.id, BODY))?);
+        let packed = File::open(self.of(&info.id, BODY)).map_err(StoreError::CannotRead)?;
+        let mut packed = GzDecoder::new(packed);
         let mut plain = File::create(to)?;
         io::copy(&mut packed, &mut plain).map_err(|error| match error.kind() {
             ErrorKind::StorageFull => StoreError::Io(error),
-            _ => BackupFault::NotOpen.into(),
+            ErrorKind::InvalidInput | ErrorKind::InvalidData | ErrorKind::UnexpectedEof => {
+                BackupFault::NotOpen.into()
+            }
+            _ => StoreError::CannotRead(error),
         })?;
         drop(plain);
         let same = (|| {
@@ -199,7 +203,7 @@ impl Files {
         };
         Ok(match fs::metadata(self.of(id, BODY)) {
             Err(error) if error.kind() == ErrorKind::NotFound => Err(BackupFault::NoBody),
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(StoreError::CannotRead(error)),
             Ok(body) if body.len() != info.bytes => Err(BackupFault::Changed),
             Ok(_) => Ok(info),
         })
@@ -338,7 +342,9 @@ pub(crate) fn newest(root: &DataRoot) -> Result<Option<Ulid>, StoreError> {
 /// ファイルの照合値
 fn digest_of(path: &Path) -> Result<String, StoreError> {
     let mut hash = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hash)?;
+    let read = File::open(path).and_then(|mut file| io::copy(&mut file, &mut hash));
+    // 使用中で読めないだけのものを、壊れたものと取り違えない
+    read.map_err(StoreError::CannotRead)?;
     Ok(digest::hex(&hash.finalize()))
 }
 
@@ -526,7 +532,7 @@ pub(crate) fn open_plain(plain: &Path) -> Result<Connection, StoreError> {
     // 落ちたら捨てる写しなので、ディスクを待たず、戻すための写しも書かない
     conn.execute_batch(
         "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF; PRAGMA foreign_keys = ON;
-         PRAGMA temp_store = MEMORY; PRAGMA secure_delete = ON;",
+         PRAGMA secure_delete = ON;",
     )?;
     // 番号を使うのは、空のDBに初めの形を作るときだけ
     let mut ids = Ids::new(SystemSource);

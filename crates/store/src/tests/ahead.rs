@@ -2,14 +2,14 @@
 //! 使い続けたりしても、控えの後に厳しくしたことと消したことを、忘れない。
 
 use super::backup::take;
-use super::redact::{cut, holding, saying, secrets, wish};
+use super::redact::{cut, holding, saying, wish};
 use super::restore::{
     ALLOW, NO_CODEX, Used, ai_of, back, break_db, done, fill, go, id, later, numbers_in, refused,
     set_ai, sound, story, strict, text, waiting,
 };
-use super::results::{THREAD as TALK, talk};
+use super::results::talk;
 use super::*;
-use crate::{BackupInfo, BackupReason, DataLack, RestoreFrom, Wish, backups};
+use crate::{BackupInfo, BackupReason, DataLack, RestoreFrom, Wish, backups, pending_erasures};
 
 /// 今のDBの写し。後で、手で古いものに替えたことにする
 struct Old(Vec<u8>);
@@ -32,6 +32,18 @@ fn marks(place: &Place) -> std::path::PathBuf {
 
 fn place_json(place: &Place) -> std::path::PathBuf {
     place.root.sky().join("place.json")
+}
+
+/// ファイルの初めを壊す
+pub(super) fn break_file(path: &std::path::Path) {
+    let mut bytes = fs::read(path).unwrap();
+    bytes[..3000].iter_mut().for_each(|byte| *byte = !*byte);
+    fs::write(path, bytes).unwrap();
+}
+
+/// 確かめを求められずに、控えから戻す
+pub(super) fn restored(place: &Place, from: &RestoreFrom) -> Restored {
+    restore(&place.root, SystemSource, from, None, false).unwrap()
 }
 
 /// 1。古いDBから戻しかけて、戻す前の控えを取った所で止まっても、その控えが、入っていない印を持つと言わない
@@ -295,57 +307,36 @@ fn a_text_erased_twice_never_comes_back() {
     }
 }
 
-/// 3。止まった消去を、同じ操作IDのまま、違う文字列で続けた。初めの分だけを直した控えに、後の分も済んだとは
-/// 言わない
+/// 3。止まった消去を続けた。続きの分も、控えの中まで直してあるので、もう一度当てて、秘密のない所まで消さない
 #[test]
-fn a_second_string_under_the_same_operation_is_told_apart() {
-    const KEYS: [&str; 2] = ["hunter22-zz", "swordfish-77"];
-    for point in ["redact:committed", "redact:compacted", "終わりまで"] {
-        let place = talk();
-        let mut writer = place.open().unwrap();
-        for key in KEYS {
-            saying(&mut writer, "agent", Some(&format!("鍵は {key} です")));
-        }
-        let info = take(&mut writer);
-        let first = wish(KEYS[0]);
-        let second = Wish {
-            op: first.op,
-            secrets: secrets(&KEYS[1..]),
-            reason: None,
-            by: first.by.clone(),
-            continues: None,
-            accept_unreachable: false,
-            shown: None,
-            attachments: vec![],
-        };
-        // 控えまで直して、終わりを書く前に止まった
-        let first = Wish {
-            reason: None,
-            ..first
-        };
-        cut(&mut writer, first, "redact:checked");
-        drop(writer);
-        let mut writer = place.open().unwrap();
-        if point == "終わりまで" {
-            writer.redact(second).unwrap();
-        } else {
-            cut(&mut writer, second, point);
-        }
-        drop(writer);
-        break_db(&place);
-        back(&place, &info).unwrap();
-        for key in KEYS {
-            let left = format!("events WHERE text LIKE '%{key}%'");
-            assert_eq!(place.count(&left), 0, "{point} {key}");
-        }
-        assert_eq!(
-            place.count(&format!("events WHERE thread_id = '{TALK}'")),
-            2
-        );
-        // 直し終えた控えには、どちらの印も当てない。当てると、秘密のない所まで消える
-        let whole = place.count("events WHERE text = '鍵は ［消去］ です'");
-        assert_eq!(whole == 2, point == "終わりまで", "{point}");
-    }
+fn what_was_erased_in_the_second_pass_is_not_erased_again() {
+    const KEY: &str = "hunter22-zz";
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let title = |writer: &mut Writer, title: &str| {
+        go(writer, &format!("UPDATE threads SET title = '{title}'"));
+    };
+    title(&mut writer, "写真の整理");
+    saying(&mut writer, "agent", Some(&format!("鍵は {KEY} です")));
+    let info = take(&mut writer);
+    let first = wish(KEY);
+    let same = Wish {
+        op: first.op,
+        ..wish(KEY)
+    };
+    cut(&mut writer, first, "redact:committed");
+    drop(writer);
+    let mut writer = place.open().unwrap();
+    title(&mut writer, &format!("写真の整理 {KEY}"));
+    assert!(!writer.redact(same).unwrap().done().pending);
+    drop(writer);
+    break_db(&place);
+    back(&place, &info).unwrap();
+    assert_eq!(text(&place, "SELECT title FROM threads"), "写真の整理");
+    assert_eq!(
+        text(&place, "SELECT text FROM events"),
+        "鍵は ［消去］ です"
+    );
 }
 
 /// 13。印も上限も場所の印も失っていても、手元の控えのどれか一つの値が進んでいれば、DBは古い
@@ -420,38 +411,54 @@ fn a_browser_added_after_the_older_database_is_kept() {
     assert_eq!(place.count("browsers"), 3);
 }
 
-/// 3。使えなかった控えが直った後に、同じ操作IDで違う文字列を消した。その控えに、前の分も済んだとは言わない
+/// 3。使えなかった控えが直った後に、同じ操作IDで、どこにもない文字列を送った。その控えに、前の分も済んだとは
+/// 言わず、前の文字列で続けるまで、途中の印も外さない
 #[test]
 fn a_repaired_backup_is_not_said_to_be_done_by_another_string() {
-    const KEYS: [&str; 2] = ["hunter22-zz", "swordfish-77"];
+    const KEY: &str = "hunter22-zz";
     let place = talk();
     let mut writer = place.open().unwrap();
-    for key in KEYS {
-        saying(&mut writer, "agent", Some(&format!("鍵は {key} です")));
-    }
+    saying(&mut writer, "agent", Some(&format!("鍵は {KEY} です")));
     let info = take(&mut writer);
     let (record, aside) = (
         place.root.backup().join(format!("{}.json", info.id)),
         place.root.sky().join("aside"),
     );
     let op = Ids::new(SystemSource).next().unwrap();
-    let of = |key: &str| Wish {
+    let of = |op, key: &str| Wish {
         op,
-        secrets: secrets(&[key]),
         reason: None,
         accept_unreachable: true,
         ..wish(key)
     };
     fs::rename(&record, &aside).unwrap();
-    cut(&mut writer, of(KEYS[0]), "redact:checked");
+    assert!(writer.redact(of(op, KEY)).unwrap().done().pending);
     fs::rename(&aside, &record).unwrap();
-    writer.redact(of(KEYS[1])).unwrap();
+    let done = writer.redact(of(op, "どこにもない文字列")).unwrap().done();
+    assert!(done.unsure && done.pending, "{done:?}");
     drop(writer);
+    assert_eq!(pending_erasures(&place.root).unwrap().len(), 1);
     break_db(&place);
     back(&place, &info).unwrap();
-    for key in KEYS {
-        assert_eq!(place.count(&format!("events WHERE text LIKE '%{key}%'")), 0);
-    }
+    let left = format!("events WHERE text LIKE '%{KEY}%'");
+    assert_eq!(place.count(&left), 0);
+
+    let mut writer = place.open().unwrap();
+    let goes_on = Wish {
+        continues: Some(op),
+        ..of(Ids::new(SystemSource).next().unwrap(), KEY)
+    };
+    let done = writer.redact(goes_on).unwrap().done();
+    // 壊れて移したDBだけが残る
+    assert!(
+        done.unusable.is_empty() && done.broken.len() == 1,
+        "{done:?}"
+    );
+    let left = holding(&place.root, KEY);
+    assert!(
+        left.iter().all(|name| name.starts_with("broken-")),
+        "{left:?}"
+    );
 }
 
 /// 5、ACZ-56。返事が届かずに送り直しても、もう一度は戻さない。間に別の戻す操作が入っても同じ

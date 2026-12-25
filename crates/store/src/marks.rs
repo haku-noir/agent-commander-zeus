@@ -12,8 +12,8 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::StoreError;
 use crate::ai::{Access, AiValue};
+use crate::{Item, StoreError};
 
 /// 控えから戻した後に、当て直すこと
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +46,8 @@ pub(crate) enum Mark {
     Changed { table: String },
     /// この行の印は、秘密を消した、この番号の分のもの。その分を中まで直した控えには、当てない
     Erasure { op: String },
+    /// 消去の記録。控えから戻した後も、送り直しを見分け、消したことを知らせるために使う。中まで直した控えにも当てる
+    Redacted(Redaction),
     /// 送らない場所を、秘密を含まない上のフォルダへ広げた。元の規則は消した印で消えるので、これがないと、
     /// 守りがなくなる
     Path {
@@ -53,6 +55,34 @@ pub(crate) enum Mark {
         path: String,
         ai: AiValue,
     },
+}
+
+/// 一回の確定で消した分の記録。文字列も、理由も入れない
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Redaction {
+    pub(crate) op: String,
+    /// 頼まれた操作の番号か。途中で止まった操作の、二度目からの確定には、別の番号を付けるので、偽になる
+    pub(crate) asked: bool,
+    /// どこかで見つかった
+    pub(crate) found: bool,
+    pub(crate) by: String,
+    pub(crate) at: String,
+    /// 関わる会話と、最初のTurn
+    pub(crate) talks: Vec<(String, Option<i64>)>,
+}
+
+impl Redaction {
+    /// 操作の結果として返す、変わった対象
+    pub(crate) fn items(&self) -> Vec<Item> {
+        let item = |(thread, _): &(String, _)| Item {
+            reference: format!("acz:thread/{thread}"),
+            state: None,
+            version: None,
+            rev: None,
+            created: false,
+        };
+        self.talks.iter().map(item).collect()
+    }
 }
 
 /// 秘密が入り得る表と、行を指す列、置き換える列。
@@ -170,8 +200,7 @@ fn key(columns: &[&str]) -> String {
 /// この接続の間だけ、変化を `seen` と `used` に集める
 pub(crate) fn watch(conn: &Connection) -> Result<(), StoreError> {
     let mut sql = String::from(
-        "PRAGMA temp_store = MEMORY;
-         CREATE TEMP TABLE seen (what TEXT, tbl TEXT, row TEXT, col TEXT, old TEXT);
+        "CREATE TEMP TABLE seen (what TEXT, tbl TEXT, row TEXT, col TEXT, old TEXT);
          CREATE TEMP TABLE used (turns INTEGER, numbers INTEGER);
          INSERT INTO used VALUES (0, 0);",
     );
@@ -319,6 +348,13 @@ pub(crate) fn note_erasure(conn: &Connection, op: &str) -> Result<(), StoreError
     Ok(())
 }
 
+/// 消去の記録を、この確定の印に付ける
+pub(crate) fn note_redaction(conn: &Connection, redaction: &Redaction) -> Result<(), StoreError> {
+    let sql = "INSERT INTO temp.seen VALUES ('redacted', 'erasures', ?1, NULL, NULL)";
+    conn.execute(sql, [serde_json::to_string(redaction)?])?;
+    Ok(())
+}
+
 /// 広げた「送らない場所」を、この確定の印に付ける。秘密を含まないことは、呼ぶ側が確かめる
 pub(crate) fn note_path(
     conn: &Connection,
@@ -388,6 +424,10 @@ pub(crate) fn collect(conn: &Connection) -> Result<Vec<Mark>, StoreError> {
             "gone" => marks.push(Mark::Gone { thread: id(s)? }),
             "browser" => marks.push(Mark::Browser { id: id(s)? }),
             "erasure" => marks.push(Mark::Erasure { op: id(s)? }),
+            "redacted" => {
+                let redaction = serde_json::from_str(s.row.as_deref().unwrap_or("{}"))?;
+                marks.push(Mark::Redacted(redaction));
+            }
             "path" => {
                 let [key, path]: [String; 2] =
                     serde_json::from_str(s.row.as_deref().unwrap_or("[]"))?;

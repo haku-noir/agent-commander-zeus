@@ -550,7 +550,7 @@ pub(super) fn cut(writer: &mut Writer, wish: Wish, point: &'static str) {
     assert!(stopped.is_err(), "{point} に着かない");
 }
 
-/// 控えに残っているのに、途中の印がないだけで、前に消し終えたと答えない。送り直しは、続きとして行う
+/// 控えに残っているのに、途中の印がないだけで、前に消し終えたと答えない
 #[test]
 fn an_unfinished_operation_is_not_told_as_finished() {
     for (how, point) in [
@@ -572,6 +572,12 @@ fn an_unfinished_operation_is_not_told_as_finished() {
             fs::write(place.root.erasing(), "{").unwrap();
         }
         let same = || Wish { op, ..wish(SECRET) };
+        // どこかに残っていれば、同じ文字列か確かめられないので、新しい操作で消す
+        if point != "redact:checked" {
+            let refused = writer.redact(same());
+            assert!(matches!(refused, Err(RedactError::SentAgain)), "{how}");
+            writer.redact(wish(SECRET)).unwrap().done();
+        }
         let done = writer.redact(same()).unwrap().done();
         assert!(
             done.before.is_some() && done.left.is_empty(),
@@ -594,8 +600,6 @@ fn a_finished_operation_sent_again_is_told_as_finished() {
     let first = wish(SECRET);
     let op = first.op;
     clean(&writer.redact(first).unwrap().done(), &place.root);
-    // その後に書かれていても、送り直しでは変えない
-    save(&mut writer, &format!("また {SECRET}")).unwrap();
     let same = |secret| Wish { op, ..wish(secret) };
     let again = writer.redact(same(SECRET)).unwrap();
     let Redacted::Before(past) = &again else {
@@ -608,6 +612,12 @@ fn a_finished_operation_sent_again_is_told_as_finished() {
     let mut other = same(SECRET);
     other.reason = None;
     assert_eq!(writer.redact(other).unwrap_err().code(), "op_mismatch");
+    // その後に書かれていても、送り直しでは変えない
+    save(&mut writer, &format!("また {SECRET}")).unwrap();
+    assert_eq!(
+        writer.redact(same(SECRET)).unwrap_err().code(),
+        "op_mismatch"
+    );
     writer.redact(wish(SECRET)).unwrap().done();
     // 後の消去で、照合値がなくなっても、同じに答える
     assert_eq!(writer.redact(same(SECRET)).unwrap(), again);

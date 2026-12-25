@@ -242,6 +242,8 @@ pub(crate) fn connect(db: &Path, flags: OpenFlags) -> Result<Connection, StoreEr
     let conn = Connection::open_with_flags(db, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     conn.busy_timeout(SQLITE_WAIT)?;
     conn.set_prepared_statement_cache_capacity(STATEMENTS);
+    // 大きな並べ替えや詰め直しで、OSの一時フォルダに、会話の中身を書き出させない
+    conn.execute_batch("PRAGMA temp_store = MEMORY")?;
     Ok(conn)
 }
 

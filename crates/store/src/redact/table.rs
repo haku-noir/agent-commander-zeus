@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde::Serialize;
 
+use super::files::proof;
 use super::needle::{Own, Secrets, Shape};
 use crate::StoreError;
 use crate::ai::{Access, AiValue};
@@ -134,6 +135,8 @@ pub(super) struct Swap {
     pub(super) count: u64,
     /// 消した後の結果。全文を読めないファイルなら `None`
     pub(super) new: Option<Kept>,
+    /// 当たった所の並びの照合値（[`proof`]）。全文を読めなければ `None`
+    pub(super) proof: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -277,6 +280,24 @@ impl Found {
     pub(super) fn names(&self) -> BTreeSet<String> {
         let name = |hit: &Hit| format!("{}:{}", hit.table, hit.row_name());
         self.hits.iter().map(name).collect()
+    }
+
+    /// 消した行の更新番号を進める。前に読んだ番号で、古い文を書き戻せないようにするため
+    pub(super) fn raise(&self, conn: &Connection) -> Result<(), StoreError> {
+        let rows = self.hits.iter().filter_map(|hit| {
+            let table = match hit.table {
+                "profile_versions" => "profiles",
+                table @ ("threads" | "workspaces" | "profiles" | "messages") => table,
+                _ => return None,
+            };
+            let row = hit.row_name();
+            Some((table, row.split('/').next()?.to_owned()))
+        });
+        for (table, id) in rows.collect::<BTreeSet<_>>() {
+            let sql = format!("UPDATE {table} SET rev = rev + 1 WHERE id = ?1");
+            conn.execute(&sql, [id])?;
+        }
+        Ok(())
     }
 
     /// 関わるThreadと、最初のTurn。Turnに関わらなければ `None`。消す前に呼ぶ
@@ -461,6 +482,44 @@ impl<'a> Finder<'a> {
         Ok(found)
     }
 
+    /// 当たった所ごとの照合値（[`proof`]）。DBの外に置いた結果と添付は、DBより先に変わるので、含めない
+    pub(super) fn proofs(
+        &self,
+        conn: &Connection,
+        found: &Found,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut all = BTreeSet::new();
+        for hit in &found.hits {
+            if matches!(hit.column, "result" | "content") {
+                continue;
+            }
+            let (table, column) = (hit.table, hit.column);
+            let sql = format!(
+                "SELECT {column} FROM {table} WHERE {}",
+                at("", keys_of(table))
+            );
+            let mut read = conn.prepare_cached(&sql)?;
+            let mut rows = read.query([&hit.row])?;
+            while let Some(row) = rows.next()? {
+                let text = text_at(row, 0)?.unwrap_or_default();
+                let spots = if is_path(table, column) {
+                    self.keyed.in_path(text)
+                } else {
+                    self.of(column).spots(text, shape(table, column))
+                };
+                if !spots.is_empty() {
+                    all.insert(proof(&(table, column, &hit.row, spots))?);
+                }
+            }
+        }
+        for run in &found.runs {
+            let texts = texts_of(conn, run)?;
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            all.insert(proof(&(run, self.secrets.across(&texts)))?);
+        }
+        Ok(all.into_iter().collect())
+    }
+
     /// 文字列の入らないはずの列で、偶然に重なっている所。ACZの決めた言葉や番号なので、消せない
     pub(super) fn fixed(&self, conn: &Connection) -> Result<Vec<(String, u64)>, StoreError> {
         let sql = "SELECT s.name, c.name FROM sqlite_schema AS s, pragma_table_xinfo(s.name) AS c
@@ -587,6 +646,13 @@ impl<'a> Finder<'a> {
             clean.then(|| (up.to_owned(), key))
         })
     }
+}
+
+/// 続いた発言の文
+fn texts_of(conn: &Connection, ids: &[String]) -> Result<Vec<String>, StoreError> {
+    let mut read = conn.prepare_cached("SELECT text FROM events WHERE id = ?1")?;
+    let texts = ids.iter().map(|id| read.query_row([id], |row| row.get(0)));
+    Ok(texts.collect::<Result<_, _>>()?)
 }
 
 /// 列の文字列。写さずに読む
@@ -856,14 +922,7 @@ impl Finder<'_> {
     }
 
     fn run(&self, conn: &Connection, ids: &[String]) -> Result<(), StoreError> {
-        let mut texts = vec![];
-        for id in ids {
-            let sql = "SELECT text FROM events WHERE id = ?1";
-            let text: String = conn
-                .prepare_cached(sql)?
-                .query_row([id], |row| row.get(0))?;
-            texts.push(text);
-        }
+        let texts = texts_of(conn, ids)?;
         let parts = self
             .secrets
             .across(&texts.iter().map(String::as_str).collect::<Vec<_>>());

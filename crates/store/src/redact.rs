@@ -12,7 +12,10 @@
 //! 8. `sky/` の全ファイルを確かめ、残っていなければ、途中の印を外す。
 //!
 //! 文字列は、どこにも残さない。続きを行うときは、もう一度渡してもらう。照合値も残さないのは、短い文字列が、
-//! 照合値から当てられるため。返すものにも、誤りの文にも、文字列と、その前後の文は入れない。
+//! 照合値から当てられるため。続きで渡された文字列が前と同じかは、まだ直していない所の、当たった位置で確かめる。
+//! 確かめられず、どこかで見つかれば、同じ操作IDでは何も消さない。
+//!
+//! 返すものにも、誤りの文にも、文字列と、その前後の文は入れない。
 
 mod files;
 mod needle;
@@ -30,7 +33,7 @@ use crate::backup::{BackupFault, BackupInfo, BrokenDb, Files, Plain, broken_dbs,
 use crate::db::{Writer, connect_to_read, forms};
 use crate::export::{self, ExportPlace};
 use crate::ledger::change_marks;
-use crate::marks::{Mark, note_erasure, note_path};
+use crate::marks::{Mark, Redaction, note_erasure, note_path, note_redaction};
 use crate::requests::{record, recorded};
 use crate::results::{ResultStore, Sweeping};
 use crate::sealed::UNFINISHED;
@@ -39,12 +42,14 @@ use crate::{Item, Operation, StoreError, Ulid};
 pub use files::{Left, OtherAttachment};
 pub use needle::{Secrets, TooPlain};
 pub use pending::{Pending, pending_erasures};
-pub(crate) use pending::{finish_on_open, mark_attachments, settle_attachments, try_to_empty_wal};
+pub(crate) use pending::{
+    finish_on_open, mark_attachments, settle_attachments, try_to_empty_wal, unfinished,
+};
 pub use table::{Effect, Guard, Place};
 
 use files::{
     Check, Walk, can_look_at_bytes, in_file, in_use, is_db, look_at_attachments, look_at_results,
-    lost, not_known,
+    lost, not_known, proof,
 };
 use pending::{
     Entry, Packed, Stage, compact, finished, set, settle_rowless, stored, wait_to_empty_wal,
@@ -62,6 +67,11 @@ pub enum RedactError {
     /// 短い文字列なのに、件数を渡していないか、渡した件数が、今の件数と違う
     #[error("消す前に、件数を確かめる。今は{0}件に当たる")]
     Many(u64),
+    /// 同じ操作IDで始めた消去があり、前と同じ文字列かを確かめられないのに、どこかで見つかる
+    #[error(
+        "この操作IDの消去は、前に始めてある。渡された文字列が、違うものか、後から書かれたものかもしれないので、何も消さない。消すなら、新しい操作IDで行う。止まった消去を終えるなら、その続きとして行う"
+    )]
+    SentAgain,
     #[error("前に消し始めた文字列と違う。前と同じ文字列を渡すか、前の続きをやめる")]
     NotTheSame,
     #[error(transparent)]
@@ -79,6 +89,7 @@ impl RedactError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Unreachable { .. } | Self::Many(_) | Self::NotTheSame => "blocked",
+            Self::SentAgain => "op_mismatch",
             Self::Store(error) => error.code(),
         }
     }
@@ -135,6 +146,8 @@ pub struct Look {
     pub backups: Vec<(String, u64)>,
     /// `places` の件数の合計。控えの中の分は含めない。短い文字列を消すとき、`Wish::shown` に渡す
     pub total: u64,
+    /// 見つかった会話を渡したプロバイダ。プロバイダの側に残る分は、ここからは消えない
+    pub sent: Vec<Sent>,
     /// 消すと変わる守り
     pub guards: Vec<Guard>,
     pub unusable: Vec<Unusable>,
@@ -151,6 +164,29 @@ pub struct Look {
     pub short: bool,
     /// 前に書き出した場所。ACZの外にあるので、ここからは消えない
     pub exports: Vec<ExportPlace>,
+}
+
+/// 会話を渡したプロバイダと、最後に送った時刻
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Sent {
+    pub provider: String,
+    pub at: String,
+}
+
+fn sent_by<'a>(
+    conn: &Connection,
+    threads: impl IntoIterator<Item = &'a String>,
+) -> Result<Vec<Sent>, StoreError> {
+    let threads = json!(threads.into_iter().collect::<Vec<_>>()).to_string();
+    let sql = "SELECT s.provider, max(t.sent_at) FROM turns AS t JOIN sessions AS s ON s.id = t.session_id
+               WHERE t.sent_at IS NOT NULL AND t.thread_id IN (SELECT value FROM json_each(?1))
+               GROUP BY s.provider ORDER BY s.provider";
+    let mut read = conn.prepare(sql)?;
+    let all = read.query_map([threads], |row| {
+        let (provider, at) = (row.get(0)?, row.get(1)?);
+        Ok(Sent { provider, at })
+    })?;
+    Ok(all.collect::<Result<_, _>>()?)
 }
 
 /// どう探したか
@@ -187,6 +223,8 @@ pub struct Erased {
     pub unsure: bool,
     /// 前に書き出した場所。ACZの外にあるので、ここからは消えていない。利用者が自分で消す
     pub exports: Vec<ExportPlace>,
+    /// 消した会話を渡したプロバイダ。プロバイダの側に残る分は、ここからは消えていない
+    pub sent: Vec<Sent>,
     /// まだ消し切れていない所がある
     pub pending: bool,
 }
@@ -206,6 +244,8 @@ struct InBackup {
     raw: bool,
     /// 文字列か、消す照合値がある
     needs: bool,
+    /// 当たった所の並びの照合値。DBの列に当たっていなければ `None`
+    proof: Option<String>,
     /// 中の行が指している添付
     papers: BTreeSet<String>,
 }
@@ -213,8 +253,8 @@ struct InBackup {
 /// 探した結果の、中で使う分
 struct Survey {
     look: Look,
-    /// 今のDBの列で当たった数
-    in_data: u64,
+    /// 今のDBの列で当たった数と、当たった所ごとの照合値
+    in_data: (u64, Vec<String>),
     swaps: Swaps,
     papers: BTreeMap<String, Paper>,
     backups: Vec<InBackup>,
@@ -249,6 +289,7 @@ impl Redactor {
         let found = finder.scan(&conn)?;
         let mut places = found.places();
         let in_data = places.iter().map(|place| place.count).sum();
+        let in_data = (in_data, finder.proofs(&conn, &found)?);
         // 書き出した場所の名前にも、入っていることがある
         let exports = export::places(root)?;
         let named = exports.iter().map(|one| secrets.count(&one.place, false));
@@ -324,6 +365,7 @@ impl Redactor {
             .collect();
         let look = Look {
             total: places.iter().map(|place| place.count).sum(),
+            sent: sent_by(&conn, found.threads(&conn)?.keys())?,
             guards: finder.guards(&conn, &found)?,
             fixed: finder.fixed(&conn)?,
             places,
@@ -368,6 +410,8 @@ impl Redactor {
         }
         let conn = open_plain(&plain.0)?;
         let found = finder.scan(&conn)?;
+        let proofs = finder.proofs(&conn, &found)?;
+        let proof = (!proofs.is_empty()).then(|| proof(&proofs)).transpose()?;
         let sql = "SELECT 1 FROM requests WHERE digest IS NOT NULL";
         let digests = conn.prepare(sql)?.exists([])?;
         let papers = {
@@ -382,6 +426,7 @@ impl Redactor {
             count: found.places().iter().map(|place| place.count).sum(),
             raw,
             needs: !found.is_empty() || digests || raw,
+            proof,
             papers,
         }))
     }
@@ -395,11 +440,7 @@ impl Redactor {
         let op = wish.op.to_string();
         let past = past(&connect_to_read(&root.db())?, &wish)?;
         let stored_before = past.is_some();
-        if let Some((past, true)) = past
-            && !known.iter().any(|entry| entry.op == op || entry.by == op)
-        {
-            return Ok(Ready::Before(past));
-        }
+        let past = past.filter(|_| !known.iter().any(|entry| entry.op == op || entry.by == op));
         // 前に書き換えた文字列が、WALだけに残っていることがある
         let emptied = wait_to_empty_wal(root)?;
         let before = wish.continues.unwrap_or(wish.op).to_string();
@@ -411,6 +452,20 @@ impl Redactor {
             .map_or(vec![], |before| before.papers.clone());
         let mut survey = self.survey(&wish.secrets, &wish.attachments, &papers)?;
         let look = &survey.look;
+        // 終わった消去の送り直し。後から書いた文章を消さないために、何も変えない（製品間の約束の3章）
+        match past {
+            Some((past, ended)) if ended != Ended::No => {
+                return match (survey.anywhere(), ended) {
+                    (true, _) => Err(RedactError::SentAgain),
+                    (false, Ended::Nothing) => Ok(Ready::Nothing(Unfound {
+                        searched: look.searched,
+                        wish: None,
+                    })),
+                    (false, _) => Ok(Ready::Before(past)),
+                };
+            }
+            _ => {}
+        }
         let unreachable = !look.unusable.is_empty() || !look.broken.is_empty();
         if unreachable && !wish.accept_unreachable {
             return Err(RedactError::Unreachable {
@@ -420,25 +475,34 @@ impl Redactor {
         }
         let same = match &before {
             Some(before) => self.the_same(before, &survey)?,
+            None if stored_before => Same::Unsure,
             None => Same::Yes,
         };
-        if same == Same::No {
+        if same == Same::No && wish.continues.is_some() {
             return Err(RedactError::NotTheSame);
+        }
+        if same == Same::No || (stored_before && same == Same::Unsure && survey.anywhere()) {
+            return Err(RedactError::SentAgain);
         }
         // 全部のファイルを確かめて、何もないときだけ、ないと答える。中を調べられない添付を消すと
         // 選んだだけのときも続ける
-        let nothing = look.total == 0
-            && look.backups.is_empty()
-            && emptied
-            && survey.papers.values().all(|paper| paper.count == 0)
-            && survey.swaps.hits.is_empty()
-            && !survey.backups.iter().any(|one| one.raw)
-            && look.elsewhere.is_empty()
-            && look.unread.is_empty();
+        let nothing = emptied && !survey.anywhere() && look.unread.is_empty();
         // DBからは消してあって、終わったと書いていなければ、確かめ終えるまで行う
         if before.is_none() && !stored_before && nothing {
-            return Ok(Ready::Nothing(look.searched));
+            let (searched, wish) = (look.searched, Some(wish));
+            return Ok(Ready::Nothing(Unfound { searched, wish }));
         }
+
+        // 前は使えなかった控えが、直っている。同じ文字列か確かめられず、そこにもなければ、前の文字列が残っている
+        // かもしれないので、待つものに残す
+        let doubtful = before.iter().filter(|_| same != Same::Yes);
+        let doubtful = doubtful.flat_map(|before| before.unusable.iter().cloned());
+        let doubtful = doubtful.filter(|id| {
+            let mut all = survey.backups.iter();
+            all.any(|one| one.info.id == *id && one.count == 0 && !one.raw)
+        });
+        let mut unusable: Vec<String> = doubtful.collect();
+        unusable.extend(look.unusable.iter().map(|one| one.id.clone()));
 
         let conn = connect_to_read(&root.db())?;
         let with_it = survey.backups.iter().filter(|one| one.count > 0);
@@ -475,17 +539,20 @@ impl Redactor {
             } else {
                 Stage::Noted
             },
-            in_data: look.places.iter().any(|one| in_data(&one.table)),
+            in_data: survey.in_data.1.iter().take(PROOFS).cloned().collect(),
             backups: with_it
-                .map(|one| (one.info.id.clone(), one.info.digest.clone()))
+                .map(|one| {
+                    let info = &one.info;
+                    (info.id.clone(), info.digest.clone(), one.proof.clone())
+                })
                 .collect(),
             results: survey
                 .swaps
                 .hits
-                .keys()
-                .map(|one| crate::digest::hex(one))
+                .iter()
+                .map(|(one, swap)| (crate::digest::hex(one), swap.proof.clone()))
                 .collect(),
-            unusable: look.unusable.iter().map(|one| one.id.clone()).collect(),
+            unusable,
             broken: look.broken.iter().map(|one| one.id.clone()).collect(),
         };
         entry.at = crate::id::rfc3339(wish.op.time_ms());
@@ -518,36 +585,55 @@ impl Redactor {
         })))
     }
 
-    /// 前に消し始めた文字列と同じか。まだ直していない所には、必ずあるはず。もう直す所がなければ、確かめられない
+    /// 前に消し始めた文字列と同じか。まだ直していない所では、同じ所に当たるはず。もう直す所がなければ、
+    /// 確かめられない
     fn the_same(&self, before: &Entry, survey: &Survey) -> Result<Same, StoreError> {
-        let undone = survey.backups.iter().filter(|one| {
-            let one = (one.info.id.clone(), one.info.digest.clone());
-            before.backups.contains(&one)
+        let backups = before.backups.iter().filter_map(|(id, digest, proof)| {
+            let mut all = survey.backups.iter();
+            let one = all.find(|one| (&one.info.id, &one.info.digest) == (id, digest))?;
+            proof.as_ref().map(|_| one.proof == *proof)
         });
-        let backups = undone.map(|one| one.count > 0);
-        let results = before.results.iter().filter_map(|name| {
+        let results = before.results.iter().filter_map(|(name, proof)| {
             let digest = crate::digest::from_hex(name)?;
-            let known = survey.swaps.known.contains(&digest);
-            let hit = survey.swaps.hits.contains_key(&digest);
-            (known || hit).then_some(hit)
+            let hit = survey.swaps.hits.get(&digest);
+            let still = hit.is_some() || survey.swaps.known.contains(&digest);
+            (still && proof.is_some()).then(|| hit.is_some_and(|hit| hit.proof == *proof))
         });
         let found: Vec<bool> = backups.chain(results).collect();
         if found.contains(&false) {
             return Ok(Same::No);
         }
+        if !found.is_empty() {
+            return Ok(Same::Yes);
+        }
         // DBを変える前に落ちて、今もDBにあれば、それも手がかりになる
-        let conn = connect_to_read(&self.0.root().db())?;
-        let in_data = before.in_data
-            && survey.look.places.iter().any(|one| in_data(&one.table))
-            && before.stage == Stage::Noted
-            && !stored(&conn, &before.by)?;
-        Ok(if in_data || !found.is_empty() {
-            Same::Yes
-        } else {
-            Same::Unsure
-        })
+        let now = &survey.in_data.1;
+        if before.stage != Stage::Noted
+            || now.is_empty()
+            || before.in_data.is_empty()
+            || stored(&connect_to_read(&self.0.root().db())?, &before.by)?
+        {
+            return Ok(Same::Unsure);
+        }
+        let same = before.in_data.iter().any(|one| now.contains(one));
+        Ok(if same { Same::Yes } else { Same::No })
     }
 }
+
+impl Survey {
+    /// どこかで見つかったか
+    fn anywhere(&self) -> bool {
+        self.look.total > 0
+            || !self.look.backups.is_empty()
+            || !self.look.elsewhere.is_empty()
+            || self.papers.values().any(|paper| paper.count > 0)
+            || !self.swaps.hits.is_empty()
+            || self.backups.iter().any(|one| one.raw)
+    }
+}
+
+/// 途中の印に残す、DBの中の照合値の数
+const PROOFS: usize = 100;
 
 /// 件数を確かめてあるか。`now` は、今の件数
 fn counted(wish: &Wish, look: &Look, now: u64) -> bool {
@@ -582,11 +668,20 @@ fn wide_of(mark: &Mark) -> Option<Wide> {
 
 /// [`Redactor::prepare`] の答え
 pub enum Ready {
-    /// どこにもない。WALを空にし、`sky/` の全ファイルを確かめた
-    Nothing(Searched),
-    /// この操作IDでは、前に消し終え、残っていないことも確かめてある。文字列は探していない
+    /// どこにもない。WALを空にし、`sky/` の全ファイルを確かめた。[`Writer::note_unfound`] に渡す
+    Nothing(Unfound),
+    /// この操作IDでは、前に消し終えてある。渡された文字列は、どこにもない
     Before(Past),
     Go(Box<Prepared>),
+}
+
+/// 何も当たらなかった消去。操作IDを覚えるまでは、終わっていない。覚えないと、後から書いた文章を、送り直しで消す
+#[derive(Debug)]
+#[must_use = "note_unfound に渡すまで、操作IDを覚えない"]
+pub struct Unfound {
+    pub searched: Searched,
+    /// 前に覚えてあれば `None`
+    wish: Option<Wish>,
 }
 
 /// [`Writer::redact`] の答え
@@ -624,8 +719,18 @@ fn with_operation<T>(wish: &Wish, run: impl FnOnce(&Operation<'_>, Option<&str>)
     run(&operation, reason.as_deref())
 }
 
-/// `finished` は、控えを直し、確かめ終えてあるか。途中の印がなくなっただけでは、終わったことにしない
-fn past(conn: &Connection, wish: &Wish) -> Result<Option<(Past, bool)>, StoreError> {
+/// 前に受けた消去が、終わっているか
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// 途中の印がなくなっただけでは、終わったことにしない
+    No,
+    /// 控えを直し、確かめ終えてある
+    Erased,
+    /// 何も当たらなかった
+    Nothing,
+}
+
+fn past(conn: &Connection, wish: &Wish) -> Result<Option<(Past, Ended)>, StoreError> {
     let sql = "SELECT operation, digest, result, r.at, places, finished_at FROM requests AS r
                LEFT JOIN erasures USING (op_id) WHERE op_id = ?1";
     let mut read = conn.prepare(sql)?;
@@ -639,13 +744,18 @@ fn past(conn: &Connection, wish: &Wish) -> Result<Option<(Past, bool)>, StoreErr
         return Err(StoreError::OpMismatch);
     }
     let places: Option<String> = row.get(4)?;
+    let ended = match (&places, row.get::<_, Option<String>>(5)?) {
+        (None, _) => Ended::Nothing,
+        (Some(_), None) => Ended::No,
+        (Some(_), Some(_)) => Ended::Erased,
+    };
     let past = Past {
         op: wish.op.to_string(),
         at: row.get(3)?,
         places: places.map_or(Ok(vec![]), |places| serde_json::from_str(&places))?,
         items: serde_json::from_str(&row.get::<_, String>(2)?)?,
     };
-    Ok(Some((past, row.get::<_, Option<String>>(5)?.is_some())))
+    Ok(Some((past, ended)))
 }
 
 /// 消す用意ができたもの。捨てると、途中の印は残る
@@ -685,8 +795,33 @@ impl Writer {
         Ok(match self.redactor().prepare(wish)? {
             Ready::Go(prepared) => Redacted::Done(Box::new(self.erase(*prepared)?.finish()?)),
             Ready::Before(past) => Redacted::Before(past),
-            Ready::Nothing(searched) => Redacted::Nothing(searched),
+            Ready::Nothing(unfound) => Redacted::Nothing(self.note_unfound(unfound)?),
         })
+    }
+
+    /// 何も当たらなかった消去の、操作IDを覚える
+    pub fn note_unfound(&mut self, unfound: Unfound) -> Result<Searched, RedactError> {
+        let Some(wish) = unfound.wish else {
+            return Ok(unfound.searched);
+        };
+        let digest = with_operation(&wish, |operation, _| operation.digest());
+        let mut tx = self.begin()?;
+        if recorded(&tx, wish.op, &digest)?.is_none() {
+            let redaction = Redaction {
+                op: wish.op.to_string(),
+                asked: true,
+                found: false,
+                by: wish.by.clone(),
+                at: tx.now(),
+                talks: vec![],
+            };
+            note_redaction(tx.conn(), &redaction)?;
+            with_operation(&wish, |operation, _| {
+                record(&mut tx, operation, &digest, &[])
+            })?;
+            tx.commit()?;
+        }
+        Ok(unfound.searched)
     }
 
     /// 途中の印を外す。文字列が分からなくなったか、残ってもよいと利用者が決めたとき
@@ -721,7 +856,7 @@ impl Writer {
         // 見てもらった後に、件数が変わった。消した後の続きなら、残りを終えるだけなので、確かめない
         let look = &survey.look;
         let now = places.iter().map(|place| place.count).sum::<u64>();
-        let now = look.total - survey.in_data + now;
+        let now = look.total - survey.in_data.0 + now;
         if now != look.total && !counted(wish, look, now) {
             drop(tx);
             if entry.stage == Stage::Noted && entry.op == wish.op.to_string() {
@@ -774,24 +909,26 @@ impl Writer {
             tx.conn()
                 .execute(sql, params![op, names, reason, wish.by, at])?;
         }
-        let mut items = vec![];
-        for (thread, first) in &threads {
+        found.raise(tx.conn())?;
+        let redaction = Redaction {
+            op: op.clone(),
+            asked: !again,
+            found: true,
+            by: wish.by.clone(),
+            at: at.clone(),
+            talks: threads.into_iter().collect(),
+        };
+        note_redaction(tx.conn(), &redaction)?;
+        for (thread, first) in &redaction.talks {
             let sql = "INSERT INTO changes (type, thread_id, first_turn, actor, op_id, at)
                        VALUES ('redacted', ?1, ?2, ?3, ?4, ?5)";
             tx.conn()
                 .execute(sql, params![thread, first, wish.by, op, at])?;
-            items.push(Item {
-                reference: format!("acz:thread/{thread}"),
-                state: None,
-                version: None,
-                rev: None,
-                created: false,
-            });
         }
         tx.conn().execute("DELETE FROM erase_gate", [])?;
         if !again {
             with_operation(wish, |operation, _| {
-                record(&mut tx, operation, &digest, &items)
+                record(&mut tx, operation, &digest, &redaction.items())
             })?;
         }
         #[cfg(test)]
@@ -982,6 +1119,7 @@ impl Erasing {
             fixed: look.fixed,
             unsure,
             exports: look.exports,
+            sent: look.sent,
             pending,
         })
     }

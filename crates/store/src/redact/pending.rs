@@ -1,8 +1,9 @@
 //! 消している途中の印（`sky/erasing.json`）と、落ちた後に文字列なしでできる後始末。
 //!
 //! DBの外に置くので、控えから戻しても消えない。書くのは、操作ID、時刻、段、直す控えと結果のファイルの名前だけ。
-//! 文字列も、その照合値も書かない。
+//! 文字列も、その照合値も書かない。同じ文字列かは、当たった所の並びの照合値で確かめる。
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -45,12 +46,15 @@ pub(super) struct Entry {
     pub(super) ops: Vec<String>,
     pub(super) at: String,
     pub(super) stage: Stage,
-    /// DBの中で見つかった
-    pub(super) in_data: bool,
-    /// 文字列の見つかった控えと、直す前の本体の照合値。違っていれば、もう直してある
-    pub(super) backups: Vec<(String, String)>,
-    /// 文字列の見つかった、大きなツールの結果のファイル
-    pub(super) results: Vec<String>,
+    /// DBの中で当たった所ごとの照合値（[`proof`]）。続きを渡されたときに、同じ文字列かを確かめる。
+    /// 多ければ、初めのいくつかだけ
+    ///
+    /// [`proof`]: super::files::proof
+    pub(super) in_data: Vec<String>,
+    /// 文字列の見つかった控えと、直す前の本体の照合値と、当たった所の並びの照合値。本体が違っていれば、もう直してある
+    pub(super) backups: Vec<(String, String, Option<String>)>,
+    /// 文字列の見つかった、大きなツールの結果のファイルと、当たった所の並びの照合値
+    pub(super) results: Vec<(String, Option<String>)>,
     /// 文字列の見つかった添付の番号
     pub(super) papers: Vec<String>,
     pub(super) unusable: Vec<String>,
@@ -78,7 +82,7 @@ pub(super) fn read(root: &DataRoot) -> Result<Vec<Entry>, StoreError> {
             ops: vec![],
             at: String::new(),
             stage: Stage::Compacted,
-            in_data: false,
+            in_data: vec![],
             backups: vec![],
             results: vec![],
             papers: vec![],
@@ -109,6 +113,14 @@ pub(super) fn set(root: &DataRoot, op: &str, entry: Option<Entry>) -> Result<(),
         (None, None) => return Ok(()),
     }
     write(root, &all)
+}
+
+/// 消し終えていない分の番号。控えから戻した後も、終わったとは見なさない
+pub(crate) fn unfinished(root: &DataRoot) -> Result<BTreeSet<String>, StoreError> {
+    let all = read(root)?.into_iter();
+    Ok(all
+        .flat_map(|entry| entry.ops.into_iter().chain([entry.op, entry.by]))
+        .collect())
 }
 
 impl Entry {

@@ -5,7 +5,7 @@
 //!
 //! 1. 鍵を取り、控えを確かめ、広げる。
 //! 2. 今のDBと、`backup/` の印を読む。どちらからも、控えの後のことが分からなければ、止める。
-//! 3. 写しを直す：厳しくしたこと、消したこと、Session、許し、番号、待ちの入力、全Threadの停止、世代。
+//! 3. 写しを直す：厳しくしたこと、消したことと消去の記録、Session、許し、番号、待ちの入力、全Threadの停止、世代。
 //! 4. 今のDBが読めれば、その控えを取る。
 //! 5. この操作の番号と、新しい上限と、印に揃っていなかった厳しさを、`backup/` に書く。
 //! 6. 書き戻す。今のDBが読めれば、SQLiteの控えの機能で、一つのトランザクションにする。読めなければ、
@@ -35,6 +35,7 @@ use crate::ledger::{Ceilings, Ledger, Outside, Saved, copied};
 use crate::note::{RESTORED, RestoreNote};
 use crate::once::{self, RestoredBefore};
 use crate::reapply::{Fix, Reapplied};
+use crate::redact::unfinished;
 use crate::results::{ResultStore, Results};
 use crate::sealed::UNFINISHED;
 
@@ -290,6 +291,7 @@ pub fn restore(
         newest,
         direct,
         fixed: Default::default(),
+        unfinished: unfinished(root)?,
         notices: vec![],
     };
     fix.reapply(&marks)?;
@@ -306,6 +308,9 @@ pub fn restore(
     };
     numbering.turns(&mut fix, &waiting)?;
     let position = numbering.revisions(&tx)?;
+    if let Some(last) = fix.tell_redactions()? {
+        Numbering::extend(&mut numbering.ceilings.numbers, last)?;
+    }
     let (ceilings, skipped) = (numbering.ceilings, numbering.skipped);
     let fixed = fix.fixed;
 

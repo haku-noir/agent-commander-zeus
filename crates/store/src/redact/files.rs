@@ -44,6 +44,13 @@ pub struct OtherAttachment {
     pub found: bool,
 }
 
+/// 当たった所の並びの照合値。文章がまだあるうちは、それと比べて、同じ文字列かを確かめられる。所と長さだけから
+/// 作るので、文字列そのものは分からない
+pub(super) fn proof(spots: &impl Serialize) -> Result<String, StoreError> {
+    let spots = serde_json::to_vec(spots)?;
+    Ok(digest::hex(&digest::of(&spots)))
+}
+
 /// 大きなツールの結果を読んで確かめる。`place` なら、消した後の結果も置く
 pub(super) fn look_at_results(
     store: &ResultStore,
@@ -67,12 +74,14 @@ pub(super) fn look_at_results(
                         Swap {
                             count: 1,
                             new: None,
+                            proof: None,
                         },
                     )
                 }
                 Ok(false) => unread.push(digest::hex(&digest)),
-                // ファイルがない
-                Err(_) => {}
+                Err(StoreError::Io(error)) if error.kind() == ErrorKind::NotFound => {}
+                // 使用中で開けないだけかもしれない
+                Err(_) => unread.push(digest::hex(&digest)),
             }
             continue;
         };
@@ -83,7 +92,9 @@ pub(super) fn look_at_results(
                 Some(new) if place => Some(store.keep(new)?),
                 _ => None,
             };
-            swaps.hits.insert(digest, Swap { count, new });
+            let spots = secrets.spots(&text, false);
+            let proof = Some(proof(&(digest::hex(&digest), &spots))?);
+            swaps.hits.insert(digest, Swap { count, new, proof });
         }
     }
     Ok(unread)
@@ -111,7 +122,7 @@ pub(super) fn look_at_attachments(
         let Some(id) = name.and_then(|name| name.parse::<Ulid>().ok()) else {
             continue;
         };
-        let bytes = fs::read(&path)?;
+        let bytes = fs::read(&path).map_err(StoreError::CannotRead)?;
         let new = if chosen.contains(&id) {
             Some((1, vec![]))
         } else if let Some((text, wide)) = as_text(&bytes) {

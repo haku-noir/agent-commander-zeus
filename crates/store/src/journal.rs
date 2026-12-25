@@ -190,7 +190,7 @@ impl Lines {
     }
 
     /// 控えに入っていない印。控えの世代がここになければ、どれが入っているか分からないので、すべて。
-    /// `done` は、控えの中まで直し終えた、秘密を消した操作。その行は、もう済んでいる
+    /// `done` は、控えの中まで直し終えた、秘密を消した操作。その行は、もう済んでいるので、消去の記録だけを返す
     pub(crate) fn after(&self, backup: Option<(&str, u64)>, done: &BTreeSet<String>) -> Vec<Mark> {
         let is_done = |mark: &Mark| matches!(mark, Mark::Erasure { op } if done.contains(op));
         let found = backup.and_then(|(series, mark)| {
@@ -210,7 +210,11 @@ impl Lines {
             !inside && !void.contains(&line.n)
         });
         let marks = lines.filter_map(|(_, line)| match &line.kind {
-            Kind::Marks(marks) if !marks.iter().any(is_done) => Some(marks.clone()),
+            Kind::Marks(marks) if marks.iter().any(is_done) => {
+                let told = marks.iter().filter(|one| matches!(one, Mark::Redacted(_)));
+                Some(told.cloned().collect())
+            }
+            Kind::Marks(marks) => Some(marks.clone()),
             _ => None,
         });
         marks.flatten().collect()

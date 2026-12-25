@@ -69,8 +69,8 @@ pub use once::RestoredBefore;
 pub use reapply::Reapplied;
 pub use redact::{
     Effect, Erased, Erasing, Guard, Left, Look, OtherAttachment, Past, Pending, Place, Prepared,
-    Ready, RedactError, Redacted, Redactor, Searched, Secrets, TooPlain, Unusable, Wish,
-    pending_erasures,
+    Ready, RedactError, Redacted, Redactor, Searched, Secrets, Sent, TooPlain, Unfound, Unusable,
+    Wish, pending_erasures,
 };
 pub use requests::{Applied, Item, Operation};
 pub use restore::{
