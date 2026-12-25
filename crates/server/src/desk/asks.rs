@@ -28,17 +28,43 @@ pub fn router() -> Router<Hub> {
         .route(NOTIFY_PATH, post(notify))
 }
 
-/// 次の入力に、ACZから添える文。前の応答が途中で終わっていれば、取り下げた問いを伝える。
+/// 次の入力に、問いと許可について、ACZから添える文。取り下げた問いと、伝えていない、断ったときの言葉
 pub(super) fn added(reader: &Reader, who: ThreadId) -> Result<Option<String>, TurnError> {
     let cut = reader.cut_turn(who)?;
     let dropped = cut.map(|cut| reader.dropped_questions(who, cut.number));
     let dropped = dropped.transpose()?.unwrap_or_default();
-    Ok((dropped > 0).then(|| {
-        notice(&format!(
+    let dropped = (dropped > 0).then(|| {
+        format!(
             "途中で終わった応答で `acz ask` で尋ねたことは、{dropped}件とも取り下げた。答えは来ない。\
              必要なら、もう一度尋ねる。"
-        ))
-    }))
+        )
+    });
+    let denied = denied_words(&reader.unsaid_denials(who)?);
+    let all: Vec<String> = [dropped, denied].into_iter().flatten().collect();
+    Ok((!all.is_empty()).then(|| notice(&all.join("\n"))))
+}
+
+/// 断ったときの言葉。何を断ったかは、道具の名前だけで示す
+fn denied_words(all: &[(String, String)]) -> Option<String> {
+    let lines: Vec<String> = all
+        .iter()
+        .map(|(tool, words)| {
+            let tool = match tool.is_empty() {
+                true => String::new(),
+                false => format!("`{tool}` を"),
+            };
+            format!(
+                "- {tool}断ったときの利用者の言葉：{}",
+                words.replace('\n', "\n  ")
+            )
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "前の応答で利用者が許可を断ったときに、書いた言葉を伝える。\n{}",
+            lines.join("\n")
+        )
+    })
 }
 
 fn short(body: &str, most: usize) -> Result<(), Refused> {

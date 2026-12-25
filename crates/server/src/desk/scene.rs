@@ -144,6 +144,7 @@ impl Scene for TalkScene {
                 provider: &provider,
                 connected: &self.here.connected,
                 scratch: Some(&scratch),
+                permissions: &now.profile.content.permissions,
             },
         );
         let instructions = rules::field(&rules);

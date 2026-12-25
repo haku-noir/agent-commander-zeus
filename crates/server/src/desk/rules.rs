@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use acz_rules::{Permissions, Permit};
 use acz_store::{GivenItem, ProfileRow, SharedRow, ToldRules};
 use acz_tool_rules::SCRATCH_ENV;
 
@@ -39,6 +40,8 @@ pub struct Opened<'a> {
     pub connected: &'a [&'a str],
     /// 会話の一時フォルダ。会話を決めずに分量を見るときは `None`
     pub scratch: Option<&'a Path>,
+    /// Profileの権限。許されない操作は、案内しない
+    pub permissions: &'a Permissions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +91,7 @@ fn operations(opened: Opened<'_>) -> String {
         provider,
         connected,
         scratch,
+        permissions,
     } = opened;
     // ファイルを書く道具は環境変数を読めないので、場所そのものも伝える
     let scratch = scratch.map_or(NO_TALK.into(), |at| at.to_string_lossy());
@@ -101,6 +105,7 @@ fn operations(opened: Opened<'_>) -> String {
          許されればACZが送り、結果を後の入力で知らせる。"
             .into(),
     ];
+    all.extend(dealings(permissions, connected.contains(&"wmh")));
     let named = |names: &[&str]| {
         let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
         names.join("、")
@@ -123,6 +128,58 @@ fn operations(opened: Opened<'_>) -> String {
         ));
     }
     all.join("\n")
+}
+
+/// `acz` の、ほかの会話と利用者を相手にする操作。いつ使うかを一行ずつ書く。使い方は、各操作の `--help`
+fn dealings(permissions: &Permissions, wmh: bool) -> Vec<String> {
+    let may = |act| permissions.iter().any(|(one, _)| one == act);
+    let start = may(Permit::Start);
+    let (ask, tell) = (may(Permit::Instruct), may(Permit::Contact));
+    let decision = match wmh {
+        true => "記録に残す決定は、`wmh` で尋ねる。",
+        false => "",
+    };
+    let lines = [
+        (
+            true,
+            "ほかの会話と利用者には、`acz` で伝える（使い方は `--help`）。返事や答えを待つ操作はない。\
+             送ったら応答を終える。次の入力で届く。"
+                .to_string(),
+        ),
+        (true, "`acz thread status`：相手の番号と様子を知りたいとき。".into()),
+        (start, "`acz thread start`：仕事を、新しい会話に任せるとき。".into()),
+        (
+            may(Permit::Stop),
+            "`acz thread stop`：その会話に、仕事を続けさせてはいけないとき。".into(),
+        ),
+        (ask, "`acz send --kind request`：今ある会話に、仕事を頼むとき。".into()),
+        (
+            tell,
+            "`acz send --kind question・notice`：ほかの会話に聞く、伝えるとき。".into(),
+        ),
+        (
+            true,
+            "`acz reply`：依頼か質問が届いたとき。返さないと、相手は待ち続ける。".into(),
+        ),
+        (
+            start || ask || tell,
+            "`acz withdraw`：送ったものが、要らなくなったとき。".into(),
+        ),
+        (
+            true,
+            format!("`acz ask`：進めるのに、利用者の判断が要るとき。{decision}"),
+        ),
+        (
+            true,
+            "`acz notify`：答えは要らず、利用者に気付いてほしいとき。".into(),
+        ),
+        (
+            true,
+            "`acz note`：目的、決まったこと、未決、次の一手が変わったとき。まず `show`。".into(),
+        ),
+    ];
+    let allowed = lines.into_iter().filter(|(may, _)| *may);
+    allowed.map(|(_, line)| format!("- {line}")).collect()
 }
 
 /// 指示欄に入れる文。
@@ -213,11 +270,16 @@ mod tests {
         }
     }
 
-    const ALONE: Opened<'static> = Opened {
-        provider: "claude",
-        connected: &[],
-        scratch: None,
-    };
+    static NONE: std::sync::LazyLock<Permissions> = std::sync::LazyLock::new(Permissions::default);
+
+    fn alone() -> Opened<'static> {
+        Opened {
+            provider: "claude",
+            connected: &[],
+            scratch: None,
+            permissions: &NONE,
+        }
+    }
 
     fn told(parts: &[Part]) -> ToldRules {
         let parts = parts.iter();
@@ -233,7 +295,7 @@ mod tests {
 
     #[test]
     fn the_parts_come_in_order_without_the_empty_ones() {
-        let all = parts(&now(), ALONE);
+        let all = parts(&now(), alone());
         assert_eq!(names(&all), ["shared", "role", "operations"]);
         assert_eq!(all[0].version, Some(1));
         assert_eq!(all[1].version, Some(3));
@@ -252,6 +314,7 @@ mod tests {
                 provider,
                 connected,
                 scratch: None,
+                permissions: &NONE,
             };
             field(&parts(&now(), opened)).unwrap()
         };
@@ -268,12 +331,12 @@ mod tests {
     #[test]
     fn only_what_changed_is_told_again() {
         let mut now = now();
-        let old = parts(&now, ALONE);
+        let old = parts(&now, alone());
         assert_eq!(changed(&now, &old, &told(&old)), []);
 
         now.local = shared(1, "この場所の決まり");
         now.shared = shared(2, "");
-        let new = parts(&now, ALONE);
+        let new = parts(&now, alone());
         let all = changed(&now, &new, &told(&old));
         assert_eq!(names(&all), ["shared", "workspace"]);
         assert!(all[0].text.contains("なくなった"));
@@ -291,7 +354,7 @@ mod tests {
     #[test]
     fn an_opened_talk_knows_the_versions_it_was_opened_with() {
         let now = now();
-        let all = parts(&now, ALONE);
+        let all = parts(&now, alone());
         let mut opened = ToldRules {
             profile: Some(("p".into(), 3)),
             shared: Some(1),
@@ -300,5 +363,50 @@ mod tests {
         assert_eq!(changed(&now, &all, &opened), []);
         opened.shared = None;
         assert_eq!(changed(&now, &all, &opened), all);
+    }
+
+    /// 許されない操作は、案内しない。待つ操作がないことは、いつも伝える。分量は1.5 KBまで
+    #[test]
+    fn only_allowed_operations_are_told_and_briefly() {
+        use acz_rules::Range;
+        let all: Permissions = [
+            Permit::Start,
+            Permit::Stop,
+            Permit::Instruct,
+            Permit::Contact,
+        ]
+        .into_iter()
+        .map(|act| (act, Range::SameWorkspace))
+        .collect();
+        let limited = [
+            "`acz thread start`",
+            "`acz thread stop`",
+            "`acz send --kind request`",
+            "`acz send --kind question・notice`",
+            "`acz withdraw`",
+        ];
+        let always = [
+            "返事や答えを待つ操作はない",
+            "`acz thread status`",
+            "`acz reply`",
+            "`acz ask`",
+            "`acz notify`",
+            "`acz note`",
+        ];
+        let none = dealings(&Permissions::default(), false).join("\n");
+        let most = dealings(&all, true).join("\n");
+        for one in limited {
+            assert!(!none.contains(one) && most.contains(one), "{one}");
+        }
+        for one in always {
+            assert!(none.contains(one) && most.contains(one), "{one}");
+        }
+        assert!(!none.contains("`wmh`") && most.contains("`wmh` で尋ねる"));
+        assert!(most.len() <= 1536, "{}バイト", most.len());
+
+        let contact: Permissions = [(Permit::Contact, Range::Starter)].into_iter().collect();
+        let some = dealings(&contact, false).join("\n");
+        assert!(some.contains("question・notice") && some.contains("`acz withdraw`"));
+        assert!(!some.contains("request") && !some.contains("`acz thread start`"));
     }
 }

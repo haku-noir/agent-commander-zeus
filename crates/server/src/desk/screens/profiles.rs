@@ -417,6 +417,7 @@ async fn rules_now(screen: Screen, Params(ask): Params<For>) -> Result<Json<Rule
                 provider,
                 connected: &desk.here.connected,
                 scratch: None,
+                permissions: &now.profile.content.permissions,
             },
         );
         let bytes = |text: &str| text.len() as u64;

@@ -76,6 +76,30 @@ fn acz_23_47_a_list_shows_only_what_does_not_tighten_the_talk() {
     assert_eq!(one.unwrap_err().code(), "unavailable");
 }
 
+/// 保管した会話と、消した会話は、一覧に出ず、数にも入らない。消した会話は、選んで開いても、ない
+#[test]
+fn archived_and_deleted_talks_are_not_listed() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    answer(&mut writer, A);
+    let gone = |column: &str, who: u128| {
+        place.raw(&format!(
+            "UPDATE threads SET {column} = '2026-01-01T00:00:00.000Z' WHERE id = printf('%026d', {who})"
+        ));
+    };
+    gone("archived_at", 2);
+    gone("deleted_at", 3);
+    let all = list(&place, "claude");
+    assert_eq!(
+        (ids(&all.rows), all.restricted.len(), all.withheld),
+        (vec![], 0, 0)
+    );
+    let reader = Reader::open(&place.root).unwrap();
+    let one = |who: u128| reader.status(A, Ulid::from_number(who), &by("claude"));
+    assert!(one(2).unwrap().archived);
+    assert_eq!(one(3).unwrap_err().code(), "not_found");
+}
+
 /// 入力を受けて、応答を終える
 fn answer(writer: &mut Writer, who: ThreadId) {
     say(writer, who, "頼み");

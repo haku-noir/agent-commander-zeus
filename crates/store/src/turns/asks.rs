@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::names::{id, number};
 use super::places::{ChangeError, item};
+use super::read::rows;
 use super::with::{self, Content, Notice, With};
 use super::{Ask, Standing, TurnError, agents, step};
 use crate::db::{Reader, WriteTx, Writer};
@@ -154,6 +155,26 @@ impl Writer {
 }
 
 impl Reader {
+    /// 利用者が許可を断ったときに書いた言葉のうち、プロバイダに伝えていないもの。道具の名前と言葉。
+    ///
+    /// Claudeには、断る答えに言葉を添えられるので、その場で伝わっている。ほかのプロバイダには欄がない。前に送った
+    /// Turnより後に決まったものだけを返すので、次の入力に一度添えれば、二度は出ない
+    pub fn unsaid_denials(&self, who: ThreadId) -> Result<Vec<(String, String)>, TurnError> {
+        let sql = "SELECT ifnull(a.subject ->> '$.tool', ''), a.answer
+                   FROM approvals AS a
+                   JOIN turns AS t ON (t.thread_id, t.number) = (a.thread_id, a.turn)
+                   JOIN sessions AS s ON s.id = t.session_id
+                   WHERE a.thread_id = ?1 AND a.state = 'denied' AND a.kind IN ('run', 'tool', 'external')
+                     AND ifnull(a.answer, '') <> '' AND s.provider <> 'claude'
+                     AND a.decided_at >= (SELECT sent_at FROM turns
+                         WHERE thread_id = ?1 AND answer_order IS NOT NULL
+                         ORDER BY answer_order DESC LIMIT 1)
+                   ORDER BY a.decided_at, a.id";
+        rows(&self.conn, sql, [id(who.0)], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+    }
+
     /// このTurnで尋ねた問いのうち、取り下げたものの数
     pub fn dropped_questions(&self, who: ThreadId, turn: TurnNo) -> Result<u64, TurnError> {
         let sql = "SELECT count(*) FROM approvals
