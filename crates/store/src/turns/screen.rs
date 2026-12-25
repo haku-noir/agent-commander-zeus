@@ -44,7 +44,7 @@ pub struct RepositoryRow {
     pub frozen_at: Option<String>,
 }
 
-/// 途中で終わった、直前の応答
+/// 途中で終わった、最後の応答
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CutTurn {
     pub number: TurnNo,
@@ -447,16 +447,17 @@ impl Reader {
         Ok((found, more))
     }
 
-    /// 今の会話に入っている、最後の応答が、受領の後に途中で終わったなら、そのTurn。続けて応答していれば `None`
+    /// 今の会話で、最後に受領したTurnが、途中で終わったなら、そのTurn。続けて応答していれば `None`。
+    ///
+    /// 受領されずに終わったTurnは飛ばす。それに添えた知らせは、読まれたか分からないため
     pub fn cut_turn(&self, who: ThreadId) -> Result<Option<CutTurn>, TurnError> {
-        let sql =
-            "SELECT number, why, stopped_by, state = 'interrupted' AND received_at IS NOT NULL
-                   FROM turns WHERE thread_id = ?1 AND answer_order IS NOT NULL AND undone = 0
+        let sql = "SELECT number, why, stopped_by FROM turns
+                   WHERE thread_id = ?1 AND received_at IS NOT NULL AND undone = 0
                    ORDER BY answer_order DESC LIMIT 1";
         let mut read = self.conn.prepare_cached(sql)?;
         let last = read.query_row([id(who.0)], |row| {
-            let cut: bool = row.get(3)?;
-            let why = row.get::<_, Option<String>>(1)?.filter(|_| cut);
+            // わけがあるのは、中断したTurnだけ
+            let why: Option<String> = row.get(1)?;
             let (number, by) = (TurnNo(count(row, 0)?), row.get(2)?);
             Ok(why.map(|why| CutTurn { number, why, by }))
         });

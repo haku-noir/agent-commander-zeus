@@ -11,13 +11,13 @@ use acz_provider_traits::link::{
     Ask, AskId, Break, How, Item, Permission, Signal, Token, Unwritten, Wrote,
 };
 use acz_provider_traits::{CompactionPhase, Usage};
-use acz_rules::{Hold, Input, InputId, Op, PrepId, ReleasedBy, Source, ThreadId, TurnSet};
-use acz_runner::{Answered, Gate, PrepareError, Ruling};
-use acz_store::{ApprovalKind, Content, Handed, With};
+use acz_rules::{Hold, Input, InputId, Op, PrepId, ReleasedBy, Source, Stopper, ThreadId, TurnSet};
+use acz_runner::{Answered, Gate, PrepareError, Request, Ruling};
+use acz_store::{ApprovalKind, Content, Handed, Ulid, With};
 use serde_json::json;
 
 use common::play::*;
-use common::puppet::{Did, exited};
+use common::puppet::{Did, Stage, exited};
 use common::*;
 
 /// 応答中に届いた入力は、次のTurnにまとまる。プロセスは使い回す
@@ -213,20 +213,101 @@ fn acz_2_a_silent_exit_is_sent_again_once() {
     play.until_states("interrupted:silent_twice");
     play.place.until(NOTICES, "turn_ended");
     play.finish();
+}
 
-    // 何か出したか、番号の違うものなら、中断
-    let play = self::play();
+/// 書き込めた後、受領の前にプロセスが終わったら、読まれたか分からない。不明にして、利用者が決めるまで次を送らない
+#[test]
+fn acz_2_8_an_exit_before_the_receipt_is_unknown() {
+    // 何か出してから終わった、番号が違う、合図の列だけが閉じた（こちらで終わりを決める）
+    type End = fn(Stage, Token);
+    let ends: [(&str, End); 3] = [
+        ("架空の誤り", |stage, token| {
+            stage.tell(exited(Some(token), false))
+        }),
+        ("終了コード 1", |stage, _| {
+            stage.tell(exited(Some(Token(9)), true))
+        }),
+        ("確かめられません", |stage, _| drop(stage)),
+    ];
+    for (why, end) in ends {
+        for resend in [false, true] {
+            let play = play();
+            if why == "確かめられません" {
+                play.puppet.mute();
+            }
+            say(&play.runner, A, "一");
+            let stage = play.stage();
+            let token = stage.sent("一");
+            say(&play.runner, A, "後の入力");
+            end(stage, token);
+            play.until_states("unknown waiting");
+            let state = "SELECT group_concat(body ->> 'state') FROM notifications";
+            play.place.until(state, "unknown");
+            // 利用者が決めるための、終わり方の記録
+            let said = "SELECT text FROM events WHERE kind = 'exit_unclear' AND turn = 1";
+            let said = play.place.one(said);
+            assert!(said.contains(why), "{why}: {said}");
+            let opened = play.stages.recv_timeout(Duration::from_millis(300));
+            assert!(opened.is_err(), "{why}: 決める前に、開き直した");
+
+            play.resolve(1, resend);
+            let stage = play.stage();
+            stage.completed(stage.sent("後の入力"));
+            if resend {
+                stage.completed(stage.sent("一"));
+            }
+            play.until_states(match resend {
+                true => "interrupted:decided completed completed",
+                false => "interrupted:decided completed",
+            });
+            play.finish();
+        }
+    }
+}
+
+/// 受領の前でも、プロバイダが失敗と答えたか、利用者が止めたなら、読まれたかを尋ねない
+#[test]
+fn a_failure_told_before_the_receipt_is_not_a_doubt() {
+    let play = play();
+    play.puppet.hang();
     say(&play.runner, A, "一");
     let stage = play.stage();
-    stage.sent("一");
-    stage.tell(exited(Some(Token(9)), true));
+    let token = stage.sent("一");
+    let message = Some("ログインしていません".into());
+    stage.broken(token, Break::Failed { message });
+    stage.tell(exited(None, false));
+    play.until_states("interrupted:failed");
+    say(&play.runner, A, "二");
+    let stage = play.stage();
+    stage.sent("二");
+    let request = Request {
+        id: Ulid::from_number(1 << 100),
+        name: "stop".into(),
+        caller: "acz:browser/1".into(),
+        input: json!({}),
+    };
+    let stopped = play.runner.stop(A, Stopper::User, request);
+    stopped.unwrap().unwrap();
+    stage.tell(exited(None, false));
+    play.until_states("interrupted:failed interrupted:stopped");
+    play.finish();
+}
+
+/// 受領の後にプロセスが終わったら、中断。次の入力は、同じ会話の続きから始める。番号が分からないまま終わったら、
+/// 新しい会話にする
+#[test]
+fn an_exit_after_the_receipt_goes_on_with_the_same_session() {
+    let play = play();
+    say(&play.runner, A, "一");
+    let stage = play.stage();
+    stage.began(stage.sent("一"));
+    stage.tell(exited(None, false));
     play.until_states("interrupted:process_exit");
     let note = play.place.one("SELECT end_note FROM turns");
     assert!(
         note.contains("終了コード 1") && note.contains("架空の誤り"),
         "{note}"
     );
-    // 次の入力は、同じ会話の続きから始める。番号が分からないまま終わったら、新しい会話にする
     say(&play.runner, A, "二");
     let stage = play.stage();
     assert_eq!(stage.how, How::New);

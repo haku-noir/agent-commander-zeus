@@ -96,11 +96,10 @@ pub enum Cause {
     /// プロバイダの安全の仕組みによる打ち切り。
     Safety,
     Failed,
-    ProcessExit,
-    /// 書けたか分からないまま、プロセスが終わった。受領していなければ、中断ではなく不明にする。
+    /// プロセスが終わった。受領していなければ、書けていても、読まれたかは分からないので、中断ではなく不明にする。
     ///
     /// プロセスが終わり、残った知らせをすべて規則に渡した後に使う。
-    Unsure,
+    ProcessExit,
     PlannedStop,
 }
 
@@ -523,7 +522,7 @@ fn interrupt(thread: &Thread, token: Token, cause: Cause, now: Time) -> Outcome 
     };
     let why = match (cause, sent) {
         // 引き継いだ入力は、もう届いている。こちらが書いた結果ではない
-        (Cause::Unsure, Sent::Unreceived { carried: false, .. }) => {
+        (Cause::ProcessExit, Sent::Unreceived { carried: false, .. }) => {
             return changed([Save::MarkUnknown { turn, at: now }], []);
         }
         (cause, _) => cause,
@@ -532,7 +531,7 @@ fn interrupt(thread: &Thread, token: Token, cause: Cause, now: Time) -> Outcome 
         Cause::UsageLimit { .. } => Why::UsageLimit { resumed: false },
         Cause::Safety => Why::Safety,
         Cause::Failed => Why::Failed,
-        Cause::ProcessExit | Cause::Unsure => Why::ProcessExit,
+        Cause::ProcessExit => Why::ProcessExit,
         Cause::PlannedStop => Why::PlannedStop { resumed: false },
     };
     let mut save = cut(turn, sent, why, now);

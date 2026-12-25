@@ -79,7 +79,7 @@
 |---|---|
 | `look` | `places`（場所と、保存していない変更の数 `unsaved`。`null` は、作業フォルダでないか、調べられない）、`gone`（見つからない場所と、わけ） |
 | `freeze` | `check` と同じもの。加えて、`still_running`（待っても終わらなかった会話。動いている間は、前から開いているファイルへ書ける）。待つ間の `step` は `stopping`、OSの設定を付けている間は `banning` |
-| `thaw`、`check` | `done`、`places`、`unreached`（できなかった場所と、わけ）、`more`（載せ切れなかった数） |
+| `thaw`、`check` | `done`、`places`、`unreached`（できなかった場所と、わけ）、`more`（載せ切れなかった数）。`check` の `done` は「調べ終えた」の意味で、凍結できているとは限らない。凍結できているかは、`unreached` が空で、`more` が0かで見る |
 | `push` | `send_state`（`sent`、`failed`、`unknown`、`settled`（待つ間に決まった）） |
 
 ### 変化の知らせ
