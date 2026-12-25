@@ -3,9 +3,25 @@
 use crate::terminal::Refused;
 
 /// 値を取る指定。どの操作のものも、ここに並べる。操作の名前より前に置かれても、値と語を取り違えないため
-const VALUED: [&str; 13] = [
-    "--after", "--as", "--body", "--data", "--for", "--input", "--kind", "--limit", "--op",
-    "--space", "--to", "--type", "--wait",
+const VALUED: [&str; 18] = [
+    "--actor",
+    "--after",
+    "--as",
+    "--body",
+    "--data",
+    "--for",
+    "--input",
+    "--kind",
+    "--limit",
+    "--op",
+    "--profile",
+    "--provider",
+    "--space",
+    "--title",
+    "--to",
+    "--type",
+    "--wait",
+    "--workspace",
 ];
 
 /// 引数を、語と指定に分けたもの。指定は、語の前にも後にも置ける

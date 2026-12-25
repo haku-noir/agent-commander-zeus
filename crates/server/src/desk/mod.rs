@@ -5,7 +5,7 @@
 //! - `scene`：会話の開き方。`rules`：「守ること」の組み立て。`first`：初めのProfile。`keys`：会話の鍵。
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
 //! - `shell`：Claudeのシェルの現在地。
-//! - `http`：受け付けの入口。`agents`：会話からの操作の入口。`letters`：会話の間のやり取り。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。
+//! - `http`：受け付けの入口。`agents`：会話からの操作の入口。`letters`：会話の間のやり取り。`others`：ほかの会話の起動、停止、様子。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。
 //! - `changes`：画面への、変わったことの知らせ。`works`：長くかかる仕事の様子。
 //! - `talks`：実行係を使う、ただ一つの口。`web`：画面のファイル。
 
@@ -19,6 +19,7 @@ pub mod keys;
 mod letters;
 pub mod notes;
 pub mod open;
+mod others;
 pub mod pushes;
 pub mod rules;
 pub mod run;
@@ -41,7 +42,9 @@ use acz_provider_codex::link::CodexConnector;
 use acz_provider_traits::link::Connector;
 use acz_rules::{RestartKind, ThreadId};
 use acz_runner::{News, Parts, Runner};
-use acz_store::{DataRoot, Programs, Reader, Settings, Started, TurnError, Ulid, Writer};
+use acz_store::{
+    DataRoot, Programs, Reader, Settings, Started, StoreError, TurnError, Ulid, Writer,
+};
 use acz_tool_rules::SCRATCH_ENV;
 use acz_workspace_git::UserConfig;
 
@@ -203,6 +206,14 @@ impl Desk {
             // 残せなくても、使える。次の時に、もう一度書く
             let _ = desk.talks.ask(save);
         });
+    }
+
+    /// 値の計算のような、長くかかる読み取り。別に開くので、画面を待たせない。
+    pub fn read_apart<T, E: From<StoreError>>(
+        &self,
+        read: impl FnOnce(&Reader) -> Result<T, E>,
+    ) -> Result<T, E> {
+        read(&Reader::open(&self.here.data)?)
     }
 
     pub fn read<T>(

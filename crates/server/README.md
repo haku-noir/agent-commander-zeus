@@ -10,6 +10,7 @@
 | `gate.rs`、`shell.rs` | 道具の許可の判断、シェルの現在地 |
 | `agents.rs` | 会話からの操作の入口。鍵、名乗り、送り直し、権限、保存の順 |
 | `letters.rs` | 会話の間のやり取りの口と、届いた依頼や返信を会話に渡す文 |
+| `others.rs` | 会話から、ほかの会話を起動する、止める、様子を見る口 |
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
 | `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵）、札 |
 | `changes.rs` | 変わったことの知らせ（WebSocket） |
@@ -114,12 +115,16 @@
 | `POST /agent/v1/send` | `to`、`kind`（`request`、`question`、`notice`）、`confirm`、`body` | ほかの会話に送る |
 | `POST /agent/v1/reply` | `message`、`as`（`accept`、`question`、`answer`、`decline`、`result`）、`body` | 依頼か質問に返す。`body` が空でよいのは `accept` だけ |
 | `POST /agent/v1/withdraw` | `message` | 送ったものを取り下げる |
+| `POST /agent/v1/thread/start` | `profile`（名前）、`workspace`、`provider`、`title`、`confirm`、`body` | 起動して、最初の依頼を送る |
+| `POST /agent/v1/thread/stop` | `thread` | 止める。応答の終わりは待たない |
+| `POST /agent/v1/thread/status` | `thread`、`limit`、`after`、`untold` | ほかの会話の様子。読む口なので、`operation` はない |
 
 - 返すのは、`items`、`again`、`warnings`（記号 `code`、説明 `message`）。`receiver_held` は、相手が止まっていて、まだ読まないこと。`receiver_unknown` は、それを確かめられなかったこと。
-- 本文と返事の型は、`acz-cli` の `ask.rs` と `letters.rs` にあり、`acz` とサーバーで同じものを使う。
+- 本文と返事の型は、`acz-cli` の `ask.rs`、`letters.rs`、`threads.rs` にあり、`acz` とサーバーで同じものを使う。
+- 様子の答えの `shown` は、題を返した会話とその値。`acz` が、出す前に、会話の値のファイルへ書く。書けなければ、`untold` を付けて頼み直し、どこにも送れるものだけを出す。
 - `claims` は、`acz` が引数と環境変数で受け取った名乗り。**使うのは鍵の会話だけ**で、渡したものと違えば `not_permitted` で断る。操作IDの照合より先に確かめる。
 - 権限は、保存の中で、今のDBから読む。断ったら、操作IDも残さない。済ませた操作の送り直しには、後で権限が下がっていても、最初の返事を返す。
-- 何の操作もできない相手は、ない相手と同じ `not_found`。起動できないProfileは `not_permitted` で、どこが広いかは返さない。
+- 何の操作もできない相手は、今のプロバイダに送れる会話なら `not_permitted`、送れない会話なら、ない相手と同じ `not_found`。起動できないProfileは `not_permitted` で、どこが広いかは返さない。
 
 ### Profileと「守ること」
 

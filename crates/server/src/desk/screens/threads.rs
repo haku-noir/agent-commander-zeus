@@ -425,7 +425,7 @@ fn name_talk(screen: &Screen, who: ThreadId, text: &str) {
 }
 
 /// 最初の、空でない行の初めの部分。
-fn title_of(text: &str) -> Option<String> {
+pub(in crate::desk) fn title_of(text: &str) -> Option<String> {
     const LONGEST: usize = 30;
     let marks = ['#', '>', '-', '*', ' ', '\t'];
     let lines = text.lines().map(|line| line.trim_start_matches(marks));

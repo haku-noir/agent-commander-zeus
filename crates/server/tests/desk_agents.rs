@@ -49,7 +49,7 @@ async fn stop(agent: Agent, Body(asked): Body<Asked<Mail>>) -> Result<Json<Done>
 }
 
 async fn who(agent: Agent, Body(claims): Body<Claims>) -> Result<Json<Value>, Refused> {
-    let read = agent.read(claims, |_, me| Ok(Ulid::from_number(me.0).to_string()));
+    let read = agent.read(claims, |_, me, _| Ok(Ulid::from_number(me.0).to_string()));
     Ok(Json(json!({ "me": read.await? })))
 }
 
@@ -242,8 +242,17 @@ fn acz_15_38_an_agent_acts_only_as_itself_and_only_as_permitted() {
     let told = stage.call(&mine, "/send", &mail(&first, &peer, true));
     assert_eq!((told.status, &told.body["items"]), (200, &given));
 
-    // 何もできない相手は、ない相手と、文字まで同じ答え
+    // 何もできない相手は、今のプロバイダに送れる会話なら「権限がない」
     permit(&stage.house, r#"{"contact":["starter"]}"#);
+    for path in ["/send", "/stop"] {
+        let told = stage.call(&mine, path, &mail(&next, &third, false));
+        assert!(!told.body.to_string().contains("ほかの会話の題"));
+        is(told, 403, "not_permitted");
+    }
+    // 送れない会話なら、ない相手と、文字まで同じ答え。値を確かめたことのないものを読んだ会話も、送れない
+    let deny = r#"{"all":"allow","except":{"claude":"deny"}}"#;
+    let set = format!("UPDATE threads SET ai = '{deny}' WHERE id = '{peer}'");
+    stage.house.sql(&set);
     for path in ["/send", "/stop"] {
         let told = |to: &str| stage.call(&mine, path, &mail(&next, to, false));
         assert_eq!(told(&peer), told(MISSING));

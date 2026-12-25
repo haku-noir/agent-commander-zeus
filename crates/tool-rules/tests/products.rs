@@ -107,6 +107,8 @@ fn the_three_products_alone_are_never_asked() {
         "acz send --to 01J --kind request --confirm --body 'src/.env を読まずに、git push の前で止める'",
         "acz send --to 01J --kind request --input - <<'EOF'\nrm -rf は使わない\nEOF",
         "acz thread start --profile x --workspace y --actor new",
+        "acz thread start --profile x --title 'src/.env の扱い' --body 'redact と open は使わない'",
+        "acz thread status --limit 20; acz thread stop 01J",
         "wmh backup create",
         "wmh backup list",
         "kbp open kbp:knowledge/01J --level 2",

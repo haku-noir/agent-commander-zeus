@@ -12,7 +12,8 @@ use acz_store::{ChangeKind, OpenError, Opened, Reader, Reading, Since};
 
 use crate::ENV_TOKEN;
 use crate::args::Args;
-use crate::reply::{Denied, SPACE, denied, done};
+use crate::ask::knows_space;
+use crate::reply::{Denied, show};
 use crate::terminal::{Refused, places};
 use crate::value_file::ValueFile;
 
@@ -60,35 +61,13 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
         println!("{USAGE}");
         return Some(ExitCode::SUCCESS);
     }
-    let json = call.has("--json");
-    let space = call.value("--space").is_none_or(|space| space == SPACE);
-    let answer = if space {
+    let answer = if knows_space(&call) {
         answer(&call, asked, words)
     } else {
         let say = "領域は `main` だけを扱う";
         Err(Refused("unsupported", say.into()).into())
     };
-    Some(match answer {
-        Ok(found) if json => {
-            println!("{}", done(None, &found.data, &found.warnings, &found.more));
-            ExitCode::SUCCESS
-        }
-        Ok(found) => {
-            println!("{:#}", found.data);
-            for warning in &found.warnings {
-                eprintln!("{}: {}", warning.code, warning.message);
-            }
-            ExitCode::SUCCESS
-        }
-        Err(why) => {
-            if json {
-                println!("{}", denied(space.then_some(SPACE), &why));
-            } else {
-                eprintln!("{}: {}", why.why.0, why.why.1);
-            }
-            why.why.exit().into()
-        }
-    })
+    Some(show(&call, answer.map(Into::into)))
 }
 
 fn answer(call: &Args<'_>, asked: Asked, words: &[&str]) -> Result<Opened, Denied> {

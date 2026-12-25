@@ -10,9 +10,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use acz_broker::Broker;
-use acz_rules::{MessageId, MessageOp, Stopper, ThreadId};
+use acz_rules::{MessageId, MessageOp, Provider, Reader as For, Stopper, ThreadId};
 use acz_runner::{Request, Runner};
-use acz_store::{Fresh, NewThread, Once, Operation, Reader, TurnError, Ulid, Writer};
+use acz_store::{Fresh, NewThread, Once, OpenError, Operation, Reader, TurnError, Ulid, Writer};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use serde::Serialize;
@@ -66,10 +66,11 @@ impl Agent {
             .map_err(|_| Refused::invalid("操作の番号が正しくない"))?;
         let input = serde_json::to_value(&asked.ask).map_err(|_| Refused::internal())?;
         blocking(move || {
-            self.check(&asked.claims)?;
+            let provider = self.check(&asked.claims)?;
             let acting = Acting {
                 desk: &self.desk,
                 me: self.who,
+                provider,
                 id,
                 name,
                 input,
@@ -80,26 +81,31 @@ impl Agent {
     }
 
     /// 読む操作。会話の中身を返すときは、送ってよいかも確かめる（9章）。
+    ///
+    /// `read` に渡るのは、読む口、鍵の会話、そのプロバイダ。長くかかってもよい。
     pub async fn read<T: Send + 'static>(
         self,
         claims: Claims,
-        read: impl FnOnce(&Reader, ThreadId) -> Result<T, TurnError> + Send + 'static,
+        read: impl FnOnce(&Reader, ThreadId, Option<String>) -> Result<T, OpenError> + Send + 'static,
     ) -> Result<T, Refused> {
         blocking(move || {
-            self.check(&claims)?;
-            Ok(self.desk.read(|reader| read(reader, self.who))?)
+            let provider = self.check(&claims)?;
+            let read = |reader: &Reader| read(reader, self.who, provider);
+            Ok(self.desk.read_apart(read)?)
         })
         .await?
     }
 
-    fn check(&self, claims: &Claims) -> Result<(), Refused> {
+    /// 名乗りを確かめ、鍵の会話のプロバイダを返す。
+    fn check(&self, claims: &Claims) -> Result<Option<String>, Refused> {
         let who = self.who;
         let (row, actor) = self
             .desk
             .read(|reader| Ok((reader.thread_row(who)?, reader.thread_actor(who)?)))?;
         let row = row.ok_or_else(Refused::unknown_caller)?;
         let own = format!("acz:thread/{}", thread(who));
-        checked(claims, &actor.unwrap_or(own), row.provider.as_deref())
+        checked(claims, &actor.unwrap_or(own), row.provider.as_deref())?;
+        Ok(row.provider)
     }
 }
 
@@ -122,6 +128,7 @@ fn checked(claims: &Claims, actor: &str, provider: Option<&str>) -> Result<(), R
 pub struct Acting<'a> {
     desk: &'a Desk,
     me: ThreadId,
+    provider: Option<String>,
     id: Ulid,
     name: &'static str,
     input: Value,
@@ -148,16 +155,34 @@ impl Acting<'_> {
         op: impl FnOnce(MessageId, ThreadId) -> MessageOp,
         body: &str,
     ) -> Result<Done, Refused> {
-        self.once(|writer, operation| {
-            let op = |new: &mut Fresh<'_, '_>| op(new.message(), self.me);
+        let mut to = None;
+        let done = self.once(|writer, operation| {
+            let op = |new: &mut Fresh<'_, '_>| {
+                let op = op(new.message(), self.me);
+                if let MessageOp::Send { to: peer, .. } = op {
+                    to = Some(peer);
+                }
+                op
+            };
             writer.message_by(operation, self.me, op, body)
+        });
+        done.map_err(|why| match to {
+            Some(to) => self.unseen(to, why),
+            None => why,
         })
     }
 
     /// 起動して、最初の依頼を送る。
-    pub fn start(&self, new: &NewThread, confirm: bool, request: &str) -> Result<Done, Refused> {
+    /// `profile` は、Profileの名前。
+    pub fn start(
+        &self,
+        new: &NewThread,
+        profile: &str,
+        confirm: bool,
+        request: &str,
+    ) -> Result<Done, Refused> {
         self.once(|writer, operation| {
-            writer.start_thread(operation, self.me, new, confirm, request)
+            writer.start_thread(operation, self.me, new, profile, confirm, request)
         })
     }
 
@@ -170,7 +195,35 @@ impl Acting<'_> {
             input: self.input.clone(),
         };
         let stop = |runner: &Runner| runner.stop(to, Stopper::Thread(self.me), request);
-        Ok(self.told(settled(self.desk.talks.ask(stop))?.into()))
+        match settled(self.desk.talks.ask(stop)) {
+            Ok(done) => Ok(self.told(done.into())),
+            Err(why) => Err(self.unseen(to, why)),
+        }
+    }
+
+    /// 操作する会話の、作業場所。
+    pub fn workspace(&self) -> Result<Ulid, Refused> {
+        let row = self.desk.read(|reader| reader.thread_row(self.me))?;
+        let place = row.and_then(|row| row.workspace.parse().ok());
+        place.ok_or_else(Refused::unknown_caller)
+    }
+
+    /// 何もできない相手への操作を、断った後の答え。
+    ///
+    /// 保存の中では、いつも「ない」と断る。`acz thread status` と `thread read` で読める会話なら、「ない」では
+    /// 食い違うので、「権限がない」に替える。読めない会話は、ない会話と、文字まで同じ答えのままにする。
+    /// もう断った後なので、読む時がずれても、許すことにはならない。値の計算は長いので、保存を待たせない所で行う。
+    fn unseen(&self, to: ThreadId, why: Refused) -> Refused {
+        let Some(provider) = self.provider.clone().filter(|_| why.is_not_found()) else {
+            return why;
+        };
+        let reader = For::Ai(Provider(provider));
+        // 確かめられなければ、「ない」のまま
+        let seen = self.desk.read_apart(|open| open.is_readable(to, &reader));
+        match seen.unwrap_or(false) {
+            true => why.without_permission(),
+            false => why,
+        }
     }
 
     /// 送り直しと見分けるための、操作した会話。

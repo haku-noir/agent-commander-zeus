@@ -3,7 +3,8 @@
 //! 会話の間の操作は、すべて [`super::step`] で保存する。その入口で [`check`] を呼ぶので、どの口から来ても、権限の
 //! ない操作は保存も配送もされない。権限と関係は、同じ保存の中で、今のDBから読む。
 //!
-//! 相手に何もできない会話には、相手がないのと同じ答えを返す。断る答えから、ほかの会話があることを知らせない。
+//! 何もできない相手は、ここでは、ないものとして断る。読める会話なら「権限がない」に替えるのは、保存の外（サーバーの
+//! `desk/agents.rs`）。値の計算が長く、保存を待たせるため。
 
 use acz_rules::{
     Denied, MessageId, MessageKind, MessageOp, Op, Permit, Range, Reach, Refusal, Rule, StartPlace,
@@ -11,14 +12,14 @@ use acz_rules::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::names::id;
+use super::names::{self, id};
 use super::notes;
 use super::places::{ChangeError, NewThread, make_thread, pass_names};
 use super::profiles::{self, ProfileContent};
 use super::with::{self, Letter, With};
 use super::{Answer, Ask, Checked, Fresh, Once, Standing, TurnError, save_step};
 use crate::db::{Reader, WriteTx, Writer};
-use crate::{Applied, Operation};
+use crate::{Applied, Operation, Ulid};
 
 struct Seat {
     workspace: String,
@@ -68,6 +69,22 @@ fn relations(
     ];
     let all = all.into_iter().filter(|(_, is)| *is);
     Ok(all.map(|(range, _)| range).collect())
+}
+
+/// `me` から見た、`to` との関係の名前。どちらかがなければ、空
+pub(crate) fn related(
+    conn: &Connection,
+    me: &str,
+    to: &str,
+) -> Result<Vec<&'static str>, TurnError> {
+    let (Some(mine), Some(its)) = (seat(conn, me)?, seat(conn, to)?) else {
+        return Ok(vec![]);
+    };
+    let all = match me == to {
+        true => vec![],
+        false => relations(conn, (me, &mine), (to, &its))?,
+    };
+    Ok(all.into_iter().map(names::range).collect())
 }
 
 fn content(conn: &Connection, seat: &Seat) -> Result<ProfileContent, TurnError> {
@@ -225,12 +242,15 @@ fn may_start(
 
 impl Writer {
     /// 会話が、別の会話を起動し、最初の依頼を送る。起動の権限だけで足りる。会話、依頼、操作IDを、一度に保存する。
-    /// `request` は、依頼の本文
+    /// `request` は、依頼の本文。`profile` は、起動するProfileの名前で、`new.profile` は見ない。
+    ///
+    /// プロバイダは、渡されたもの、Profileの値、起動する側と同じもの、の順に決める
     pub fn start_thread(
         &mut self,
         operation: &Operation<'_>,
         me: ThreadId,
         new: &NewThread,
+        profile: &str,
         confirm: bool,
         request: &str,
     ) -> Result<Once, ChangeError> {
@@ -242,6 +262,19 @@ impl Writer {
             let place = start_place(tx.conn(), &mine, &own, &new.workspace.to_string())?;
             let check =
                 |conn: &Connection, role: &ProfileContent| may_start(conn, place, &own, role);
+            let sql = "SELECT id, (SELECT provider FROM threads WHERE id = ?2) FROM profiles
+                       WHERE name = ?1 AND archived_at IS NULL";
+            let found = tx.conn().query_row(sql, params![profile, id(me.0)], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            });
+            let found = found.optional()?.ok_or(ChangeError::NotThere("Profile"))?;
+            let role = profiles::latest(tx.conn(), &found.0)?;
+            let role = role.and_then(|role| role.content.run.provider);
+            let new = &NewThread {
+                profile: Some(Ulid::from_number(names::number(&found.0)?)),
+                provider: new.provider.clone().or(role).or(found.1),
+                ..new.clone()
+            };
             let with = written(tx, Rule::M1, me, request)?;
             let (to, mut items) = make_thread(tx, new, Some(me), check)?;
             let mut fresh = Fresh::new(tx);

@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{ThreadId, TurnSet};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
-use acz_store::{CutTurn, GivenItem, Reader, SharedRow, TurnError, Ulid};
+use acz_store::{CutTurn, GivenItem, Reader, SentLetter, SharedRow, TurnError, Ulid};
 
 use super::env::pick;
 use super::rules::{self, Now, Opened};
@@ -92,7 +92,10 @@ impl Scene for TalkScene {
         let found = self.read(|reader| {
             let row = reader.thread_row(who)?;
             let place = reader.gate_facts(who)?.map(|facts| facts.place);
-            Ok((row.zip(place), reader.pass_names()?, reader.cut_turn(who)?))
+            let cut = reader.cut_turn(who)?;
+            let sent = cut.as_ref().map(|cut| reader.letters_of(who, cut.number));
+            let cut = cut.zip(sent.transpose()?);
+            Ok((row.zip(place), reader.pass_names()?, cut))
         });
         let (found, mut names, cut) = found.map_err(PrepareError::Materials)?;
         let (row, place) = found.ok_or_else(|| cannot("この会話は、もうない"))?;
@@ -148,7 +151,7 @@ impl Scene for TalkScene {
         let (shared, local) = (versions(&now.shared), versions(&now.local));
         let changed = told.map(|told| rules::changed(&now, &rules, &told));
         let mut input = letters::text(&turn.inputs);
-        let cut = cut.map(|cut| cut_words(&cut));
+        let cut = cut.map(|(cut, sent)| cut_words(&cut, &sent));
         let news = changed.as_deref().and_then(rules::words);
         for added in [&news, &cut].into_iter().flatten() {
             input.text = format!("{added}\n\n{}", input.text);
@@ -202,7 +205,7 @@ impl Scene for TalkScene {
 
 /// 前の応答が途中で終わったことを、エージェントに伝える文。どのプロバイダも、CLIごと止まったときのことは覚えて
 /// いない。利用者が止めたときも、道具の途中だったかもしれないので、同じに伝える。
-fn cut_words(cut: &CutTurn) -> String {
+fn cut_words(cut: &CutTurn, sent: &[SentLetter]) -> String {
     let why = match (cut.why.as_str(), &cut.by) {
         ("stopped", None) => "利用者が止めた",
         ("stopped", Some(_)) => "別の会話から止められた",
@@ -213,9 +216,11 @@ fn cut_words(cut: &CutTurn) -> String {
         ("process_exit", _) => "CLIのプロセスが終わった",
         _ => "失敗した",
     };
+    let sent = letters::sent_words(sent).map(|sent| format!("\n{sent}"));
+    let sent = sent.unwrap_or_default();
     format!(
         "[ACZからの知らせ。利用者の文ではない]\n前の応答は、{why}ので、途中で終わっている。最後に行っていた操作は、\
-         済んだか分からない。もう一度行う前に、済んでいるかを確かめる。\n[知らせの終わり]"
+         済んだか分からない。もう一度行う前に、済んでいるかを確かめる。{sent}\n[知らせの終わり]"
     )
 }
 

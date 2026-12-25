@@ -13,6 +13,8 @@ mod repositories;
 mod settings;
 mod threads;
 
+pub(super) use threads::title_of;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use acz_store::{Applied, Item, Page, Ulid};
@@ -137,7 +139,7 @@ fn limit(asked: Option<usize>) -> Result<usize, Refused> {
 }
 
 /// 利用者が画面で書いた、短い名前。空なら `None`。
-fn short(text: Option<&str>, what: &str) -> Result<Option<String>, Refused> {
+pub(super) fn short(text: Option<&str>, what: &str) -> Result<Option<String>, Refused> {
     const LONGEST: usize = 200;
     let text = text.unwrap_or_default().trim();
     if text.chars().count() > LONGEST || text.chars().any(char::is_control) {
@@ -165,7 +167,7 @@ fn variable_names(mut names: Vec<String>) -> Result<Vec<String>, Refused> {
 }
 
 /// 会話で使える、プロバイダの名前。
-fn provider(name: String) -> Result<String, Refused> {
+pub(super) fn provider(name: String) -> Result<String, Refused> {
     match PROVIDERS.contains(&name.as_str()) {
         true => Ok(name),
         false => {

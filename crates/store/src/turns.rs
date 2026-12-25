@@ -36,6 +36,7 @@ use crate::StoreError;
 use crate::db::WriteTx;
 use crate::talk::Unsettled;
 
+pub(crate) use agents::related;
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use freeze::RepositoryPlace;
 pub use grants::Together;
@@ -57,9 +58,11 @@ pub use pushed::{
     Allowing, SendEnd, StoredRef, ToSend, UnsettledPush, push_step_name, send_why_words,
 };
 pub use restart::Started;
+pub(crate) use screen::held;
 pub use screen::{
     ApprovalRow, CutResult, CutTurn, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow, InputRow,
-    NoticeRow, Page, PushRow, RepositoryRow, ThreadRow, ToldRules, TurnRow, WorkspaceRow,
+    NoticeRow, Page, PushRow, RepositoryRow, SentLetter, ThreadRow, ToldRules, TurnRow,
+    WorkspaceRow,
 };
 pub use session::Session;
 pub use view::{About, InputText, Standing, Watched};

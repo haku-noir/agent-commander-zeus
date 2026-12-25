@@ -568,3 +568,153 @@ fn what_the_server_refuses_comes_back_in_the_words_of_the_contract() {
     let kept = "SELECT count(*) FROM requests WHERE operation IN ('send', 'reply', 'withdraw')";
     assert_eq!(pair.house.one(kept), "1");
 }
+
+/// 起動した相手の、作業場所の中だけの台本に替える権限と、二つの会話が同じ場所にいる形。相手はこれから起動する。
+fn leader(kind: Kind, script: &Script) -> House {
+    let house = House::new(kind, script);
+    house.sql(
+        r#"INSERT INTO profiles (id, name, created_at) VALUES ('00000000000000000000000050', '担当', 'x');
+        INSERT INTO profile_versions SELECT '00000000000000000000000050', 1, '', '', '{}', '{"contact":["starter"]}', '[]', '{}', 'x';
+        INSERT INTO profile_versions SELECT profile_id, version + 1, '', '', '{}',
+            '{"start":["same_workspace"],"instruct":["started"],"stop":["started"],"contact":["starter","started"]}', '[]', '{}', 'x'
+            FROM profile_versions WHERE profile_id <> '00000000000000000000000050'"#,
+    );
+    house
+}
+
+/// 会話ごとの、Turnの状態。`started` なら、起動した相手のもの。
+fn turns_of(started: bool) -> String {
+    let is = if started { "NOT" } else { "" };
+    format!(
+        "SELECT group_concat(state, ' ') FROM (SELECT state FROM turns JOIN threads AS t ON t.id = thread_id
+         WHERE started_by IS {is} NULL ORDER BY number)"
+    )
+}
+
+/// 値を書いて、先へ進める。
+fn go_on(house: &House, started: bool, states: &str, file: &str) {
+    house.until(&turns_of(started), states);
+    let set = r#"UPDATE turns SET ai = '{"all":"allow"}' WHERE state = 'sent' AND ai IS NULL"#;
+    house.sql(set);
+    house.go(file);
+}
+
+/// 起動して依頼し、様子を見て、止める。止まったことは、起動した側に届く
+#[test]
+fn acz_51_a_started_talk_is_seen_stopped_and_told_of() {
+    each(|kind| {
+        let start = [
+            "thread",
+            "start",
+            "--profile",
+            "担当",
+            "--body",
+            "並べ替えを頼む\n二行目",
+            "--json",
+        ];
+        let list = ["thread", "status", "--json"];
+        let one = ["thread", "status", "<id.txt", "--json"];
+        let stop = ["thread", "stop", "<id.txt", "--json"];
+        // 同じ作業場所なので、台本も同じ。初めに開くのが起動する側、次が相手
+        let script = kind.begin(Script::new().with(launch(1))).with(wait("1.go"));
+        let script = script.with(acz_run(&start)).with(wait("2.go"));
+        let script = script
+            .with(acz_run(&list))
+            .with(acz_run(&one))
+            .with(acz_run(&stop));
+        let script = idle(kind, script.then("complete"));
+        let script = kind.begin(script.with(launch(2))).then("hold");
+        let house = leader(kind, &script);
+        let _live = house.start();
+        house.say("始めて");
+        go_on(&house, false, "sent", "1.go");
+        house.until(&turns_of(true), "sent");
+        house.records.wait_do("hold");
+        let id = house.one("SELECT id FROM threads WHERE started_by IS NOT NULL");
+        std::fs::write(house.at("work/id.txt"), &id).unwrap();
+        go_on(&house, true, "sent", "2.go");
+        house.until(&turns_of(true), "interrupted");
+        // 止まったことが、待っている側に届く
+        house.until(
+            "SELECT count(*) FROM turn_inputs WHERE kind = 'halted'",
+            "1",
+        );
+        house.records.wait("知らせ", |one| {
+            one["kind"] == "stdin" && one.to_string().contains("途中で止まった")
+        });
+
+        let all = commands(&house.records);
+        for (code, out, said) in &all {
+            assert_eq!(
+                (*code, &out["ok"]),
+                (0, &json!(true)),
+                "{kind:?} {out} {said}"
+            );
+        }
+        let reference = json!(format!("acz:thread/{id}"));
+        assert_eq!(all[0].1["data"]["items"][0]["ref"], reference);
+        for (_, out, said) in &all[1..3] {
+            let item = &out["data"]["items"][0];
+            assert_eq!(
+                (
+                    &item["ref"],
+                    &item["title"],
+                    &item["now"],
+                    &item["provider"]
+                ),
+                (
+                    &reference,
+                    &json!("並べ替えを頼む"),
+                    &json!("answering"),
+                    &json!(kind.name())
+                ),
+                "{kind:?} {out}"
+            );
+            assert_eq!(item["relations"], json!(["started", "same_workspace"]));
+            assert_eq!((said.as_str(), &out["op"]), ("", &Value::Null));
+        }
+        assert_eq!(arrived(&house.records).matches("並べ替えを頼む").count(), 1);
+        let held = "SELECT reason || (peer <> thread_id) FROM thread_holds";
+        assert_eq!(house.one(held), "stopped1");
+    });
+}
+
+/// 応答が途中で終わったら、その間に送ったものを、次の入力に添える。もう一度送らせないため
+#[test]
+fn what_a_cut_answer_had_sent_is_told_with_the_next_input() {
+    let kind = Kind::Claude;
+    let mine = |peer: &str| {
+        let send = [
+            "send",
+            "--to",
+            peer,
+            "--kind",
+            "request",
+            "--body",
+            "本文は添えない",
+        ];
+        let script = kind
+            .begin(Script::new().with(launch(1)))
+            .with(acz_run(&send));
+        idle(kind, script.then("hold").with(launch(2)))
+    };
+    let pair = Pair::new(kind, mine, &idle(kind, Script::new()));
+    let live = pair.house.start();
+    pair.house.say("始めて");
+    pair.house.wait_do("hold");
+    let id = pair.house.one("SELECT id FROM messages");
+    live.kill();
+    let _live = pair.house.start();
+    pair.house.say("続けて");
+    let second = pair.house.records.launch(2);
+    second.wait("続きの入力", |one| {
+        one["kind"] == "stdin" && one.to_string().contains("続けて")
+    });
+    let told: String = second.of("stdin").iter().map(Value::to_string).collect();
+    assert!(told.contains("もう一度送らない"), "{told}");
+    assert!(
+        told.contains(&format!("依頼 {id}（送り先：acz:thread/{}）", pair.peer)),
+        "{told}"
+    );
+    assert!(!told.contains("本文は添えない"));
+}

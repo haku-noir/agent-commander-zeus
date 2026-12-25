@@ -8,6 +8,7 @@
 
 mod changed;
 mod read;
+mod status;
 
 use acz_rules::{Reader as For, Visibility, veil};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -21,6 +22,7 @@ use crate::{StoreError, Ulid};
 
 pub use changed::{ChangeKind, Since};
 pub use read::Range;
+pub use status::{StatusRow, Statuses};
 
 /// 一度に開ける参照の数
 pub const MOST_REFS: usize = 50;
@@ -422,11 +424,6 @@ impl Shot<'_> {
             .optional()?;
         let who = actor(who);
         let Some(range) = range else {
-            let sql = "SELECT max(t.created_at, ifnull(t.archived_at, ''),
-                    ifnull((SELECT max(at) FROM notes WHERE thread_id = ?1), ''),
-                    ifnull((SELECT max(max(created_at, ifnull(sent_at, ''), ifnull(received_at, ''),
-                        ifnull(ended_at, ''))) FROM turns WHERE thread_id = ?1), ''))
-                FROM threads AS t WHERE id = ?1";
             let whole = talk.whole.clone();
             return Ok(Found::Item(Box::new(Item {
                 status: "ok",
@@ -434,7 +431,7 @@ impl Shot<'_> {
                 summary: self.summary(id)?,
                 state: standing(talk.archived),
                 rev: talk.rev,
-                at: self.conn.query_row(sql, [id], |row| row.get(0))?,
+                at: status::moved_at(self.conn, id)?,
                 ai: whole,
                 titled: None,
                 actor: Some(who),
