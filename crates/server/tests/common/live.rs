@@ -393,6 +393,11 @@ impl House {
 
     /// サーバーが止まっている間に、不明のTurnを「届いたもの」とする。決めた数を返す。
     pub fn settle_unknown(&self) -> usize {
+        self.decide_unknown(false)
+    }
+
+    /// サーバーが止まっている間に、不明のTurnを、もう一度送るか、「届いたもの」とする。決めた数を返す。
+    pub fn decide_unknown(&self, resend: bool) -> usize {
         let numbers = "SELECT group_concat(number) FROM turns WHERE state = 'unknown'";
         let numbers = self.one(numbers);
         let numbers: Vec<u64> = numbers.split(',').filter_map(|n| n.parse().ok()).collect();
@@ -400,7 +405,7 @@ impl House {
         for no in &numbers {
             let resolve = Op::Resolve {
                 target: ResolveTarget::Turn(TurnNo(*no)),
-                resend: false,
+                resend,
             };
             let none = With::default();
             writer.turn(self.who, |_| resolve, &none).unwrap();

@@ -383,3 +383,45 @@ fn acz_7_the_next_input_says_that_the_answer_before_was_cut() {
         assert_eq!(turns["turns"][1]["inputs"][0]["body"], json!("二番"));
     });
 }
+
+/// 一文を添えて送った入力が、受領の前に切れても、次に送るときに、もう一度添える。前の応答が切れたことが、一度も
+/// 伝わらないままにしない
+#[test]
+fn acz_7_a_cut_answer_is_told_even_after_an_unreceived_input() {
+    const NOTE: &str = "途中で終わっている。最後に行っていた操作は";
+    each(|kind| {
+        let script = kind.begin(Script::new().with(launch(1)));
+        let script = script.with(text("途中")).then("hold").with(launch(2));
+        let silent = json!({ "do": "await_input", "silent": true });
+        let still = json!({ "do": "wait", "file": "never" });
+        let script = script.with(silent).with(still).with(launch(3));
+        let script = kind.begin(script).then("complete");
+        let house = House::new(kind, &kind.begin(script).then("complete"));
+        let live = house.start();
+        house.say("一番");
+        house.wait_do("hold");
+        house.until("SELECT count(received_at) FROM turns", "1");
+        live.kill();
+        let live = house.start();
+        house.until(STATES, "interrupted:server_crash");
+        house.say("二番");
+        house.wait_do("wait");
+        assert_eq!(house.arrivals(NOTE), 1, "{kind:?}");
+        live.kill();
+        house.sql("UPDATE meta SET crashed_at = NULL");
+        let live = house.start();
+        house.until(STATES, "interrupted:server_crash unknown");
+        live.kill();
+        // 送り直すと決める。一文なしで届くと、前の応答が切れたことが、伝わらない
+        assert_eq!(house.decide_unknown(true), 1);
+        house.sql("UPDATE meta SET crashed_at = NULL");
+        let _live = house.start();
+        let done = "interrupted:server_crash interrupted:decided completed";
+        house.until(STATES, done);
+        assert_eq!(house.arrivals("二番"), 2, "{kind:?}");
+        assert_eq!(house.arrivals(NOTE), 2, "{kind:?}");
+        house.say("三番");
+        house.until(STATES, &format!("{done} completed"));
+        assert_eq!(house.arrivals(NOTE), 2, "{kind:?}");
+    });
+}

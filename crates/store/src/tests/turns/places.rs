@@ -521,3 +521,64 @@ mod registering_again {
         }
     }
 }
+
+/// 途中で終わったことは、最後に受領したTurnで決める。受領されずに終わったTurnが挟まっても、失われない
+#[test]
+fn a_cut_answer_is_told_until_a_later_one_is_received() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let reader = Reader::open(&place.root).unwrap();
+    let cut = || {
+        reader
+            .cut_turn(A)
+            .unwrap()
+            .map(|cut| (cut.number.0, cut.why))
+    };
+    let failed = || Some((1, "failed".to_string()));
+    let exit = |writer: &mut Writer, token| {
+        let cause = Cause::ProcessExit;
+        op(writer, A, Op::Interrupt { token, cause });
+    };
+    say(&mut writer, A, "一");
+    let token = send(&mut writer, A);
+    assert_eq!(cut(), None);
+    op(&mut writer, A, Op::Ack { token });
+    assert_eq!(cut(), None, "応答している間は、まだ途中で終わっていない");
+    let cause = Cause::Failed;
+    op(&mut writer, A, Op::Interrupt { token, cause });
+    assert_eq!(cut(), failed());
+
+    // 不明から、送り直すと決めた。次に、送り直した分も受領されず、届いたものとした
+    say(&mut writer, A, "二");
+    for (turn, resend) in [(2, true), (3, false)] {
+        let token = send(&mut writer, A);
+        exit(&mut writer, token);
+        assert_eq!(cut(), failed());
+        let target = ResolveTarget::Turn(TurnNo(turn));
+        op(&mut writer, A, Op::Resolve { target, resend });
+        assert_eq!(cut(), failed());
+    }
+    // 待ちに一度戻って、二度目も何も出さずに終わった
+    say(&mut writer, A, "三");
+    for _ in 0..2 {
+        let token = send(&mut writer, A);
+        op(&mut writer, A, Op::Return(ReturnProof::SilentExit(token)));
+        assert_eq!(cut(), failed());
+    }
+    // 受領したら、そのTurnで決まる。終われば、もう知らせない
+    say(&mut writer, A, "四");
+    let token = send(&mut writer, A);
+    assert_eq!(cut(), failed());
+    op(&mut writer, A, Op::Ack { token });
+    assert_eq!(cut(), None);
+    complete(&mut writer, A, token);
+    assert_eq!(cut(), None);
+
+    // 取り消したTurnは見ない
+    say(&mut writer, A, "五");
+    let token = answering(&mut writer, A);
+    exit(&mut writer, token);
+    assert_eq!(cut(), Some((6, "process_exit".into())));
+    place.raw("UPDATE turns SET undone = 1 WHERE number = 6");
+    assert_eq!(cut(), None);
+}
