@@ -99,6 +99,8 @@ fn acz_56_what_was_told_is_told_again() {
     let found = [spot(Field::Utterance, 1), spot(Field::ToolResult, 2)];
     assert_eq!((Told::from(&look).found, look.total), (found.to_vec(), 3));
     assert_eq!(told.found, found);
+    // 消しても残る所は、消す前にも同じに示す
+    assert_eq!(Told::from(&look).outside, told.outside);
     assert!(told.erased && !told.pending);
     assert_eq!(told.backups_erased, 2);
     let [file] = &told.outside[..] else {
@@ -186,6 +188,12 @@ fn an_erasure_that_ends_by_itself_is_no_longer_pending() {
     };
     let told = writer.redact(accepted).unwrap().done().told;
     assert!(told.pending && told.backups_erased == 1, "{told:?}");
+    let waits = told.outside.last().unwrap();
+    assert_eq!(
+        (waits.kind, &waits.place),
+        (BeyondKind::UnusableBackup, &id.to_string())
+    );
+    assert!(waits.at.is_some());
     let kept: i64 = one(
         &place,
         "SELECT json_extract(result, '$.pending') FROM erasures",
@@ -196,6 +204,7 @@ fn an_erasure_that_ends_by_itself_is_no_longer_pending() {
     let mut writer = place.open().unwrap();
     let wanted = Told {
         pending: false,
+        outside: vec![],
         ..told
     };
     assert_eq!(sent_again(&mut writer, &first), Some(wanted));
@@ -285,16 +294,36 @@ fn every_place_is_told_as_a_field_of_the_contract() {
     let told = Told::from(&look);
     let sum: u64 = told.found.iter().map(|one| one.count).sum();
     assert_eq!(sum, look.total);
-    let talks = |one: &Spot| {
-        let reference = one.reference.as_ref();
-        reference.is_none_or(|one| one.starts_with("acz:thread/"))
+    let kinds = |field| {
+        let of = told
+            .found
+            .iter()
+            .filter(move |one: &&Spot| one.field == field);
+        let kinds = of.map(|one| {
+            one.reference
+                .as_ref()?
+                .split(['/', ':'])
+                .nth(1)
+                .map(str::to_owned)
+        });
+        kinds.collect::<std::collections::BTreeSet<_>>()
     };
-    assert!(told.found.iter().all(talks), "{told:?}");
+    let named = |name: &str| Some(name.to_owned());
+    // 開ける参照があれば付ける
+    assert!(
+        kinds(Field::Instructions).contains(&named("profile")),
+        "{told:?}"
+    );
+    assert!(
+        kinds(Field::Setting).is_superset(&[None, named("workspace")].into()),
+        "{told:?}"
+    );
+    assert_eq!(kinds(Field::FileName), [named("thread")].into());
     let mut fields: Vec<_> = told.found.iter().map(|one| one.field).collect();
     assert!(fields.is_sorted());
     fields.dedup();
-    // 残る一つは発言。元の行が、道具の呼び出しのため
-    assert_eq!(fields.len(), 13, "{fields:?}");
+    // 残る一つは発言。元の行が、道具の呼び出しと結果のため
+    assert_eq!(fields.len(), 15, "{fields:?}");
     assert!(!fields.contains(&Field::Utterance));
 }
 

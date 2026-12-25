@@ -48,17 +48,9 @@ fn thread(id: &str, turn: &str) -> String {
 /// 約束の例のとおりに答える
 #[test]
 fn every_example_of_the_contract_is_answered_as_written() {
-    let folder = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../contracts/acz-io/examples"
-    );
-    let read = |file: std::io::Result<fs::DirEntry>| -> Value {
-        serde_json::from_str(&fs::read_to_string(file.unwrap().path()).unwrap()).unwrap()
-    };
-    let mut examples: Vec<Value> = fs::read_dir(folder).unwrap().map(read).collect();
     // 版は tests/version.rs、消す操作は tests/redact.rs で確かめる
-    examples.retain(|one| one["op"] != "redact" && one["op"] != "version");
-    assert_eq!(examples.len(), 27);
+    let examples = world::examples(|op| !["redact", "version"].contains(&op));
+    assert_eq!(examples.len(), 30);
     let check = |example: &Value| {
         let name = example["name"].as_str().unwrap();
         let world = World::of(name);
@@ -125,7 +117,8 @@ fn acz_23_nothing_withheld_is_in_any_answer() {
     }
     // 送れるTurnは、題がなくても読める
     let got = ask(&world, "ai:codex", &["resolve", &turns[0]]);
-    assert_eq!(got["data"]["items"][0]["title"], "（題は返せません）");
+    assert_eq!(got["data"]["items"][0]["title"], "会話");
+    assert_eq!(got["data"]["items"][0]["hidden"], json!(["title"]));
     assert_eq!(got["warnings"][0]["code"], "title_withheld");
     assert_eq!(got["warnings"][0]["ref"], turns[0]);
 }
@@ -143,7 +136,8 @@ fn the_index_never_gets_a_title_looser_than_it_is() {
         "index",
         &["resolve", &open, &thread(LEAD, "#turn=11")],
     );
-    assert_eq!(got["data"]["items"][0]["title"], "（題は返せません）");
+    assert_eq!(got["data"]["items"][0]["title"], "会話");
+    assert_eq!(got["data"]["items"][1].get("hidden"), None);
     assert_eq!(got["data"]["items"][1]["title"], "撮った日で並べ替える");
     // どのAIにも送れない会話は、`index` にも返さない
     world.run(&format!(
@@ -184,9 +178,17 @@ fn a_sent_turn_without_a_value_goes_nowhere() {
 fn what_an_utterance_points_to_is_not_revealed() {
     let world = World::new();
     let four = thread(LEAD, "#turn=4");
-    let sender = |reader: &str| {
+    let turn = |reader: &str| {
         let got = ask(&world, reader, &["thread", "read", &four]);
-        got["data"]["turns"][0]["utterances"][0]["speaker"].clone()
+        got["data"]["turns"][0].clone()
+    };
+    let sender = |reader: &str| {
+        let turn = turn(reader);
+        // 伏せたことは、そのTurnの直下にだけ示す
+        let hidden = turn.get("hidden").is_some();
+        let speaker = turn["utterances"][0]["speaker"].clone();
+        assert_eq!(hidden, speaker.get("thread").is_none(), "{reader}");
+        speaker
     };
     assert_eq!(sender("index")["thread"], thread(DIR, "#turn=3"));
     // 送り手は、依頼を書いた後に、codexに送れないものを開いた
@@ -196,6 +198,8 @@ fn what_an_utterance_points_to_is_not_revealed() {
         assert_eq!(sender.get("thread"), None, "{reader}");
         assert_eq!(sender["message"], format!("acz:message/{MSG}"), "{reader}");
     }
+    let hidden = json!(["utterances.0.speaker.thread"]);
+    assert_eq!(turn("index")["hidden"], hidden);
     assert_eq!(sender("human")["thread"], thread(DIR, "#turn=3"));
 
     world.turn(DIR, 19, (11, 0), Some(world::ALLOW), &["催促を読んだ"]);
@@ -372,7 +376,7 @@ fn what_an_agent_reads_is_written_down_first() {
         assert_eq!((code, &items[0]["status"]), (Some(0), &json!("ok")));
         assert_eq!(items[1], json!({"ref": strict, "status": "unavailable"}));
         // 題の方だけに制限がある
-        assert_eq!(items[2]["title"], "（題は返せません）");
+        assert_eq!(items[2]["title"], "会話");
         let mut codes: Vec<_> = got["warnings"]
             .as_array()
             .unwrap()

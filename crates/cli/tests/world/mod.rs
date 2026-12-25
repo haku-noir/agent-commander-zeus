@@ -9,19 +9,51 @@ use std::sync::Mutex;
 
 use acz_store::{DataRoot, SystemSource, Writer};
 use rusqlite::{Connection, params};
+use serde_json::Value;
 use tempfile::TempDir;
 
 pub const DIR: &str = "01QAP30VM0SK2MJHHSDZYQQ1XE";
 pub const LEAD: &str = "01QAP30VM0P3WHJWZ8S2GTZJ0Y";
 const GONE: &str = "01QAP30VM0GQ6T1MZB0W4K7E2D";
 const PLAIN: &str = "01QAP30VM0K5V9C3R8N2X6J1TF";
+/// LEADから質問され、codexに送れないTurn（LEADの11）を、送り手に持つ
+pub const WORK: &str = "01QAP30VM0NM418HTA2QJPQM4A";
 pub const MSG: &str = "01QAP4F2T0R9D5W3E7H1K8B6CQ";
+const ASKED: &str = "01QAP6A5B0J7M3X9V1C4D8N2ST";
 pub const GEN: &str = "01QAP30VM0H4N8P2C6F0Q9D7ZA";
 const PROFILE: &str = "01QAP30VM0B2Y7Q4Z9S5A1G3HN";
 const SPACE: &str = "01QAP30VM0E8J3M6X1T5R9V2WC";
 const USER: &str = "wmh:actor/01QAP30VM0M9AH7HZ0YVNAG2HK";
 pub const ALLOW: &str = r#"{"all":"allow"}"#;
 pub const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
+
+/// 約束の例のうち、`op` が `wanted` のもの。写しの束がまだ `0.9-r11` なので、次の束で変わる例と、足される例は、
+/// `tests/r12/` のものを使う：`resolve.mixed`、`resolve.title-hidden`、`thread-read.withheld-turn`、
+/// `thread-read.index-title-hidden`、`thread-read.sender-hidden`、`redact.look`、`redact.ok`、`redact.outside-threads`。
+/// 束 `0.9-r12` を写したら、`tests/r12/` を消す
+pub fn examples(wanted: impl Fn(&str) -> bool) -> Vec<Value> {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |folder: &str| -> BTreeMap<String, Value> {
+        let files = fs::read_dir(here.join(folder)).into_iter().flatten();
+        let read = |file: std::io::Result<fs::DirEntry>| {
+            let text = fs::read_to_string(file.unwrap().path()).unwrap();
+            let example: Value = serde_json::from_str(&text).unwrap();
+            (example["name"].as_str().unwrap().to_owned(), example)
+        };
+        files.map(read).collect()
+    };
+    let mut all = read("../../contracts/acz-io/examples");
+    for (name, next) in read("tests/r12") {
+        let before = all.insert(name.clone(), next.clone());
+        assert_ne!(
+            before,
+            Some(next),
+            "{name} は、もう写しにある。tests/r12/ を消す"
+        );
+    }
+    all.retain(|_, one| wanted(one["op"].as_str().unwrap()));
+    all.into_values().collect()
+}
 
 pub fn at(hour: u32, minute: u32) -> String {
     format!("2030-04-01T{hour:02}:{minute:02}:00.000Z")
@@ -88,11 +120,7 @@ impl World {
     /// 作るのに時間がかかるので、同じ中身のものは、一度だけ作って写す
     fn made(name: &str) -> Self {
         static MADE: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
-        let special = [
-            "changes.automation",
-            "thread-read.undone",
-            "thread-read.lost-turn",
-        ];
+        let special = ["changes.automation", "thread-read.lost-turn"];
         let name = if special.contains(&name) { name } else { "" };
         let mut made = MADE.lock().unwrap();
         let bytes = made.entry(name.into()).or_insert_with(|| {
@@ -158,13 +186,12 @@ impl World {
             }
             world.turn(DIR, no.into(), (hour, minute), Some(ALLOW), said);
             if no == 9 {
-                // 終わり方が、例によって違う
-                let stopped = name == "thread-read.undone";
-                world.end(DIR, 9, at(9, 45), stopped);
+                world.end(DIR, 9, at(9, 45), true);
                 world.run("UPDATE turns SET undone = 1 WHERE number = 9");
             }
         }
         world.lead();
+        world.work();
         world.turn(PLAIN, 1, (10, 0), Some(ALLOW), &["応答"]);
         let automation = "wmh:actor/01QAP3BV6033TKGKARQJRVQ85W";
         let tightened_by = (name == "changes.automation").then_some(automation);
@@ -189,6 +216,7 @@ impl World {
         for (thread, title, profile, rev, value) in [
             (DIR, "写真整理アプリの相談", other.as_str(), 1, ALLOW),
             (LEAD, "撮った日で並べ替える", PROFILE, 18, ALLOW),
+            (WORK, "撮影日を読み取る", PROFILE, 1, ALLOW),
             (GONE, "消す会話", PROFILE, 1, ALLOW),
             (PLAIN, "別の相談", PROFILE, 1, NO_CODEX),
         ] {
@@ -201,7 +229,8 @@ impl World {
             "UPDATE threads SET title = NULL, deleted_at = '{start}' WHERE id = '{GONE}';
              INSERT INTO thread_actors VALUES
                  ('{DIR}', 'wmh:actor/01QAP32P707WWXBGT8WPVST1Q8', '{start}', NULL),
-                 ('{LEAD}', 'wmh:actor/01QAP34GT0EBFWZC64E2P2AQ6Y', '{start}', NULL);
+                 ('{LEAD}', 'wmh:actor/01QAP34GT0EBFWZC64E2P2AQ6Y', '{start}', NULL),
+                 ('{WORK}', 'wmh:actor/01QAP36BD0GTZ9MNBP5MRPMC16', '{start}', NULL);
              INSERT INTO notes VALUES ('{LEAD}', 1, json('{{\"last\":1,\"goal\":[{{\"id\":1,
                  \"text\":\"撮影日の読み取りと一覧の並べ替えを分けて進める\"}}]}}'), 'user', NULL, NULL, 0, '{start}')"
         ));
@@ -245,6 +274,19 @@ impl World {
         self.given(LEAD, 11, "wmh:report/1", NO_CODEX);
     }
 
+    /// LEADのTurn 11からの質問と、その答え。書いたのは、LEADが、codexに送れないものを読む前
+    fn work(&self) {
+        self.run(&format!(
+            "INSERT INTO messages (id, kind, from_thread, from_turn, reply_thread, to_thread, body, written_reads,
+                 stage, created_at)
+             VALUES ('{ASKED}', 'question', '{LEAD}', 11, '{LEAD}', '{WORK}',
+                 '撮影日のない写真を、どう並べるつもりですか。', 0, 'open', '{}')",
+            at(9, 57)
+        ));
+        let said = ["一覧の最後にまとめる案です。"];
+        self.turn(WORK, 13, (9, 58), Some(ALLOW), &said);
+    }
+
     pub fn given(&self, thread: &str, turn: i64, reference: &str, value: &str) {
         let sql = "INSERT INTO given_items (thread_id, turn, position, how, ref, source_ai, source_checked_at,
                        enforced_ai)
@@ -276,6 +318,7 @@ impl World {
                 person("写真の置き場所の鍵は token=made-up です。使い終わったら消します。")
             }
             (LEAD, 4) => format!("'request', NULL, '{DIR}', '{MSG}', NULL"),
+            (WORK, 13) => format!("'question', NULL, '{LEAD}', '{ASKED}', NULL"),
             (LEAD, 10) => {
                 "'wmh', '実装担当から、結果が届きました。', NULL, NULL, 'wmh:report/1'".into()
             }

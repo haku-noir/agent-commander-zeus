@@ -9,9 +9,8 @@ use std::process::{Command, Stdio};
 
 use acz_store::{BackupReason, SystemSource, Writer};
 use serde_json::{Value, json};
-use world::{ALLOW, DIR, LEAD, World, at, id};
+use world::{ALLOW, DIR, LEAD, WORK, World, at, id};
 
-const ASKER: &str = "01QAP30VM0NM418HTA2QJPQM4A";
 const USER: &str = "wmh:actor/01QAP30VM0M9AH7HZ0YVNAG2HK";
 const OP: &str = "01QAP8QZ00M6V3H9Q2E7J5S0YD";
 const KEY: &str = "hidden-word-77";
@@ -93,26 +92,25 @@ fn written(word: &str) -> World {
     fs::write(folder(&world).join(".env"), format!("KEY={word}\n")).unwrap();
     let work = folder(&world).to_string_lossy().into_owned();
     world.run(&format!(
-        "UPDATE workspaces SET path = '{work}', path_key = '{work}';
-         INSERT INTO threads (id, title, workspace_id, profile_id, provider, ai, rev, created_at)
-             SELECT '{ASKER}', '置き場所の相談', workspace_id, profile_id, provider, ai, 1, '{start}'
-             FROM threads WHERE id = '{DIR}'"
+        "UPDATE workspaces SET path = '{work}', path_key = '{work}'"
     ));
     world.event(LEAD, 7, "agent", Some(&format!("鍵は {word} です")));
     world.event(LEAD, 7, "tool_result", Some(&format!("{word}\n{word}")));
-    world.turn(ASKER, 14, (9, 41), Some(ALLOW), &["頼みました"]);
+    world.turn(WORK, 14, (10, 5), Some(ALLOW), &["頼みました"]);
     world.run(&format!(
         "INSERT INTO sessions (id, thread_id, provider, workspace_id, created_at)
-             SELECT '{0}', id, provider, workspace_id, '{start}' FROM threads WHERE id = '{ASKER}';
-         UPDATE turns SET session_id = '{0}' WHERE thread_id = '{ASKER}';
+             SELECT iif(id = '{LEAD}', '{0}', '{3}'), id, provider, workspace_id, '{start}' FROM threads
+             WHERE id IN ('{LEAD}', '{WORK}');
+         UPDATE turns SET session_id = (SELECT id FROM sessions AS s WHERE s.thread_id = turns.thread_id);
          INSERT INTO messages (id, kind, from_thread, from_turn, reply_thread, to_thread, enforced_ai, source_ai,
                  source_checked_at, body, written_reads, stage, created_at)
-             VALUES ('{1}', 'request', '{ASKER}', 14, '{ASKER}', '{DIR}', NULL, NULL, NULL, '鍵は {word}', 0,
+             VALUES ('{1}', 'request', '{WORK}', 14, '{WORK}', '{DIR}', NULL, NULL, NULL, '鍵は {word}', 0,
                  'open', '{2}');
-         INSERT INTO turn_files VALUES ('{LEAD}', 7, '.env')",
+         INSERT INTO turn_files VALUES ('{LEAD}', 7, '.env'), ('{WORK}', 14, 'notes.md')",
         id(5001),
         id(5002),
-        at(9, 41)
+        at(10, 5),
+        id(5004)
     ));
     world
 }
@@ -149,19 +147,16 @@ fn assert_gone(world: &World, word: &str) {
     assert!(found.is_empty(), "{found:?}");
     let again = redact(world, word, &["--dry-run"]).json();
     assert_eq!(again["data"]["found"], json!([]));
-    assert_eq!(again["warnings"], json!([]));
+    // 会話に見つからなければ、どのファイルを見ればよいか分からない。調べたとは言わない
+    assert_eq!(again["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(again["warnings"][0]["code"], "not_checked");
 }
 
 /// 約束の例のとおりに答える。例に、渡す文字列は書かれていない
 #[test]
 fn every_example_of_the_contract_is_answered_as_written() {
-    let check = |name: &str| {
-        let example = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../contracts/acz-io/examples"
-        );
-        let example = Path::new(example).join(format!("{name}.json"));
-        let example: Value = serde_json::from_str(&fs::read_to_string(example).unwrap()).unwrap();
+    let check = |example: &Value| {
+        let name = example["name"].as_str().unwrap();
         let word = match name {
             "redact.count-needed" => SHORT,
             _ => KEY,
@@ -179,7 +174,7 @@ fn every_example_of_the_contract_is_answered_as_written() {
                 assert_eq!(done.json()["ok"], true, "{}", done.out);
                 world.run(&format!(
                     "INSERT INTO approvals (id, thread_id, turn, kind, subject, state, created_at, decided_at)
-                         VALUES ('{0}', '{ASKER}', 14, 'run', json_object('command', 'echo {KEY}'), 'denied',
+                         VALUES ('{0}', '{WORK}', 14, 'run', json_object('command', 'echo {KEY}'), 'denied',
                              '{1}', '{1}');
                      INSERT INTO settings VALUES ('sample', '\"{KEY}\"', '{1}')",
                     id(5003),
@@ -212,17 +207,11 @@ fn every_example_of_the_contract_is_answered_as_written() {
             );
         }
     };
-    let names = [
-        "redact.agent",
-        "redact.count-needed",
-        "redact.look",
-        "redact.ok",
-        "redact.op-mismatch",
-        "redact.outside-threads",
-    ];
+    let examples = world::examples(|op| op == "redact");
+    assert_eq!(examples.len(), 6);
     std::thread::scope(|scope| {
-        for name in names {
-            scope.spawn(move || check(name));
+        for example in &examples {
+            scope.spawn(move || check(example));
         }
     });
 }
@@ -253,6 +242,7 @@ fn acz_46_nothing_is_left_and_the_same_is_told_again() {
     // 見つからなかった消去も、操作IDを覚える
     let nothing = "01QAP8QZ00M6V3H9Q2E7J5S0YE";
     let none = redact(&world, KEY, &["--op", nothing]).json();
+    assert_eq!(none["warnings"][0]["code"], "not_checked");
     assert_eq!(none["data"]["found"], json!([]));
     assert_eq!(
         (&none["data"]["erased"], &none["data"]["pending"]),
@@ -350,14 +340,21 @@ fn a_mark_and_a_newline_of_the_terminal_are_not_the_word() {
     assert_eq!(codes, ["revoke_secret", "newline_trimmed"]);
 }
 
-/// JSONを付けなければ、消しても残る所を、消す前にも示す
+/// 消しても残る所を、消す前にも、消した後と同じに並べる。作業フォルダを調べ切れていなければ、そう示す
 #[test]
-fn a_person_sees_what_stays_before_erasing() {
+fn what_stays_is_shown_before_erasing() {
     let world = written(KEY);
-    let args = ["redact", "--match", "-", "--as", USER, "--dry-run"];
-    let got = acz(&world, &[], &args, Some(KEY.as_bytes()));
-    let line = "消しても残る：claude に、2030-04-01T09:41:00.000Z まで送った分";
-    assert!(got.out.contains(line), "{}", got.out);
+    world.run(&format!(
+        "INSERT INTO turn_files VALUES ('{LEAD}', 7, '../out.txt')"
+    ));
+    let before = redact(&world, KEY, &["--dry-run"]).json();
+    let after = redact(&world, KEY, &[]).json();
+    assert_eq!(before["data"]["outside"], after["data"]["outside"]);
+    let kinds = before["data"]["outside"].as_array().unwrap().iter();
+    let kinds: Vec<_> = kinds.map(|one| one["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["provider_history", "workspace_file"]);
+    assert_eq!(before["warnings"][0]["code"], "not_checked");
+    assert_eq!(after["warnings"][1], before["warnings"][0]);
 }
 
 /// 使えない控えがあれば断り、承知したら続ける。残っている間は `pending`
@@ -383,6 +380,7 @@ fn an_unusable_backup_is_accepted_knowingly() {
         (&json!(true), &json!(true), &json!(1))
     );
     assert!(got["warnings"].to_string().contains("unusable_backup"));
+    assert_eq!(data["outside"][2]["kind"], "unusable_backup");
 }
 
 /// サーバーではないものが鍵を持っている間は、待たずに `busy`。データがなければ `unavailable`

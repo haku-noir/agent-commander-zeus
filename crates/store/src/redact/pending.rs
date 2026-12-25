@@ -213,9 +213,12 @@ pub(super) fn keep_told(
 
 fn write_finished(conn: &Connection, ops: [&String; 3]) -> Result<(), StoreError> {
     let at = Ids::new(SystemSource).now();
-    // 前に返した結果のうち、残っているかどうかだけが変わる
+    // 前に返した結果のうち、残っているかどうかと、待っていたもの（使えない控えなど）だけが変わる
     let sql = "UPDATE erasures SET finished_at = ?4,
-                   result = json_set(result, '$.pending', json('false'))
+                   result = json_set(result, '$.pending', json('false')),
+                   outside = iif(outside IS NULL, NULL, (
+                       SELECT json_group_array(json(value)) FROM json_each(outside)
+                       WHERE value ->> '$.unusable_backup' IS NULL AND value ->> '$.broken' IS NULL))
                WHERE op_id IN (?1, ?2, ?3) AND finished_at IS NULL";
     conn.execute(sql, params![ops[0], ops[1], ops[2], at])?;
     Ok(())

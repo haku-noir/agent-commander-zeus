@@ -115,6 +115,7 @@ fn the_answers_are_the_same_with_and_without_the_server() {
         .map(|one| &one["kind"])
         .collect();
     assert_eq!(kinds, ["provider_history", "workspace_file"]);
+    assert_eq!(seen["data"]["outside"], data["outside"], "消す前にも示す");
     // 送り直し。見つからなければ最初と同じ、見つかれば断る
     let (_, again) = both(KEY, &["--op", &op]);
     assert_eq!(&again["data"], data);

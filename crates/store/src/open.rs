@@ -28,8 +28,8 @@ pub use status::{StatusRow, Statuses};
 pub const MOST_REFS: usize = 50;
 const TITLE: usize = 120;
 const SUMMARY: usize = 240;
-/// 題を返せないときに、替わりに置く文。`resolve` の題は、空けられない
-const NO_TITLE: &str = "（題は返せません）";
+/// 会話の題を返せないときに、替わりに置く、種類の名前。`resolve` の題は、空けられない
+const NO_TITLE: &str = "会話";
 const UNNAMED: &str = "（題のない会話）";
 const ERASED: &str = "利用者が削除した";
 const RESTORED: &str = "控えから戻したときに失われた";
@@ -341,6 +341,7 @@ impl Shot<'_> {
             return json!({ "ref": text, "status": "unavailable" });
         }
         all.shown.push((text.to_owned(), item.ai.clone()));
+        let hidden = matches!(item.title, Title::Kept);
         let title = match item.title {
             Title::Shown(title) => {
                 // 題の値が厳しければ、題を読んだことも残す
@@ -359,6 +360,9 @@ impl Shot<'_> {
             "rev": item.rev, "replaced_by": null, "updated_at": item.at, "ai": ai(&item.ai),
             "external": "none",
         });
+        if hidden {
+            shown["hidden"] = json!(["title"]);
+        }
         if let Some(actor) = item.actor {
             shown["actor"] = json!(actor);
         }

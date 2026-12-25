@@ -74,7 +74,7 @@ pub(super) fn search<'a>(
                 how.looked += 1;
                 found.push(Beyond {
                     kind: BeyondKind::WorkspaceFile,
-                    place: format!("{name}: {path}"),
+                    place: secrets.masked(&format!("{name}: {path}")),
                     at: None,
                 });
             }
