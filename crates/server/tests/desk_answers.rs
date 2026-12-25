@@ -250,6 +250,39 @@ fn only_the_written_ports_are_open_and_only_for_the_screen() {
     }
 }
 
+/// Tailscaleの口は、書き方が違えば開かず、どの項目かを示す
+#[test]
+fn wrong_remote_settings_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let read = |origin: &str, logins: &str, port: u16| {
+        let text = format!(
+            "port = 4420\n[remote]\nport = {port}\norigin = '{origin}'\nallowed_logins = [{logins}]\n"
+        );
+        std::fs::write(dir.path().join("acz.toml"), text).unwrap();
+        acz_store::settings(dir.path()).map_err(|why| why.to_string())
+    };
+    let (good, login) = ("https://zeus.example.test:8443", "'dev@example.test'");
+    let remote = read(good, login, 4421).unwrap().remote.unwrap();
+    assert_eq!((remote.port, remote.origin.as_str()), (4421, good));
+    for origin in [
+        "http://zeus.example.test:8443",
+        "https://",
+        "https://zeus.example.test/",
+        "https://x@zeus.example.test",
+        "https://Zeus.example.test",
+    ] {
+        let why = read(origin, login, 4421).unwrap_err();
+        assert!(why.contains("remote.origin"), "{origin}: {why}");
+    }
+    let twice = format!("{login}, 'Dev@example.test'");
+    for logins in ["", "''", "' dev@example.test'", twice.as_str()] {
+        let why = read(good, logins, 4421).unwrap_err();
+        assert!(why.contains("remote.allowed_logins"), "{logins}: {why}");
+    }
+    let why = read(good, login, 4420).unwrap_err();
+    assert!(why.contains("remote.port"), "{why}");
+}
+
 /// CLIがなければ「起動できない」で止まり、入力は残る。入れてから、利用者が外すと続く
 #[test]
 fn without_its_cli_a_talk_stops_and_keeps_its_input() {
