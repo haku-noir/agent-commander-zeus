@@ -9,6 +9,7 @@
 | `rules.rs`、`first.rs` | 「守ること」の組み立てと、変わった部分。新しいデータに入れる、初めのProfileと共通の指示 |
 | `gate.rs`、`shell.rs` | 道具の許可の判断、シェルの現在地 |
 | `agents.rs` | 会話からの操作の入口。鍵、名乗り、送り直し、権限、保存の順 |
+| `letters.rs` | 会話の間のやり取りの口と、届いた依頼や返信を会話に渡す文 |
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
 | `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵）、札 |
 | `changes.rs` | 変わったことの知らせ（WebSocket） |
@@ -47,6 +48,7 @@
 | `GET …/results/{記録}` | | 大きな結果の全文 |
 | `POST …/inputs` | `text`、`now` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む |
 | `POST …/inputs/{入力}/withdraw` | | まだ送っていない入力を取り下げる |
+| `POST …/inputs/{入力}/withhold` | | 送ってよいか確かめられない依頼か返信（`holds` が `confirm_send`）を、届けないと決める。確認待ちも外れ、送り手には、断りか、届けられなかったことだけが届く |
 | `POST …/stop` | | 応答をやめさせ、次を始めない |
 | `POST …/close` | | 使っていないCLIを閉じる。裏の処理と予約は失われる（`link.kept`） |
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |
@@ -107,6 +109,14 @@
 { "operation": "<操作ID>", "claims": { "actor": null, "reader": "ai:claude" }, "ask": {} }
 ```
 
+| 口 | `ask` | すること |
+|---|---|---|
+| `POST /agent/v1/send` | `to`、`kind`（`request`、`question`、`notice`）、`confirm`、`body` | ほかの会話に送る |
+| `POST /agent/v1/reply` | `message`、`as`（`accept`、`question`、`answer`、`decline`、`result`）、`body` | 依頼か質問に返す。`body` が空でよいのは `accept` だけ |
+| `POST /agent/v1/withdraw` | `message` | 送ったものを取り下げる |
+
+- 返すのは、`items`、`again`、`warnings`（記号 `code`、説明 `message`）。`receiver_held` は、相手が止まっていて、まだ読まないこと。`receiver_unknown` は、それを確かめられなかったこと。
+- 本文と返事の型は、`acz-cli` の `ask.rs` と `letters.rs` にあり、`acz` とサーバーで同じものを使う。
 - `claims` は、`acz` が引数と環境変数で受け取った名乗り。**使うのは鍵の会話だけ**で、渡したものと違えば `not_permitted` で断る。操作IDの照合より先に確かめる。
 - 権限は、保存の中で、今のDBから読む。断ったら、操作IDも残さない。済ませた操作の送り直しには、後で権限が下がっていても、最初の返事を返す。
 - 何の操作もできない相手は、ない相手と同じ `not_found`。起動できないProfileは `not_permitted` で、どこが広いかは返さない。

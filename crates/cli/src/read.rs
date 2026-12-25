@@ -11,6 +11,7 @@ use acz_rules::Reader as For;
 use acz_store::{ChangeKind, OpenError, Opened, Reader, Reading, Since};
 
 use crate::ENV_TOKEN;
+use crate::args::Args;
 use crate::reply::{Denied, SPACE, denied, done};
 use crate::terminal::{Refused, places};
 use crate::value_file::ValueFile;
@@ -20,10 +21,6 @@ const USAGE: &str = "使い方:
   acz thread read <会話の参照>[#turn=12-15] [--limit <Turnの数>] [--after <続き>]
   acz changes [--after <位置>] [--type visibility|redacted|lost] [--wait <秒>] [--limit <件数>]
 どれにも付けられる指定: [--for ai:<プロバイダ>|ai|index|human] [--space main] [--data <データの根元>] [--json]";
-/// 値を取る指定
-const VALUED: [&str; 7] = [
-    "--for", "--space", "--data", "--limit", "--after", "--type", "--wait",
-];
 /// `--limit` を省いたときの、`changes` の件数
 const CHANGES: u64 = 200;
 const LONGEST_WAIT: u64 = 3600;
@@ -37,63 +34,18 @@ enum Asked {
     Changes,
 }
 
-/// 引数を、語と指定に分けたもの。指定は、語の前にも後にも置ける
-struct Call<'a> {
-    words: Vec<&'a str>,
-    options: Vec<(&'a str, Option<&'a str>)>,
+fn asked<'a, 'b>(words: &'b [&'a str]) -> Option<(Asked, &'b [&'a str])> {
+    match words {
+        ["resolve", rest @ ..] => Some((Asked::Resolve, rest)),
+        ["thread", "read", rest @ ..] => Some((Asked::Read, rest)),
+        ["changes", rest @ ..] => Some((Asked::Changes, rest)),
+        _ => None,
+    }
 }
 
-impl<'a> Call<'a> {
-    fn split(args: &'a [String]) -> Self {
-        let (mut words, mut options) = (vec![], vec![]);
-        let mut args = args.iter().map(String::as_str).peekable();
-        while let Some(arg) = args.next() {
-            if VALUED.contains(&arg) {
-                options.push((arg, args.next_if(|value| !value.starts_with("--"))));
-            } else if arg.starts_with('-') {
-                options.push((arg, None));
-            } else {
-                words.push(arg);
-            }
-        }
-        Self { words, options }
-    }
-
-    fn asked(&self) -> Option<(Asked, &[&'a str])> {
-        match self.words.as_slice() {
-            ["resolve", rest @ ..] => Some((Asked::Resolve, rest)),
-            ["thread", "read", rest @ ..] => Some((Asked::Read, rest)),
-            ["changes", rest @ ..] => Some((Asked::Changes, rest)),
-            _ => None,
-        }
-    }
-
-    fn has(&self, name: &str) -> bool {
-        self.options.iter().any(|(option, _)| *option == name)
-    }
-
-    /// 使える指定だけが、一度ずつあること
-    fn check(&self, more: &[&str]) -> Result<(), Refused> {
-        let known = |name: &str| {
-            ["--json", "--for", "--space", "--data"].contains(&name) || more.contains(&name)
-        };
-        let good = self.options.iter().enumerate().all(|(at, (name, value))| {
-            known(name)
-                && (value.is_some() || !VALUED.contains(name))
-                && self.options[..at].iter().all(|(before, _)| before != name)
-        });
-        if good { Ok(()) } else { Err(usage()) }
-    }
-
-    fn value(&self, name: &str) -> Option<&'a str> {
-        let mut options = self.options.iter();
-        options.find(|(option, _)| *option == name)?.1
-    }
-
-    fn number(&self, name: &str) -> Result<Option<u64>, Refused> {
-        let value = self.value(name).map(str::parse);
-        value.transpose().map_err(|_| usage())
-    }
+fn number(args: &Args<'_>, name: &str) -> Result<Option<u64>, Refused> {
+    let value = args.value(name).map(str::parse);
+    value.transpose().map_err(|_| usage())
 }
 
 fn usage() -> Refused {
@@ -102,8 +54,8 @@ fn usage() -> Refused {
 
 /// ここの操作の呼び出しなら、行う
 pub fn run(args: &[String]) -> Option<ExitCode> {
-    let call = Call::split(args);
-    let (asked, words) = call.asked()?;
+    let call = Args::split(args);
+    let (asked, words) = asked(&call.words)?;
     if call.has("--help") || call.has("-h") {
         println!("{USAGE}");
         return Some(ExitCode::SUCCESS);
@@ -118,7 +70,7 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
     };
     Some(match answer {
         Ok(found) if json => {
-            println!("{}", done(&found.data, &found.warnings, &found.more));
+            println!("{}", done(None, &found.data, &found.warnings, &found.more));
             ExitCode::SUCCESS
         }
         Ok(found) => {
@@ -139,12 +91,14 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
     })
 }
 
-fn answer(call: &Call<'_>, asked: Asked, words: &[&str]) -> Result<Opened, Denied> {
-    call.check(match asked {
+fn answer(call: &Args<'_>, asked: Asked, words: &[&str]) -> Result<Opened, Denied> {
+    let more: &[&str] = match asked {
         Asked::Resolve => &[],
         Asked::Read => &["--limit", "--after"],
         Asked::Changes => &["--after", "--type", "--wait", "--limit"],
-    })?;
+    };
+    let shared = ["--json", "--for", "--space", "--data"];
+    call.check(&[&shared, more].concat(), USAGE)?;
     let given = variable("ACZ_FOR")?;
     let agent = std::env::var_os(ENV_TOKEN).is_some();
     // 会話の鍵から、ほかの会話を読める範囲を絞るときは、ここに足す（5章の権限）
@@ -153,7 +107,7 @@ fn answer(call: &Call<'_>, asked: Asked, words: &[&str]) -> Result<Opened, Denie
     let root = places(data).map_err(Refused::from)?.data.at;
     let open = || Reader::open(&root).map_err(OpenError::from);
 
-    let (limit, after) = (call.number("--limit")?, call.value("--after"));
+    let (limit, after) = (number(call, "--limit")?, call.value("--after"));
     match asked {
         Asked::Resolve => {
             let refs: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
@@ -174,7 +128,7 @@ fn answer(call: &Call<'_>, asked: Asked, words: &[&str]) -> Result<Opened, Denie
                 kind: kind.map(|kind| kind.ok_or_else(usage)).transpose()?,
                 limit: limit.unwrap_or(CHANGES),
             };
-            let wait = call.number("--wait")?.unwrap_or(0);
+            let wait = number(call, "--wait")?.unwrap_or(0);
             if !words.is_empty() || wait > LONGEST_WAIT {
                 return Err(usage().into());
             }
@@ -231,7 +185,8 @@ fn reader(given: Option<&str>, asked: Option<&str>, agent: bool) -> Result<For, 
     let given = given.or(agent.then_some(For::AnyAi));
     let refuse = |say: String| Denied {
         why: Refused("not_permitted", say),
-        rule: Some("ACZ-28"),
+        rule: Some("ACZ-28".into()),
+        op: None,
         next: &[],
     };
     let reader = match (given, asked) {

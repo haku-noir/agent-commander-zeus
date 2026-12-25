@@ -12,6 +12,7 @@ use acz_rules::{
 };
 use rusqlite::params;
 
+use super::agents::written;
 use super::names::{self, id};
 use super::read::{self, Depth};
 use super::with::{self, NewSession, Records, SessionChange};
@@ -150,22 +151,31 @@ impl Writer {
         self.once(operation, |fresh| Ask::Message(op(fresh)), with)
     }
 
-    /// 会話 `me` からの、メッセージへの操作。ほかの会話としての操作は断る
+    /// 会話 `me` からの、メッセージへの操作。ほかの会話としての操作は断る。
+    ///
+    /// 渡すのは本文だけ。書いたTurnと、それまでに読んだ数は、同じ保存の中で、今応答しているTurnから決める。
+    /// 口で先に読むと、保存までの間に変わり得る
     pub fn message_by(
         &mut self,
         operation: &Operation<'_>,
         me: ThreadId,
         op: impl FnOnce(&mut Fresh<'_, '_>) -> MessageOp,
-        with: &With,
+        body: &str,
     ) -> Result<Once, TurnError> {
-        let ask = |fresh: &mut Fresh<'_, '_>| {
-            let op = op(fresh);
+        self.once_in(operation, |tx| {
+            let mut fresh = Fresh::new(tx);
+            let op = op(&mut fresh);
+            fresh.done()?;
             if op.by() != Some(me) {
-                fresh.failed = Some(TurnError::Refused(Rule::M1, Refusal::NotSender));
+                return Err(TurnError::Refused(Rule::M1, Refusal::NotSender));
             }
-            Ask::Message(op)
-        };
-        self.once(operation, ask, with)
+            let with = match op {
+                MessageOp::Send { .. } => written(tx, Rule::M1, me, body)?,
+                MessageOp::Reply { .. } => written(tx, Rule::M2, me, body)?,
+                _ => With::default(),
+            };
+            step(tx, Ask::Message(op), &with)
+        })
     }
 
     fn once(
@@ -174,9 +184,17 @@ impl Writer {
         ask: impl FnOnce(&mut Fresh<'_, '_>) -> Ask,
         with: &With,
     ) -> Result<Once, TurnError> {
+        self.once_in(operation, |tx| run(tx, ask, with))
+    }
+
+    fn once_in(
+        &mut self,
+        operation: &Operation<'_>,
+        work: impl FnOnce(&mut WriteTx<'_>) -> Result<Answer, TurnError>,
+    ) -> Result<Once, TurnError> {
         let mut answer = None;
         let applied = self.apply(operation, |tx| -> Result<_, TurnError> {
-            let made = run(tx, ask, with)?;
+            let made = work(tx)?;
             let items = match &made {
                 Answer::Changed { items, .. } => items.clone(),
                 Answer::Recorded(_) => vec![],

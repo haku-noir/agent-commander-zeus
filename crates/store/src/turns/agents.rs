@@ -7,16 +7,17 @@
 
 use acz_rules::{
     Denied, MessageId, MessageKind, MessageOp, Op, Permit, Range, Reach, Refusal, Rule, StartPlace,
-    Stopper, ThreadId, needed_to_send,
+    Stopper, ThreadId, TurnNo, needed_to_send,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::names::id;
+use super::notes;
 use super::places::{ChangeError, NewThread, make_thread, pass_names};
 use super::profiles::{self, ProfileContent};
-use super::with::{self, With};
-use super::{Answer, Ask, Fresh, Once, Standing, TurnError, save_step};
-use crate::db::{Reader, Writer};
+use super::with::{self, Letter, With};
+use super::{Answer, Ask, Checked, Fresh, Once, Standing, TurnError, save_step};
+use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation};
 
 struct Seat {
@@ -118,6 +119,42 @@ fn own(conn: &Connection, rule: Rule, me: ThreadId, message: MessageId) -> Resul
     mine.then_some(()).ok_or(none)
 }
 
+/// 会話が書いたもの。書いたTurnは、今応答しているTurn。応答していなければ、書いた所が決まらず、値をたどれない
+/// ので、断る（9章）
+pub(super) fn written(
+    tx: &mut WriteTx<'_>,
+    rule: Rule,
+    who: ThreadId,
+    body: &str,
+) -> Result<With, TurnError> {
+    let me = id(who.0);
+    caller(tx.conn(), &me, rule)?;
+    let sql =
+        "SELECT number, received_at IS NOT NULL FROM turns WHERE thread_id = ?1 AND state = 'sent'";
+    let now = {
+        let mut read = tx.conn().prepare_cached(sql)?;
+        read.query_row([&me], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?
+    };
+    let (turn, received): (i64, bool) =
+        now.ok_or(TurnError::Refused(rule, Refusal::NotAnswering))?;
+    let before = match received {
+        true => None,
+        false => notes::last_received(tx.conn(), &me)?,
+    };
+    let reads = notes::read_with(tx, who, turn, before.as_slice(), "letter")?;
+    Ok(With {
+        letter: Some(Letter {
+            turn: TurnNo(turn.cast_unsigned()),
+            reads: reads.cast_unsigned(),
+            body: body.into(),
+            task: None,
+            value: Checked::default(),
+        }),
+        ..With::default()
+    })
+}
+
 /// 会話からの操作なら、権限を確かめる。操作を足したら、ここにも足す
 pub(super) fn check(conn: &Connection, ask: &Ask) -> Result<(), TurnError> {
     match ask {
@@ -188,15 +225,14 @@ fn may_start(
 
 impl Writer {
     /// 会話が、別の会話を起動し、最初の依頼を送る。起動の権限だけで足りる。会話、依頼、操作IDを、一度に保存する。
-    ///
-    /// `request` には、依頼の中身（[`With::letter`]）を入れる
+    /// `request` は、依頼の本文
     pub fn start_thread(
         &mut self,
         operation: &Operation<'_>,
         me: ThreadId,
         new: &NewThread,
         confirm: bool,
-        request: &With,
+        request: &str,
     ) -> Result<Once, ChangeError> {
         let mut answer = None;
         let applied = self.apply(operation, |tx| {
@@ -206,6 +242,7 @@ impl Writer {
             let place = start_place(tx.conn(), &mine, &own, &new.workspace.to_string())?;
             let check =
                 |conn: &Connection, role: &ProfileContent| may_start(conn, place, &own, role);
+            let with = written(tx, Rule::M1, me, request)?;
             let (to, mut items) = make_thread(tx, new, Some(me), check)?;
             let mut fresh = Fresh::new(tx);
             let send = MessageOp::Send {
@@ -216,7 +253,7 @@ impl Writer {
             };
             fresh.done()?;
             // 起動の権限に含まれるので、依頼の権限は聞かない
-            let sent = save_step(tx, Ask::Message(send), request)?;
+            let sent = save_step(tx, Ask::Message(send), &with)?;
             if let Answer::Changed { items: sent, .. } = &sent {
                 items.extend(sent.iter().cloned());
             }

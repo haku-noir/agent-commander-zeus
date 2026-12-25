@@ -17,7 +17,11 @@ export const whyWords = table({
 });
 export const linkWords = table({ idle: "CLIは待機中", answering: "応答中", stopping: "止めている途中", closing: "CLIを閉じている" });
 export const keptWords = table({ working: "裏の処理が動いている", booked: "後で始める予約がある", unknown: "裏の処理が残っているか分からない" });
-export const inputWords = table({ user: "あなた", resume: "再開", push: "pushの結果" });
+export const inputWords = table({
+  user: "あなた", resume: "再開", push: "pushの結果", request: "ほかの会話からの依頼", question: "ほかの会話からの質問", reply: "ほかの会話からの返信",
+  notice: "ほかの会話からの連絡", withdrawn: "依頼か質問の取り下げ", reminder: "催促", silent: "返信がない知らせ", halted: "相手の応答が止まった知らせ",
+  closed: "依頼か質問が終わった知らせ", undelivered: "返信を届けられなかった知らせ",
+});
 export const kindWords = table({ run: "コマンドの実行", tool: "道具", external: "外に影響する操作", push: "push", ask: "質問" });
 export const approvalWords = table({ waiting: "答え待ち", allowed: "許した", denied: "断った", withdrawn: "取り下げられた" });
 export const sendWords = table({ sending: "送っている", sent: "送り先に届いた", failed: "送らなかった", unknown: "届いたか分からない" });
@@ -36,7 +40,7 @@ export const modeWords = table({
 });
 export const noticeWords = table({
   turn_ended: "応答が途中で終わった", push_ended: "pushが終わった", push_not_scanned: "pushを調べられず、取り下げた", process_remains: "前のプロセスを止められない",
-  mismatch: "会話の記録が食い違っている", limit_not_resumed: "利用上限の後、自動では続けなかった", cannot_start: "起動できない", left_behind: "CLIを閉じて、裏の処理が失われた",
+  mismatch: "会話の記録が食い違っている", limit_not_resumed: "利用上限の後、自動では続けなかった", cannot_start: "起動できない", confirm_send: "ほかの会話から届いたものを、送ってよいか確かめられない", left_behind: "CLIを閉じて、裏の処理が失われた",
   rescued: "固まっていたものを片付けた", self_stopped: "停止中に始まった応答を止めた", owner_failed: "会話の受け持ちが、異常に終わった",
   repository_replaced: "作業場所が、別のリポジトリに替わった", freeze_incomplete: "凍結を、一部の場所に付けられない", freeze_left: "凍結の設定が、解除した場所に残っている",
   round_trip: "往復が上限に達した", cycle: "依頼が、輪になって待っている",

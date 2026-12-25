@@ -1,7 +1,7 @@
 //! ほかの製品に返す形（製品間の約束1章「返す形」「断る理由」）。
 
-use acz_store::{More, OpenError, StoreError, Warning};
-use serde::Deserialize;
+use acz_store::{More, OpenError, StoreError, Ulid};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::terminal::Refused;
@@ -25,14 +25,20 @@ pub(crate) fn contract() -> String {
 pub(crate) struct Denied {
     pub(crate) why: Refused,
     /// 決まりの番号
-    pub(crate) rule: Option<&'static str>,
+    pub(crate) rule: Option<String>,
+    /// 変える操作を、頼んだ後に断られたときの、操作ID
+    pub(crate) op: Option<Ulid>,
     pub(crate) next: &'static [&'static str],
 }
 
 impl From<Refused> for Denied {
     fn from(why: Refused) -> Self {
-        let (rule, next) = (None, &[][..]);
-        Self { why, rule, next }
+        Self {
+            why,
+            rule: None,
+            op: None,
+            next: &[],
+        }
     }
 }
 
@@ -58,23 +64,32 @@ impl From<OpenError> for Denied {
             OpenError::Resync => &["resolve", "changes"],
             _ => &[],
         };
-        let why = Refused(code, say);
-        let rule = None;
-        Self { why, rule, next }
+        Self {
+            next,
+            ..Refused(code, say).into()
+        }
     }
 }
 
-pub(crate) fn done(data: &Value, warnings: &[Warning], more: &More) -> Value {
+/// `op` は、変える操作の操作ID
+pub(crate) fn done(
+    op: Option<Ulid>,
+    data: &Value,
+    warnings: &impl Serialize,
+    more: &More,
+) -> Value {
+    let op = op.map(|op| op.to_string());
     json!({
-        "contract": contract(), "ok": true, "space": SPACE, "op": null,
+        "contract": contract(), "ok": true, "space": SPACE, "op": op,
         "data": data, "warnings": warnings, "more": more,
     })
 }
 
 /// `space` は、領域が決まる前に断ったなら `None`
 pub(crate) fn denied(space: Option<&str>, denied: &Denied) -> Value {
+    let op = denied.op.map(|op| op.to_string());
     json!({
-        "contract": contract(), "ok": false, "space": space, "op": null,
+        "contract": contract(), "ok": false, "space": space, "op": op,
         "error": {
             "code": denied.why.0, "message": denied.why.1, "rule": denied.rule,
             "refs": [], "missing": [], "next": denied.next,

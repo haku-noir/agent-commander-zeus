@@ -12,10 +12,10 @@ use std::sync::Arc;
 use acz_broker::Broker;
 use acz_rules::{MessageId, MessageOp, Stopper, ThreadId};
 use acz_runner::{Request, Runner};
-use acz_store::{Fresh, NewThread, Once, Operation, Reader, TurnError, Ulid, With, Writer};
+use acz_store::{Fresh, NewThread, Once, Operation, Reader, TurnError, Ulid, Writer};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -25,6 +25,7 @@ use super::http::{Hub, Refused, bearer, blocking, waiting};
 use super::talks::{Talks, settled};
 
 pub use super::screens::Done;
+pub use acz_cli::ask::{Asked, Claims};
 
 /// 会話の鍵を付けた呼び出し。どの会話かは、鍵だけから決める（ACZ-38）。
 pub struct Agent {
@@ -46,27 +47,6 @@ impl FromRequestParts<Hub> for Agent {
     }
 }
 
-/// `acz` が、引数と環境変数で受け取った名乗り。使うのは鍵の会話だけで、ここでは、違っていないかだけを見る。
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Claims {
-    /// `--as`。
-    pub actor: Option<String>,
-    /// `--for` か `ACZ_FOR`。`ai:<プロバイダ>`、または `ai`。
-    pub reader: Option<String>,
-}
-
-/// 変える操作の本文。`ask` が、操作ごとの中身。
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Asked<T> {
-    /// 操作ID。返事がなければ、同じもので送り直す。
-    pub operation: String,
-    #[serde(default)]
-    pub claims: Claims,
-    pub ask: T,
-}
-
 impl Agent {
     /// pushの仲介役。受けられなければ、そのわけ。
     pub(super) async fn broker(&self) -> Result<Broker<Talks>, String> {
@@ -74,12 +54,12 @@ impl Agent {
     }
 
     /// 変える操作を、一度だけ行う。`name` は操作の名前で、同じ操作IDをほかの操作に使えば断る。
-    pub async fn change<T: Serialize + Send + 'static>(
+    pub async fn change<T: Serialize + Send + 'static, R: Send + 'static>(
         self,
         name: &'static str,
         asked: Asked<T>,
-        act: impl FnOnce(&Acting<'_>, T) -> Result<Done, Refused> + Send + 'static,
-    ) -> Result<Done, Refused> {
+        act: impl FnOnce(&Acting<'_>, T) -> Result<R, Refused> + Send + 'static,
+    ) -> Result<R, Refused> {
         let id: Ulid = asked
             .operation
             .parse()
@@ -148,20 +128,34 @@ pub struct Acting<'a> {
 }
 
 impl Acting<'_> {
-    /// 送る、返信する、取り下げる（M1、M2、M6）。`op` に渡るのは、新しい番号と、操作する会話。
+    /// 操作する会話。
+    pub fn me(&self) -> ThreadId {
+        self.me
+    }
+
+    /// 済ませた後の様子を読む。会話の中身を返すときは、送ってよいかも確かめる（9章）。
+    pub fn read<T>(
+        &self,
+        read: impl FnOnce(&Reader) -> Result<T, TurnError>,
+    ) -> Result<T, TurnError> {
+        self.desk.read(read)
+    }
+
+    /// 送る、返信する、取り下げる（M1、M2、M6）。`op` に渡るのは、新しい番号と、操作する会話。渡すのは本文だけで、
+    /// 書いたTurnと、それまでに読んだ数は、保存の中で決まる。
     pub fn message(
         &self,
         op: impl FnOnce(MessageId, ThreadId) -> MessageOp,
-        with: &With,
+        body: &str,
     ) -> Result<Done, Refused> {
         self.once(|writer, operation| {
             let op = |new: &mut Fresh<'_, '_>| op(new.message(), self.me);
-            writer.message_by(operation, self.me, op, with)
+            writer.message_by(operation, self.me, op, body)
         })
     }
 
     /// 起動して、最初の依頼を送る。
-    pub fn start(&self, new: &NewThread, confirm: bool, request: &With) -> Result<Done, Refused> {
+    pub fn start(&self, new: &NewThread, confirm: bool, request: &str) -> Result<Done, Refused> {
         self.once(|writer, operation| {
             writer.start_thread(operation, self.me, new, confirm, request)
         })

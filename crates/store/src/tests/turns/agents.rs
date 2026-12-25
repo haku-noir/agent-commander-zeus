@@ -74,7 +74,7 @@ fn mail(
         from,
         to,
     };
-    told(writer.message_by(&asked(number, &input), from, send, &letter(1, "本文")))
+    told(writer.message_by(&asked(number, &input), from, send, "本文"))
 }
 
 fn stop(writer: &mut Writer, number: u128, by: ThreadId, to: ThreadId) -> Result<bool, Refusal> {
@@ -163,7 +163,7 @@ fn acz_15_a_message_of_others_is_as_good_as_none() {
     let before = whole(&place);
     let mut act = |me: ThreadId, op: MessageOp| {
         let input = json!(format!("{op:?}"));
-        told(writer.message_by(&asked(700, &input), me, |_| op, &letter(1, "x")))
+        told(writer.message_by(&asked(700, &input), me, |_| op, "x"))
     };
     let reply = |id, by| MessageOp::Reply {
         id,
@@ -309,13 +309,7 @@ fn begin(
         effort: None,
     };
     let input = json!([me.0, workspace.to_string(), profile.to_string()]);
-    writer.start_thread(
-        &asked(number, &input),
-        me,
-        &new,
-        false,
-        &letter(1, "最初の依頼"),
-    )
+    writer.start_thread(&asked(number, &input), me, &new, false, "最初の依頼")
 }
 
 /// 起動は、会話、最初の依頼、操作IDを一度に残す。断ったら、どれも残さない
@@ -418,4 +412,186 @@ fn acz_16_a_wider_profile_is_not_started() {
         json!({ "contact": ["starter"], "merge": ["started"] }),
     );
     assert!(!start(&mut writer, 605, WORKER));
+}
+
+/// 書いたTurnと、それまでに読んだ数は、保存する時の、応答しているTurnのもの。応答していなければ、書いた所が
+/// 決まらないので、何も保存しない。済ませたものの送り直しには、応答が終わった後も、前の返事を返す
+#[test]
+fn acz_24_a_letter_is_tied_to_what_was_read_when_it_was_saved() {
+    let (place, mut writer) = scene();
+    let (lead, worker) = (at(1), at(2));
+    let written = || {
+        place.one(
+            "SELECT from_turn || '-' || written_reads || '-' || (SELECT written_turn || '-' || written_reads
+                 FROM turn_inputs WHERE message_id = m.id) FROM messages AS m WHERE body = '本文' ORDER BY id DESC LIMIT 1",
+        )
+    };
+    assert_eq!(mail(&mut writer, 600, (lead, worker), REQUEST), Ok(true));
+    assert_eq!(written(), "1-0-1-0");
+    let read = |how| GivenItem {
+        reference: Some("wmh:task/1".into()),
+        reason: Some("上限".into()),
+        ..GivenItem::new(how)
+    };
+    let records = Records {
+        given: vec![read(How::Given), read(How::Omitted), read(How::Opened)],
+        ..Records::default()
+    };
+    writer.record(lead, TurnNo(1), &records).unwrap();
+    assert_eq!(mail(&mut writer, 601, (lead, worker), REQUEST), Ok(true));
+    assert_eq!(written(), "1-2-1-2", "省いたものは、読んでいない");
+
+    let token = match writer.thread(lead).unwrap().unwrap().sent() {
+        Some((_, Sent::Received { tokens, .. })) => tokens.as_slice()[0],
+        other => panic!("{other:?}"),
+    };
+    complete(&mut writer, lead, token);
+    let before = whole(&place);
+    let not = Err(Refusal::NotAnswering);
+    assert_eq!(mail(&mut writer, 602, (lead, worker), REQUEST), not);
+    let start = begin(&mut writer, 603, lead, (1, WORKER));
+    assert!(matches!(
+        start,
+        Err(ChangeError::Store(TurnError::Refused(
+            _,
+            Refusal::NotAnswering
+        )))
+    ));
+    assert_eq!(mail(&mut writer, 601, (lead, worker), REQUEST), Ok(false));
+    assert_eq!(whole(&place), before);
+
+    // 次の応答からは、その応答のもの
+    say(&mut writer, lead, "続き");
+    answering(&mut writer, lead);
+    assert_eq!(mail(&mut writer, 602, (lead, worker), REQUEST), Ok(true));
+    assert_eq!(written(), "2-0-2-0");
+}
+
+/// 送れないものと、値を確かめたことのないものは、受け手のプロバイダに渡さない
+#[test]
+fn acz_23_24_what_cannot_be_given_is_found_before_the_turn() {
+    let (place, mut writer) = scene();
+    let (lead, worker) = (at(1), at(2));
+    let value = |text: &str| {
+        place.raw(&format!(
+            "UPDATE turns SET ai = '{text}' WHERE thread_id = printf('%026d', 1)"
+        ));
+    };
+    let held = |provider: &str| {
+        let reader = Reader::open(&place.root).unwrap();
+        reader
+            .unsendable(worker, TurnNo(2), provider)
+            .unwrap()
+            .len()
+    };
+    say(&mut writer, worker, "次");
+    assert_eq!(
+        held("claude"),
+        0,
+        "利用者の入力だけなら、確かめるものがない"
+    );
+    let notice = MessageKind::Notice;
+    assert_eq!(mail(&mut writer, 600, (lead, worker), notice), Ok(true));
+    assert_eq!(held("claude"), 1, "書いたTurnに、値がない");
+    value(r#"{"all":"allow","except":{"codex":"deny"}}"#);
+    assert_eq!((held("claude"), held("codex")), (0, 1));
+    // 読んだものの記録が足りなければ、確かめられない。送ってよいとは扱わない
+    let send = |new: &mut crate::Fresh<'_, '_>| MessageOp::Send {
+        id: new.message(),
+        kind: notice,
+        from: lead,
+        to: worker,
+    };
+    let mut unsure = letter(1, "記録の足りない連絡");
+    unsure.letter.as_mut().unwrap().reads = 9;
+    writer.message(send, &unsure).unwrap();
+    assert_eq!(held("claude"), 1);
+    // 送った後で、元の会話が厳しくなっても、渡す前に分かる
+    place.raw(r#"UPDATE threads SET ai = '{"all":"deny"}' WHERE id = printf('%026d', 1)"#);
+    assert_eq!(held("claude"), 2);
+}
+
+/// 送り手が片付けられた後の返信は、何も保存せずに断る。受け手には、終わったことが、もう届いている
+#[test]
+fn acz_11_a_reply_to_a_sender_who_is_gone_leaves_nothing() {
+    let (place, mut writer) = scene();
+    let (lead, worker) = (at(1), at(2));
+    assert_eq!(mail(&mut writer, 600, (lead, worker), REQUEST), Ok(true));
+    let known = place.one("SELECT id FROM messages").parse::<Ulid>();
+    let id = MessageId(known.unwrap().number());
+    // 受け手が読んで、答えようとしている間に、片付ける
+    let token = match writer.thread(worker).unwrap().unwrap().sent() {
+        Some((_, Sent::Received { tokens, .. })) => tokens.as_slice()[0],
+        other => panic!("{other:?}"),
+    };
+    complete(&mut writer, worker, token);
+    answering(&mut writer, worker);
+    let by = Stopper::User;
+    let stop = Op::Stop {
+        by,
+        unwritten: None,
+    };
+    op(&mut writer, lead, stop);
+    let remove = Ask::Message(MessageOp::Remove { thread: lead });
+    run(&mut writer, remove, &With::default()).unwrap();
+    let before = whole(&place);
+    let reply = MessageOp::Reply {
+        id,
+        by: worker,
+        answer: ReplyAs::Result,
+        lacking: false,
+    };
+    let done = writer.message_by(&asked(700, &json!("返信")), worker, |_| reply, "結果");
+    assert_eq!(told(done), Err(Refusal::AlreadyDone));
+    assert_eq!(whole(&place), before);
+    let news = "SELECT group_concat(kind) FROM turn_inputs WHERE thread_id = printf('%026d', 2)";
+    assert_eq!(place.one(news), "user,request,closed");
+    // 知らせに、元の依頼の本文は付かない
+    let [closed] = &writer.turn_inputs(worker, TurnNo(3)).unwrap()[..] else {
+        panic!()
+    };
+    let about = closed.about.as_ref().unwrap();
+    assert_eq!((&closed.body, about.message.number()), (&None, id.0));
+    assert_eq!(
+        (about.received, about.ending.as_deref()),
+        (true, Some("thread_gone"))
+    );
+}
+
+/// 送ってから受領するまでの間に送ったものは、前の応答の、裏の処理が書いたのかもしれない。そのTurnが待ちに戻って、
+/// 会話の記録が外れても、前の応答で読んだものまでたどれる
+#[test]
+fn acz_24_a_letter_before_the_receipt_also_carries_the_answer_before_it() {
+    let (place, mut writer) = scene();
+    let (lead, worker) = (at(1), at(2));
+    place.raw(
+        r#"UPDATE turns SET ai = '{"all":"allow","except":{"codex":"deny"}}' WHERE thread_id = printf('%026d', 1)"#,
+    );
+    let token = match writer.thread(lead).unwrap().unwrap().sent() {
+        Some((_, Sent::Received { tokens, .. })) => tokens.as_slice()[0],
+        other => panic!("{other:?}"),
+    };
+    complete(&mut writer, lead, token);
+    say(&mut writer, lead, "次");
+    prepare(&mut writer, lead);
+    let then = commit(&mut writer, lead, &With::default());
+    let notice = MessageKind::Notice;
+    assert_eq!(mail(&mut writer, 600, (lead, worker), notice), Ok(true));
+    for act in then {
+        if let (_, Act::Write(permit)) = act {
+            op(
+                &mut writer,
+                lead,
+                Op::Return(ReturnProof::Unwritten(permit)),
+            );
+        }
+    }
+    let state = "SELECT state FROM turns WHERE thread_id = printf('%026d', 1) AND number = 2";
+    assert_eq!(place.one(state), "waiting");
+    let reader = Reader::open(&place.root).unwrap();
+    let held = |provider| {
+        let held = reader.unsendable(worker, TurnNo(2), provider);
+        held.unwrap().len()
+    };
+    assert_eq!((held("claude"), held("codex")), (0, 1));
 }

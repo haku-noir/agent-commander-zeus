@@ -664,7 +664,13 @@ fn each_reason_not_to_send_holds_the_talk() {
     for (error, hold) in [
         (PrepareError::TooLarge(String::new()), "too_large"),
         (PrepareError::Materials(String::new()), "materials"),
-        (PrepareError::ConfirmSend(String::new()), "confirm_send"),
+        (
+            PrepareError::ConfirmSend {
+                why: String::new(),
+                inputs: vec![],
+            },
+            "confirm_send",
+        ),
         (PrepareError::CannotStart(String::new()), "cannot_start"),
     ] {
         *why.lock().unwrap() = error;

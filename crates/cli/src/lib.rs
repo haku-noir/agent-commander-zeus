@@ -2,8 +2,14 @@
 //!
 //! - `acz`：利用者が端末で使う（`terminal`）。版は、ほかの製品も尋ねる（`version`）。
 //!   会話を番号で指して読む操作は、ほかの製品とエージェントも使う（`read`）。
+//! - `acz` の `send`、`reply`、`withdraw`：エージェントが、ほかの会話とやり取りする（`letters`）。サーバーに頼む
+//!   共通の部分は `ask`。
+//!   引数の読み方は `args`、返す形は `reply` に、一つずつ置く。
 //! - `git-remote-acz`：エージェントの `git push` を受けて、サーバーへ渡す（`push`）。
 
+mod args;
+pub mod ask;
+pub mod letters;
 pub mod push;
 pub mod read;
 mod reply;

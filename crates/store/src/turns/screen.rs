@@ -399,6 +399,14 @@ impl Reader {
         Ok(threads(&self.conn, Some(&id(who.0)))?.pop())
     }
 
+    /// 次のTurnを始めない理由と、利用者が決めるまで次を送らない、不明のTurnがあるか
+    pub fn held(&self, who: ThreadId) -> Result<(Vec<HoldRow>, bool), TurnError> {
+        let me = id(who.0);
+        let sql = "SELECT 1 FROM turns WHERE thread_id = ?1 AND state = 'unknown'";
+        let unknown = self.conn.prepare_cached(sql)?.exists([&me])?;
+        Ok((holds(&self.conn, &me)?, unknown))
+    }
+
     /// 番号の順に返す。まだ先（終わりの方から読むなら、前）があれば真
     pub fn turn_rows(
         &self,

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use acz_provider_traits::TurnInput;
 use acz_provider_traits::link::{Aside, EnvVars};
-use acz_rules::{ThreadId, TurnNo, TurnSet};
+use acz_rules::{InputId, ThreadId, TurnNo, TurnSet};
 use acz_store::{GivenItem, InputText, Ulid};
 
 #[derive(Debug, Clone)]
@@ -55,8 +55,11 @@ pub enum PrepareError {
     /// 必要な材料を取得できない。間を空けて、もう一度試す。
     Materials(String),
     TooLarge(String),
-    /// 送ってよいかを、利用者が確かめる。
-    ConfirmSend(String),
+    /// 送ってよいかを、利用者が確かめる。`inputs` は、送れない入力。
+    ConfirmSend {
+        why: String,
+        inputs: Vec<InputId>,
+    },
     CannotStart(String),
 }
 

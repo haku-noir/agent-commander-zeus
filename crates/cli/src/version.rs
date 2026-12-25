@@ -4,6 +4,7 @@
 
 use std::process::ExitCode;
 
+use acz_store::Warning;
 use serde_json::{Value, json};
 
 use crate::reply::{self, SPACE, contract};
@@ -85,7 +86,7 @@ fn answer(contract: &str) -> Value {
         "contract": contract,
         "schema": acz_store::data_form(),
     });
-    reply::done(&data, &[], &reply::no_more())
+    reply::done(None, &data, &Vec::<Warning>::new(), &reply::no_more())
 }
 
 fn refusal(why: Refused) -> Value {
