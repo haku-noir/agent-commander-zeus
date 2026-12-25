@@ -685,10 +685,8 @@ impl Build<'_> {
         let present = talk.turns.iter().map(|turn| turn.no);
         let withheld: TurnSet = present.filter(|no| talk.withheld.contains(*no)).collect();
         if !withheld.is_empty() {
-            body.push_str(&format!(
-                "（{} は、渡していない。送れない内容を含むか、利用者が渡さないと決めたため）\n",
-                turn_words(&withheld)
-            ));
+            // 9章：わけは書かない。中身を推し量れてしまうため、一覧にだけ残す
+            body.push_str(&format!("（{} は、渡していない）\n", turn_words(&withheld)));
         }
         if !carried.words.is_empty() {
             body.push_str(&self.fenced(&carried.words));

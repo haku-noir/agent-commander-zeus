@@ -18,7 +18,7 @@ use super::names::{self, id};
 use super::with::{self, checked};
 use super::{Checked, Mismatch, Notice, Removal, Reply, TurnError, With, port, time};
 use crate::db::WriteTx;
-use crate::{Item, StoreError};
+use crate::{Item, StoreError, values};
 
 /// 終わったTurnに添えるわけの、長さの上限（バイト）。表の制約と同じ
 const END_NOTE: usize = 2048;
@@ -63,6 +63,10 @@ pub(super) fn change(
     if let Some(left) = saver.taken.first() {
         let left = id(left.0);
         return Err(Mismatch::Row(format!("外した差し込みの行き先がない: {left}")).into());
+    }
+    // 入力をすべて書いた後に、送ったTurnの値を決める
+    for (who, turn) in saves.iter().filter_map(read_by_provider) {
+        values::sent(saver.tx.conn(), &id(who.0), turn.0.cast_signed())?;
     }
     port::items(saver.tx, &saver.messages, &saver.turns, &saver.threads)
 }
@@ -709,6 +713,23 @@ impl Saver<'_, '_> {
         };
         with::notify(self.tx, &notice)?;
         Ok(())
+    }
+}
+
+/// 送ったか、送ったTurnに入力を足したなら、そのTurn
+fn read_by_provider(save: &BoardSave) -> Option<(ThreadId, TurnNo)> {
+    let BoardSave::Thread(who, save) = save else {
+        return None;
+    };
+    match save {
+        Save::MarkSent { turn, .. }
+        | Save::AddSteer { turn, .. }
+        | Save::OpenTurn {
+            turn,
+            opening: Opening::Carried { .. } | Opening::SelfStarted { .. },
+            ..
+        } => Some((*who, *turn)),
+        _ => None,
     }
 }
 

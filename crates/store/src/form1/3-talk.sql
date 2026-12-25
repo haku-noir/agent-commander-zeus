@@ -193,6 +193,10 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-42: 失われた番号の記録は消せない');
 -- why の withdrawn は、一度も送らないまま、入力をすべて取り下げたもの（T15）。safety は、プロバイダの
 -- 安全の仕組みによる打ち切り。end_note は、終わったTurnに添えるわけ。打ち切りと失敗の文か、完了と言い切れない
 -- わけで、終わらせるのと同じ保存で書く
+--
+-- ai は、Turnの値（9章）。送ったときに書き、後で読んだものの分だけ厳しくする。ai_start は、そのうちの、入力まで
+-- の分。渡したものと開いたものを含まない。途中で書いた依頼、返信、現在地の値は、ここから数える。ai だけだと、
+-- 書いた後に開いたものまで混ざる。どちらも、書くのは values.rs だけ
 CREATE TABLE turns (
     thread_id       TEXT NOT NULL REFERENCES threads (id),
     number          INTEGER NOT NULL CHECK (number >= 1),
@@ -223,6 +227,10 @@ CREATE TABLE turns (
                         OR (json_valid(ai)
                         AND ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)
                         AND ifnull(json_type(ai, '$.except'), 'object') = 'object')),
+    ai_start        TEXT CHECK (ai_start IS NULL
+                        OR (json_valid(ai_start)
+                        AND ifnull(json_extract(ai_start, '$.all') IN ('allow', 'deny'), 0)
+                        AND ifnull(json_type(ai_start, '$.except'), 'object') = 'object')),
     PRIMARY KEY (thread_id, number),
     UNIQUE (thread_id, answer_order),
     FOREIGN KEY (profile_id, profile_version) REFERENCES profile_versions (profile_id, version),
@@ -397,6 +405,7 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-24: 自分から始まる応答にも、会話に
 
 CREATE TRIGGER turns_keep_value BEFORE UPDATE ON turns
 WHEN (OLD.ai IS NOT NULL AND NEW.ai IS NULL)
+     OR (OLD.ai_start IS NOT NULL AND NEW.ai_start IS NULL)
      OR (OLD.state <> 'waiting' AND NEW.state <> 'waiting'
          AND (NEW.answer_order, NEW.included) IS NOT (OLD.answer_order, OLD.included))
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 決めた値は空にできず、応答した順と会話の中身は変えられない'); END;
