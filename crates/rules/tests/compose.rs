@@ -110,6 +110,7 @@ fn full() -> Materials {
         rules: Some("- 秘密を書かない\n- 日本語で答える".into()),
         task: Some(Ok(task())),
         note: Some((note(), 3)),
+        note_withheld: false,
         knowledge: Some(Ok(vec![
             known(
                 "kbp:K-8@1",
@@ -278,6 +279,31 @@ fn what_changed_and_what_could_not_be_read_look_like_this() {
 ## 今回の依頼（指示）
 続けて";
     assert_eq!(made(&from).text, expected);
+}
+
+/// 渡せない現在地と、空になった現在地は、黙って落とさない
+#[test]
+fn a_note_that_is_not_told_is_said_to_be_so() {
+    let mut from = Materials {
+        note_withheld: true,
+        ..Materials::default()
+    };
+    let composed = made(&from);
+    assert!(
+        composed
+            .text
+            .contains("## 今の仕事：現在地\n（渡していない）\n")
+    );
+    assert_eq!(composed.listed[0].how, Handling::Omitted);
+    from.note_withheld = false;
+    from.note = Some((Note::default(), 4));
+    assert_eq!(made(&from).text, "");
+    from.again = true;
+    assert!(
+        made(&from)
+            .text
+            .contains("第4版）\n（今は、何も書かれていない）")
+    );
 }
 
 #[test]
