@@ -800,7 +800,11 @@ CREATE TRIGGER events_no_delete BEFORE DELETE ON events
 WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 会話の記録は追記だけ'); END;
 
--- 現在地の版。reflected は、反映した記録の通し番号
+-- 現在地の版。reflected は、反映した記録の通し番号。
+-- written_turn と written_reads は、中身の値の元で、どのTurnの、どこまで読んで書かれたか。エージェントの版では、
+-- 書いたTurn。利用者の版では、直す前の版のものを写す。空けると、エージェントの書いた送れない内容が、送れるものに
+-- 見える。初めから利用者だけが書いた版ではNULL。
+-- content の上限は、渡すときの文で8 KB（acz-rules の NOTE_LIMIT）。ここでは、JSONにした分の余裕を見る
 CREATE TABLE notes (
     thread_id     TEXT NOT NULL REFERENCES threads (id),
     version       INTEGER NOT NULL CHECK (version >= 1),
@@ -812,8 +816,8 @@ CREATE TABLE notes (
     at            TEXT NOT NULL,
     PRIMARY KEY (thread_id, version),
     FOREIGN KEY (thread_id, written_turn) REFERENCES turns (thread_id, number),
-    CONSTRAINT note_is_short CHECK (octet_length(content) <= 8192),
-    CONSTRAINT agent_note_has_turn CHECK ((author = 'agent') = (written_turn IS NOT NULL)
+    CONSTRAINT note_is_short CHECK (octet_length(content) <= 32768),
+    CONSTRAINT agent_note_has_turn CHECK ((author <> 'agent' OR written_turn IS NOT NULL)
         AND (written_turn IS NULL) = (written_reads IS NULL))
 ) STRICT, WITHOUT ROWID;
 

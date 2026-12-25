@@ -16,6 +16,7 @@ mod checks;
 mod erased;
 mod freeze;
 mod grants;
+mod notes;
 mod places;
 mod profiles;
 mod pushed;

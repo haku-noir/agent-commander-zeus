@@ -52,6 +52,11 @@ pub enum ChangeError {
     OtherKind { at: usize },
     #[error("探す語は、合わせて{MOST_WORDS}まで。今は{now}ある")]
     TooManyWords { now: u64 },
+    /// 文は入れない（ACZ-21）
+    #[error("現在地を直せない")]
+    Note(acz_rules::NoteRefusal),
+    #[error("まだ一度も応答していない会話では、エージェントは現在地を書けない")]
+    NotAnswering,
     #[error(transparent)]
     Store(#[from] TurnError),
 }
@@ -68,6 +73,15 @@ pub(super) fn write_setting(
         params![key, value.to_string(), at],
     )?;
     Ok(())
+}
+
+impl From<acz_rules::NoteRefusal> for ChangeError {
+    fn from(why: acz_rules::NoteRefusal) -> Self {
+        match why {
+            acz_rules::NoteRefusal::Stale => Self::Stale,
+            why => Self::Note(why),
+        }
+    }
 }
 
 impl From<StoreError> for ChangeError {

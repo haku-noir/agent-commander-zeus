@@ -16,6 +16,7 @@ pub mod first;
 pub mod gate;
 pub mod http;
 pub mod keys;
+pub mod notes;
 pub mod open;
 pub mod pushes;
 pub mod rules;
