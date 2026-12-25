@@ -11,6 +11,7 @@
 //! - [`follow_up`]：Turnの後始末（M3、M4）
 //! - [`find_cycles`]：待ちの輪（M7）
 //! - [`combine`]：値の合成。[`Kept`]：元の値の、二つの覚え方
+//! - [`veil`]：秘密らしい文字列を伏せる
 //! - [`compute`]：値の計算。[`Values::check_switch`]：切替の確認
 //! - [`after_limit_is_lifted`]：利用上限が解けたときに、自動で続けてよいか
 //! - [`interest`]、[`to_deliver`]：届ける知らせ
@@ -42,6 +43,7 @@ mod restore;
 mod transition;
 mod turn;
 mod turnset;
+mod veil;
 mod visibility;
 
 pub use actor::{ActorChoice, Bind, BindRefusal, BindScene, Chooser, bind_actor, default_choice};
@@ -85,4 +87,5 @@ pub use turn::{
     Time, Token, Tokens, Turn, TurnNo, TurnState, Why,
 };
 pub use turnset::TurnSet;
+pub use veil::{VEIL, veil, veil_parts};
 pub use visibility::{Access, Kept, Provider, Reader, Reread, Updated, Visibility, combine};

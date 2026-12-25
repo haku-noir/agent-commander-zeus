@@ -42,6 +42,38 @@ pub enum Reader {
     Human,
 }
 
+impl Reader {
+    /// `--for` と `ACZ_FOR` の書き方。違えば `None`。
+    pub fn named(text: &str) -> Option<Self> {
+        let plain =
+            |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_');
+        Some(match text {
+            "ai" => Self::AnyAi,
+            "index" => Self::Index,
+            "human" => Self::Human,
+            _ => {
+                let name = text.strip_prefix("ai:")?;
+                let usable = (1..=32).contains(&name.len()) && name.bytes().all(plain);
+                Self::Ai(usable.then(|| name.into())?)
+            }
+        })
+    }
+
+    pub fn name(&self) -> String {
+        match self {
+            Self::Ai(provider) => ["ai:", &provider.0].concat(),
+            Self::AnyAi => "ai".into(),
+            Self::Index => "index".into(),
+            Self::Human => "human".into(),
+        }
+    }
+
+    /// 会話の相手か。値のファイルに書き足すのは、このときだけ。
+    pub fn is_ai(&self) -> bool {
+        matches!(self, Self::Ai(_) | Self::AnyAi)
+    }
+}
+
 impl Visibility {
     pub fn new(all: Access, except: impl IntoIterator<Item = (Provider, Access)>) -> Self {
         // 同じ名前が二度あれば、送れない方にする
