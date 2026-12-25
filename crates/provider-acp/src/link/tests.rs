@@ -147,6 +147,8 @@ fn a_plain_round_trip_and_what_agy_is_given() {
     assert!(matches!(&talk.seen[0],
         Signal::Opened { model: Some(model), effort: Some(effort), .. }
             if model == "model-x" && effort == "low"));
+    let told: Vec<String> = talk.seen.iter().map(show).collect();
+    assert!(told.iter().any(|s| s == "U1: usage"), "{told:?}");
     assert_eq!(
         talk.finish(),
         [
@@ -377,4 +379,12 @@ fn the_quota_is_read_by_a_command() {
     );
     let connector = AgyConnector::new("<ない場所>", Limits::default());
     assert!(connector.read_quota(&aside).unwrap().is_err());
+}
+
+#[test]
+fn a_missing_program_is_a_spawn_error() {
+    let trial = Trial::new(&Script::new());
+    let connector = AgyConnector::new("<ない場所>", trial.limits);
+    let opened = connector.open(trial.spec.clone());
+    assert!(matches!(opened, Err(ProviderError::Spawn(_))));
 }

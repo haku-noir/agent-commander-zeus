@@ -128,7 +128,7 @@ fn a_plain_round_trip_and_what_the_cli_is_given() {
         .then("await_input")
         .then("ack")
         .with(json!({ "do": "say", "chunks": ["こん", "にちは"] }))
-        .with(json!({ "do": "usage", "input_tokens": 5, "output_tokens": 2 }))
+        .with(json!({ "do": "usage", "input_tokens": 5, "output_tokens": 2, "context_window": 9 }))
         .then("complete");
     let (mut env, records) = script.write(dir.path());
     env.push(("ACZ_TOKEN".into(), SECRET.into()));
@@ -143,6 +143,10 @@ fn a_plain_round_trip_and_what_the_cli_is_given() {
         _dir: dir,
     };
     talk.until("completed U1");
+    let told: Vec<String> = talk.seen.iter().map(show).collect();
+    for kind in ["U1: usage", "U1: context"] {
+        assert!(told.iter().any(|s| s == kind), "{kind}: {told:?}");
+    }
     let pid = talk.link.process().pid;
     let (steps, records, _dir) = talk.finish();
     assert_eq!(
@@ -605,4 +609,34 @@ fn a_talk_can_be_resumed_compacted_and_forked() {
         ..base
     };
     assert!(connector.open(option).is_err());
+}
+
+/// 起動の引数は、利用者の設定に任せる所がない。指定のないモデルと努力度は、渡さない。
+#[test]
+fn the_arguments_are_given_whole_every_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = spec(dir.path(), Vec::new());
+    (spec.model, spec.effort, spec.instructions) = (None, None, None);
+    let plain = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--replay-user-messages",
+        "--permission-mode",
+        "default",
+        "--permission-prompts",
+        "host",
+        "--permission-prompt-tool",
+        "stdio",
+    ];
+    assert_eq!(launch_args(&spec).unwrap(), plain);
+    spec.how = How::Resume {
+        native_id: "abc".into(),
+    };
+    let resumed = launch_args(&spec).unwrap();
+    assert_eq!(resumed[plain.len()..], ["--resume", "abc"]);
 }

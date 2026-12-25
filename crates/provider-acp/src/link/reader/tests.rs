@@ -395,6 +395,9 @@ fn the_ends_are_told_apart() {
     assert_eq!(steps(&out.signals), ["broken U1 Failed"]);
     assert_eq!(counted(&out), [5]);
     let (mut talk, id) = Talk::sent();
+    let out = talk.hear(&[error(id, 429, "Too many requests")]);
+    assert_eq!(steps(&out.signals), ["broken U1 Limit"]);
+    let (mut talk, id) = Talk::sent();
     let out = talk.hear(&[error(id, -32000, "RESOURCE_EXHAUSTED: quota")]);
     assert!(matches!(
         out.signals.as_slice(),
@@ -559,4 +562,35 @@ fn a_schedule_is_a_booking() {
     let id = talk.reader.prompt(Token(1), prompt).unwrap().0;
     let left = talk.left(&[end(id, "end_turn", None)]);
     assert_eq!(left, ["background 0 booked"]);
+}
+
+/// 分岐に使う位置は、最後の発言だけ。後に考えや別の知らせが続いたら、使わない。
+#[test]
+fn the_point_of_a_fork_is_the_last_thing_said() {
+    let content = json!({ "type": "text", "text": "考え" });
+    let thought = update("agent_thought_chunk", json!({ "content": content }));
+    let (mut talk, id) = Talk::sent();
+    let out = talk.hear(&[
+        say("答え", "step-1"),
+        thought.clone(),
+        end(id, "end_turn", None),
+    ]);
+    // 考えの途中は、会話には出さない。
+    assert_eq!(
+        steps(&out.signals),
+        ["began U1", "U1: text 答え", "completed U1"]
+    );
+    assert!(matches!(
+        out.signals.last(),
+        Some(Signal::Completed { point: None, .. })
+    ));
+    // 流し直された履歴も、発言で終わっていなければ、位置がない。
+    for after in [
+        update("user_message_chunk", json!({ "content": content })),
+        thought,
+    ] {
+        let mut talk = Talk::closed();
+        talk.hear(&[say("前の答え", "step-1"), after]);
+        assert_eq!(talk.reader.replayed(), None);
+    }
 }

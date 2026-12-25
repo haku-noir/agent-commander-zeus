@@ -982,3 +982,77 @@ fn a_wakeup_is_kept_until_it_must_have_fired() {
     assert!(out.signals.contains(&Signal::Background(Leftover::NOTHING)));
     assert_eq!(talk.reader.next_deadline(), None);
 }
+
+#[test]
+fn text_is_passed_once_whether_it_came_in_pieces_or_whole() {
+    let mut talk = Talk::started();
+    let whole = |text: &str| assistant(json!({ "type": "text", "text": text }));
+    assert_eq!(
+        talk.steps(&[delta("こん"), delta("にちは"), whole("こんにちは")]),
+        ["U1: text こん", "U1: text にちは"]
+    );
+    // 差分なしで届いた発言は、全文を一度だけ渡す。
+    assert_eq!(talk.steps(&[whole("終わり")]), ["U1: text 終わり"]);
+}
+
+#[test]
+fn what_a_tool_would_do_is_read_from_its_input() {
+    let act = |tool: &str, input: Value| act_of(tool, &input, "t1");
+    let shell = |command: &str, shell| ToolAct::Shell {
+        command: command.into(),
+        shell,
+        cwd: ShellOrigin::Tracked {
+            call_id: Some("t1".into()),
+        },
+    };
+    let command = json!({ "command": "git push" });
+    assert_eq!(
+        act("Bash", command.clone()),
+        shell("git push", Shell::Posix)
+    );
+    assert_eq!(
+        act("PowerShell", command),
+        shell("git push", Shell::PowerShell)
+    );
+    let file = json!({ "file_path": "src/a.rs", "content": "x" });
+    let path = "src/a.rs".to_string();
+    for name in ["Write", "Edit", "MultiEdit"] {
+        assert_eq!(
+            act(name, file.clone()),
+            ToolAct::Write { path: path.clone() }
+        );
+    }
+    assert_eq!(act("Read", file), ToolAct::Read { path });
+    let notebook = json!({ "notebook_path": "a.ipynb" });
+    let path = "a.ipynb".to_string();
+    assert_eq!(act("NotebookEdit", notebook), ToolAct::Write { path });
+    assert_eq!(
+        act("Grep", json!({ "pattern": "x" })),
+        ToolAct::Search { path: ".".into() }
+    );
+    // 中身を読み取れないものは、分からないままにする。
+    for name in ["Bash", "Write", "Read"] {
+        assert_eq!(act(name, json!({})), ToolAct::Unknown, "{name}");
+    }
+}
+
+/// 利用枠の知らせがなくても、誤りの文面か番号で、上限と分かる。
+#[test]
+fn a_limit_is_known_from_what_the_error_says() {
+    for (field, value) in [
+        (
+            "result",
+            json!("Claude usage limit reached. Your limit will reset at 3pm."),
+        ),
+        ("api_error_status", json!(429)),
+    ] {
+        let mut line = result(&[1]);
+        line["is_error"] = json!(true);
+        line[field] = value;
+        assert_eq!(
+            Talk::started().steps(&[line]),
+            ["broken U1 Limit"],
+            "{field}"
+        );
+    }
+}
