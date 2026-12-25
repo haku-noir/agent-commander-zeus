@@ -9,7 +9,7 @@ use acz_store::{ChangeError, Remote, StoreError, TurnError, Ulid};
 use axum::body::to_bytes;
 use axum::extract::{FromRequest, FromRequestParts, Query, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Router, middleware};
@@ -20,6 +20,7 @@ use tokio::time::{Instant, timeout_at};
 
 pub use axum::Json;
 
+use super::web::Web;
 use super::{Desk, changes, keys, open, pushes, screens};
 use crate::config::RemoteConfig;
 use crate::guard;
@@ -72,44 +73,49 @@ impl Hub {
     }
 }
 
-/// このPCの中の口。画面の口、端末の口、エージェントの口を出す。
-pub fn local(hub: Hub) -> Router {
+/// このPCの中の口。画面のファイルと口、端末の口、エージェントの口を出す。
+pub fn local(hub: Hub, web: Arc<Web>) -> Router {
     let more = pushes::router().merge(open::terminal());
     let guard = middleware::from_fn(guard::local_guard);
-    screen_router(&hub, more)
+    screen_router(&hub, web, more)
         .layer(guard)
         .layer(middleware::from_fn(whole))
         .with_state(hub)
 }
 
-/// Tailscaleの口。画面の口だけを出す。許したログイン名と、覚えたブラウザの鍵の、両方が要る。
-pub fn remote(hub: Hub, remote: &Remote) -> Router {
+/// Tailscaleの口。画面のファイルと口だけを出す。許したログイン名が要り、口には、覚えたブラウザの鍵も要る。
+pub fn remote(hub: Hub, web: Arc<Web>, remote: &Remote) -> Router {
     let remote = RemoteConfig {
         port: remote.port,
         origin: remote.origin.clone(),
         allowed_logins: remote.allowed_logins.clone(),
     };
     let guard = middleware::from_fn_with_state(Arc::new(remote), guard::remote_guard);
-    let router = screen_router(&hub, Router::new());
+    let router = screen_router(&hub, web, Router::new());
     router
         .layer(guard)
         .layer(middleware::from_fn(whole))
         .with_state(hub)
 }
 
-fn screen_router(hub: &Hub, more: Router<Hub>) -> Router<Hub> {
+fn screen_router(hub: &Hub, web: Arc<Web>, more: Router<Hub>) -> Router<Hub> {
+    let other = async move |method: Method, at: Uri| match web.answer(&method, at.path()) {
+        Some(file) => file,
+        None => Refused::not_found("その口も、画面のファイルもない").into_response(),
+    };
     more.merge(open::router())
         .merge(changes::router())
         .merge(screens::router(hub.clone()))
-        .fallback(|| async { Refused::not_found("その口はない") })
+        .fallback(other)
         .layer(middleware::from_fn(unkept))
 }
 
-/// 会話の中身と鍵を、ブラウザの控えに残させない。
+/// 会話の中身と鍵を、ブラウザの控えに残させない。画面のファイルだけは、自分で決める。
 async fn unkept(request: Request, next: Next) -> Response {
     let mut answer = next.run(request).await;
     let no = HeaderValue::from_static("no-store");
-    answer.headers_mut().insert(header::CACHE_CONTROL, no);
+    let headers = answer.headers_mut();
+    headers.entry(header::CACHE_CONTROL).or_insert(no);
     answer
 }
 

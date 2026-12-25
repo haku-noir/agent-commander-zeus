@@ -11,8 +11,7 @@ export default defineConfig(({ mode }) => {
     server: {
       host: "127.0.0.1",
       proxy: {
-        "/api": { target, changeOrigin: true },
-        "/ws": { target, changeOrigin: true, ws: true },
+        "/api": { target, changeOrigin: true, ws: true },
       },
     },
     build: {
