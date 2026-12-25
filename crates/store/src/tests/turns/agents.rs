@@ -303,13 +303,18 @@ fn begin(
     let new = NewThread {
         title: None,
         workspace: Ulid::from_number(workspace),
-        profile: Some(Ulid::from_number(profile)),
-        provider: Some("claude".into()),
+        profile: None,
+        provider: None,
         model: None,
         effort: None,
     };
     let input = json!([me.0, workspace.to_string(), profile.to_string()]);
-    writer.start_thread(&asked(number, &input), me, &new, false, "最初の依頼")
+    let name = match profile {
+        LEAD => "リード",
+        WORKER => "担当",
+        _ => "ない役割",
+    };
+    writer.start_thread(&asked(number, &input), me, &new, name, false, "最初の依頼")
 }
 
 /// 起動は、会話、最初の依頼、操作IDを一度に残す。断ったら、どれも残さない
@@ -327,6 +332,11 @@ fn acz_16_a_start_is_whole_or_nothing() {
     for to in [(1, WORKER), (9, WORKER), (1, 9)] {
         assert_eq!(refused(at(2), to), not);
     }
+    // 名前は、起動してよい場所のときにだけ探す
+    assert_eq!(
+        refused(at(1), (1, 9)),
+        ChangeError::NotThere("Profile").to_string()
+    );
     // 自分の場所と、そこから作った場所のほかは、ない場所と同じ
     assert_eq!(refused(at(1), (3, WORKER)), nowhere);
     assert_eq!(refused(at(1), (4, WORKER)), nowhere);
@@ -355,6 +365,9 @@ fn acz_16_a_start_is_whole_or_nothing() {
              FROM threads WHERE id = '{id}'"
         );
         assert_eq!(place.one(&made), "1requestwaiting");
+        // Profileにプロバイダが書いていなければ、起動する側と同じ
+        let provider = format!("SELECT provider FROM threads WHERE id = '{id}'");
+        assert_eq!(place.one(&provider), "claude");
         let again = begin(&mut writer, number, at(1), (workspace, WORKER)).unwrap();
         assert!(matches!(again, Once::Again(all) if all == items));
     }

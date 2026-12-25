@@ -744,6 +744,39 @@ fn m8_withheld_notice_is_only_dropped_and_sent_input_is_refused() {
     t.refused(op, Rule::T15, Refusal::AlreadySent);
 }
 
+/// 送れない入力が待ちから外れたら、確認待ちも外す。残すと、確かめるものがないのに、受け手が止まったままになる。
+/// 送り手の取り下げ、利用者の取り下げ、送り手の片付けの、どれでも同じ
+#[test]
+fn acz_23_the_check_ends_when_what_was_checked_is_gone() {
+    let by = Withdrawer::User;
+    let held = || {
+        let mut t = Test::new();
+        t.send(1, request(false), A, B);
+        let prep = PrepId(1);
+        t.op(B, Op::Prepare { prep });
+        let hold = Some(Hold::ConfirmSend);
+        t.op(B, Op::AbandonPrep { prep, hold });
+        t.op(B, Op::Hold(Hold::Frozen));
+        t
+    };
+    let mut t = held();
+    let input = t.first_input(B);
+    t.op(B, Op::Withdraw { input, by });
+    assert_eq!(t.s.thread(B).holds.as_slice(), [Hold::Frozen]);
+    for cancel in cancels() {
+        let mut t = held();
+        t.message(cancel);
+        assert_eq!(t.s.thread(B).holds.as_slice(), [Hold::Frozen], "{cancel:?}");
+    }
+    // 送ると決めて、まだ書いていない間に付いた止めは、ほかの入力の取り下げでは外れない
+    let (mut t, permit) = sent_request();
+    t.op(B, Op::Hold(Hold::ConfirmSend));
+    t.arrive(B, Source::User);
+    let input = t.first_input(B);
+    t.op(B, Op::Withdraw { input, by });
+    assert!(permit.spend(&t.s.thread(B).thread()).is_err());
+}
+
 // ── 許可を出した後に、止まった ──
 
 #[test]

@@ -914,5 +914,11 @@ fn withdraw(thread: &Thread, id: InputId, by: Withdrawer, now: Time) -> Outcome 
     if thread.holds().contains(Hold::TooLarge) {
         save.push(Save::RemoveHold(Hold::TooLarge));
     }
+    // 送れない入力が外れたかもしれない。まだ残っていれば、次の準備でまた止まる。ただし、送ると決めて、まだ書いて
+    // いないかもしれない間に付いた止めは、残す。外すと、止めたはずの入力を書いてしまう
+    let unwritten = matches!(thread.sent(), Some((_, Sent::Unreceived { .. })));
+    if thread.holds().contains(Hold::ConfirmSend) && !unwritten {
+        save.push(Save::RemoveHold(Hold::ConfirmSend));
+    }
     changed(save, prep.map(Act::DropPrep))
 }

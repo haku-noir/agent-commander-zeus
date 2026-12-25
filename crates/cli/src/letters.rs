@@ -2,13 +2,12 @@
 //!
 //! 権限、番、段階は、サーバーが確かめる。ここでは、引数と本文を読むだけ。
 
-use std::io::Read;
 use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
 
 use crate::args::Args;
-use crate::ask::{Done, Told, change, check, show};
+use crate::ask::{Done, Told, body, change, check, number, show};
 use crate::reply::Denied;
 use crate::terminal::Refused;
 
@@ -101,42 +100,10 @@ fn usage(say: &str) -> Refused {
     Refused("invalid_input", format!("{say}\n{USAGE}"))
 }
 
-/// `acz:<種類>/<番号>` か、番号だけ。
-fn number(text: &str, kind: &str) -> String {
-    let own = text
-        .strip_prefix("acz:")
-        .and_then(|rest| rest.strip_prefix(kind));
-    let own = own.and_then(|rest| rest.strip_prefix('/'));
-    own.unwrap_or(text).into()
-}
-
 /// 名前を、口に渡す値にする。
 fn named<T: serde::de::DeserializeOwned>(text: Option<&str>, say: &str) -> Result<T, Refused> {
     let found = text.and_then(|text| serde_json::from_value(text.into()).ok());
     found.ok_or_else(|| usage(say))
-}
-
-/// 本文。渡していなければ `None`。
-fn body(args: &Args<'_>) -> Result<Option<String>, Refused> {
-    let bytes = match (args.value("--body"), args.value("--input")) {
-        (None, None) => return Ok(None),
-        (Some(_), Some(_)) => return Err(usage("本文の渡し方は、どちらか一つ")),
-        (Some(text), None) => text.as_bytes().to_vec(),
-        (None, Some("-")) => {
-            let mut all = vec![];
-            let read = std::io::stdin().lock().read_to_end(&mut all);
-            read.map_err(|_| usage("標準入力を読めない"))?;
-            all
-        }
-        (None, Some(file)) => std::fs::read(file).map_err(|_| usage("本文のファイルを読めない"))?,
-    };
-    let wrong = |_| usage("本文が、UTF-8の文字ではない");
-    let text = String::from_utf8(bytes).map_err(wrong)?;
-    let text = text.trim_start_matches('\u{feff}');
-    match text.trim().is_empty() {
-        true => Err(usage("本文が空")),
-        false => Ok(Some(text.into())),
-    }
 }
 
 fn send(args: &Args<'_>) -> Result<Done, Denied> {
@@ -164,7 +131,7 @@ fn send(args: &Args<'_>) -> Result<Done, Denied> {
         to: number(to, "thread"),
         kind,
         confirm,
-        body: body(args)?.ok_or_else(|| usage("本文がない"))?,
+        body: body(args, USAGE)?.ok_or_else(|| usage("本文がない"))?,
     };
     change(SEND_PATH, args, args.value("--as"), ask)
 }
@@ -183,7 +150,7 @@ fn reply(args: &Args<'_>) -> Result<Done, Denied> {
     let say = "`--as` は、accept、question、answer、decline、result のどれか";
     let how = named(args.value("--as"), say)?;
     let message = message(args)?;
-    let body = body(args)?;
+    let body = body(args, USAGE)?;
     if body.is_none() && how != As::Accept {
         return Err(usage("本文がない").into());
     }

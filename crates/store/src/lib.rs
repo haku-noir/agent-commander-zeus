@@ -67,7 +67,9 @@ pub use id::{IdError, Source, SystemSource, Ulid};
 pub use keep::Day;
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
 pub use once::RestoredBefore;
-pub use open::{ChangeKind, MOST_REFS, More, OpenError, Opened, Reading, Since, Warning};
+pub use open::{
+    ChangeKind, MOST_REFS, More, OpenError, Opened, Reading, Since, StatusRow, Statuses, Warning,
+};
 pub use reapply::Reapplied;
 pub use redact::{
     Effect, Erased, Erasing, Guard, Left, Look, OtherAttachment, Past, Pending, Place, Prepared,
@@ -92,8 +94,8 @@ pub use turns::{
     GateFacts, GitPlace, GrantRow, GrantedPush, HoldRow, InputRow, MOST_WORDS, NewProfile,
     NewThread, NewWord, NewWorkspace, NoteBy, NoteEntry, NoteRow, NoteVersion, NoticeRow, Page,
     ProfileChange, ProfileContent, ProfileRow, PushRow, RepositoryChange, RepositoryPlace,
-    RepositoryRow, RunAs, RunChoice, SendEnd, SettingChange, SharedRow, StoredRef, ThreadChange,
-    ThreadRow, ToSend, Together, ToldRules, TurnRow, UnsettledPush, VersionRow, WordRow,
-    WorkspaceRow, note_kind_name, note_kind_named, permissions_named, push_step_name,
+    RepositoryRow, RunAs, RunChoice, SendEnd, SentLetter, SettingChange, SharedRow, StoredRef,
+    ThreadChange, ThreadRow, ToSend, Together, ToldRules, TurnRow, UnsettledPush, VersionRow,
+    WordRow, WorkspaceRow, note_kind_name, note_kind_named, permissions_named, push_step_name,
     send_why_words,
 };

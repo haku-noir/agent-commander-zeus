@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use acz_rules::{Refusal, Rule};
 use acz_runner::NotClosed;
-use acz_store::{ChangeError, Remote, StoreError, TurnError, Ulid};
+use acz_store::{ChangeError, OpenError, Remote, StoreError, TurnError, Ulid};
 use axum::body::to_bytes;
 use axum::extract::{FromRequest, FromRequestParts, Query, Request, State};
 use axum::http::request::Parts;
@@ -21,7 +21,7 @@ use tokio::time::{Instant, timeout_at};
 pub use axum::Json;
 
 use super::web::Web;
-use super::{Desk, changes, keys, letters, open, pushes, screens};
+use super::{Desk, changes, keys, letters, open, others, pushes, screens};
 use crate::guard;
 
 /// 始める途中と、始め直す間に、呼び出しを待たせる上限。`git-remote-acz` が、送り先の今の番号を待つ90秒から、
@@ -74,7 +74,9 @@ impl Hub {
 
 /// このPCの中の口。画面のファイルと口、端末の口、エージェントの口を出す。
 pub fn local(hub: Hub, web: Arc<Web>) -> Router {
-    let more = pushes::router().merge(letters::router());
+    let more = pushes::router()
+        .merge(letters::router())
+        .merge(others::router());
     let more = more.merge(open::terminal());
     let guard = middleware::from_fn(guard::local_guard);
     screen_router(&hub, web, more)
@@ -275,6 +277,18 @@ impl Refused {
         Self { detail, ..self }
     }
 
+    pub(super) fn is_not_found(&self) -> bool {
+        self.code == "not_found"
+    }
+
+    /// わけだけを、「権限がない」に替える。決まりの番号は残す。
+    pub(super) fn without_permission(self) -> Self {
+        Self {
+            rule: self.rule,
+            ..Self::not_permitted(NO_PERMISSION)
+        }
+    }
+
     pub fn invalid(say: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "invalid_input", say)
     }
@@ -388,6 +402,18 @@ impl From<ChangeError> for Refused {
     }
 }
 
+impl From<OpenError> for Refused {
+    fn from(error: OpenError) -> Self {
+        match error {
+            OpenError::Invalid(_) => Self::invalid(error.to_string()),
+            // 送れない会話は、ない会話と同じ
+            OpenError::NotFound | OpenError::Withheld(_) => Self::not_found("その会話はない"),
+            OpenError::Untold => Self::unavailable_because(error.to_string()),
+            OpenError::UnknownKind(_) | OpenError::Resync | OpenError::Store(_) => Self::internal(),
+        }
+    }
+}
+
 impl From<NotClosed> for Refused {
     fn from(error: NotClosed) -> Self {
         match error {
@@ -396,6 +422,8 @@ impl From<NotClosed> for Refused {
         }
     }
 }
+
+const NO_PERMISSION: &str = "この相手に、その操作をする権限がない";
 
 /// 規則が断ったわけを、画面とエージェントに出す文にする。
 fn refusal(why: &Refusal) -> Refused {
@@ -406,7 +434,7 @@ fn refusal(why: &Refusal) -> Refused {
         Refusal::ThreadGone => "片付けた会話なので、変えられない",
         Refusal::NoSuchMessage => return Refused::not_found("そのメッセージはない"),
         Refusal::NotPermitted(_) => {
-            return Refused::not_permitted("この相手に、その操作をする権限がない");
+            return Refused::not_permitted(NO_PERMISSION);
         }
         Refusal::ToSelf => "自分には送れない",
         Refusal::NotYourTurn => "答える番ではない",

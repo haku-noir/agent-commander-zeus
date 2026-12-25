@@ -55,6 +55,20 @@ pub struct CutTurn {
     pub by: Option<String>,
 }
 
+/// 会話が書いたもの一つ
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentLetter {
+    /// 依頼か質問か連絡の番号。返信では、返した先
+    pub message: String,
+    pub kind: String,
+    pub reply_as: Option<String>,
+    /// 送り先の会話
+    pub to: String,
+    /// 起動して送った、最初の依頼
+    pub started: bool,
+    pub withdrawn: bool,
+}
+
 /// 今の会話に伝えてある「守ること」
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToldRules {
@@ -274,6 +288,13 @@ fn holds(conn: &Connection, me: &str) -> Result<Vec<HoldRow>, TurnError> {
     })
 }
 
+/// [`Reader::held`]
+pub(crate) fn held(conn: &Connection, me: &str) -> Result<(Vec<HoldRow>, bool), TurnError> {
+    let sql = "SELECT 1 FROM turns WHERE thread_id = ?1 AND state = 'unknown'";
+    let unknown = conn.prepare_cached(sql)?.exists([me])?;
+    Ok((holds(conn, me)?, unknown))
+}
+
 /// `one` があれば、その会話だけ。消した会話は入らない
 fn threads(conn: &Connection, one: Option<&str>) -> Result<Vec<ThreadRow>, TurnError> {
     let (mine, turns) = match one {
@@ -401,10 +422,7 @@ impl Reader {
 
     /// 次のTurnを始めない理由と、利用者が決めるまで次を送らない、不明のTurnがあるか
     pub fn held(&self, who: ThreadId) -> Result<(Vec<HoldRow>, bool), TurnError> {
-        let me = id(who.0);
-        let sql = "SELECT 1 FROM turns WHERE thread_id = ?1 AND state = 'unknown'";
-        let unknown = self.conn.prepare_cached(sql)?.exists([&me])?;
-        Ok((holds(&self.conn, &me)?, unknown))
+        held(&self.conn, &id(who.0))
     }
 
     /// 番号の順に返す。まだ先（終わりの方から読むなら、前）があれば真
@@ -509,6 +527,31 @@ impl Reader {
             Ok(why.map(|why| CutTurn { number, why, by }))
         });
         Ok(last.optional()?.flatten())
+    }
+
+    /// このTurnで書いた、依頼、質問、連絡、返信。書いた順。本文は入れない
+    pub fn letters_of(&self, who: ThreadId, turn: TurnNo) -> Result<Vec<SentLetter>, TurnError> {
+        let sql = "SELECT ifnull(m.reply_to, m.id), m.kind, m.reply_as, m.to_thread,
+                       m.kind = 'request' AND t.started_by IS m.from_thread AND NOT EXISTS (
+                           SELECT 1 FROM messages WHERE to_thread = m.to_thread AND id < m.id),
+                       ifnull(m.ending, '') = 'withdrawn'
+                   FROM messages AS m JOIN threads AS t ON t.id = m.to_thread
+                   WHERE m.from_thread = ?1 AND m.from_turn = ?2 ORDER BY m.id";
+        rows(
+            &self.conn,
+            sql,
+            params![id(who.0), turn.0.cast_signed()],
+            |row| {
+                Ok(SentLetter {
+                    message: row.get(0)?,
+                    kind: row.get(1)?,
+                    reply_as: row.get(2)?,
+                    to: row.get(3)?,
+                    started: row.get(4)?,
+                    withdrawn: row.get(5)?,
+                })
+            },
+        )
     }
 
     /// 今の会話に、もう伝えてある「守ること」。続けるSessionがなければ `None`。

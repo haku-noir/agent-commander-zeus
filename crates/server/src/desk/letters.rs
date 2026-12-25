@@ -6,7 +6,7 @@ use acz_cli::ask::{Told, Warning};
 use acz_cli::letters::{As, Kind, REPLY_PATH, Reply, SEND_PATH, Send, WITHDRAW_PATH, Withdraw};
 use acz_provider_traits::TurnInput;
 use acz_rules::{MessageId, MessageKind, MessageOp, ReplyAs, ThreadId};
-use acz_store::{About, HoldRow, InputText, Reader, TurnError, Ulid};
+use acz_store::{About, HoldRow, InputText, Reader, SentLetter, TurnError, Ulid};
 use axum::Router;
 use axum::routing::post;
 
@@ -23,7 +23,7 @@ pub fn router() -> Router<Hub> {
         .route(WITHDRAW_PATH, post(withdraw))
 }
 
-fn number(text: &str, what: &str) -> Result<Ulid, Refused> {
+pub(super) fn number(text: &str, what: &str) -> Result<Ulid, Refused> {
     let wrong = |_| Refused::invalid(format!("{what}の番号が正しくない"));
     text.parse().map_err(wrong)
 }
@@ -32,7 +32,7 @@ fn message(text: &str) -> Result<Ulid, Refused> {
     number(text, "メッセージ")
 }
 
-fn written(body: &str) -> Result<(), Refused> {
+pub(super) fn written(body: &str) -> Result<(), Refused> {
     match body.trim().is_empty() {
         true => Err(Refused::invalid("本文が空")),
         false => Ok(()),
@@ -139,7 +139,7 @@ fn told(
 
 /// 相手を止めている理由。利用者を待つものは、どれも同じ文にする。「送ってよいかの確認待ち」を分けて言うと、
 /// 送れないものがあると分かるため。
-fn held_words(holds: &[HoldRow], unknown: bool, me: &str) -> Option<String> {
+pub(super) fn held_words(holds: &[HoldRow], unknown: bool, me: &str) -> Option<String> {
     const USER: &str = "利用者の操作を待っている";
     let mut all: Vec<String> = Vec::new();
     let unknown = unknown.then(|| USER.into());
@@ -166,6 +166,42 @@ fn held_words(holds: &[HoldRow], unknown: bool, me: &str) -> Option<String> {
 }
 
 // ── 会話に渡す文 ──
+
+/// 途中で終わった応答の間に、もう送ったもの。もう一度送ると、相手に二度届く。
+pub fn sent_words(sent: &[SentLetter]) -> Option<String> {
+    const MOST: usize = 30;
+    let one = |letter: &SentLetter| {
+        let SentLetter { message, to, .. } = letter;
+        let what = match letter.reply_as.as_deref() {
+            Some(how) => format!("{message} への返信（{}）", reply_name(how)),
+            None if letter.started => format!("起動した会話への依頼 {message}"),
+            None => format!("{} {message}", kind_name(&letter.kind)),
+        };
+        let after = if letter.withdrawn {
+            "。取り下げた"
+        } else {
+            ""
+        };
+        format!("- {what}（送り先：acz:thread/{to}）{after}")
+    };
+    let mut lines: Vec<String> = sent.iter().take(MOST).map(one).collect();
+    if sent.len() > MOST {
+        lines.push(format!("- ほか {} 件", sent.len() - MOST));
+    }
+    let lines = lines.join("\n");
+    (!sent.is_empty())
+        .then(|| format!("その応答の間に、次のものは送り終えている。もう一度送らない。\n{lines}"))
+}
+
+fn reply_name(how: &str) -> &'static str {
+    match how {
+        "accept" => "引き受けた",
+        "question" => "質問",
+        "answer" => "答え",
+        "decline" => "断り",
+        _ => "結果",
+    }
+}
 
 /// 届いた入力の文。届いた順につなぐ。
 pub fn text(inputs: &[InputText]) -> TurnInput {

@@ -3,10 +3,12 @@
 //! 変える操作では、頼む前に、操作IDを標準エラーへ `op: <ULID>` の1行で出す。返事が届かなければ、同じ内容に
 //! `--op <ULID>` を付けて送り直せる。どの会話の操作かは、サーバーが鍵だけから決める。
 
+use std::io::Read;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use acz_store::{Item, Source, SystemSource, Ulid};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -41,6 +43,15 @@ pub struct Asked<T> {
     pub ask: T,
 }
 
+/// 読む操作の本文。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Look<T> {
+    #[serde(default)]
+    pub claims: Claims,
+    pub ask: T,
+}
+
 /// サーバーの答え。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Told {
@@ -58,6 +69,16 @@ pub struct Warning {
     pub message: String,
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+}
+
+impl From<acz_store::Warning> for Warning {
+    fn from(one: acz_store::Warning) -> Self {
+        Self {
+            code: one.code.into(),
+            message: one.message,
+            reference: one.reference,
+        }
+    }
 }
 
 /// サーバーの、断る答え。
@@ -99,7 +120,7 @@ fn symbol(code: &str) -> &'static str {
     }
 }
 
-fn knows_space(args: &Args<'_>) -> bool {
+pub(crate) fn knows_space(args: &Args<'_>) -> bool {
     args.value("--space").is_none_or(|space| space == SPACE)
 }
 
@@ -115,8 +136,107 @@ pub(crate) fn check(args: &Args<'_>, more: &[&str], usage: &str) -> Result<(), R
     args.check(&[&SHARED, more].concat(), usage)
 }
 
+/// 読む操作では、操作IDを渡せない。
+pub(crate) fn check_look(args: &Args<'_>, more: &[&str], usage: &str) -> Result<(), Refused> {
+    if args.has("--op") {
+        let say = format!("読む操作には、`--op` を付けられない\n{usage}");
+        return Err(Refused("invalid_input", say));
+    }
+    check(args, more, usage)
+}
+
 fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// `acz:<種類>/<番号>` か、番号だけ。
+pub(crate) fn number(text: &str, kind: &str) -> String {
+    let own = text
+        .strip_prefix("acz:")
+        .and_then(|rest| rest.strip_prefix(kind));
+    let own = own.and_then(|rest| rest.strip_prefix('/'));
+    own.unwrap_or(text).into()
+}
+
+/// 本文。渡していなければ `None`。
+pub(crate) fn body(args: &Args<'_>, usage: &str) -> Result<Option<String>, Refused> {
+    let usage = |say: &str| Refused("invalid_input", format!("{say}\n{usage}"));
+    let bytes = match (args.value("--body"), args.value("--input")) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => return Err(usage("本文の渡し方は、どちらか一つ")),
+        (Some(text), None) => text.as_bytes().to_vec(),
+        (None, Some("-")) => {
+            let mut all = vec![];
+            let read = std::io::stdin().lock().read_to_end(&mut all);
+            read.map_err(|_| usage("標準入力を読めない"))?;
+            all
+        }
+        (None, Some(file)) => std::fs::read(file).map_err(|_| usage("本文のファイルを読めない"))?,
+    };
+    let wrong = |_| usage("本文が、UTF-8の文字ではない");
+    let text = String::from_utf8(bytes).map_err(wrong)?;
+    let text = text.trim_start_matches('\u{feff}');
+    match text.trim().is_empty() {
+        true => Err(usage("本文が空")),
+        false => Ok(Some(text.into())),
+    }
+}
+
+/// 会話の鍵と、サーバーの場所。
+struct Server {
+    url: String,
+    token: String,
+}
+
+/// 頼んだ後の、答えのない終わり方。
+enum Fault {
+    Said(Said),
+    /// 返事を読めない
+    Unread,
+    /// つながらない。渡していないと言い切れる
+    NotAsked,
+    Silent,
+}
+
+impl Server {
+    fn given() -> Result<Self, Refused> {
+        let (Some(url), Some(token)) = (variable(ENV_URL), variable(ENV_TOKEN)) else {
+            let say = "会話の鍵がない。エージェントが、ACZの会話の中で使う操作";
+            return Err(Refused("not_permitted", say.into()));
+        };
+        // 鍵を、外へ送らない
+        if !is_loopback_url(&url) {
+            let say = "ACZ_URL が、このPCの中を指していない";
+            return Err(Refused("invalid_input", say.into()));
+        }
+        Ok(Self { url, token })
+    }
+
+    fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T, Fault> {
+        let agent = ureq::AgentBuilder::new().redirects(0).build();
+        let answer = agent
+            .post(&format!("{}{path}", self.url.trim_end_matches('/')))
+            .timeout(LIMIT)
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .send_json(body);
+        match answer {
+            Ok(answer) if answer.status() == 200 => answer.into_json().map_err(|_| Fault::Unread),
+            Ok(answer) | Err(ureq::Error::Status(_, answer)) => {
+                Err(answer.into_json().map_or(Fault::Unread, Fault::Said))
+            }
+            Err(ureq::Error::Transport(error)) => Err(match error.kind() {
+                ureq::ErrorKind::ConnectionFailed => Fault::NotAsked,
+                _ => Fault::Silent,
+            }),
+        }
+    }
+}
+
+fn claims(args: &Args<'_>, actor: Option<&str>) -> Claims {
+    Claims {
+        actor: actor.map(Into::into),
+        reader: args.value("--for").map(Into::into).or(variable("ACZ_FOR")),
+    }
 }
 
 /// 変える操作を頼む。`actor` は、`--as` で名乗ったもの。
@@ -126,77 +246,79 @@ pub(crate) fn change<T: Serialize>(
     actor: Option<&str>,
     ask: T,
 ) -> Result<Done, Denied> {
-    let refuse = |code, say: &str| Denied::from(Refused(code, say.into()));
-    let (Some(url), Some(token)) = (variable(ENV_URL), variable(ENV_TOKEN)) else {
-        let say = "会話の鍵がない。エージェントが、ACZの会話の中で使う操作";
-        return Err(refuse("not_permitted", say));
-    };
-    // 鍵を、外へ送らない
-    if !is_loopback_url(&url) {
-        return Err(refuse(
-            "invalid_input",
-            "ACZ_URL が、このPCの中を指していない",
-        ));
-    }
+    let server = Server::given()?;
     let op = match args.value("--op") {
         Some(op) => {
-            let wrong = |_| refuse("invalid_input", "`--op` は、26文字のULIDで書く");
+            let wrong = |_| Refused("invalid_input", "`--op` は、26文字のULIDで書く".into());
             op.parse::<Ulid>().map_err(wrong)?
         }
-        None => new_op().map_err(|say| refuse("internal", say))?,
-    };
-    let claims = Claims {
-        actor: actor.map(Into::into),
-        reader: args.value("--for").map(Into::into).or(variable("ACZ_FOR")),
+        None => new_op().map_err(|say| Refused("internal", say.into()))?,
     };
     let asked = Asked {
         operation: op.to_string(),
-        claims,
+        claims: claims(args, actor),
         ask,
     };
     eprintln!("op: {op}");
-
-    let denied = |code, say, rule| Denied {
-        rule,
-        op: Some(op),
-        ..Refused(code, say).into()
-    };
     // 行われたか分からないか、後でなら行えるとき
     let again =
         |say: &str| format!("{say}。同じ内容に `--op {op}` を付けて送り直すと、一度だけ行う");
-    let agent = ureq::AgentBuilder::new().redirects(0).build();
-    let answer = agent
-        .post(&format!("{}{path}", url.trim_end_matches('/')))
-        .timeout(LIMIT)
-        .set("Authorization", &format!("Bearer {token}"))
-        .send_json(&asked);
-    let unread = |_| {
-        let say = again("サーバーの返事を読めない。行われたか分からない");
-        denied("internal", say, None)
+    let told = server.post(path, &asked).map_err(|fault| {
+        let (code, say, rule) = match fault {
+            Fault::Said(said) => {
+                let code = symbol(&said.error);
+                let later = matches!(code, "busy" | "unavailable" | "internal");
+                let say = match later {
+                    true => again(&said.message),
+                    false => said.message,
+                };
+                (code, say, said.rule)
+            }
+            Fault::Unread => {
+                let say = "サーバーの返事を読めない。行われたか分からない";
+                ("internal", again(say), None)
+            }
+            Fault::NotAsked => {
+                let say = "サーバーにつながらない。まだ行っていない";
+                ("unavailable", again(say), None)
+            }
+            Fault::Silent => {
+                let say = "サーバーの返事が届かない。行われたか分からない";
+                ("unavailable", again(say), None)
+            }
+        };
+        Denied {
+            rule,
+            op: Some(op),
+            ..Refused(code, say).into()
+        }
+    })?;
+    Ok(Done { op, told })
+}
+
+/// 読む操作を頼む。何度行っても同じなので、操作IDはない。
+pub(crate) fn look<T: DeserializeOwned>(
+    path: &str,
+    args: &Args<'_>,
+    ask: &impl Serialize,
+) -> Result<T, Denied> {
+    let look = Look {
+        claims: claims(args, None),
+        ask,
     };
-    match answer {
-        Ok(answer) if answer.status() == 200 => {
-            let told = answer.into_json().map_err(unread)?;
-            Ok(Done { op, told })
+    let answer = Server::given()?.post(path, &look);
+    answer.map_err(|fault| {
+        let (code, say, rule) = match fault {
+            Fault::Said(said) => (symbol(&said.error), said.message, said.rule),
+            Fault::Unread => ("internal", "サーバーの返事を読めない".into(), None),
+            Fault::NotAsked => ("unavailable", "サーバーにつながらない".into(), None),
+            Fault::Silent => ("unavailable", "サーバーの返事が届かない".into(), None),
+        };
+        Denied {
+            rule,
+            ..Refused(code, say).into()
         }
-        Ok(answer) | Err(ureq::Error::Status(_, answer)) => {
-            let said: Said = answer.into_json().map_err(unread)?;
-            let code = symbol(&said.error);
-            let later = matches!(code, "busy" | "unavailable" | "internal");
-            let say = match later {
-                true => again(&said.message),
-                false => said.message,
-            };
-            Err(denied(code, say, said.rule))
-        }
-        Err(ureq::Error::Transport(error)) => {
-            let say = match error.kind() {
-                ureq::ErrorKind::ConnectionFailed => "サーバーにつながらない。まだ行っていない",
-                _ => "サーバーの返事が届かない。行われたか分からない",
-            };
-            Err(denied("unavailable", again(say), None))
-        }
-    }
+    })
 }
 
 fn new_op() -> Result<Ulid, &'static str> {

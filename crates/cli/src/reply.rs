@@ -1,9 +1,13 @@
 //! ほかの製品に返す形（製品間の約束1章「返す形」「断る理由」）。
 
-use acz_store::{More, OpenError, StoreError, Ulid};
+use std::process::ExitCode;
+
+use acz_store::{More, OpenError, Opened, StoreError, Ulid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::args::Args;
+use crate::ask::{Warning, knows_space};
 use crate::terminal::Refused;
 
 /// 約束の版は、写した束が正。ここには書かない
@@ -95,6 +99,53 @@ pub(crate) fn denied(space: Option<&str>, denied: &Denied) -> Value {
             "refs": [], "missing": [], "next": denied.next,
         },
     })
+}
+
+/// 読んだ答え
+pub(crate) struct Answer {
+    pub(crate) data: Value,
+    pub(crate) warnings: Vec<Warning>,
+    pub(crate) more: More,
+}
+
+impl From<Opened> for Answer {
+    fn from(opened: Opened) -> Self {
+        let warnings = opened.warnings.into_iter().map(Into::into);
+        Self {
+            data: opened.data,
+            warnings: warnings.collect(),
+            more: opened.more,
+        }
+    }
+}
+
+/// 読んだ結果を出す
+pub(crate) fn show(args: &Args<'_>, answer: Result<Answer, Denied>) -> ExitCode {
+    let json = args.has("--json");
+    match answer {
+        Ok(found) if json => {
+            let answer = done(None, &found.data, &found.warnings, &found.more);
+            println!("{answer}");
+            ExitCode::SUCCESS
+        }
+        Ok(found) => {
+            println!("{:#}", found.data);
+            for warning in &found.warnings {
+                eprintln!("{}: {}", warning.code, warning.message);
+            }
+            if let Some(next) = &found.more.next {
+                eprintln!("続きがある：--after {next}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            match json {
+                true => println!("{}", denied(knows_space(args).then_some(SPACE), &why)),
+                false => eprintln!("{}: {}", why.why.0, why.why.1),
+            }
+            why.why.exit().into()
+        }
+    }
 }
 
 pub(crate) fn no_more() -> More {

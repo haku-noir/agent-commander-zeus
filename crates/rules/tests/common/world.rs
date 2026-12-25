@@ -491,6 +491,19 @@ impl World {
                 assert!(free, "ACZ-8 不明か、止める理由があるのに差し込んだ");
             }
         }
+        // 止まっている間に待ちから外れたのは、取り下げたもの。送ると決めて、まだ書いていない間の止めだけが残る
+        let waits = |s: &Store| -> Vec<InputId> {
+            let thread = s.thread();
+            let inputs = thread.waiting().flat_map(|(_, i, _)| i.as_slice());
+            inputs.map(|i| i.id).collect()
+        };
+        let checking = |s: &Store| s.holds.contains(Hold::ConfirmSend);
+        let unwritten = |t: &Turn| matches!(t.state, TurnState::Sent(Sent::Unreceived { .. }));
+        if checking(before) && checking(after) && !before.turns.iter().any(unwritten) {
+            let left = waits(after);
+            let gone = waits(before).into_iter().any(|id| !left.contains(&id));
+            assert!(!gone, "ACZ-23 確かめる入力が外れたのに、確認待ちが残った");
+        }
     }
 
     fn check_messages(

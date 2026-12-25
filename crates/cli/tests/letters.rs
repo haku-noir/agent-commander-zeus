@@ -28,27 +28,30 @@ fn acz(url: Option<&str>, args: &[&str], input: &[u8]) -> Output {
 fn server(answer: &'static str) -> (String, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let heard = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let (mut all, mut part) = (vec![], [0; 4096]);
-        loop {
-            let size = stream.read(&mut part).unwrap();
-            all.extend(&part[..size]);
-            let text = String::from_utf8_lossy(&all);
-            let Some((head, body)) = text.split_once("\r\n\r\n") else {
-                continue;
-            };
-            let lines = head.lines().filter_map(|line| line.split_once(": "));
-            let mut lines = lines.filter(|(name, _)| name.eq_ignore_ascii_case("content-length"));
-            let size: usize = lines.next().unwrap().1.parse().unwrap();
-            if body.len() >= size {
-                break;
-            }
-        }
-        let _ = stream.write_all(answer.as_bytes());
-        String::from_utf8(all).unwrap()
-    });
+    let heard = std::thread::spawn(move || serve(&listener, answer));
     (url, heard)
+}
+
+/// 一度受けて、`answer` を返す。返すのは、受けたもの。
+fn serve(listener: &TcpListener, answer: &str) -> String {
+    let (mut stream, _) = listener.accept().unwrap();
+    let (mut all, mut part) = (vec![], [0; 4096]);
+    loop {
+        let size = stream.read(&mut part).unwrap();
+        all.extend(&part[..size]);
+        let text = String::from_utf8_lossy(&all);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let lines = head.lines().filter_map(|line| line.split_once(": "));
+        let mut lines = lines.filter(|(name, _)| name.eq_ignore_ascii_case("content-length"));
+        let size: usize = lines.next().unwrap().1.parse().unwrap();
+        if body.len() >= size {
+            break;
+        }
+    }
+    let _ = stream.write_all(answer.as_bytes());
+    String::from_utf8(all).unwrap()
 }
 
 fn reply(out: &Output) -> Value {
@@ -236,4 +239,103 @@ fn a_wrong_call_is_refused_before_it_is_asked() {
     assert_eq!(out.status.code(), Some(2));
     let out = acz(None, &["reply", "--help"], b"");
     assert_eq!(out.status.code(), Some(0));
+}
+
+/// 起動、停止、様子の呼び方。頼む前に断るもの
+#[test]
+fn a_wrong_thread_call_is_refused_before_it_is_asked() {
+    let url = Some("http://127.0.0.1:9");
+    let calls: [(&[&str], &str); 10] = [
+        (&["start", "--body", "x"], "invalid_input"),
+        (&["start", "--profile", "担当"], "invalid_input"),
+        (
+            &[
+                "start",
+                "--profile",
+                "担当",
+                "--body",
+                "x",
+                "--actor",
+                "new",
+            ],
+            "unsupported",
+        ),
+        (
+            &["start", "--profile", "担当", "x", "--body", "x"],
+            "invalid_input",
+        ),
+        (&["stop"], "invalid_input"),
+        (&["stop", TO, TO], "invalid_input"),
+        (&["status", "--limit", "多く"], "invalid_input"),
+        (&["status", TO, "--limit", "3"], "invalid_input"),
+        // 読む操作に、操作IDはない
+        (
+            &["status", "--op", "01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+            "invalid_input",
+        ),
+        (&["status", "--space", "other"], "unsupported"),
+    ];
+    for (args, code) in calls {
+        let out = acz(url, &[&["thread"], args, &["--json"]].concat(), b"");
+        assert_eq!(reply(&out)["error"]["code"], json!(code), "{args:?}");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_eq!(said(&out), "", "{args:?}");
+    }
+}
+
+/// 題を返した会話を、出す前に、会話の値のファイルへ書く。書けなければ、どこにも送れるものだけを頼み直す
+#[test]
+fn what_the_list_shows_is_written_down_first() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("ai.jsonl");
+    std::fs::write(&file, "{\"ai\":{\"all\":\"allow\"}}\n").unwrap();
+    let answer = |title: &str| -> &'static str {
+        let told = json!({ "data": { "items": [{ "title": title }], "restricted": [] }, "withheld": 0, "limited": 1,
+            "next": format!("acz:thread/{TO}"),
+            "shown": [[format!("acz:thread/{TO}"), "{\"all\":\"allow\",\"except\":{\"codex\":\"deny\"}}"]] });
+        let told = told.to_string();
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{told}",
+            told.len()
+        )
+        .leak()
+    };
+    let run = |url: &str, place: &std::path::Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_acz"));
+        command.args(["thread", "status"]).env_remove("ACZ_FOR");
+        command.env("ACZ_URL", url).env("ACZ_TOKEN", "k");
+        command.env("ACZ_AI", format!("@{}", place.display()));
+        command.output().unwrap()
+    };
+    let (url, heard) = server(answer("題"));
+    let out = run(&url, &file);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(heard.join().unwrap().contains("\"untold\":false"));
+    assert!(
+        String::from_utf8(out.stdout.clone())
+            .unwrap()
+            .contains("題")
+    );
+    assert!(said(&out).contains(&format!("--after acz:thread/{TO}")));
+    let kept = std::fs::read_to_string(&file).unwrap();
+    let last: Value = serde_json::from_str(kept.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        (&last["ref"], &last["ai"]["except"]["codex"]),
+        (&json!(format!("acz:thread/{TO}")), &json!("deny"))
+    );
+
+    // 書けない場所。一度目の答えは、捨てる
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let answers = [answer("制限のある題"), answer("制限のない題")];
+    let heard = std::thread::spawn(move || answers.map(|answer| serve(&listener, answer)));
+    let out = run(&url, &folder.path().join("ない.jsonl"));
+    let shown = String::from_utf8(out.stdout.clone()).unwrap();
+    assert!(
+        shown.contains("制限のない題") && !shown.contains("制限のある題"),
+        "{shown}"
+    );
+    assert!(said(&out).starts_with("value_file_failed"));
+    let [first, second] = heard.join().unwrap();
+    assert!(first.contains("\"untold\":false") && second.contains("\"untold\":true"));
 }
