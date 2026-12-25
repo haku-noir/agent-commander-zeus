@@ -34,7 +34,7 @@ impl Db {
             "INSERT INTO workspaces (id, name, kind, path, path_key, created_at)
                  VALUES ('#w', '写真', 'folder', '<場所>', '<場所>', '@0');
              INSERT INTO profiles (id, name, created_at) VALUES ('#p', 'リード', '@0');
-             INSERT INTO profile_versions VALUES ('#p', 1, '', '{}', '{}', '[]', '{}', '@0');",
+             INSERT INTO profile_versions VALUES ('#p', 1, '', '', '{}', '{}', '[]', '{}', '@0');",
         );
         for id in ["a", "b", "c"] {
             db.accept(&format!(

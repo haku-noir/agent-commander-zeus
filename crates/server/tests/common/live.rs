@@ -11,7 +11,9 @@ use acz_fake_provider::{SCRIPT_FILE, binary, binary_of};
 use acz_os_platform::{configure_background, is_process_alive};
 use acz_rules::{Op, ResolveTarget, ThreadId, TurnNo};
 use acz_server::desk::keys::{digest, new_key};
-use acz_store::{DataRoot, NewThread, NewWorkspace, SystemSource, Ulid, With, Writer};
+use acz_store::{
+    DataRoot, NewProfile, NewThread, NewWorkspace, ProfileContent, SystemSource, Ulid, With, Writer,
+};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
@@ -137,11 +139,16 @@ impl House {
             path: house.at("work").to_string_lossy().into_owned(),
             git: None,
         };
+        // 中身のないProfile。初めの指示も入らない
+        let profile = NewProfile {
+            name: "試験".into(),
+            content: ProfileContent::default(),
+        };
         let talk = NewThread {
             title: None,
             workspace: made(writer.add_workspace(&operation(1), &place).unwrap()),
-            profile: writer.first_profile("標準").unwrap(),
-            provider: kind.name().into(),
+            profile: Some(made(writer.add_profile(&operation(3), &profile).unwrap())),
+            provider: Some(kind.name().into()),
             model: None,
             effort: None,
         };

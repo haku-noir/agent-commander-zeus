@@ -41,7 +41,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "指示の文と、版。権限は、版を足したときに拾う。版は、外から指されない",
         "profile_versions",
-        "profile_id version instructions run skills context at",
+        "profile_id version instructions with_kbp run skills context at",
     ),
     (
         "指示の文と、版。守りではない",
@@ -593,7 +593,7 @@ fn a_removed_browser_and_changed_settings_are_marked() {
         ("UPDATE settings SET value = '2'", "settings"),
         ("DELETE FROM settings", "settings"),
         (
-            "INSERT INTO profile_versions VALUES ('#p', 2, '', '{}', '{}', '[]', '{}', '@0')",
+            "INSERT INTO profile_versions VALUES ('#p', 2, '', '', '{}', '{}', '[]', '{}', '@0')",
             "profile_versions",
         ),
     ] {

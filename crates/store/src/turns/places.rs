@@ -6,10 +6,10 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::freeze::fit_holds;
-use super::names::{id, number};
+use super::names::id;
 use super::push::{KnownRepository, PushFrom, known_repositories, repository};
 use super::with::{self, Notice};
-use super::{Standing, TurnError, limit};
+use super::{Standing, TurnError, limit, profiles};
 use crate::ai::AiValue;
 use crate::db::{WriteTx, Writer};
 use crate::{Applied, Item, Operation, StoreError, Ulid};
@@ -33,6 +33,13 @@ pub enum ChangeError {
     NotInEffect,
     #[error("「このPCだけ」のリポジトリでは、pushの方針は「禁止」だけ")]
     LocalOnly,
+    #[error("プロバイダを決める。Profileにも書いていない")]
+    NoProvider,
+    #[error("同じ名前のProfileが、もうある")]
+    Taken,
+    /// 見ていたものと、今のものが違う
+    #[error("見た後に変わっている。読み直してから、もう一度直す")]
+    Stale,
     #[error(transparent)]
     Store(#[from] TurnError),
 }
@@ -81,8 +88,11 @@ pub struct GitPlace {
 pub struct NewThread {
     pub title: Option<String>,
     pub workspace: Ulid,
-    pub profile: Ulid,
-    pub provider: String,
+    /// `None` なら、使えるもののうち、いちばん古いもの
+    pub profile: Option<Ulid>,
+    /// `None` なら、Profileの値。ここで決めた後は、Profileを直しても替わらない
+    pub provider: Option<String>,
+    /// 書いたものだけが、Profileの値より先に使われる
     pub model: Option<String>,
     pub effort: Option<String>,
 }
@@ -230,27 +240,6 @@ impl Writer {
         })
     }
 
-    /// 使えるProfileの、いちばん古いもの。なければ、中身の空のものを `name` で作る
-    pub fn first_profile(&mut self, name: &str) -> Result<Ulid, TurnError> {
-        self.change(|tx| {
-            let sql = "SELECT id FROM profiles WHERE archived_at IS NULL ORDER BY id LIMIT 1";
-            let known = tx.conn().query_row(sql, [], |row| row.get::<_, String>(0));
-            if let Some(known) = known.optional()? {
-                return Ok(Ulid::from_number(number(&known)?));
-            }
-            let (me, at) = (tx.new_id().map_err(StoreError::from)?, tx.now());
-            let sql = "INSERT INTO profiles (id, name, created_at) VALUES (?1, ?2, ?3)";
-            tx.conn().execute(sql, params![me.to_string(), name, at])?;
-            tx.conn().execute(
-                "INSERT INTO profile_versions (profile_id, version, instructions, run, permissions,
-                     skills, context, at)
-                 VALUES (?1, 1, '', '{}', '{}', '[]', '{}', ?2)",
-                params![me.to_string(), at],
-            )?;
-            Ok(me)
-        })
-    }
-
     /// 会話を作る。値は、どのプロバイダにも送れるもので始める（9章）
     pub fn add_thread(
         &mut self,
@@ -258,15 +247,20 @@ impl Writer {
         new: &NewThread,
     ) -> Result<Applied, ChangeError> {
         self.apply(operation, |tx| {
-            for (table, what, wanted) in [
-                ("workspaces", "作業場所", new.workspace),
-                ("profiles", "Profile", new.profile),
-            ] {
-                let sql = format!("SELECT 1 FROM {table} WHERE id = ?1 AND archived_at IS NULL");
-                if !tx.conn().prepare(&sql)?.exists([wanted.to_string()])? {
-                    return Err(ChangeError::NotThere(what));
-                }
+            let sql = "SELECT 1 FROM workspaces WHERE id = ?1 AND archived_at IS NULL";
+            if !tx.conn().prepare(sql)?.exists([new.workspace.to_string()])? {
+                return Err(ChangeError::NotThere("作業場所"));
             }
+            let profile = match new.profile {
+                Some(profile) => Some(profile),
+                None => profiles::oldest(tx.conn())?,
+            };
+            let profile = profile.map(|profile| profiles::latest(tx.conn(), &profile.to_string()));
+            let profile = profile.transpose()?.flatten();
+            let profile = profile.filter(|profile| !profile.archived);
+            let profile = profile.ok_or(ChangeError::NotThere("Profile"))?;
+            let provider = new.provider.clone().or(profile.content.run.provider);
+            let provider = provider.ok_or(ChangeError::NoProvider)?;
             let sql = "SELECT 1 FROM workspaces AS w JOIN repositories AS r ON r.id = w.repository_id
                        WHERE w.id = ?1 AND r.frozen_at IS NOT NULL";
             if tx.conn().prepare(sql)?.exists([new.workspace.to_string()])? {
@@ -281,8 +275,8 @@ impl Writer {
                     me,
                     new.title,
                     new.workspace.to_string(),
-                    new.profile.to_string(),
-                    new.provider,
+                    profile.id,
+                    provider,
                     new.model,
                     new.effort,
                     AiValue::open(),

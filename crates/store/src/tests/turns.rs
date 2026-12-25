@@ -15,6 +15,7 @@ mod erased;
 mod freeze;
 mod grants;
 mod places;
+mod profiles;
 mod pushed;
 mod restored;
 mod running;
@@ -34,6 +35,8 @@ fn talk() -> Place {
         "INSERT INTO workspaces (id, name, kind, path, path_key, created_at)
              VALUES (printf('%026d', 1), '写真', 'folder', '<場所>', '<場所>', 'x');
          INSERT INTO profiles (id, name, created_at) VALUES (printf('%026d', 1), 'リード', 'x');
+         INSERT INTO profile_versions
+             VALUES (printf('%026d', 1), 1, '', '', '{}', '{}', '[]', '{}', 'x');
          INSERT INTO threads (id, workspace_id, profile_id, ai, created_at)
              SELECT printf('%026d', value), printf('%026d', 1), printf('%026d', 1),
                     '{\"all\":\"allow\"}', 'x' FROM json_each('[1,2,3]');",

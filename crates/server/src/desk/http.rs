@@ -299,6 +299,11 @@ impl Refused {
         }
     }
 
+    /// 見た後に、ほかの操作で変わった。
+    fn conflict(say: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "conflict", say)
+    }
+
     fn too_large() -> Self {
         let say = "本文が大きすぎるか、途中で切れた";
         Self::new(StatusCode::PAYLOAD_TOO_LARGE, "invalid_input", say)
@@ -365,7 +370,10 @@ impl From<ChangeError> for Refused {
             | ChangeError::ProviderFixed
             | ChangeError::Frozen
             | ChangeError::NotInEffect
-            | ChangeError::LocalOnly => Self::blocked(error.to_string()),
+            | ChangeError::LocalOnly
+            | ChangeError::NoProvider
+            | ChangeError::Taken => Self::blocked(error.to_string()),
+            ChangeError::Stale => Self::conflict(error.to_string()),
             ChangeError::Store(error) => error.into(),
         }
     }

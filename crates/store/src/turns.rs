@@ -11,6 +11,7 @@ mod names;
 mod permit;
 mod places;
 mod port;
+mod profiles;
 mod push;
 mod pushed;
 mod read;
@@ -40,6 +41,10 @@ pub use places::{
     ChangeError, GitPlace, NewThread, NewWorkspace, RepositoryChange, SettingChange, ThreadChange,
 };
 pub use port::{Answer, Fresh, Once, Startable};
+pub use profiles::{
+    ContextPolicy, NewProfile, ProfileChange, ProfileContent, ProfileRow, RunAs, RunChoice,
+    SharedRow, VersionRow, permissions_named,
+};
 pub use push::{Asked, Found, KnownRepository, NewPush, PushFrom, ScanSettings, Unscanned};
 pub use pushed::{
     Allowing, SendEnd, StoredRef, ToSend, UnsettledPush, push_step_name, send_why_words,

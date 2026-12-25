@@ -52,8 +52,8 @@ fn freezing_withdraws_every_push_that_touches_it() {
     let new = NewThread {
         title: None,
         workspace: number_of(7).parse().unwrap(),
-        profile: number_of(1).parse().unwrap(),
-        provider: "claude".into(),
+        profile: Some(number_of(1).parse().unwrap()),
+        provider: Some("claude".into()),
         model: None,
         effort: None,
     };

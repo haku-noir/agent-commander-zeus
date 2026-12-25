@@ -80,11 +80,12 @@ pub use restore::{
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
-    Allowing, ApprovalRow, ChangeError, CutResult, CutTurn, EventRow, GateFacts, GitPlace,
-    GrantRow, GrantedPush, HoldRow, InputRow, NewThread, NewWorkspace, NoticeRow, Page, PushRow,
-    RepositoryChange, RepositoryPlace, RepositoryRow, SendEnd, SettingChange, StoredRef,
-    ThreadChange, ThreadRow, ToSend, Together, TurnRow, UnsettledPush, WorkspaceRow,
-    push_step_name, send_why_words,
+    Allowing, ApprovalRow, ChangeError, ContextPolicy, CutResult, CutTurn, EventRow, GateFacts,
+    GitPlace, GrantRow, GrantedPush, HoldRow, InputRow, NewProfile, NewThread, NewWorkspace,
+    NoticeRow, Page, ProfileChange, ProfileContent, ProfileRow, PushRow, RepositoryChange,
+    RepositoryPlace, RepositoryRow, RunAs, RunChoice, SendEnd, SettingChange, SharedRow, StoredRef,
+    ThreadChange, ThreadRow, ToSend, Together, TurnRow, UnsettledPush, VersionRow, WorkspaceRow,
+    permissions_named, push_step_name, send_why_words,
 };
 pub use turns::{
     Answer, Approval, ApprovalKind, Asked, Checked, Content, Event, Found, Fresh, GivenItem,

@@ -113,7 +113,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "profile_versions",
         "profile_version",
         Belongs::Nowhere(Some(("profile", "profile_id"))),
-        "profile_id version instructions run permissions skills context at",
+        "profile_id version instructions with_kbp run permissions skills context at",
         "profile_id, version",
     ),
     kind(

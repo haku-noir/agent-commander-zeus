@@ -115,7 +115,7 @@ fn new_data_is_made_only_once_and_where_it_is_told() {
     let db = Connection::open(new.join("main/sky/acz.sqlite3")).unwrap();
     let names = "SELECT group_concat(name) FROM profiles";
     let names: String = db.query_row(names, [], |row| row.get(0)).unwrap();
-    assert_eq!(names, "標準");
+    assert_eq!(names, "ディレクター,リード,実装担当,確認担当");
     drop(db);
 
     let read = |path: &std::path::Path| std::fs::read(path.join("main/sky/acz.sqlite3")).unwrap();
@@ -133,6 +133,28 @@ fn new_data_is_made_only_once_and_where_it_is_told() {
         let (status, said) = house.spawn_with(wrong, &[]).ended();
         assert!(!status.success());
         assert!(said.contains("使い方"), "{said}");
+    }
+}
+
+/// データを作った直後に落ちて、Profileがまだなければ、次に始めたときに入る。始めるのを断ったときは、入れない
+#[test]
+fn profiles_that_are_missing_are_put_in_by_a_start_that_succeeds() {
+    let house = House::empty(Kind::Claude, &answers(), "");
+    drop(acz_store::Writer::create(&house.root, acz_store::SystemSource).unwrap());
+    let count = "SELECT count(*) || (SELECT count(*) FROM shared_instructions) FROM profiles";
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free = house.port();
+    house.use_port(taken.local_addr().unwrap().port().into());
+    let (status, said) = house.spawn().ended();
+    assert!(
+        !status.success() && said.contains("待ち受けられない"),
+        "{said}"
+    );
+    assert_eq!(house.one(count), "00");
+    house.use_port(free);
+    for _ in 0..2 {
+        house.start().kill();
+        assert_eq!(house.one(count), "41");
     }
 }
 

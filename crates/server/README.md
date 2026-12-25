@@ -38,9 +38,9 @@
 | `GET /api/v1/workspaces` | `archived` | 作業場所の一覧 |
 | `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す |
 | `GET /api/v1/threads` | | 会話の一覧。最後に入力のあった順 |
-| `POST /api/v1/threads` | `workspace`、`provider`、`title`、`model`、`effort` | 会話を作る |
+| `POST /api/v1/threads` | `workspace`、`profile`、`provider`、`title`、`model`、`effort` | 会話を作る。`profile` を書かなければ、使えるもののうち、いちばん古いもの。`provider` を書かなければ、Profileの値。作った後は、Profileを直しても、プロバイダは替わらない |
 | `GET /api/v1/threads/{会話}` | | 会話の行と、CLIの様子（`link`） |
-| `PATCH /api/v1/threads/{会話}` | `title`、`provider`、`model`、`effort` | 書いたものだけを変える。`model` と `effort` の `null` は、初めの値に戻す |
+| `PATCH /api/v1/threads/{会話}` | `title`、`provider`、`model`、`effort` | 書いたものだけを変える。`model` と `effort` は、この会話だけの値。`null` は、Profileの値（なければ、プロバイダの初めの値）に戻す |
 | `GET …/turns`、`…/events` | `before`、`after`、`limit` | 応答と、記録。何も書かなければ、終わりの方から100件 |
 | `GET …/results/{記録}` | | 大きな結果の全文 |
 | `POST …/inputs` | `text`、`now` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む |
@@ -49,6 +49,13 @@
 | `POST …/close` | | 使っていないCLIを閉じる。裏の処理と予約は失われる（`link.kept`） |
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |
 | `POST …/resolve` | `turn`、`input`、`resend` | 届いたか分からないものを、もう一度送るか、届いたものとする |
+| `GET /api/v1/profiles` | `archived` | Profileの一覧と、今の中身。作った順 |
+| `GET /api/v1/profiles/{Profile}` | `version` | 中身と、版の並び（`versions`）。`version` を書くと、前の版 |
+| `POST /api/v1/profiles` | 下の欄 | 作る。`name` のほかは省ける |
+| `PATCH /api/v1/profiles/{Profile}` | `rev`、下の欄 | 書いたものだけを直す。`rev` は、見ていた更新番号 |
+| `POST …/archive` | | 片付ける。新しい会話で選べなくなる。使っている会話は、そのまま続く |
+| `GET /api/v1/instructions` | | 共通の指示。先頭が全体、続きが作業場所ごと。`unwritten` は、まだ書いていない所を書くときの `seen` |
+| `PUT /api/v1/instructions` | `workspace`、`seen`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの |
 | `GET /api/v1/approvals`、`/{許可}` | `waiting`、`limit` | 許可と確認。新しい順 |
 | `POST /api/v1/approvals/{許可}/answer` | `allow`、`text` | 許可に答える。一度だけ決まるので、`operation` は要らない。同じ答えの送り直しは受ける。pushの確認には使えない |
 | `POST /api/v1/approvals/{許可}/push/allow` | `hours`、`every_thread` | pushを許す。`hours`（1、4、8）を書くと、続くpushもまとめて許す。送るのは裏で、結果は `push.send_state` に出る。`operation` は要らず、同じ許し方の送り直しは受ける |
@@ -71,6 +78,18 @@
 - 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。
 - 画面の口を足すときは、`screens/` に置く。鍵の確かめと入口の検査が、まとめて掛かる。`tests/desk_screens.rs` の `routes` にも足す。
 
+### Profile
+
+| 欄 | 中身 |
+|---|---|
+| `name` | 使っているものの間で、一つだけ |
+| `instructions`、`with_kbp` | 役割の指示。`with_kbp` は、KBPにつないだときだけ渡す続き。どちらも8 KBまで |
+| `run` | `provider`、`model`、`effort`。`others` は、代わりの候補（同じ3つの組の並び）。`env` は、この役割の会話にだけ渡す環境変数の名前で、設定の `pass_names` に足す。`web_search` は、CodexのWebの検索 |
+| `permissions` | 操作（`start`、`instruct`、`stop`、`contact`、`merge`）ごとの、相手の範囲（`starter`、`started`、`same_workspace`、`derived_worktree`、`same_project`）の並び |
+| `skills`、`context` | スキルの名前と、Contextの方針（`knowledge`、`limits`）。保存だけで、まだ使っていない |
+
+- 見た後にほかの操作で変わっていれば、`conflict` で断る。読み直して、もう一度直す。
+
 ### 長くかかる仕事
 
 `{"kind", "of", "at", "state", "step", "result", "why"}`。`of` は、リポジトリか許可の番号。`state` は `running`、`done`、`failed`。凍結と解除は、後から頼んだ方だけが残る。サーバーが落ちるか、始め直すと消えるので、そのときは、リポジトリの `frozen_at` と、許可の `send_state` を見る。
@@ -92,7 +111,7 @@
 | `thread` | `thread` | 会話の行、応答、記録。知らせの数も変わり得る。応答の途中に保存した記録は知らせないので、開いている会話では、応答が終わるまで、間を空けて続きを読む |
 | `link` | `thread`、`link` | CLIの様子は、欄のとおり |
 | `text` | `thread`、`turn`、`text` | 書いている途中の文章の続き。`{"watch": "<会話>"}` を送った画面にだけ届く。保存した記録が原本 |
-| `approvals`、`notices`、`workspaces`、`repositories`、`works`、`settings` | | それぞれの一覧。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある |
+| `approvals`、`notices`、`workspaces`、`repositories`、`works`、`settings`、`profiles` | | それぞれの一覧。`profiles` には、共通の指示も入る。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある |
 
 - サーバーを止めるときと、始め直すときは、番号1012で閉じる。札を取り直して、つなぎ直す。
 - つながっている画面は、実行係を持たない。持たせると、始め直しと停止を待たせる。

@@ -112,7 +112,7 @@ pub(super) fn story() -> (Place, BackupInfo) {
     let mut sql = String::from(
         "INSERT INTO workspaces (id, name, kind, path, path_key, created_at) VALUES ('#w', '写真', 'folder', 'p', 'p', '@0');
          INSERT INTO profiles (id, name, created_at) VALUES ('#p', 'リード', '@0');
-         INSERT INTO profile_versions VALUES ('#p', 1, '', '{}', '{}', '[]', '{}', '@0');",
+         INSERT INTO profile_versions VALUES ('#p', 1, '', '', '{}', '{}', '[]', '{}', '@0');",
     );
     for thread in ["a", "b", "c", "d"] {
         sql += &format!(
@@ -212,7 +212,7 @@ pub(super) fn later(place: &Place) {
          INSERT INTO path_rules VALUES ('k2', 'p2', '{\"all\":\"deny\"}', '@9');
          UPDATE path_rules SET ai = '{\"all\":\"deny\"}' WHERE path_key = 'k1';
          UPDATE tool_classes SET class = 'external';
-         INSERT INTO profile_versions VALUES ('#p', 2, '', '{}', '{}', '[]', '{}', '@9');
+         INSERT INTO profile_versions VALUES ('#p', 2, '', '', '{}', '{}', '[]', '{}', '@9');
          INSERT INTO changes (type, thread_id, op_id, at) VALUES ('redacted', '#a', 'op', '@6');",
     );
 }

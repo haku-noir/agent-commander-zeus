@@ -60,6 +60,8 @@ pub enum Change {
     Works,
     Notices,
     Workspaces,
+    /// Profileか、共通の指示。
+    Profiles,
     Settings,
 }
 

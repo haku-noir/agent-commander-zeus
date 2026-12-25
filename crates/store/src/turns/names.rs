@@ -1,8 +1,8 @@
 //! 規則の型と、DBの名前の対応。書くときと読むときで、同じ表を使う。
 
 use acz_rules::{
-    ApprovalId, Cycle, Ending, Hold, Mail, MessageId, Own, PushStep, ReplyAs, SendWhy, Source,
-    SteerFate, Stopper, ThreadId, TurnNo, Why,
+    ApprovalId, Cycle, Ending, Hold, Mail, MessageId, Own, Permit, PushStep, Range, ReplyAs,
+    SendWhy, Source, SteerFate, Stopper, ThreadId, TurnNo, Why,
 };
 
 use super::{Mismatch, TurnError, time};
@@ -68,6 +68,22 @@ names!(ending, read_ending, Ending, "ending",
     Ending::Withdrawn => "withdrawn" = Ending::Withdrawn,
     Ending::UserDropped => "user_dropped" = Ending::UserDropped,
     Ending::ThreadGone => "thread_gone" = Ending::ThreadGone,
+);
+
+names!(permit, read_permit, Permit, "権限の操作",
+    Permit::Start => "start" = Permit::Start,
+    Permit::Instruct => "instruct" = Permit::Instruct,
+    Permit::Stop => "stop" = Permit::Stop,
+    Permit::Contact => "contact" = Permit::Contact,
+    Permit::Merge => "merge" = Permit::Merge,
+);
+
+names!(range, read_range, Range, "相手の範囲",
+    Range::Starter => "starter" = Range::Starter,
+    Range::Started => "started" = Range::Started,
+    Range::SameWorkspace => "same_workspace" = Range::SameWorkspace,
+    Range::DerivedWorktree => "derived_worktree" = Range::DerivedWorktree,
+    Range::SameProject => "same_project" = Range::SameProject,
 );
 
 pub(super) fn reply_as(how: ReplyAs) -> &'static str {
