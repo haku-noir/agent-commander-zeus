@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-use acz_cli::{letters, now, read, redact, terminal, threads, version};
+use acz_cli::{fault, letters, now, read, redact, terminal, threads, version};
 
 const USAGE: &str = "使い方:
   acz open [--data <データの根元>] [--print]   画面を開く。--print なら、リンクだけを出す
@@ -23,14 +23,18 @@ const USAGE: &str = "使い方:
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if version::is_asked(&args) {
-        return version::run(&args);
+    fault::guarded(&args, || run(&args))
+}
+
+fn run(args: &[String]) -> ExitCode {
+    if version::is_asked(args) {
+        return version::run(args);
     }
-    if let Some(done) = read::run(&args)
-        .or_else(|| letters::run(&args))
-        .or_else(|| threads::run(&args))
-        .or_else(|| redact::run(&args))
-        .or_else(|| now::run(&args))
+    if let Some(done) = read::run(args)
+        .or_else(|| letters::run(args))
+        .or_else(|| threads::run(args))
+        .or_else(|| redact::run(args))
+        .or_else(|| now::run(args))
     {
         return done;
     }

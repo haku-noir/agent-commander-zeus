@@ -11,6 +11,7 @@
 
 mod args;
 pub mod ask;
+pub mod fault;
 pub mod letters;
 pub mod now;
 pub mod push;
