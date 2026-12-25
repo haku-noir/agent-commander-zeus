@@ -57,7 +57,7 @@
 | `POST …/archive` | | 片付ける。新しい会話で選べなくなる。使っている会話は、そのまま続く |
 | `GET /api/v1/instructions` | | 共通の指示。先頭が全体、続きが作業場所ごと。`unwritten` は、まだ書いていない所を書くときの `seen` |
 | `PUT /api/v1/instructions` | `workspace`、`seen`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの |
-| `GET /api/v1/rules` | `profile`、`workspace`、`provider` | 会話を開くときに渡す「守ること」。部分ごとの文と分量（`bytes`）、上限（`limit`） |
+| `GET /api/v1/rules` | `profile`、`workspace`、`provider` | 会話を開くときに渡す「守ること」。部分ごとの文と分量（`bytes`）、上限（`limit`）。会話ごとに違う一時フォルダの場所は `<会話ごとの場所>` と出すので、渡すものとは分量が少し違う |
 | `GET /api/v1/approvals`、`/{許可}` | `waiting`、`limit` | 許可と確認。新しい順 |
 | `POST /api/v1/approvals/{許可}/answer` | `allow`、`text` | 許可に答える。一度だけ決まるので、`operation` は要らない。同じ答えの送り直しは受ける。pushの確認には使えない |
 | `POST /api/v1/approvals/{許可}/push/allow` | `hours`、`every_thread` | pushを許す。`hours`（1、4、8）を書くと、続くpushもまとめて許す。送るのは裏で、結果は `push.send_state` に出る。`operation` は要らず、同じ許し方の送り直しは受ける |

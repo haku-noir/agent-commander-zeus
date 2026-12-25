@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::{Done, number, provider, short, variable_names};
 use crate::desk::changes::Change;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
-use crate::desk::rules::{self, LIMIT, LIMIT_NAME, Now};
+use crate::desk::rules::{self, LIMIT, LIMIT_NAME, Now, Opened};
 use crate::desk::talks::settled;
 
 /// 一つの文の長さ（バイト）。これを超えると、ほかに何もなくても、「守ること」に収まらない。
@@ -411,7 +411,14 @@ async fn rules_now(screen: Screen, Params(ask): Params<For>) -> Result<Json<Rule
             profile,
         };
         let provider = provider.as_deref().unwrap_or("claude");
-        let parts = rules::parts(&now, provider, &desk.here.connected);
+        let parts = rules::parts(
+            &now,
+            Opened {
+                provider,
+                connected: &desk.here.connected,
+                scratch: None,
+            },
+        );
         let bytes = |text: &str| text.len() as u64;
         Ok(Json(Rules {
             bytes: rules::field(&parts).map_or(0, |all| bytes(&all)),

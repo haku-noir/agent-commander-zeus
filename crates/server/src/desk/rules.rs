@@ -4,8 +4,10 @@
 //! 部分は、次の入力に添える（[`changed`]、[`words`]）。圧縮の後に渡し直すものも、[`parts`] で分かる。
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use acz_store::{GivenItem, ProfileRow, SharedRow, ToldRules};
+use acz_tool_rules::SCRATCH_ENV;
 
 /// 「守ること」の上限（バイト）。Profileで上書きできる。
 pub const LIMIT: u64 = 8 * 1024;
@@ -20,11 +22,23 @@ const PARTS: [(&str, &str); 4] = [
     ("operations", "使える操作"),
 ];
 
+/// 会話を決めずに見るときの、一時フォルダの場所の代わり。
+const NO_TALK: &str = "<会話ごとの場所>";
+
 /// 組み立てに使う、今の設定。
 pub struct Now {
     pub shared: SharedRow,
     pub local: SharedRow,
     pub profile: ProfileRow,
+}
+
+/// 会話の開き方のうち、「使える操作」の案内に関わるもの。
+#[derive(Clone, Copy)]
+pub struct Opened<'a> {
+    pub provider: &'a str,
+    pub connected: &'a [&'a str],
+    /// 会話の一時フォルダ。会話を決めずに分量を見るときは `None`
+    pub scratch: Option<&'a Path>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,9 +56,12 @@ fn headed(title: &str, body: &str) -> String {
 }
 
 /// 空の部分は入らない。
-pub fn parts(now: &Now, provider: &str, connected: &[&str]) -> Vec<Part> {
+pub fn parts(now: &Now, opened: Opened<'_>) -> Vec<Part> {
     let content = &now.profile.content;
-    let kbp = connected.contains(&"kbp").then_some(&content.with_kbp);
+    let kbp = opened
+        .connected
+        .contains(&"kbp")
+        .then_some(&content.with_kbp);
     let role = [Some(&content.instructions), kbp].into_iter().flatten();
     let role: Vec<&str> = role.map(|text| text.trim()).collect();
     let version = |row: &SharedRow| (row.version > 0).then_some(row.version);
@@ -52,7 +69,7 @@ pub fn parts(now: &Now, provider: &str, connected: &[&str]) -> Vec<Part> {
         (now.shared.text.clone(), version(&now.shared)),
         (now.local.text.clone(), version(&now.local)),
         (role.join("\n\n"), Some(now.profile.version)),
-        (operations(provider, connected), None),
+        (operations(opened), None),
     ];
     let all = PARTS.into_iter().zip(bodies);
     let all = all.filter(|(_, (body, _))| !body.trim().is_empty());
@@ -65,10 +82,21 @@ pub fn parts(now: &Now, provider: &str, connected: &[&str]) -> Vec<Part> {
     .collect()
 }
 
-/// 使える操作の案内。ACZの中にある操作だけを書く。
-fn operations(provider: &str, connected: &[&str]) -> String {
+/// 使える操作の案内。一行が一つの案内。まだない操作は書かない。`acz` の操作を作ったら、ここに足す。
+fn operations(opened: Opened<'_>) -> String {
+    let Opened {
+        provider,
+        connected,
+        scratch,
+    } = opened;
+    // ファイルを書く道具は環境変数を読めないので、場所そのものも伝える
+    let scratch = scratch.map_or(NO_TALK.into(), |at| at.to_string_lossy());
     let mut all = vec![
-        "- 一時ファイルは、環境変数 `ACZ_SCRATCH_DIR` のフォルダに置く。".to_string(),
+        format!(
+            "- 一時ファイル（使い捨てのスクリプト、確認用のデータなど）は、この会話だけのフォルダ `{scratch}` に置く。\
+             環境変数 `{SCRATCH_ENV}` でも指せる。作業フォルダの外だが、読み書きと削除をしてよい。中身は、CLIを\
+             開き直しても残る。"
+        ),
         "- `git push` は、ACZが受けて調べ、利用者に確かめる。「確認を求めた」と断られたら、もう一度行わない。\
          許されればACZが送り、結果を後の入力で知らせる。"
             .into(),
@@ -185,6 +213,12 @@ mod tests {
         }
     }
 
+    const ALONE: Opened<'static> = Opened {
+        provider: "claude",
+        connected: &[],
+        scratch: None,
+    };
+
     fn told(parts: &[Part]) -> ToldRules {
         let parts = parts.iter();
         ToldRules {
@@ -199,7 +233,7 @@ mod tests {
 
     #[test]
     fn the_parts_come_in_order_without_the_empty_ones() {
-        let all = parts(&now(), "claude", &[]);
+        let all = parts(&now(), ALONE);
         assert_eq!(names(&all), ["shared", "role", "operations"]);
         assert_eq!(all[0].version, Some(1));
         assert_eq!(all[1].version, Some(3));
@@ -213,7 +247,14 @@ mod tests {
     /// KBPの手順は、つないでいるときだけ渡す。つないでいないものは、使えないと伝える
     #[test]
     fn what_is_connected_decides_what_is_told() {
-        let of = |provider, connected: &[&str]| field(&parts(&now(), provider, connected)).unwrap();
+        let of = |provider, connected: &[&str]| {
+            let opened = Opened {
+                provider,
+                connected,
+                scratch: None,
+            };
+            field(&parts(&now(), opened)).unwrap()
+        };
         let alone = of("claude", &[]);
         assert!(!alone.contains("探す") && alone.contains("`wmh`、`kbp` は、つないでいない"));
         let wmh = of("claude", &["wmh"]);
@@ -227,12 +268,12 @@ mod tests {
     #[test]
     fn only_what_changed_is_told_again() {
         let mut now = now();
-        let old = parts(&now, "claude", &[]);
+        let old = parts(&now, ALONE);
         assert_eq!(changed(&now, &old, &told(&old)), []);
 
         now.local = shared(1, "この場所の決まり");
         now.shared = shared(2, "");
-        let new = parts(&now, "claude", &[]);
+        let new = parts(&now, ALONE);
         let all = changed(&now, &new, &told(&old));
         assert_eq!(names(&all), ["shared", "workspace"]);
         assert!(all[0].text.contains("なくなった"));
@@ -250,7 +291,7 @@ mod tests {
     #[test]
     fn an_opened_talk_knows_the_versions_it_was_opened_with() {
         let now = now();
-        let all = parts(&now, "claude", &[]);
+        let all = parts(&now, ALONE);
         let mut opened = ToldRules {
             profile: Some(("p".into(), 3)),
             shared: Some(1),

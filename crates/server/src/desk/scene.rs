@@ -11,7 +11,7 @@ use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare, plain_t
 use acz_store::{CutTurn, GivenItem, Reader, SharedRow, TurnError, Ulid};
 
 use super::env::pick;
-use super::rules::{self, Now};
+use super::rules::{self, Now, Opened};
 use super::{Here, Keys};
 
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
@@ -127,7 +127,14 @@ impl Scene for TalkScene {
         names.extend(run.env.iter().cloned());
 
         // 新しい会話なら、指示欄だけで伝わる。続ける会話の欄は替わらないので、変わった部分を入力に添える
-        let rules = rules::parts(&now, &provider, &self.here.connected);
+        let rules = rules::parts(
+            &now,
+            Opened {
+                provider: &provider,
+                connected: &self.here.connected,
+                scratch: Some(&scratch),
+            },
+        );
         let instructions = rules::field(&rules);
         let versions = |shared: &SharedRow| (shared.version > 0).then_some(shared.version);
         let (shared, local) = (versions(&now.shared), versions(&now.local));

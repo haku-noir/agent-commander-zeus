@@ -123,6 +123,10 @@ fn new_data_begins_with_four_roles() {
                 assert_eq!(told.matches(words).count(), 1, "{words}: {told}");
             }
             assert!(!told.contains("kbp match"), "KBPにつないでいない");
+            // 一時フォルダは、この会話だけの、実際の場所を伝える
+            let scratch = house.root.sky().join("scratch").join(&id);
+            let scratch = scratch.to_string_lossy();
+            assert!(told.contains(&format!("`{scratch}`")), "{scratch}: {told}");
         }
         for words in ["一番", "二番"] {
             assert!(!heard(&house, words).contains("守ること"));
