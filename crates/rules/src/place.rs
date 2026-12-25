@@ -16,12 +16,12 @@ pub fn place(thread: &Thread, source: Source) -> Slot {
     // 決まり4：準備中のTurnには入れない
     let open = || thread.waiting().filter(|(_, _, prep)| prep.is_none());
     let chosen = if source.goes_last() {
-        // 決まり1の後半。決まり3：依頼は一つのTurnに一件まで。前のTurnには戻さず、新しいTurnにする
+        // 決まり1の後半。決まり3：依頼は一つのTurnに一件まで。先に送るTurnには戻さず、新しいTurnにする
         open().last().filter(|(_, inputs, _)| {
             !(source.is_request() && inputs.as_slice().iter().any(|i| i.source.is_request()))
         })
     } else {
-        // 決まり2：同じ送り手の入力が後ろで待っていれば、そこへ。なければ、決まり1の前半
+        // 決まり2：同じ送り手の入力が、もっと後で待っていれば、そこへ。なければ、決まり1の前半
         open()
             .filter(|(_, inputs, _)| {
                 let mut inputs = inputs.as_slice().iter();

@@ -452,6 +452,8 @@ struct TurnRow {
     order: Option<u64>,
     included: Option<String>,
     undone: bool,
+    /// 送り直した入力（T11）が入ったことがあるか。取り下げたものも数える
+    resent: bool,
 }
 
 struct InputRow {
@@ -465,7 +467,9 @@ fn full(conn: &Connection, me: &str, numbers: &[u64]) -> Result<Vec<Turn>, TurnE
     let numbers = serde_json::to_string(numbers).map_err(StoreError::from)?;
     let mut inputs = inputs(conn, me, &numbers)?;
     let sql = "SELECT number, state, why, stopped_by, prep_id, returned, tokens,
-                      received_at IS NOT NULL, resumed, answer_order, included, undone
+                      received_at IS NOT NULL, resumed, answer_order, included, undone,
+                      EXISTS (SELECT 1 FROM turn_inputs AS i WHERE i.thread_id = ?1 AND i.turn = number
+                              AND i.resent_from IS NOT NULL)
                FROM turns WHERE thread_id = ?1 AND number IN (SELECT value FROM json_each(?2))
                ORDER BY number";
     let found = rows(conn, sql, params![me, numbers], |row| {
@@ -482,6 +486,7 @@ fn full(conn: &Connection, me: &str, numbers: &[u64]) -> Result<Vec<Turn>, TurnE
             order: row.get::<_, Option<i64>>(9)?.map(i64::cast_unsigned),
             included: row.get(10)?,
             undone: row.get(11)?,
+            resent: row.get(12)?,
         })
     })?;
     let made = found
@@ -551,7 +556,8 @@ fn turn(me: &str, inputs: Vec<InputRow>, row: TurnRow) -> Result<Turn, TurnError
     };
     let some = |inputs: &[InputRow]| {
         let inputs = inputs.iter().map(|i| i.input).collect();
-        Inputs::from_vec(inputs).ok_or_else(|| wrong("入力がない"))
+        let inputs = Inputs::from_vec(inputs).ok_or_else(|| wrong("入力がない"));
+        inputs.map(|inputs| inputs.had_resent(row.resent))
     };
     // 差し込みがあるのは、応答を始めたTurnだけ
     let started = matches!(row.state.as_str(), "completed" | "interrupted") || row.received;

@@ -13,7 +13,7 @@ export interface Input { id: string; kind: string; body: string | null; steer: s
 
 export interface Turn {
   number: number; state: string; why: string | null; preparing: boolean; undone: boolean; end_note: string | null;
-  order: number | null; actual_model: string | null; inputs: Input[]; added: string[];
+  order: number | null; line: number | null; actual_model: string | null; inputs: Input[]; added: string[];
 }
 
 export interface Event {

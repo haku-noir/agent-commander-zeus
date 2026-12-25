@@ -21,7 +21,7 @@ use common::check::{after_the_kill, check};
 use common::cli::{ALL, Kind, text};
 use common::halt::{self, Halt, Log, crash_at};
 use common::play::*;
-use common::puppet::{Did, Stage};
+use common::puppet::{Did, Stage, exited};
 use common::watched::all_ended;
 use common::*;
 
@@ -48,6 +48,7 @@ fn child() {
             "steer" => steer(&play, &log),
             "behind" => behind(&play, &log),
             "limit" => limit(&play, &log, &clock),
+            "resend" => resend(&play, &log),
             "leave" => return leave(play, &log, &halt, Duration::from_millis(400)),
             // 待つ上限までは、進まない
             "wait" => return leave(play, &log, &halt, Duration::from_secs(60)),
@@ -158,6 +159,24 @@ fn behind(play: &Play, log: &Log) {
     stage.ask("q1", None);
     let id = waiting_approval(&play.place);
     play.runner.answer(A, id, true, None).unwrap();
+}
+
+/// 届いたか分からないものを送り直す。先に待っていたものより、先に届く。
+fn resend(play: &Play, log: &Log) {
+    tell(play, log, "一");
+    let stage = play.stage();
+    let token = stage.sent("一");
+    tell(play, log, "二");
+    stage.tell(exited(Some(token), false));
+    play.until_states("unknown waiting");
+    play.resolve(1, true);
+    let stage = play.stage();
+    for words in ["一", "二"] {
+        let token = stage.sent(words);
+        stage.began(token);
+        stage.completed(token);
+    }
+    play.until_states("interrupted:decided completed completed");
 }
 
 /// 5時間の枠が戻る時刻。続けるのは、余裕を足したその後。
@@ -459,9 +478,38 @@ fn acz_2_a_kill_on_the_way_of_a_steer() {
     );
 }
 
+/// 送り直しの途中で落ちても、送り直したものが先、待っていたものが後の順は変わらない
+#[test]
+fn acz_2_a_resent_input_stays_first_after_a_kill() {
+    let points = [
+        "prepare#2",
+        "open:after#2",
+        "before_write#2",
+        "send:before#2",
+        "send:after#2",
+        "signal:began",
+        "saved:completed",
+    ];
+    each(&points, |point| {
+        let place = Place::new();
+        assert!(crash_at(&place, "resend", point), "{point} に着かない");
+        let again = go_on(place, T0 + HOUR, true);
+        let sent =
+            "SELECT group_concat(body, '') FROM (SELECT body FROM turn_inputs AS i JOIN turns AS t
+                    ON (t.thread_id, t.number) = (i.thread_id, i.turn) ORDER BY t.answer_order)";
+        let sent = again.place.one(sent);
+        assert!(
+            sent.starts_with("一一") && sent.ends_with("一二"),
+            "{point}: {sent}"
+        );
+    });
+}
+
 /// 持ち主が保存するたびに、その直前で落とす。`step` は、何回ごとに試すか。
 fn between_saves(step: usize) {
-    for act in ["talk", "stop", "steer", "behind", "limit", "leave", "close"] {
+    for act in [
+        "talk", "stop", "steer", "behind", "limit", "resend", "leave", "close",
+    ] {
         let all: Vec<u32> = (1..200).step_by(step).collect();
         let last = Mutex::new(u32::MAX);
         each(&all, |k| {

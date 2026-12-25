@@ -84,7 +84,7 @@ pub struct ThreadRow {
     /// 送信済みのTurn
     pub sent: Option<u64>,
     pub waiting: u64,
-    /// 利用者が決めるまで続けられない、不明のTurnと差し込み
+    /// 利用者の判断が要る、不明のTurnと差し込み。決めるまで次を送れないのは、Turnの方だけ
     pub unknown: u64,
     /// 答えを待っている許可
     pub approvals: u64,
@@ -111,6 +111,8 @@ pub struct TurnRow {
     pub end_note: Option<String>,
     /// 応答した順
     pub order: Option<u64>,
+    /// 待ちなら、何番目に送るか。1から。送り直したものが先になるので、番号の順とは違うことがある
+    pub line: Option<u64>,
     pub model: Option<String>,
     pub actual_model: Option<String>,
     pub effort: Option<String>,
@@ -421,6 +423,7 @@ impl Reader {
                 undone: row.get(4)?,
                 end_note: row.get(5)?,
                 order: row.get::<_, Option<i64>>(6)?.map(i64::cast_unsigned),
+                line: None,
                 model: row.get(7)?,
                 actual_model: row.get(8)?,
                 effort: row.get(9)?,
@@ -433,6 +436,15 @@ impl Reader {
             })
         })?;
         let (mut found, more) = cut(found, limit, back);
+        let line = if found.iter().any(|turn| turn.state == "waiting") {
+            self.line(who)?
+        } else {
+            vec![]
+        };
+        for turn in &mut found {
+            let at = line.iter().position(|no| no.0 == turn.number);
+            turn.line = at.map(|at| at as u64 + 1);
+        }
         let sql = "SELECT i.id, i.kind, ifnull(i.body, m.body), i.from_thread, i.steer_state,
                        i.resent_from, i.withdrawn_at IS NOT NULL, i.created_at
                    FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
@@ -461,6 +473,17 @@ impl Reader {
             turn.added = rows(&self.conn, sql, which, |row| row.get(0))?;
         }
         Ok((found, more))
+    }
+
+    /// 待ちのTurnを、送る順に。順は規則が決める。食い違って読めない会話では空
+    fn line(&self, who: ThreadId) -> Result<Vec<TurnNo>, TurnError> {
+        match read::thread(&self.conn, who, &Want::default(), Depth::Needed) {
+            Ok(thread) => Ok(thread.map_or(vec![], |thread| {
+                thread.waiting().map(|(no, ..)| no).collect()
+            })),
+            Err(TurnError::Mismatch(_)) => Ok(vec![]),
+            Err(error) => Err(error),
+        }
     }
 
     /// 今の会話で、最後に受領したTurnが、途中で終わったなら、そのTurn。続けて応答していれば `None`。

@@ -611,10 +611,13 @@ fn acz_8_t11_nothing_is_sent_until_the_user_decides() {
         assert_eq!(reasons(&s), [Reason::Undecided(TurnNo(1))]);
         let target = ResolveTarget::Turn(TurnNo(1));
         ok(&mut s, Op::Resolve { target, resend });
-        let mut left = vec![(2, vec![2])];
+        // 送り直したTurnは、新しい番号のまま、先に待っていたものより先に送る
         let new = 1000 + 10 * 3 + 1;
-        left.extend(resend.then(|| (3, vec![new])));
+        let mut left = vec![(3, vec![new]), (2, vec![2])];
+        left.drain(..usize::from(!resend));
         assert_eq!(waiting(&s), left);
+        let next = NextStep::Prepare(TurnNo(left[0].0));
+        assert_eq!(next_step(&s.thread(), NOW), next);
         refused(
             &s,
             Op::Resolve { target, resend },
@@ -654,6 +657,96 @@ fn t11_decides_a_steer_without_stopping_the_thread() {
         let again = Op::Resolve { target, resend };
         refused(&s, again, Rule::T11, Refusal::NotUnknown);
     }
+}
+
+/// Turn 1を送り直した。Turn 3が先で、先に待っていたTurn 2が後。
+fn resent_before_waiting() -> Store {
+    let mut s = with(&[user(1)]);
+    let _ = send(&mut s, 10);
+    ok(&mut s, arrive(user(2)));
+    ok(&mut s, Op::Restart(RestartKind::Normal));
+    let target = ResolveTarget::Turn(TurnNo(1));
+    let resend = true;
+    ok(&mut s, Op::Resolve { target, resend });
+    s
+}
+
+/// 「最初」と「最後」は、番号ではなく、送る順で決まる。
+#[test]
+fn place_follows_the_order_of_sending() {
+    let s = resent_before_waiting();
+    let at = |source| place(&s.thread(), source);
+    // 次に送るTurnに入るもの
+    let reply = Source::Thread(B, Mail::Reply(M));
+    assert_eq!(at(reply), Slot::Existing(TurnNo(3)));
+    assert_eq!(at(Source::Acz(Own::Resume)), Slot::Existing(TurnNo(3)));
+    // 同じ送り手の、もっと後に送る入力の所
+    assert_eq!(at(Source::User), Slot::Existing(TurnNo(2)));
+    // 最後に送るTurnに入るもの
+    let request = Source::Thread(B, Mail::Request(M));
+    assert_eq!(at(request), Slot::Existing(TurnNo(2)));
+    assert_eq!(at(Source::Acz(Own::Reminder(M))), Slot::Existing(TurnNo(2)));
+}
+
+/// 書かずに戻っても、後から入ったものだけを残して取り下げても、送り直したTurnは先のまま。途中で順が変わると、
+/// 同じ送り手の入力が入れ替わる。
+#[test]
+fn t8_t15_a_resent_turn_stays_first() {
+    let mut s = resent_before_waiting();
+    let numbers = |s: &Store| waiting(s).into_iter().map(|w| w.0).collect::<Vec<_>>();
+    let permit = send(&mut s, 11);
+    assert_eq!(numbers(&s), [2]);
+    ok(&mut s, Op::Return(ReturnProof::Unwritten(permit)));
+    assert_eq!(numbers(&s), [3, 2]);
+
+    ok(&mut s, arrive(mail(5, B, Mail::Reply(M))));
+    let [(3, ids), _] = &waiting(&s)[..] else {
+        panic!()
+    };
+    let input = ids[0];
+    let by = Withdrawer::User;
+    let input = InputId(input);
+    ok(&mut s, Op::Withdraw { input, by });
+    ok(&mut s, arrive(mail(6, B, Mail::Notice(M))));
+    assert_eq!(waiting(&s), [(3, vec![5]), (2, vec![2, 6])]);
+    let _ = send(&mut s, 12);
+    assert_eq!(numbers(&s), [2]);
+}
+
+/// 差し込みの送り直しも、待ちに混ぜずに先に送る。二つなら、利用者が選んだ順。準備中のものは、やり直す。
+#[test]
+fn t11_resent_steers_go_first_in_the_order_chosen() {
+    let mut s = answering();
+    for id in [20, 21] {
+        steer(&mut s, id);
+        let (input, result) = (InputId(id), SteerResult::NoAnswer);
+        ok(&mut s, Op::SteerResult { input, result });
+    }
+    ok(&mut s, done(10, &[]));
+    ok(&mut s, arrive(user(2)));
+    // 不明の差し込みは、次のTurnを止めない
+    let prep = PrepId(1);
+    ok(&mut s, Op::Prepare { prep });
+    let again = |id| Op::Resolve {
+        target: ResolveTarget::Steer(TurnNo(1), InputId(id)),
+        resend: true,
+    };
+    assert_eq!(ok(&mut s, again(21)), [Act::DropPrep(prep)]);
+    assert_eq!(ok(&mut s, again(20)), []);
+    let thread = s.thread();
+    let order = thread.waiting().map(|(no, inputs, prep)| {
+        let from: Vec<_> = inputs.as_slice().iter().map(|i| i.resent_from).collect();
+        (no.0, from, prep)
+    });
+    let from = |id| vec![Some(InputId(id))];
+    assert_eq!(
+        order.collect::<Vec<_>>(),
+        [
+            (3, from(21), None),
+            (4, from(20), None),
+            (2, vec![None], None)
+        ]
+    );
 }
 
 #[test]

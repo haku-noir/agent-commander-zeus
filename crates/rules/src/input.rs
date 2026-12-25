@@ -76,7 +76,7 @@ impl Source {
         matches!(self, Source::Thread(_, Mail::Request(_)))
     }
 
-    /// 番号の最も大きい待ちTurnに入れるもの（決まり1の後半）。
+    /// 最後に送る待ちTurnに入れるもの（決まり1の後半）。
     pub(crate) fn goes_last(self) -> bool {
         match self {
             Source::Thread(_, mail) => !matches!(mail, Mail::Question(_) | Mail::Reply(_)),
@@ -124,37 +124,63 @@ impl Input {
 }
 
 /// 一つ以上の入力。入力のない待ちTurnを作れないようにする。
+///
+/// 送り直した入力（T11）が入ったことがあるかも覚える。その入力だけを後で外しても忘れない。Turnを送る順が途中で
+/// 変わると、同じ送り手の入力が入れ替わるため。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Inputs(Vec<Input>);
+pub struct Inputs {
+    all: Vec<Input>,
+    resent: bool,
+}
 
 impl Inputs {
     pub fn one(input: Input) -> Self {
-        Self(alloc::vec![input])
+        let resent = input.resent_from.is_some();
+        let all = alloc::vec![input];
+        Self { all, resent }
     }
 
     /// 空なら `None`。
     pub fn from_vec(inputs: Vec<Input>) -> Option<Self> {
-        (!inputs.is_empty()).then_some(Self(inputs))
+        let resent = inputs.iter().any(|i| i.resent_from.is_some());
+        let all = inputs;
+        (!all.is_empty()).then_some(Self { all, resent })
+    }
+
+    /// `had` が真なら、送り直した入力が入っていた。もう外れていても、覚えておく。
+    pub fn had_resent(self, had: bool) -> Self {
+        let resent = self.resent || had;
+        Self { resent, ..self }
     }
 
     pub fn as_slice(&self) -> &[Input] {
-        &self.0
+        &self.all
     }
 
     pub fn push(&mut self, input: Input) {
-        self.0.push(input);
+        self.resent |= input.resent_from.is_some();
+        self.all.push(input);
     }
 
     /// 一つを除いた残り。残らなければ `None`。
     pub fn without(&self, id: InputId) -> Option<Self> {
-        Self::from_vec(self.0.iter().copied().filter(|i| i.id != id).collect())
+        let left = self.all.iter().copied().filter(|i| i.id != id);
+        Some(Self::from_vec(left.collect())?.had_resent(self.resent))
+    }
+
+    /// 送り直した入力が、入っているか、入っていた。
+    pub(crate) fn resent(&self) -> bool {
+        self.resent
     }
 
     pub(crate) fn again(&self, ids: &mut dyn FnMut() -> InputId) -> Self {
-        Self(self.0.iter().map(|i| i.again(ids())).collect())
+        Self {
+            all: self.all.iter().map(|i| i.again(ids())).collect(),
+            resent: true,
+        }
     }
 
     pub fn get(&self, id: InputId) -> Option<&Input> {
-        self.0.iter().find(|i| i.id == id)
+        self.all.iter().find(|i| i.id == id)
     }
 }

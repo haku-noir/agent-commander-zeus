@@ -6,9 +6,9 @@ use serde_json::json;
 use super::{Place, Running, empty, operation, stopped};
 use crate::turns::{Ask, measure};
 use crate::{
-    Answer, Content, Event, GivenItem, How, Letter, Mismatch, NewSession, Once, Records, Removal,
-    SendWith, SessionChange, Startable, StoreError, SystemSource, TurnError, Ulid, Usage, With,
-    Writer,
+    Answer, Content, Event, GivenItem, How, Letter, Mismatch, NewSession, Once, Page, Reader,
+    Records, Removal, SendWith, SessionChange, Startable, StoreError, SystemSource, TurnError,
+    Ulid, Usage, With, Writer,
 };
 
 mod checks;
@@ -285,6 +285,54 @@ fn a_resent_input_has_the_same_content() {
     let same = "SELECT group_concat(turn || body || (resent_from IS NOT NULL)) FROM
                 (SELECT * FROM turn_inputs ORDER BY turn)";
     assert_eq!(place.one(same), "1写真の日付を読む0,2写真の日付を読む1");
+}
+
+/// 送り直したものは、先に待っていたものより先に送る。順は保存した行だけで決まるので、始め直しても変わらない。
+/// 送ると決めた後に落ちて、もう一度送り直しても、先のまま
+#[test]
+fn what_is_resent_goes_first_after_a_restart_too() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    say(&mut writer, A, "一");
+    send(&mut writer, A);
+    say(&mut writer, A, "二");
+    let reader = Reader::open(&place.root).unwrap();
+    let first = [None, Some(2), Some(1)];
+    let second = [None, Some(2), None, Some(1)];
+    for (unknown, again, want) in [(1, 3, &first[..]), (3, 4, &second[..])] {
+        drop(writer);
+        writer = place.open().unwrap();
+        restart(&mut writer);
+        let target = ResolveTarget::Turn(TurnNo(unknown));
+        let resend = true;
+        op(&mut writer, A, Op::Resolve { target, resend });
+        for _ in 0..2 {
+            let ready = vec![(A, TurnNo(again))];
+            assert_eq!(writer.startable().unwrap().ready, ready);
+            let (rows, _) = reader.turn_rows(A, Page::Tail, 9).unwrap();
+            let line: Vec<_> = rows.iter().map(|row| row.line).collect();
+            assert_eq!(line, want);
+            drop(writer);
+            writer = place.open().unwrap();
+            restart(&mut writer);
+        }
+        if again == 3 {
+            send(&mut writer, A);
+        }
+    }
+
+    // 後から入ったものを残して、送り直した入力だけを取り下げても、順は変わらない
+    let input = Input::new(InputId(new_id(&mut writer)), Source::Acz(Own::Resume));
+    let duplicate = false;
+    op(&mut writer, A, Op::Arrive { input, duplicate });
+    let resent = place.one("SELECT id FROM turn_inputs WHERE turn = 4 AND kind = 'user'");
+    let input = InputId(number(resent.parse().unwrap()));
+    let by = Withdrawer::User;
+    op(&mut writer, A, Op::Withdraw { input, by });
+    drop(writer);
+    writer = place.open().unwrap();
+    restart(&mut writer);
+    assert_eq!(writer.startable().unwrap().ready, [(A, TurnNo(4))]);
 }
 
 /// 返信の入力は返信の行を指し、読むと、返した先の依頼になる
@@ -696,7 +744,7 @@ fn refusals_mismatches_and_failures_are_told_apart() {
     );
     assert_eq!(place.count("turns"), 0);
 
-    // 規則の検査に合わないDB。準備中なのは、一番小さい待ちではない
+    // 規則の検査に合わないDB。準備中なのは、最初に送る待ちではない
     for body in ["一つ目", "二つ目"] {
         say(&mut writer, A, body);
     }

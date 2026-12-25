@@ -264,7 +264,14 @@ fn arrive(thread: &Thread, input: Input, duplicate: bool, now: Time) -> Outcome 
 
 /// 待ちに入れ、それで外れる理由を外す。
 fn take_in(thread: &Thread, input: Input, now: Time) -> Vec<Save> {
-    let lifted = |hold: &Hold| match (hold, input.source) {
+    let mut save = lifted(thread, input.source);
+    save.push(put(thread, input, now));
+    save
+}
+
+/// 待ちに入る入力で、外れる理由。
+fn lifted(thread: &Thread, source: Source) -> Vec<Save> {
+    let lifted = |hold: &Hold| match (hold, source) {
         // 「停止した」は利用者の次の入力で外れる。エージェントが止めたなら、その相手の依頼でも外れる
         (Hold::Stopped(_), Source::User) => true,
         (Hold::Stopped(Stopper::Thread(who)), Source::Thread(from, Mail::Request(_))) => {
@@ -275,9 +282,7 @@ fn take_in(thread: &Thread, input: Input, now: Time) -> Vec<Save> {
         _ => false,
     };
     let holds = thread.holds().as_slice().iter().copied();
-    let mut save: Vec<Save> = holds.filter(lifted).map(Save::RemoveHold).collect();
-    save.push(put(thread, input, now));
-    save
+    holds.filter(lifted).map(Save::RemoveHold).collect()
 }
 
 fn prepare(thread: &Thread, prep: PrepId, now: Time) -> Outcome {
@@ -598,6 +603,19 @@ fn restart(thread: &Thread, kind: RestartKind, now: Time) -> Outcome {
     changed(save, [])
 }
 
+/// 送り直す入力は、待ちに混ぜず、いつも新しいTurnにする。ほかの待ちより先に送るため（[`Thread::waiting`]）。
+/// 不明の差し込みは次のTurnを止めないので、準備中のTurnがあり得る。順が変わるので、準備をやり直す。
+fn send_again(thread: &Thread, inputs: Inputs, now: Time) -> (Vec<Save>, Option<Act>) {
+    let (cleared, dropped) = redo_prep(thread);
+    let mut save: Vec<Save> = cleared.into_iter().collect();
+    save.push(Save::OpenTurn {
+        turn: thread.next_no(),
+        opening: Opening::Waiting(inputs),
+        at: now,
+    });
+    (save, dropped)
+}
+
 /// `ids` があれば、送り直す。
 fn resolve(
     thread: &Thread,
@@ -617,12 +635,9 @@ fn resolve(
                 why,
                 at: now,
             };
-            let again = ids.map(|ids| Save::OpenTurn {
-                turn: thread.next_no(),
-                opening: Opening::Waiting(inputs.again(ids)),
-                at: now,
-            });
-            changed([closed].into_iter().chain(again), [])
+            let again = ids.map(|ids| send_again(thread, inputs.again(ids), now));
+            let (again, dropped) = again.unwrap_or_default();
+            changed([closed].into_iter().chain(again), dropped)
         }
         (
             ResolveTarget::Steer(_, id),
@@ -643,8 +658,11 @@ fn resolve(
             match ids {
                 Some(ids) => {
                     // 待ちに入るものは、T1と同じように止める理由を外す
-                    let again = take_in(thread, steer.input.again(ids()), now);
-                    changed([settled(SteerFate::Resent)].into_iter().chain(again), [])
+                    let mut save = alloc::vec![settled(SteerFate::Resent)];
+                    save.extend(lifted(thread, steer.input.source));
+                    let inputs = Inputs::one(steer.input.again(ids()));
+                    let (again, dropped) = send_again(thread, inputs, now);
+                    changed(save.into_iter().chain(again), dropped)
                 }
                 None => changed([settled(SteerFate::Read)], []),
             }

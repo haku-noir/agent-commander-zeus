@@ -78,6 +78,8 @@ struct World {
     got: BTreeMap<InputId, i32>,
     /// 利用者が送り直しを決めた操作の間だけ、真。
     resending: bool,
+    /// 送り直しで作ったTurn。
+    again: BTreeSet<(ThreadId, TurnNo)>,
     arrived: Vec<InputId>,
     dropped: BTreeSet<InputId>,
     /// 送り直したか、差し込みから移ったので、届いた順にならない入力。
@@ -160,6 +162,7 @@ impl World {
             written: BTreeSet::new(),
             got: BTreeMap::new(),
             resending: false,
+            again: BTreeSet::new(),
             arrived: vec![],
             dropped: BTreeSet::new(),
             moved: BTreeSet::new(),
@@ -418,6 +421,20 @@ impl World {
         }
     }
 
+    /// 準備したのは、送り直しで作ったものが先、その中と残りは番号の順で、最初のもの。
+    fn goes_first(&mut self, who: ThreadId, turn: TurnNo) {
+        let turns = self.s.thread(who).turns.iter();
+        let waiting = turns.filter(|t| matches!(t.state, TurnState::Waiting { .. }));
+        let mut line: Vec<_> = waiting
+            .map(|t| (!self.again.contains(&(who, t.no)), t.no))
+            .collect();
+        line.sort_unstable();
+        assert_eq!(line[0].1, turn, "送る順が違う: {line:?}");
+        if line.iter().any(|(_, no)| *no < turn) {
+            self.saw("resent-first");
+        }
+    }
+
     fn act_on(&mut self, who: ThreadId, act: Act) {
         match act {
             Act::Prepare { turn, prep } => {
@@ -425,6 +442,7 @@ impl World {
                     panic!("待ちでないTurnを準備した")
                 };
                 let ids = inputs.as_slice().iter().map(|i| i.id).collect();
+                self.goes_first(who, turn);
                 self.preps.insert(prep, (who, ids));
             }
             Act::DropPrep(prep) => {
@@ -541,7 +559,19 @@ impl World {
                 let free = !holds.any(|h| h.blocks(self.now));
                 assert!(free, "ACZ-23 止めた後に、前の準備が残った");
             }
+            // 送る順に見る。送り直したものは、番号の順より先になる
             let mut last: Vec<(Source, usize)> = vec![];
+            for i in thread.waiting().flat_map(|(_, i, _)| i.as_slice()) {
+                if self.moved.contains(&i.id) {
+                    continue;
+                }
+                let at = self.arrived.iter().position(|a| *a == i.id).unwrap();
+                let ordered = |(source, before): &(Source, usize)| {
+                    !source.same_sender(i.source) || *before < at
+                };
+                assert!(last.iter().all(ordered), "同じ送り手の順番が入れ替わった");
+                last.push((i.source, at));
+            }
             for turn in &store.turns {
                 let unreceived = match &turn.state {
                     TurnState::Waiting { inputs, .. }
@@ -555,17 +585,6 @@ impl World {
                 match &turn.state {
                     TurnState::Waiting { inputs, .. } => {
                         inputs.as_slice().iter().for_each(&mut add);
-                        for i in inputs.as_slice() {
-                            if self.moved.contains(&i.id) {
-                                continue;
-                            }
-                            let at = self.arrived.iter().position(|a| *a == i.id).unwrap();
-                            let ordered = |(source, before): &(Source, usize)| {
-                                !source.same_sender(i.source) || *before < at
-                            };
-                            assert!(last.iter().all(ordered), "同じ送り手の順番が入れ替わった");
-                            last.push((i.source, at));
-                        }
                     }
                     TurnState::Sent(Sent::Received { body, saving, .. }) => {
                         body.inputs.iter().for_each(&mut add);
@@ -1045,6 +1064,16 @@ impl World {
         let new = if allowed && resend { ids.len() } else { 0 };
         assert_eq!(self.arrived.len() - before, new);
         assert_eq!(ok, allowed, "片付け済みから送り直した");
+        // 待ちのTurnに混ぜない
+        let new = &self.arrived[before..];
+        for (no, inputs, _) in self.s.thread(who).thread().waiting() {
+            let count = inputs.as_slice().iter().filter(|i| new.contains(&i.id));
+            match count.count() {
+                0 => {}
+                n if n == inputs.as_slice().len() => _ = self.again.insert((who, no)),
+                _ => panic!("送り直した入力を、待ちに混ぜた"),
+            }
+        }
         ok
     }
 
@@ -1712,6 +1741,7 @@ const INSIDE: &[&str] = &[
     "steer-write-fails",
     "cancel-resend",
     "steer-resend",
+    "resent-first",
     "steer-read-by-completion",
 ];
 

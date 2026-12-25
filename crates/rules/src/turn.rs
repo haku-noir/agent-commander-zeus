@@ -317,7 +317,7 @@ pub enum Broken {
     TwoPreparing(TurnNo, TurnNo),
     /// 送信済みがあるのに、準備中のTurnがある。
     PreparingWhileSent(TurnNo),
-    /// 一番小さい待ちではないTurnが、準備中になっている。
+    /// 最初に送る待ちではないTurnが、準備中になっている。
     PreparingNotFirst(TurnNo),
     /// 番号は1から始まる。
     NumberZero,
@@ -543,12 +543,19 @@ impl Thread {
         })
     }
 
-    /// 待ちのTurnを、番号の小さい順に。
+    /// 待ちのTurnを、送る順に。送り直したもの（T11）が先で、その中と残りは、番号の小さい順。
+    ///
+    /// 「次に送る」「最後に送る」は、どこでも、この並びで決める。
     pub fn waiting(&self) -> impl Iterator<Item = (TurnNo, &Inputs, Option<PrepId>)> {
-        self.turns.iter().filter_map(|t| match &t.state {
-            TurnState::Waiting { inputs, prep, .. } => Some((t.no, inputs, *prep)),
-            _ => None,
-        })
+        let of = |again: bool| {
+            self.turns.iter().filter_map(move |t| match &t.state {
+                TurnState::Waiting { inputs, prep, .. } if inputs.resent() == again => {
+                    Some((t.no, inputs, *prep))
+                }
+                _ => None,
+            })
+        };
+        of(true).chain(of(false))
     }
 
     /// 準備中のTurn。

@@ -18,7 +18,7 @@ CONSTANTS
   MaxLimit = ${14:-0}
   Bug = "$8"
 INVARIANTS ACZ1 ACZ2 ACZ3 ACZ4 Done ReadOnly
-PROPERTIES ACZ6 ACZ7 ACZ8 NoSteerHeld Dropped NoResumeHeld ${10}
+PROPERTIES ACZ6 ACZ7 ACZ8 NoSteerHeld Dropped NoResumeHeld ResentFirst ${10}
 E
 }
 #   名前              落 停 差 自 再  利用者の入力      誤り 仕様     いつか起きる性質
@@ -49,6 +49,7 @@ cfg e2_two_stop_drop   0 1 2 0 0 '{"u1"}'       none Spec     "" 1 1
 cfg e3_two_live        1 0 2 0 0 '{"u1"}'       none SpecUser "ACZ5 ACZ12" 0 1
 cfg e4_two_self        1 0 2 1 0 '{"u1"}'       none Spec     "" 0 1
 cfg e5_two_stop_resend  0 1 2 0 1 '{"u1"}'       none Spec     "" 0 1
+cfg b20_resend_keeps_prep 0 0 1 0 1 '{"u1", "u2"}' resend_keeps_prep Spec ""
 cfg b13_ack_all        0 0 2 0 0 '{"u1"}'       ack_all Spec  "" 0 1
 cfg b12_steer_when_held 1 0 1 1 0 '{"u1"}'     steer_when_held Spec ""
 cfg b11_carry_requeue  0 0 1 0 0 '{"u1"}'       carry_requeue Spec "" 0 1
@@ -78,6 +79,7 @@ cfg b5_drop_when_busy      0 0 0 0 0 '{"u1"}' drop_when_busy Spec ""
 cfg b6_split_delivery      1 0 0 0 0 '{"u1"}' split_delivery Spec ""
 cfg b7_any_completion      0 0 0 0 0 '{"u1"}' any_completion Spec ""
 cfg b8_self_ignores_sent   0 0 0 1 0 '{"u1"}' self_ignores_sent Spec ""
+cfg b19_resend_last        1 0 0 0 1 '{"u1", "u2"}' resend_last Spec ""
 cfg b9_signal_only         0 0 0 0 0 '{"u1"}' signal_only SpecUser "ACZ5 ACZ12"
 
 # ---- AczMessage

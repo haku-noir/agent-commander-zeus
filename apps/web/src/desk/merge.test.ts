@@ -8,8 +8,11 @@ test("読み足したものは、重ねずに番号の順に並ぶ", () => {
   assert.deepEqual(merged([row(9, "前"), row(10, "前")], [row(10, "後"), row(2, "後")], (one) => one.id), [row(2, "後"), row(9, "前"), row(10, "後")]);
   const talk = (id: string, last_at: string | null) => ({ id, last_at, created_at: "2" });
   assert.deepEqual(byLast([talk("a", "1"), talk("b", null), talk("c", "3")]).map((one) => one.id), ["c", "b", "a"]);
-  const turn = (number: number, order: number | null) => ({ number, order });
-  assert.deepEqual(answered([turn(1, 1), turn(2, null), turn(3, 2), turn(4, null)]).map((one) => one.number), [1, 3, 2, 4]);
+  const turn = (number: number, order: number | null, line: number | null = null) => ({ number, order, line });
+  const shown = (turns: ReturnType<typeof turn>[]) => answered(turns).map((one) => one.number);
+  assert.deepEqual(shown([turn(1, 1), turn(2, null, 1), turn(3, 2), turn(4, null, 2)]), [1, 3, 2, 4]);
+  // 待ちは、サーバーの決めた送る順。取り下げて終わったものは、番号の順で、その前に置く
+  assert.deepEqual(shown([turn(1, 1), turn(2, null, 2), turn(3, null), turn(4, null, 1)]), [1, 3, 4, 2]);
 });
 
 test("保存の切れ目で分かれた文章は、つながって出る", () => {

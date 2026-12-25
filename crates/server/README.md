@@ -42,7 +42,7 @@
 | `POST /api/v1/threads` | `workspace`、`profile`、`provider`、`title`、`model`、`effort` | 会話を作る。`profile` を書かなければ、使えるもののうち、いちばん古いもの。`provider` を書かなければ、Profileの値。作った後は、Profileを直しても、プロバイダは替わらない |
 | `GET /api/v1/threads/{会話}` | | 会話の行と、CLIの様子（`link`） |
 | `PATCH /api/v1/threads/{会話}` | `title`、`provider`、`model`、`effort` | 書いたものだけを変える。`model` と `effort` は、この会話だけの値。`null` は、Profileの値（なければ、プロバイダの初めの値）に戻す |
-| `GET …/turns`、`…/events` | `before`、`after`、`limit` | 応答と、記録。何も書かなければ、終わりの方から100件 |
+| `GET …/turns`、`…/events` | `before`、`after`、`limit` | 応答と、記録。何も書かなければ、終わりの方から100件。待ちの応答の `line` は、何番目に送るか（1から）。送り直したものが先になるので、番号の順とは違うことがある |
 | `GET …/results/{記録}` | | 大きな結果の全文 |
 | `POST …/inputs` | `text`、`now` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む |
 | `POST …/inputs/{入力}/withdraw` | | まだ送っていない入力を取り下げる |

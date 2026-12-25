@@ -252,10 +252,11 @@ fn acz_2_8_an_exit_before_the_receipt_is_unknown() {
 
             play.resolve(1, resend);
             let stage = play.stage();
-            stage.completed(stage.sent("後の入力"));
+            // 送り直したものは、先に待っていたものより先に届く
             if resend {
                 stage.completed(stage.sent("一"));
             }
+            stage.completed(stage.sent("後の入力"));
             play.until_states(match resend {
                 true => "interrupted:decided completed completed",
                 false => "interrupted:decided completed",

@@ -40,8 +40,10 @@ First   == Inputs \ {"req"}      \* 次に送る Turn に入れるもの。依�
 
 \* prep は、組み立てた文章に入っている入力。空なら準備していない。
 \* sep は、入力ごとに番号が違うこと（読まれなかった差し込みを引き継いだ Turn）
+\* re は、利用者が送り直した入力（T11）。空でない Turn は、ほかの待ちより先に送る。その入力を後で取り下げても変わらない
 New(ins)  == [st |-> "waiting", ins |-> ins, prep |-> {}, ack |-> FALSE,
-              wrote |-> FALSE, retried |-> FALSE, sep |-> FALSE]
+              wrote |-> FALSE, retried |-> FALSE, sep |-> FALSE, re |-> {}]
+Again(ins) == [New(ins) EXCEPT !.re = ins]
 Ended     == {"completed", "interrupted"}
 Has(t, s) == \E n \in DOMAIN turns[t] : turns[t][n].st = s
 Sent(t)   == {n \in DOMAIN turns[t] : turns[t][n].st = "sent"}
@@ -49,12 +51,18 @@ Min(S)    == CHOOSE x \in S : \A y \in S : x <= y
 Max(S)    == CHOOSE x \in S : \A y \in S : x >= y
 AllIns(t) == UNION {turns[t][n].ins : n \in DOMAIN turns[t]}
 
+\* 待ちの Turn の集まり S のうち、最初に送るものと、最後に送るもの。送り直した Turn が先で、
+\* その中と残りは、番号の順
+Resent(ts, S) == {n \in S : ts[n].re # {}}
+Next1(ts, S)  == IF Resent(ts, S) # {} /\ Bug # "resend_last" THEN Min(Resent(ts, S)) ELSE Min(S)
+Last1(ts, S)  == IF S \ Resent(ts, S) # {} THEN Max(S \ Resent(ts, S)) ELSE Max(S)
+
 \* 入れる先を決めて、入力を待ちの Turn に入れる（T1）。
 Place(ts, i) ==
   LET open == {n \in DOMAIN ts : /\ ts[n].st = "waiting" /\ ts[n].prep = {}
                                  /\ (i = "req" => "req" \notin ts[n].ins)}
   IN IF open = {} THEN Append(ts, New({i}))
-     ELSE LET n == IF i \in First THEN Min(open) ELSE Max(open)
+     ELSE LET n == IF i \in First THEN Next1(ts, open) ELSE Last1(ts, open)
           IN [ts EXCEPT ![n].ins = @ \cup {i}]
 
 Init ==
@@ -87,12 +95,14 @@ Startable(t) ==
   /\ Sent(t) = {}
   /\ IF Bug = "ignore_unknown" THEN holds[t] \subseteq {"undecided"} ELSE holds[t] = {}
 
+Prepared(t) == {n \in DOMAIN turns[t] : turns[t][n].st = "waiting" /\ turns[t][n].prep # {}}
+
 \* T2 準備する
 Prepare(t) ==
   LET w == {n \in DOMAIN turns[t] : turns[t][n].st = "waiting"} IN
-  /\ Startable(t) /\ w # {} /\ turns[t][Min(w)].prep = {}
+  /\ Startable(t) /\ w # {} /\ Prepared(t) = {}
   /\ Bug = "signal_only" => wake[t]
-  /\ turns' = [turns EXCEPT ![t][Min(w)].prep = turns[t][Min(w)].ins]
+  /\ LET n == Next1(turns[t], w) IN turns' = [turns EXCEPT ![t][n].prep = turns[t][n].ins]
   /\ UNCHANGED <<holds, up, steer, used, pend, wake, got, again, read>>
 
 \* 誤らせた版：合図を受けて見に行ったが、始められなかったので合図を捨てる
@@ -101,9 +111,8 @@ LoseSignal(t) ==
   /\ wake' = [wake EXCEPT ![t] = FALSE]
   /\ UNCHANGED <<turns, holds, up, steer, used, pend, got, again, read>>
 
-\* 準備を外す。停止と、自分から始まる応答の後は、準備の初めの確かめ直しからやり直す
+\* 準備を外す。停止と、自分から始まる応答と、送り直しの後は、準備の初めの確かめ直しからやり直す
 NoPrep(ts) == [n \in DOMAIN ts |-> IF ts[n].st = "waiting" THEN [ts[n] EXCEPT !.prep = {}] ELSE ts[n]]
-Prepared(t) == {n \in DOMAIN turns[t] : turns[t][n].st = "waiting" /\ turns[t][n].prep # {}}
 Deliver(ins, d) == got' = [i \in Inputs |-> IF i \in ins THEN got[i] + d ELSE got[i]]
 
 \* T3 送ると決めて保存する
@@ -306,7 +315,7 @@ Decide(t, n, resend) ==
   /\ up /\ turns[t][n].st = "unknown"
   /\ resend => used.resend < MaxResend
   /\ LET one == [turns[t] EXCEPT ![n].st = "interrupted"]
-         ts  == IF resend THEN Append(one, New(turns[t][n].ins)) ELSE one
+         ts  == IF resend THEN Append(NoPrep(one), Again(turns[t][n].ins)) ELSE one
      IN /\ turns' = [turns EXCEPT ![t] = ts]
         /\ holds' = [holds EXCEPT ![t] =
              IF \E k \in DOMAIN ts : ts[k].st = "unknown" THEN @ ELSE @ \ {"undecided"}]
@@ -361,7 +370,9 @@ SteerDecide(x, resend) ==
   /\ up /\ steer[x].st = "unknown"
   /\ resend => used.resend < MaxResend
   /\ steer' = [steer EXCEPT ![x].st = IF resend THEN "moved" ELSE "accepted"]
-  /\ turns' = IF resend THEN [turns EXCEPT !["A"] = Place(@, x)] ELSE turns
+  \* 送り直すときは、待ちに混ぜず、新しい Turn にする。準備中のものより先になるので、準備をやり直す
+  /\ turns' = IF ~resend THEN turns
+              ELSE [turns EXCEPT !["A"] = Append(IF Bug = "resend_keeps_prep" THEN @ ELSE NoPrep(@), Again({x}))]
   /\ used' = IF resend THEN [used EXCEPT !.resend = @ + 1] ELSE used
   /\ again' = IF resend THEN [again EXCEPT ![x] = @ + 1] ELSE again
   /\ Signal("A")
@@ -448,6 +459,11 @@ ACZ8 == [][\A t \in Threads : Has(t, "unknown") =>
 
 \* 取り下げた入力は、その後に送られない
 Dropped == [][\A i \in used.gone : got'[i] <= got[i]]_vars
+
+\* 送り直した待ちの Turn があれば、ほかの待ちを先に送らない
+ResentFirst == [][\A t \in Threads : LET w == {n \in DOMAIN turns[t] : turns[t][n].st = "waiting"} IN
+                     \A n \in w : turns'[t][n].st = "sent" /\ Resent(turns[t], w) # {} =>
+                        n = Min(Resent(turns[t], w))]_vars
 
 \* 不明のTurnか、止める理由がある間は、差し込みを始めない
 NoSteerHeld == [][(\E x \in Extra : steer[x].st = "none" /\ steer'[x].st = "saving") => holds["A"] = {} /\ ~Has("A", "unknown")]_vars

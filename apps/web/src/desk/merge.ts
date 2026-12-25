@@ -32,8 +32,12 @@ export function joined(events: Event[], writing: string): Event[] {
   return lines;
 }
 
-/** 応答した順。まだ応答していないものは、終わりに置く。 */
-export function answered<T extends { number: number; order: number | null }>(turns: T[]): T[] {
-  const at = (one: T) => one.order ?? Infinity;
-  return [...turns].sort((a, b) => (at(a) === at(b) ? a.number - b.number : at(a) - at(b)));
+/** 応答した順。まだ応答していないものは、終わりに置く。待ちは、いちばん後に、サーバーの決めた送る順に置く。 */
+export function answered<T extends { number: number; order: number | null; line: number | null }>(turns: T[]): T[] {
+  const at = (one: T) => [one.order ?? Infinity, one.line ?? 0, one.number];
+  return [...turns].sort((a, b) => {
+    const [x, y] = [at(a), at(b)];
+    const first = x.findIndex((value, i) => value !== y[i]);
+    return first < 0 ? 0 : x[first] < y[first] ? -1 : 1;
+  });
 }
