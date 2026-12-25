@@ -9,7 +9,7 @@ use super::sending::told;
 use super::*;
 
 const HOUR: Duration = Duration::from_secs(3600);
-const MINE: Together = Together {
+pub(super) const MINE: Together = Together {
     length: HOUR,
     every_thread: false,
 };
@@ -36,7 +36,7 @@ impl Source for Now {
 }
 
 /// `offer` を1回ずつ許可し、続きをまとめて許す。
-fn permit(place: &Place, broker: &Broker<Shelf>, offer: &PushOffer, how: Together) {
+pub(super) fn permit(place: &Place, broker: &Broker<Shelf>, offer: &PushOffer, how: Together) {
     let push = place.asked(broker, WHO, offer);
     assert_eq!(broker.allow_together(push, how), Ok(Allowed::Sending));
     assert_eq!(place.ended(push), "sent");

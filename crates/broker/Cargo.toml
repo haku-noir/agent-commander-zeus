@@ -17,5 +17,6 @@ acz-workspace-git.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+acz-workspace-git = { workspace = true, features = ["tally"] }
 rusqlite.workspace = true
 tempfile.workspace = true

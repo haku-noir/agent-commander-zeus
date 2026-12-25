@@ -8,6 +8,8 @@ mod origin;
 mod outgoing;
 mod parse;
 mod remote;
+#[cfg(feature = "tally")]
+pub mod tally;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -200,6 +200,233 @@ fn a_name_becomes_one_number_that_is_here() {
     }
 }
 
+/// まとめて尋ねても、一つずつGitに尋ねたのと同じ番号になる。今いる所が、ブランチでも、切り離されていても
+#[test]
+fn many_names_become_the_same_numbers_as_one_by_one() {
+    let place = Place::new();
+    place.repository("a");
+    let one = place.commit("a", "1");
+    std::fs::write(place.at("a/架空 b.txt"), "x").unwrap();
+    place.git("a", &["add", "."]);
+    let two = place.commit("a", "2");
+    place.git("a", &["tag", "-a", "v1", "-m", "t"]);
+    place.git("a", &["branch", "架空"]);
+    // 短い名前では、タグの方になる
+    place.git("a", &["tag", "both", one.as_str()]);
+    place.git("a", &["branch", "both"]);
+    place.git(
+        "a",
+        &["worktree", "add", "-q", "--detach", "../wt", one.as_str()],
+    );
+    // どのブランチとタグからも見えない所
+    place.commit("wt", "3");
+    let away = "ab".repeat(20);
+    let names = [
+        "HEAD",
+        "none",
+        "@",
+        "HEAD~1",
+        "HEAD@{0}",
+        "main",
+        "refs/heads/main",
+        "heads/main",
+        "refs/heads/架空",
+        "refs/tags/v1",
+        "v1",
+        "v1^{commit}",
+        "main:架空 b.txt",
+        "main:none",
+        "both",
+        "refs/heads/both",
+        "refs/heads/both missing",
+        &away[..8],
+        &one.as_str()[..12],
+        two.as_str(),
+        &two.as_str()[..39],
+        &format!("{two} commit"),
+        "main main",
+        "-q",
+        "--batch-check",
+        "refs/heads/none",
+        "main~9",
+    ];
+    // 切り離した所では、今いる所によるものだけを見る
+    for (at, names) in [("a", &names[..]), ("wt", &names[..5])] {
+        let reading = place.reading(at);
+        let found = reading.resolve_all(names).unwrap();
+        for (name, found) in names.iter().zip(found) {
+            let mut git = Command::new("git");
+            git.current_dir(place.at(at));
+            git.args(["rev-parse", "--verify", "--end-of-options", name]);
+            let out = git.stderr(Stdio::null()).output().unwrap();
+            let told = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(found, Oid::new(told.trim()), "{at} {name}");
+        }
+        assert_eq!(found_head(&reading), place.oid(at, "HEAD"));
+    }
+    // 行を分ける文字で、答えをずらせない
+    let odd = ["main\ninfo main", "main\r", "main\0", "", "main"];
+    let found = place.reading("a").resolve_all(&odd).unwrap();
+    assert_eq!(found, [None, None, None, None, Some(two)]);
+}
+
+/// 今いる所。ブランチの一覧に入らない、切り離した所も含む。
+fn found_head(reading: &Reading) -> Oid {
+    let tips = reading.local_tips().unwrap();
+    let head = reading.resolve("HEAD").unwrap();
+    assert!(tips.contains(&head));
+    head
+}
+
+/// 送るものと手元を一度に調べても、別々に調べたのと同じになる
+#[test]
+fn both_histories_are_told_apart() {
+    let place = Place::new();
+    place.repository("a");
+    let first = place.commit("a", "1");
+    let tip = place.commit("a", "2");
+    place.git("a", &["checkout", "-q", "--orphan", "pages"]);
+    let pages = place.commit("a", "3");
+    place.git("a", &["checkout", "-q", "--orphan", "own"]);
+    let own = place.commit("a", "4");
+    let from = format!(
+        "file:///{}",
+        slashes(&place.at("a")).trim_start_matches('/')
+    );
+    std::fs::create_dir(place.at("s")).unwrap();
+    let clone = [
+        "clone",
+        "-q",
+        "--depth",
+        "1",
+        "--no-single-branch",
+        &from,
+        ".",
+    ];
+    place.git("s", &clone);
+    for (at, sets) in [
+        (
+            "a",
+            vec![
+                vec![],
+                vec![tip.clone()],
+                vec![pages.clone(), first.clone()],
+                vec![own.clone()],
+            ],
+        ),
+        (
+            "s",
+            vec![vec![], vec![tip.clone()], vec![pages], vec![tip, own]],
+        ),
+    ] {
+        let reading = place.reading(at);
+        let alone = sets.iter().map(|tips| reading.roots(tips).unwrap());
+        let alone: Vec<Roots> = alone.collect();
+        for (at_one, sending) in sets.iter().enumerate() {
+            let at_two = (at_one + 1) % sets.len();
+            for at_two in [0, at_two] {
+                let (one, all) = reading.roots_of_both(sending, &sets[at_two]).unwrap();
+                assert_eq!(one, alone[at_one], "{at}");
+                let found = alone[at_one].found.union(&alone[at_two].found);
+                let cut = alone[at_one].cut || alone[at_two].cut;
+                assert_eq!(all, roots(&found.collect::<Vec<_>>(), cut), "{at}");
+            }
+        }
+    }
+}
+
+/// 近くで分かるものも、遠くてGitに任せるものも、統合の先も、同じに答える
+#[test]
+fn a_far_or_merged_history_is_followed_to_the_same_answer() {
+    let place = Place::new();
+    place.repository("a");
+    let side = place.commit("a", "別の道");
+    place.git("a", &["checkout", "-q", "--orphan", "long"]);
+    let commits: String = (0..600)
+        .map(|at| {
+            let who = format!("Dev <dev@example.test> {} +0000", 1_700_000_000 + at);
+            format!("commit refs/heads/line\ncommitter {who}\ndata 1\nx\n")
+        })
+        .collect();
+    let mut import = Command::new("git")
+        .current_dir(place.at("a"))
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = import.stdin.take().unwrap();
+    std::io::Write::write_all(&mut input, commits.as_bytes()).unwrap();
+    drop(input);
+    assert!(import.wait().unwrap().success());
+    let line = |back: usize| place.oid("a", &format!("line~{back}"));
+    let tree = place.git("a", &["rev-parse", "line^{tree}"]);
+    let parents = ["-p", side.as_str(), "-p", "line"];
+    let merged = place.git(
+        "a",
+        &[&["commit-tree", &tree, "-m", "m"], &parents[..]].concat(),
+    );
+    let merged = Oid::new(&merged).unwrap();
+    let reading = place.reading("a");
+    for (from, to, wanted) in [
+        (&line(0), &line(0), true),
+        (&line(3), &line(0), true),
+        (&line(0), &line(3), false),
+        (&line(590), &line(0), true),
+        (&line(0), &line(590), false),
+        (&side, &line(0), false),
+        (&side, &line(590), false),
+        (&side, &merged, true),
+        (&line(2), &merged, true),
+        (&line(599), &merged, true),
+        (&merged, &line(0), false),
+    ] {
+        assert_eq!(reading.is_forward(from, to), Ok(Some(wanted)));
+    }
+}
+
+/// 親子の索引（`commit-graph`）が、コミットそのものと食い違っていても、送るコミットは抜けず、親も取り違えない
+#[test]
+fn a_wrong_index_of_parents_hides_nothing() {
+    let place = Place::new();
+    place.repository("a");
+    let old = place.commit("a", "1");
+    let hidden = place.commit("a", "2");
+    let next = place.commit("a", "3");
+    // 先端だけは、Gitも本体から読む
+    let tip = place.commit("a", "4");
+    place.git("a", &["commit-graph", "write", "--reachable"]);
+
+    // `next` の親を、`old` に書き換える。索引の中では、コミットは番号の順に並ぶ
+    let index = place.at("a/.git/objects/info/commit-graph");
+    let mut raw = std::fs::read(&index).unwrap();
+    let entry = raw.windows(4).position(|four| four == b"CDAT").unwrap() + 4;
+    let start = u64::from_be_bytes(raw[entry..entry + 8].try_into().unwrap());
+    let mut order = [&old, &hidden, &next, &tip];
+    order.sort_by_key(|oid| oid.as_str());
+    let at = |oid: &Oid| order.iter().position(|one| *one == oid).unwrap();
+    // 一つ分は、木の番号、二つの親の位置、日時
+    let parent = usize::try_from(start).unwrap() + at(&next) * (20 + 4 + 4 + 8) + 20;
+    let known = |oid| u32::try_from(at(oid)).unwrap().to_be_bytes();
+    assert_eq!(raw[parent..parent + 4], known(&hidden));
+    raw[parent..parent + 4].copy_from_slice(&known(&old));
+    std::fs::remove_file(&index).unwrap();
+    std::fs::write(&index, raw).unwrap();
+    let range = format!("{old}..{tip}");
+    let told = place.git("a", &["-c", "core.commitGraph=true", "rev-list", &range]);
+    assert_eq!(
+        told,
+        format!("{tip}\n{next}"),
+        "索引を使うと、間のコミットが抜ける"
+    );
+
+    let reading = place.reading("a");
+    let mut objects = reading.objects().unwrap();
+    let found = reading.outgoing(&mut objects, from_ref(&tip), from_ref(&old));
+    assert_eq!(found, Ok(vec![tip.clone(), next, hidden.clone()]));
+    drop(objects);
+    assert_eq!(reading.is_forward(&hidden, &tip), Ok(Some(true)));
+}
+
 #[test]
 fn a_forward_push_is_told_from_the_others() {
     let place = Place::new();

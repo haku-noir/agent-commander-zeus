@@ -25,12 +25,19 @@ const SETTLE: Duration = Duration::from_millis(200);
 
 /// 送る。返事は待たせない。
 pub(crate) fn start<B: Books>(inner: &Arc<Inner<B>>, to: ToSend) {
-    in_background(inner, to.ids.clone(), move |inner| inner.begin(&to));
+    in_background(inner, to.ids.clone(), move |inner| inner.begin(&to, None));
 }
 
 /// 送って、`until` まで結果を待つ。待ち切れなければ `None` を返し、裏で続けて、結果を会話に知らせる。
 /// 保存できなかったときも `None` で、始め直した後に決まる。
-pub(crate) fn wait<B: Books>(inner: &Arc<Inner<B>>, to: ToSend, until: Instant) -> Option<SendEnd> {
+///
+/// `reading` は、今調べ終えた、送る元を読む口。番号で送るので、開き直しても、送るものは変わらない。
+pub(crate) fn wait<B: Books>(
+    inner: &Arc<Inner<B>>,
+    to: ToSend,
+    reading: Reading,
+    until: Instant,
+) -> Option<SendEnd> {
     let (tell, told) = channel();
     let waiting = Arc::new(Mutex::new(true));
     let (mine, here) = (inner.clone(), waiting.clone());
@@ -39,7 +46,7 @@ pub(crate) fn wait<B: Books>(inner: &Arc<Inner<B>>, to: ToSend, until: Instant) 
     let started = named.spawn(move || {
         // 待つ側が、待つのをやめたかを決めてから保存し、保存し終えるまで、やめさせない。`git push` の答えと
         // 会話のどちらか一方だけに、必ず届くように。
-        let end = mine.decide(|inner| inner.begin(&to));
+        let end = mine.decide(|inner| inner.begin(&to, Some(reading)));
         let waiting = here.lock().unwrap_or_else(PoisonError::into_inner);
         if let Ok(end) = mine.save(&to.ids, end, *waiting) {
             let _ = tell.send(end);
@@ -117,14 +124,14 @@ impl<B: Books> Inner<B> {
         }
     }
 
-    fn begin(&self, to: &ToSend) -> SendEnd {
+    fn begin(&self, to: &ToSend, reading: Option<Reading>) -> SendEnd {
         #[cfg(test)]
         self.stop.at("allowed");
-        self.send(to)
+        self.send(to, reading)
     }
 
-    fn send(&self, to: &ToSend) -> SendEnd {
-        let ready = match self.ready(to) {
+    fn send(&self, to: &ToSend, reading: Option<Reading>) -> SendEnd {
+        let ready = match self.ready(to, reading) {
             Ok(ready) => ready,
             Err(why) => return SendEnd::Failed(why),
         };
@@ -181,12 +188,13 @@ impl<B: Books> Inner<B> {
         Ok(found)
     }
 
-    fn ready(&self, to: &ToSend) -> Result<Ready, SendWhy> {
-        let reading =
-            Reading::open(&self.rooms, Path::new(&to.place)).map_err(|_| SendWhy::Gone)?;
+    /// 送り先については、場所も番号も、必ずここで読み直す。
+    fn ready(&self, to: &ToSend, reading: Option<Reading>) -> Result<Ready, SendWhy> {
+        let open = || Reading::open(&self.rooms, Path::new(&to.place));
+        let reading = reading.map_or_else(open, Ok);
+        let reading = reading.map_err(|_| SendWhy::Gone)?;
         let outside = Outside::new(&reading, self.config.clone());
         let found = self.reopen(&outside, to)?;
-        let mut objects = reading.objects().map_err(|_| SendWhy::Gone)?;
         let now = outside
             .refs(&found, self.limits.ask_remote)
             .map_err(why_not)?;
@@ -204,10 +212,11 @@ impl<B: Books> Inner<B> {
                 .as_deref()
                 .map(|oid| Oid::new(oid).ok_or(SendWhy::Gone));
             let after = after.transpose()?;
-            if let Some(after) = &after
-                && !matches!(objects.info(after), Ok(Some(_)))
-            {
-                return Err(SendWhy::Gone);
+            if let Some(after) = &after {
+                let here = reading.objects().and_then(|mut all| all.info(after));
+                if !matches!(here, Ok(Some(_))) {
+                    return Err(SendWhy::Gone);
+                }
             }
             let now = now.get(&one.name);
             let forward = match (now, &after) {

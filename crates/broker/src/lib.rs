@@ -71,6 +71,7 @@ pub(crate) struct Inner<B> {
     config: UserConfig,
     limits: Push,
     turns: scan::Turnstile,
+    lately: meet::Lately,
     freezing: freeze::Freezing,
     #[cfg(test)]
     stop: tests::Stop,
@@ -99,6 +100,7 @@ impl<B: Books> Broker<B> {
             config: parts.config,
             turns: scan::Turnstile::new(parts.limits.scans_at_once),
             limits: parts.limits,
+            lately: meet::Lately::default(),
             freezing: freeze::Freezing::default(),
             #[cfg(test)]
             stop,
@@ -107,22 +109,22 @@ impl<B: Books> Broker<B> {
 
     /// 送り先の今の番号。使えない送り先は、ここで断る。先へ進めると、Gitが送り先を文に出すため。
     pub fn list(&self, ask: &PushList) -> PushListed {
-        let listed = self.0.meet(&ask.at).and_then(|met| {
-            if !met.may_ask {
+        let listed = self.0.first_meet(&ask.at).map(|now| {
+            let Some(now) = now else {
                 let say = "初めて送るホストなので、利用者が確かめるまで、何も尋ねない。履歴の全部を調べて、確認を求める";
-                return Ok(PushListed {
+                return PushListed {
                     say: say.into(),
                     ..PushListed::default()
-                });
-            }
-            let refs = met.refs()?.into_iter().map(|(name, oid)| RemoteRef {
+                };
+            };
+            let refs = now.into_iter().map(|(name, oid)| RemoteRef {
                 oid: oid.to_string(),
                 name,
             });
-            Ok(PushListed {
+            PushListed {
                 refs: refs.collect(),
                 ..PushListed::default()
-            })
+            }
         });
         listed.unwrap_or_else(|why| PushListed {
             refused: Some(why.to_string()),
@@ -300,7 +302,7 @@ impl<B: Books> Inner<B> {
 
     fn offer(self: &Arc<Self>, who: ThreadId, offer: &PushOffer) -> Result<Told, Refused> {
         let begun = Instant::now();
-        let met = self.meet(&offer.at)?;
+        let met = self.meet_again(offer)?;
         let push = met.push(self, offer)?;
         let mut told = Told {
             up_to_date: push.up_to_date.clone(),
@@ -338,6 +340,7 @@ impl<B: Books> Inner<B> {
             told.say = format!("{SCANNING}。{NO_NEED}");
             return Ok(told);
         }
+        let reading = met.reading.clone();
         let done = scan::start(self, who, met, push, new);
         match done? {
             scan::Reached::Scanned(found) => {
@@ -351,7 +354,7 @@ impl<B: Books> Inner<B> {
             }
             scan::Reached::Sending(to) => {
                 let until = (Instant::now() + self.limits.wait_send).min(begun + ANSWER_WITHIN);
-                self.answer(&mut told, send::wait(self, to, until));
+                self.answer(&mut told, send::wait(self, to, reading, until));
             }
             scan::Reached::StillScanning => {
                 told.why = SCANNING.into();

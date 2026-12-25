@@ -373,6 +373,8 @@ impl Outside {
             (format!("url.{}.insteadOf", to.url), to.url.as_str()),
             (format!("url.{}.pushInsteadOf", to.url), &to.url),
             ("core.askPass".into(), ""),
+            // 調べたときと同じに、コミットそのものから親をたどる。
+            ("core.commitGraph".into(), "false"),
         ];
         pinned.extend(more.iter().cloned());
         command.env("GIT_CONFIG_COUNT", pinned.len().to_string());

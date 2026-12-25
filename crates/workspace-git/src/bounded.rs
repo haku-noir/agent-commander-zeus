@@ -76,11 +76,15 @@ pub(crate) struct Running {
 impl Running {
     /// 一度のpushで何十回も動かすので、組は作らない。
     fn alone(command: &mut Command) -> Result<Self, Unheard> {
+        #[cfg(feature = "tally")]
+        crate::tally::note(command);
         let child = command.spawn().map_err(|_| Unheard::Spawn)?;
         Ok(Self { child, group: None })
     }
 
     fn grouped(command: &mut Command) -> Result<Self, Unheard> {
+        #[cfg(feature = "tally")]
+        crate::tally::note(command);
         let started = spawn_agent(command).map_err(|_| Unheard::Spawn)?;
         let AgentProcess { child, group, .. } = started;
         let group = Some(group);
@@ -97,6 +101,11 @@ impl Running {
                 Err(_) => return Err(Unheard::Unreadable),
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kill(&self) {
+        stop_tree(self.child.id());
     }
 
     /// 終わりまで読んだ後に、成功で終わったか。
@@ -160,6 +169,13 @@ pub(crate) struct Heard {
     chunk: Vec<u8>,
     at: usize,
     over: bool,
+}
+
+#[cfg(test)]
+impl Heard {
+    pub(crate) fn wait_only(&mut self, silent: Duration) {
+        self.silent = silent;
+    }
 }
 
 impl Read for Heard {
