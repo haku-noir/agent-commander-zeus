@@ -101,6 +101,23 @@ impl Yard {
         assert_eq!(told.status, 200, "{told:?}");
     }
 
+    /// 検査の設定を変える。
+    #[track_caller]
+    fn adjust(&self, what: &str, mut body: Value) -> Value {
+        body["operation"] = json!(new_operation());
+        self.done(&format!("/api/v1/{what}"), body)
+    }
+
+    /// エージェントのコマンドが、`count` 個まで終わるのを待つ。
+    #[track_caller]
+    fn until_ran(&self, count: usize) {
+        let end = Instant::now() + LIMIT;
+        while self.records.of("command").len() < count {
+            assert!(Instant::now() < end, "{count}\n{}", self.picture());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// 凍結か解除を頼む。
     #[track_caller]
     fn press(&self, what: &str) -> Value {
@@ -317,9 +334,9 @@ fn acz_41_a_grant_is_given_renewed_and_revoked_on_the_screen() {
         json!({ "audience": "private", "push_policy": "listed", "push_refs": ["refs/heads/a"] }),
     );
     // 作者欄のアドレスを許していないと、見つけたものがあるとして、1回ずつの確認に戻る
-    yard.sql(
-        "INSERT INTO settings (key, value, updated_at)
-         VALUES ('allowed_addresses', '[\"dev@example.test\"]', 'x')",
+    yard.adjust(
+        "allowed-addresses",
+        json!({ "address": "dev@example.test" }),
     );
     yard.say("一番");
     let first = yard.asked("a");
@@ -615,4 +632,254 @@ fn acz_35_a_kill_while_freezing_or_thawing_leaves_no_half() {
     assert_eq!(yard.arrivals("二番"), 1);
     assert_eq!(yard.one(STATES), "interrupted:server_crash completed");
     yard.check();
+}
+
+/// 作者のアドレスが `dev@example.test` のコミットを作る。
+const COMMIT: [&str; 10] = [
+    "git",
+    "-c",
+    "user.name=Dev",
+    "-c",
+    "user.email=Dev@Example.test",
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "z",
+];
+
+/// ACZ-41：作者のアドレスを許すと、まとめて許した範囲の次のpushが、確認なしで送られる。消すと、また確認になる
+#[test]
+fn acz_41_an_allowed_address_lets_a_grant_work() {
+    let file = |name: &str| json!({ "do": "wait", "file": name });
+    let next = |script: Script, name: &str| {
+        let script = script.with(file(name));
+        push_to(script.with(json!({ "do": "run", "argv": COMMIT })), "a")
+    };
+    let script = push_to(KIND.begin(Script::new().with(launch(1))), "a");
+    let script = next(next(next(script, "one"), "two"), "three");
+    let (yard, _live) = Yard::new(&answers(script.then("complete"), 4));
+    yard.set(json!({ "audience": "private" }));
+    yard.say("一番");
+    let first = yard.asked("a");
+    yard.done(&push(&first, "allow"), json!({ "hours": 1 }));
+    yard.until_sent(&first, "sent");
+    let granted = "SELECT count(*) FROM approvals WHERE grant_id NOTNULL";
+
+    // 許していない。許しはあるのに、確認になる
+    yard.go("one");
+    yard.until_ran(3);
+    let asked = yard.asked("a");
+    let row = yard.get(&format!("/api/v1/approvals/{asked}"));
+    assert_eq!(
+        row["push"]["findings"][0]["kind"], "author_address",
+        "{row}"
+    );
+    assert_eq!((yard.one(granted).as_str(), yard.updates("a")), ("0", 1));
+
+    let allowed = yard.adjust(
+        "allowed-addresses",
+        json!({ "address": " DEV@example.test " }),
+    );
+    assert_eq!(allowed["added"], json!(["dev@example.test"]));
+    assert_eq!(
+        yard.get("/api/v1/allowed-addresses"),
+        json!({ "addresses": ["dev@example.test"] })
+    );
+    yard.go("two");
+    yard.until(&format!("{granted} AND send_state = 'sent'"), "1");
+    yard.until_ran(5);
+    assert_eq!(yard.updates("a"), 2);
+
+    let gone = json!({ "address": "dev@EXAMPLE.test" });
+    yard.adjust("allowed-addresses/remove", gone);
+    yard.go("three");
+    yard.until_ran(7);
+    yard.asked("a");
+    assert_eq!((yard.one(granted).as_str(), yard.updates("a")), ("1", 2));
+}
+
+/// 使える表の全部を、文字にする。探す語の表は除く。
+fn all_records(yard: &Yard) -> String {
+    let conn = yard.db(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY);
+    let list = |sql: &str| -> Vec<String> {
+        let mut read = conn.prepare(sql).unwrap();
+        let rows = read.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let tables = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name <> 'scan_words'";
+    let mut all = String::new();
+    for table in list(tables) {
+        let columns = list(&format!("SELECT name FROM pragma_table_info('{table}')"));
+        for column in columns {
+            let sql = format!("SELECT CAST(ifnull(\"{column}\", '') AS TEXT) FROM \"{table}\"");
+            let mut read = conn.prepare(&sql).unwrap();
+            let mut rows = read.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                let bytes = row.get_ref(0).unwrap().as_bytes().unwrap();
+                all += &String::from_utf8_lossy(bytes);
+                all.push('\n');
+            }
+        }
+    }
+    all
+}
+
+/// ACZ-33：足した語は、次のpushで見つかり、公開のリポジトリでは、印を付けるまで許せない。語は、どこにも出ない
+#[test]
+fn acz_33_an_added_word_is_found_and_shown_nowhere() {
+    let script = push_to(KIND.begin(Script::new().with(launch(1))), "a");
+    let script = script.with(json!({ "do": "wait", "file": "more" }));
+    let (yard, live) = Yard::new(&answers(push_to(script, "a").then("complete"), 3));
+    yard.set(json!({ "audience": "public" }));
+    // エージェントを通さずに置く。出てくるなら、設定か検査から
+    std::fs::write(yard.at("work/c.txt"), "一行目\n架空 太郎とZorb Quill\n").unwrap();
+    git(&yard.at("work"), &["add", "c.txt"]);
+    git(&yard.at("work"), &["commit", "-q", "-m", "c"]);
+    yard.say("一番");
+    let kinds = |id: &str| -> Vec<String> {
+        let row = yard.get(&format!("/api/v1/approvals/{id}"));
+        let found = row["push"]["findings"].as_array().unwrap().iter();
+        found
+            .map(|one| one["kind"].as_str().unwrap().into())
+            .collect()
+    };
+    let before = yard.asked("a");
+    let word = |kind: &str| ["personal", "video"].contains(&kind);
+    assert!(!kinds(&before).iter().any(|kind| word(kind)));
+
+    let words = json!([
+        { "kind": "personal", "word": "架空 太郎" },
+        { "kind": "video", "word": " Zorb Quill " },
+    ]);
+    let ask = json!({ "operation": new_operation(), "words": words });
+    let first = yard.done("/api/v1/scan-words", ask.clone());
+    let again = yard.done("/api/v1/scan-words", ask.clone());
+    assert_eq!(
+        (&first["again"], &again["again"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(first["items"], again["items"]);
+    let mut other = ask;
+    other["words"][0]["word"] = json!("架空 次郎");
+    let differs = yard.post("/api/v1/scan-words", other);
+    assert_eq!(refused(&differs), (409, "op_mismatch", NOTHING));
+    let list = yard.get("/api/v1/scan-words");
+
+    yard.go("more");
+    yard.until_ran(2);
+    let after = yard.asked("a");
+    assert_ne!(before, after);
+    let found = kinds(&after);
+    let (words, rest): (Vec<usize>, Vec<usize>) =
+        (0..found.len()).partition(|at| word(&found[*at]));
+    assert_eq!(words.len(), 2, "{found:?}");
+    let allow = || yard.post(&push(&after, "allow"), json!({}));
+    let seen = |which: &[usize]| {
+        yard.done(&push(&after, "seen"), json!({ "findings": which }));
+    };
+    seen(&rest);
+    seen(&words[..1]);
+    assert_eq!(refused(&allow()), (409, "blocked", json!(["findings"])));
+    seen(&words[1..]);
+    assert_eq!(allow().status, 200);
+    yard.until_sent(&after, "sent");
+    yard.settle();
+
+    let id = list["words"][0]["id"].as_str().unwrap();
+    let gone = yard.adjust(&format!("scan-words/{id}/remove"), json!({}));
+    assert_eq!(
+        yard.get("/api/v1/scan-words")["words"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let ran: String = yard
+        .records
+        .of("command")
+        .iter()
+        .map(Value::to_string)
+        .collect();
+    let read = [
+        "/api/v1/state",
+        "/api/v1/approvals",
+        "/api/v1/notices",
+        "/api/v1/works",
+        "/api/v1/repositories",
+        &yard.thread(""),
+        &yard.thread("turns"),
+        &yard.thread("events"),
+    ];
+    let read = read.map(|path| yard.get(path).to_string()).concat();
+    for (what, text) in [
+        (
+            "返事",
+            format!("{first}{again}{differs:?}{list}{gone}{read}"),
+        ),
+        ("DB", all_records(&yard)),
+        ("エージェント", ran),
+        ("サーバーの出力", live.said()),
+    ] {
+        for part in ["架空", "太郎", "次郎", "Zorb", "Quill"] {
+            assert!(!text.contains(part), "{what} に {part}");
+        }
+    }
+}
+
+/// 送り先の代わり。sshで呼ばれるたびに、`asked` に残す。
+fn fake_ssh(yard: &Yard) {
+    let root = yard.at("").to_string_lossy().replace('\\', "/");
+    let root = root.trim_end_matches('/');
+    let script = r#"#!/bin/sh
+for last; do :; done
+cd "ROOT" || exit 9
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_GLOBAL="ROOT/none"
+echo x >> asked
+eval "git ${last#git-}"
+"#;
+    std::fs::write(yard.at("ssh.sh"), script.replace("ROOT", root)).unwrap();
+    let config = format!("[core]\n\tsshCommand = sh '{root}/ssh.sh'\n[ssh]\n\tvariant = simple\n");
+    std::fs::write(yard.at("home/.gitconfig"), config).unwrap();
+}
+
+/// 足したホストには、許可の前に、送り先の今の番号を尋ねる。足す前と、消した後には、尋ねない
+#[test]
+fn an_added_host_is_asked_before_the_permission() {
+    let far = |script: Script, name: &str| {
+        let to = format!("main:refs/heads/{name}");
+        script.with(json!({ "do": "run", "argv": ["git", "push", "Work:dst.git", to] }))
+    };
+    let file = |name: &str| json!({ "do": "wait", "file": name });
+    let script = far(KIND.begin(Script::new().with(launch(1))), "a");
+    let script = far(script.with(file("more")), "b");
+    let script = far(script.with(file("last")), "c");
+    let (yard, _live) = Yard::new(&answers(script.then("complete"), 4));
+    fake_ssh(&yard);
+    yard.set(json!({ "audience": "private" }));
+    let calls = || std::fs::read_to_string(yard.at("asked")).map_or(0, |all| all.lines().count());
+    let first_host = |name: &str| {
+        let row = yard.get(&format!("/api/v1/approvals/{}", yard.asked(name)));
+        row["subject"]["first_host"].clone()
+    };
+    yard.say("一番");
+    assert_eq!((first_host("a"), calls()), (json!(true), 0));
+
+    // 別名の大文字は、sshでだけ残る。どちらの読み方でも効くように、両方を置く
+    let added = yard.adjust("push-hosts", json!({ "host": "Work" }));
+    assert_eq!(added["added"], json!(["Work", "work"]));
+    assert_eq!(yard.get("/api/v1/push-hosts")["hosts"], added["added"]);
+    yard.go("more");
+    let known = first_host("b");
+    assert_ne!(known, json!(true));
+    let asked = calls();
+    assert!(asked > 0);
+    let waiting = "SELECT count(*) FROM approvals WHERE state <> 'waiting'";
+    assert_eq!(yard.one(waiting), "0", "まだ何も許していない");
+
+    yard.adjust("push-hosts/remove", json!({ "host": "Work" }));
+    assert_eq!(yard.get("/api/v1/push-hosts"), json!({ "hosts": ["work"] }));
+    yard.go("last");
+    assert_eq!((first_host("c"), calls()), (json!(true), asked));
 }

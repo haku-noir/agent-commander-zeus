@@ -242,6 +242,19 @@ impl<T: DeserializeOwned> FromRequest<Hub> for Body<T> {
     }
 }
 
+/// 探す語のように、出してはいけないものが入る本文。[`Body`] のわけには、書いた値が入ることがあるので、出さない。
+pub struct Quiet<T>(pub T);
+
+impl<T: DeserializeOwned> FromRequest<Hub> for Quiet<T> {
+    type Rejection = Refused;
+
+    async fn from_request(request: Request, hub: &Hub) -> Result<Self, Refused> {
+        let read = Json::from_request(request, hub).await;
+        read.map(|Json(body)| Self(body))
+            .map_err(|_| Refused::invalid("本文を読めない。項目の名前と、値の形を確かめる"))
+    }
+}
+
 /// URLの `?` より後ろ。
 pub struct Params<T>(pub T);
 
@@ -365,6 +378,8 @@ impl From<ChangeError> for Refused {
             | ChangeError::ProviderFixed
             | ChangeError::Frozen
             | ChangeError::NotInEffect
+            | ChangeError::OtherKind { .. }
+            | ChangeError::TooManyWords { .. }
             | ChangeError::LocalOnly => Self::blocked(error.to_string()),
             ChangeError::Store(error) => error.into(),
         }

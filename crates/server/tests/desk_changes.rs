@@ -111,6 +111,14 @@ async fn a_screen_hears_what_changed_and_reads_it_again() {
     let seen = until(&mut other, asked).await;
     assert!(!format!("{seen:?}").contains("返事"), "{seen:?}");
 
+    // 検査の設定は、変わったことだけが届く
+    let word = json!({ "kind": "video", "word": "架空の題" });
+    let word = json!({ "operation": new_operation(), "words": [word] });
+    let told = house.change("POST", "/api/v1/scan-words", &word);
+    assert_eq!(told.status, 200, "{told:?}");
+    let seen = until(&mut other, |one| one["kind"] == "settings").await;
+    assert!(!format!("{seen:?}").contains("架空"), "{seen:?}");
+
     // 止めるときは、つながったままの画面を閉じる
     live.ask_to_stop();
     live.until_said("応答が終わるのを待って止める", 1);
