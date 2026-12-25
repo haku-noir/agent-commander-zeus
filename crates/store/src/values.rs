@@ -12,8 +12,8 @@
 use std::collections::BTreeMap;
 
 use acz_rules::{
-    BrokenFlow, CanGive, Item, Kept, Provider, Sending, ThreadFlow, ThreadId, TurnFlow, TurnNo,
-    TurnSet, Values, Visibility, Written, combine, compute,
+    BrokenFlow, CanGive, Item, Kept, Provider, Sending, SwitchCheck, ThreadFlow, ThreadId,
+    TurnFlow, TurnNo, TurnSet, Values, Visibility, Written, combine, compute,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -180,6 +180,20 @@ impl Computed {
             CanGive::Yes if message.task.as_ref().is_some_and(denied) => CanGive::No,
             answer => answer,
         }
+    }
+}
+
+impl Computed {
+    /// これまでの会話を、このプロバイダに渡せるか。`left_out` は、もう抜いてあるTurn
+    pub(crate) fn check(&self, who: ThreadId, to: &str, left_out: &TurnSet) -> Option<SwitchCheck> {
+        self.values
+            .check_switch(who, &Provider(to.into()), left_out)
+    }
+
+    /// `rows` 個を読んだ所で書いた現在地を、同じ会話で、このプロバイダに渡してよいか
+    pub(crate) fn can_give_note(&self, who: ThreadId, turn: i64, rows: i64, to: &str) -> bool {
+        let from = resolve(&self.upto, (who, number(turn)), Some(rows.cast_unsigned()));
+        self.values.can_give(from, who, &Provider(to.into())) == CanGive::Yes
     }
 }
 

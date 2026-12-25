@@ -514,11 +514,12 @@ impl Reader {
     /// 今の会話に、もう伝えてある「守ること」。続けるSessionがなければ `None`。
     ///
     /// 指示欄に入れたものは、会話の最初に固定される。入力に添えたものは、受領されたものだけを数える。受領されずに
-    /// 終わったTurnの分は、読まれたか分からないため
+    /// 終わったTurnの分は、読まれたか分からないため。`squeezed` は、圧縮で、入力に添えたものが失われたか
     pub fn told_rules(
         &self,
         who: ThreadId,
         provider: &str,
+        squeezed: bool,
     ) -> Result<Option<ToldRules>, TurnError> {
         let me = id(who.0);
         let sql = "SELECT id, profile_id, profile_version, shared_version, workspace_version
@@ -542,12 +543,14 @@ impl Reader {
                    FROM turns AS u JOIN given_items AS g ON (g.thread_id, g.turn) = (u.thread_id, u.number)
                        JOIN given_texts AS t ON t.id = g.text_id
                    WHERE u.thread_id = ?1 AND u.session_id = ?2 AND g.section GLOB ?3 || '*'
-                       AND (g.reason = ?4 OR u.received_at IS NOT NULL)
+                       AND (g.reason = ?4 OR (u.received_at IS NOT NULL AND NOT ?5))
                    ORDER BY u.answer_order, g.position";
-        let parts: Vec<(String, String)> =
-            rows(&self.conn, sql, [&me, &session, RULES, IN_FIELD], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
+        let parts: Vec<(String, String)> = rows(
+            &self.conn,
+            sql,
+            params![me, session, RULES, IN_FIELD, squeezed],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         // 同じ部分は、後のものが残る
         told.parts = parts.into_iter().collect();
         Ok(Some(told))

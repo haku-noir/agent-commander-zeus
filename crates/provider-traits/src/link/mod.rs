@@ -26,7 +26,7 @@ pub use signal::{
     Ask, AskId, BODY_LIMIT, Break, Item, Leftover, Permission, Signal, SteerAnswer, SteerRefusal,
     clip,
 };
-pub use talk::{Inner, Out, Reader, Talk, why_not_opened};
+pub use talk::{Inner, NotOpened, Out, Reader, Talk, not_opened, why_not_opened};
 pub use unwrap::{Outer, Unwrapped, unwrap_shell};
 
 use crate::{ProviderError, ProviderQuotaSnapshot, ShellOrigin, TurnInput};

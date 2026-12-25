@@ -382,6 +382,7 @@ enum Step {
     OpenTurn(usize, u64),
     OpenMessage(usize),
     Ask(usize, bool),
+    Withdraw(usize),
     Next,
 }
 
@@ -394,6 +395,7 @@ fn steps() -> impl Strategy<Value = Vec<(usize, Step)>> {
         1 => (0..3_usize, 1..4_u64).prop_map(|(who, turn)| Step::OpenTurn(who, turn)),
         1 => (0..6_usize).prop_map(Step::OpenMessage),
         2 => (0..3_usize, any::<bool>()).prop_map(|(to, all)| Step::Ask(to, all)),
+        1 => (0..6_usize).prop_map(Step::Withdraw),
         4 => Just(Step::Next),
     ];
     prop::collection::vec((0..3_usize, step), 1..30)
@@ -415,6 +417,7 @@ proptest! {
             place.raw(&format!("UPDATE threads SET ai = '{}' WHERE id = '{}'", values[own], thread(*who)));
         }
         let mut messages: Vec<String> = vec![];
+        let mut senders: Vec<ThreadId> = vec![];
         for (who, step) in steps {
             let me = all[who];
             let sent = writer.thread(me).unwrap().unwrap().sent().map(|(no, sent)| {
@@ -429,6 +432,12 @@ proptest! {
                     }
                 }
                 (Step::Next, Some((_, token))) => complete(&mut writer, me, token),
+                // 知らせは届くが、本文は渡さないので、値は変わらない。もう終わった依頼では断られる
+                (Step::Withdraw(n), _) => if let Some(id) = messages.get(n) {
+                    let id = MessageId(id.parse::<Ulid>().unwrap().number());
+                    let withdraw = MessageOp::Withdraw { id, by: senders[n] };
+                    let _ = run(&mut writer, Ask::Message(withdraw), &With::default());
+                },
                 (_, None) => continue,
                 (Step::Open(ai), Some((no, _))) => add(&mut writer, me, no, vec![opened("wmh:task/1", Some(values[ai]))]),
                 (Step::OpenTurn(of, turn), Some((no, _))) => {
@@ -445,6 +454,7 @@ proptest! {
                 (Step::Ask(to, whole), Some((no, _))) => if to != who {
                     let reads = count(format!("SELECT count(*) FROM given_items WHERE thread_id = '{}' AND turn = {no}", thread(me)));
                     messages.push(ask(&mut writer, me, no, if whole { reads } else { reads / 2 }, all[to]));
+                    senders.push(me);
                 },
             }
         }

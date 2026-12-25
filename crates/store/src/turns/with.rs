@@ -449,6 +449,21 @@ pub(super) fn start_session(tx: &mut WriteTx<'_>, new: &NewSession) -> Result<Ul
     Ok(made)
 }
 
+/// 続けられるSessionの代わりに、新しいSessionを始める。前のものは、同じ保存で終わりにする
+pub(super) fn start_instead(
+    tx: &mut WriteTx<'_>,
+    new: &NewSession,
+    why: &str,
+) -> Result<Ulid, TurnError> {
+    let at = tx.now();
+    tx.conn().execute(
+        "UPDATE sessions SET ended_at = ?3, end_reason = ?4, pid = NULL, pid_started = NULL
+         WHERE thread_id = ?1 AND provider = ?2 AND ended_at IS NULL",
+        params![id(new.thread.0), new.provider, at, why],
+    )?;
+    start_session(tx, new)
+}
+
 /// 終わったSessionを変えることは、表が断る（ACZ-43）
 pub(super) fn change_session(
     tx: &mut WriteTx<'_>,

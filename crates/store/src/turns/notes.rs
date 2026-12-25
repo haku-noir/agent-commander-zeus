@@ -90,6 +90,9 @@ pub fn note_kind_named(name: &str) -> Option<NoteKind> {
     KINDS.iter().find(|one| one.0 == name).map(|one| one.1)
 }
 
+/// 渡したものの一覧での、現在地の `section`
+pub(super) const GIVEN: &str = "note";
+
 /// 値の元。Turnと、それまでに読んだものの数
 type Origin = Option<(i64, i64)>;
 
@@ -191,6 +194,74 @@ fn current(conn: &Connection, me: &str) -> Result<Stored, TurnError> {
     Ok(found.unwrap_or_else(Stored::unwritten))
 }
 
+/// 会話に渡す版
+pub(super) struct Newest {
+    pub note: Note,
+    pub version: i64,
+    pub origin: Origin,
+    pub reflected: i64,
+}
+
+impl From<Stored> for Newest {
+    fn from(found: Stored) -> Self {
+        Self {
+            note: found.note,
+            version: found.version,
+            origin: found.origin,
+            reflected: found.reflected,
+        }
+    }
+}
+
+/// 渡してよい版のうち、最も新しいもの。`may` は、書いたTurnと読んだ数から答える。元のない版は、利用者だけが書いた
+pub(super) fn newest(
+    conn: &Connection,
+    me: &str,
+    may: impl Fn(i64, i64) -> bool,
+) -> Result<Option<Newest>, TurnError> {
+    let mut before = i64::MAX;
+    // 続く版は、元が同じことが多い
+    let mut known: Option<((i64, i64), bool)> = None;
+    loop {
+        let which = "thread_id = ?1 AND version < ?2 ORDER BY version DESC LIMIT 1";
+        let Some(found) = one(conn, which, params![me, before])? else {
+            return Ok(None);
+        };
+        let fine = found.origin.is_none_or(|origin| match known {
+            Some((same, fine)) if same == origin => fine,
+            _ => {
+                let fine = may(origin.0, origin.1);
+                known = Some((origin, fine));
+                fine
+            }
+        });
+        if fine {
+            return Ok(Some(found.into()));
+        }
+        before = found.version;
+    }
+}
+
+pub(super) fn exists(conn: &Connection, me: &str) -> Result<bool, TurnError> {
+    Ok(current(conn, me)?.version > 0)
+}
+
+/// 今の版が、利用者の直したもので、まだこの会話に渡していなければ返す。エージェントが後で直した版は、利用者の版を
+/// 見て書いている
+pub(super) fn changed_by_user(conn: &Connection, me: &str) -> Result<Option<Newest>, TurnError> {
+    let now = current(conn, me)?;
+    if now.author.as_deref() != Some("user") {
+        return Ok(None);
+    }
+    let sql = "SELECT EXISTS (SELECT 1 FROM given_items AS g JOIN turns AS t
+                   ON (t.thread_id, t.number) = (g.thread_id, g.turn)
+               WHERE g.thread_id = ?1 AND g.section = ?2 AND g.range = ?3 AND t.received_at IS NOT NULL)";
+    let range = format!("v{}", now.version);
+    let mut told = conn.prepare_cached(sql)?;
+    let told: bool = told.query_row(params![me, GIVEN, range], |row| row.get(0))?;
+    Ok((!told).then(|| now.into()))
+}
+
 fn one(
     conn: &Connection,
     which: &str,
@@ -279,7 +350,7 @@ fn agent_origin(
         let last = last_received(tx.conn(), &me)?;
         lost.extend(last.filter(|turn| !lost.contains(turn)));
     }
-    let reads = read_with(tx, who, seat.turn, &lost, "note")?;
+    let reads = read_with(tx, who, seat.turn, &lost, GIVEN)?;
     Ok(Some((seat.turn, reads)))
 }
 

@@ -5,7 +5,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
-use super::{Dropped, Exit, Heard, LineReader, LinkProcess, ProcessId, Signal, Unwritten, Wrote};
+use super::{
+    Dropped, Exit, Heard, How, LineReader, LinkProcess, ProcessId, Signal, Unwritten, Wrote,
+};
+use crate::ProviderError;
 
 /// 知らせを読んだ結果。
 #[derive(Default)]
@@ -187,12 +190,97 @@ impl<R: Reader> Talk<R> {
     }
 }
 
+/// 開けなかったわけ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotOpened {
+    pub why: String,
+    /// CLI が答えて断った。返事がないのとは違う。
+    pub refused: bool,
+}
+
+impl NotOpened {
+    pub fn refused(why: impl Into<String>) -> Self {
+        let (why, refused) = (why.into(), true);
+        Self { why, refused }
+    }
+}
+
+impl From<String> for NotOpened {
+    fn from(why: String) -> Self {
+        let refused = false;
+        Self { why, refused }
+    }
+}
+
+impl From<&str> for NotOpened {
+    fn from(why: &str) -> Self {
+        String::from(why).into()
+    }
+}
+
+impl From<NotOpened> for String {
+    fn from(not: NotOpened) -> Self {
+        not.why
+    }
+}
+
+/// 会話を開けなかった誤り。続きを開くときに、断られたか、CLI が自分で終わったなら、[`ProviderError::Resume`]。
+pub fn not_opened(not: NotOpened, how: &How, signals: &Receiver<Signal>) -> ProviderError {
+    let (why, ended) = with_exit(&not.why, signals);
+    match how {
+        How::Resume { .. } if not.refused || ended => ProviderError::Resume(why),
+        _ => ProviderError::Spawn(why),
+    }
+}
+
 /// 開けなかったわけに、終わり方と標準エラーを添える。わけは標準エラーに出ていることが多い。
 pub fn why_not_opened(why: &str, signals: &Receiver<Signal>) -> String {
+    with_exit(why, signals).0
+}
+
+/// 終わり方を添えたわけと、CLI が自分で終わったか。
+fn with_exit(why: &str, signals: &Receiver<Signal>) -> (String, bool) {
     let exit = signals.iter().find_map(|signal| match signal {
-        Signal::Exited { code, stderr, .. } => Some((code, stderr)),
+        Signal::Exited {
+            code,
+            stderr,
+            closed,
+            ..
+        } => Some((code, stderr, !closed)),
         _ => None,
     });
-    let (code, stderr) = exit.unwrap_or_default();
-    format!("{why}（終了コード {code:?}）\n{stderr}")
+    let (code, stderr, ended) = exit.unwrap_or_default();
+    (format!("{why}（終了コード {code:?}）\n{stderr}"), ended)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 続きを開けないうち、断られたときと、CLIが自分で終わったときだけが、新しい会話を試してよいもの
+    #[test]
+    fn only_a_refusal_or_an_exit_says_that_the_talk_is_gone() {
+        let native_id = "n1".to_string();
+        let resume = How::Resume { native_id };
+        let error = |not: NotOpened, how: &How, closed: bool| {
+            let (tell, signals) = channel();
+            let exited = Signal::Exited {
+                last: None,
+                silent: false,
+                code: Some(1),
+                closed,
+                stderr: "架空の誤り".into(),
+            };
+            tell.send(exited).unwrap();
+            drop(tell);
+            not_opened(not, how, &signals)
+        };
+        let gone =
+            |error| matches!(error, ProviderError::Resume(why) if why.contains("架空の誤り"));
+        assert!(gone(error(NotOpened::refused("ない"), &resume, true)));
+        assert!(gone(error("書けない".into(), &resume, false)));
+        // 返事がないので、こちらが閉じた
+        assert!(!gone(error("返事がない".into(), &resume, true)));
+        assert!(!gone(error(NotOpened::refused("ない"), &How::New, false)));
+    }
 }

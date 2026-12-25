@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use acz_fake_provider::harness::Script;
 use acz_rules::{ThreadId, TurnNo};
-use acz_store::{Reader, Ulid};
+use acz_store::{Again, Reader, Ulid};
 use rusqlite::OpenFlags;
 
 use common::live::*;
@@ -114,8 +114,9 @@ fn reading_stays_quick_with_many_talks() {
     let checked = measure(
         "届いたものを送ってよいか（準備のたび）",
         || {
-            let held = reader.unsendable(who, TurnNo(100), "claude").unwrap();
-            assert_eq!(held, []);
+            let again = Again::Changed;
+            let held = reader.before_sending(who, TurnNo(100), "claude", again);
+            assert_eq!(held.unwrap().unsendable, []);
         },
     );
     let start = Instant::now();

@@ -124,11 +124,7 @@ impl Owner {
         let mut with = With::default();
         if let Some(live) = &mut self.live {
             live.running.began(token);
-            // 渡したものが読まれた
-            if std::mem::take(&mut live.needs_context) {
-                let read = SessionChange::NeedsContext(false);
-                with.sessions.push((live.session, read));
-            }
+            with.sessions.extend(live.context_was_read(&[token]));
         }
         match self.op(|_| Op::Ack { token }, &with)? {
             Done::Changed(_) => self.put_model(token),
@@ -224,8 +220,14 @@ impl Owner {
         let data = json!({ "point": point, "ours": ours });
         self.note(first, said("completed", None, Some(data)))?;
         self.flush(true)?;
+        // 受領の知らせがないまま終わっても、終わった入力は読まれている
+        let live = self.live.as_mut();
         let with = With {
             end_note: doubt.filter(|_| ours).map(|why| self.env.redact(&why)),
+            sessions: live
+                .and_then(|live| live.context_was_read(&read))
+                .into_iter()
+                .collect(),
             ..With::default()
         };
         // 両方にある番号は、読まれたとする。残すと、規則が「その差し込みはない」と断る
@@ -359,6 +361,8 @@ impl Owner {
             return Ok(());
         };
         live.needs_context = true;
+        live.given_by = None;
+        live.squeezed += 1;
         let (session, needs) = (live.session, SessionChange::NeedsContext(true));
         self.change_session(session, &needs)
     }

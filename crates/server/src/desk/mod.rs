@@ -2,7 +2,7 @@
 //!
 //! - `run`：始める順、始め直し、止める順。
 //! - `env`：エージェントのプロセスに渡す環境変数。
-//! - `scene`：会話の開き方。`rules`：「守ること」の組み立て。`first`：初めのProfile。`keys`：会話の鍵。
+//! - `scene`：会話の開き方。`handover`：渡す文章の材料。`rules`：「守ること」の組み立て。`first`：初めのProfile。`keys`：会話の鍵。
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
 //! - `shell`：Claudeのシェルの現在地。
 //! - `http`：受け付けの入口。`agents`：会話からの操作の入口。`letters`：会話の間のやり取り。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。
@@ -14,6 +14,7 @@ pub mod changes;
 pub mod env;
 pub mod first;
 pub mod gate;
+mod handover;
 pub mod http;
 pub mod keys;
 mod letters;
