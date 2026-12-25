@@ -189,7 +189,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "消した記録。消した所は、消した行から拾う",
         "erasures",
-        "op_id places reason actor at finished_at",
+        "op_id places reason actor at finished_at result outside",
     ),
     (
         "外したこと（行を消したこと）を拾う",

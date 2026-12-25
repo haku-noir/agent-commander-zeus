@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use super::files::proof;
 use super::needle::{Own, Secrets, Shape};
+use super::told::Field;
 use crate::StoreError;
 use crate::ai::{Access, AiValue};
 use crate::digest;
@@ -31,6 +32,7 @@ const JSON: &[(&str, &str)] = &[
     ("approvals", "findings"),
     ("outbox", "input"),
     ("outbox", "result"),
+    ("erasures", "outside"),
     ("settings", "value"),
 ];
 
@@ -48,6 +50,7 @@ const OWN: &[(&str, &str, Own)] = &[
     ("approvals", "findings", Own::All),
     ("outbox", "input", Own::All),
     ("outbox", "result", Own::All),
+    ("erasures", "outside", Own::All),
     ("notifications", "body", Own::All),
     ("settings", "value", Own::All),
 ];
@@ -103,6 +106,7 @@ pub struct Place {
     pub table: String,
     /// 大きなツールの結果の全文は `result`、文章の添付の中身は `content`
     pub column: String,
+    pub field: Field,
     /// 行の番号
     pub row: String,
     pub count: u64,
@@ -170,6 +174,7 @@ pub(super) struct Finder<'a> {
 struct Hit {
     table: &'static str,
     column: &'static str,
+    field: Field,
     /// 行を指す列の値の、JSONの配列
     row: String,
     thread: Option<String>,
@@ -237,6 +242,7 @@ impl Hit {
             reference: self.reference(),
             table: self.table.to_owned(),
             column: self.column.to_owned(),
+            field: self.field,
             row: self.row_name(),
             count: self.count,
         }
@@ -417,11 +423,16 @@ impl<'a> Finder<'a> {
             let mut rows = read.query([])?;
             let mut run = Run::default();
             while let Some(row) = rows.next()? {
+                let kind: Option<String> = match *table {
+                    "events" => row.get("kind")?,
+                    _ => None,
+                };
                 let mut hit = |column, count| {
                     if count > 0 {
                         found.hits.push(Hit {
                             table,
                             column,
+                            field: Field::of(table, column, kind.as_deref()),
                             row: row.get(0)?,
                             thread: row.get(1)?,
                             turn: row.get(2)?,
@@ -470,8 +481,7 @@ impl<'a> Finder<'a> {
                     };
                     hit(column, count)?;
                 }
-                if *table == "events" {
-                    let kind: String = row.get("kind")?;
+                if let Some(kind) = kind {
                     let text: Option<String> = row.get("text").unwrap_or_default();
                     let here = (row.get(1)?, row.get(2)?);
                     run.next(self.secrets, &mut found, here, kind, row.get("id")?, text);
@@ -694,7 +704,7 @@ impl Run {
         let Some((thread, turn)) = self.here.take() else {
             return;
         };
-        for all in std::mem::take(&mut self.all).into_values() {
+        for (kind, all) in std::mem::take(&mut self.all) {
             let texts: Vec<&str> = all.iter().map(|(_, text)| text.as_str()).collect();
             let parts = secrets.across(&texts);
             if parts.iter().all(Vec::is_empty) {
@@ -705,6 +715,7 @@ impl Run {
                     found.hits.push(Hit {
                         table: "events",
                         column: "text",
+                        field: Field::of("events", "text", Some(&kind)),
                         row: serde_json::json!([id]).to_string(),
                         thread: Some(thread.clone()),
                         turn: Some(turn),
@@ -993,7 +1004,7 @@ pub(super) struct Wide {
 }
 
 /// `key` が、`folder` か、その中にあるか
-fn within(key: &str, folder: &str) -> bool {
+pub(super) fn within(key: &str, folder: &str) -> bool {
     let rest = key.strip_prefix(folder.trim_end_matches('/'));
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }

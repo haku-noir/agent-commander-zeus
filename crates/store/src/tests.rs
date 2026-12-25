@@ -30,6 +30,7 @@ mod redact;
 mod resend;
 mod restore;
 mod results;
+mod told;
 mod turns;
 mod warded;
 

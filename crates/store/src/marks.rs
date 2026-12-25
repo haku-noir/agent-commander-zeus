@@ -155,7 +155,7 @@ pub(crate) const ERASED: &[(&str, &[&str], &[&str])] = &[
     ("path_rules", &["added_at"], &["path_key", "path"]),
     ("outbox", &["op_id"], &["input", "result"]),
     ("changes", &["seq"], &["source"]),
-    ("erasures", &["op_id"], &["reason"]),
+    ("erasures", &["op_id"], &["reason", "outside"]),
     ("browsers", &["id"], &["name"]),
     ("usage_records", &["id"], &["model"]),
     ("notifications", &["id"], &["body"]),

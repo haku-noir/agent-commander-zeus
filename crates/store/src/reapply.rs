@@ -178,7 +178,8 @@ pub(crate) fn blank(table: &str, column: &str) -> String {
         ("repositories", "push_refs")
         | ("profile_versions", "skills")
         | ("turn_inputs", "attachments")
-        | ("approvals", "findings") => "'[]'".into(),
+        | ("approvals", "findings")
+        | ("erasures", "outside") => "'[]'".into(),
         ("events", "data")
         | ("notes", "content")
         | ("approvals", "subject")
@@ -241,21 +242,28 @@ impl Fix<'_> {
             }
             if one.found {
                 let known = if self.now {
-                    let sql = "SELECT places, reason FROM now.erasures WHERE op_id = ?1";
-                    let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+                    let sql = "SELECT places, reason, result, outside FROM now.erasures
+                               WHERE op_id = ?1";
+                    let read = |row: &rusqlite::Row<'_>| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    };
                     self.copy.query_row(sql, [&one.op], read).optional()?
                 } else {
                     None
                 };
-                // 印には、場所も理由も書いていない
-                let (places, reason): (String, Option<String>) =
-                    known.unwrap_or_else(|| ("[]".into(), None));
+                // 印には、場所も理由も結果も書いていない
+                type Known = (String, Option<String>, Option<String>, Option<String>);
+                let (places, reason, result, outside): Known =
+                    known.unwrap_or_else(|| ("[]".into(), None, None, None));
                 let finished = (!self.unfinished.contains(&one.op)).then_some(&one.at);
                 self.copy.execute(
-                    "INSERT INTO main.erasures (op_id, places, reason, actor, at, finished_at)
-                     SELECT ?1, ?2, ?3, ?4, ?5, ?6
+                    "INSERT INTO main.erasures
+                         (op_id, places, reason, actor, at, finished_at, result, outside)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
                      WHERE NOT EXISTS (SELECT 1 FROM main.erasures WHERE op_id = ?1)",
-                    params![one.op, places, reason, one.by, one.at, finished],
+                    params![
+                        one.op, places, reason, one.by, one.at, finished, result, outside
+                    ],
                 )?;
             }
             self.fixed.redactions.push(one);
