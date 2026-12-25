@@ -414,6 +414,19 @@ impl Play {
         self.runner.links().get(&A).and_then(|link| link.kept())
     }
 
+    /// 閉じないわけが出て、そのまま変わらない。わけは、完了を保存した後の始末で出るので、混んでいると、決まった
+    /// 時間には出ない。
+    #[track_caller]
+    fn stays_kept(&self, stage: &Stage, why: Kept) {
+        let end = Instant::now() + LIMIT;
+        while self.kept() != Some(why) {
+            assert!(Instant::now() < end, "{why:?} のはず: {:?}", self.kept());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stage.assert_quiet();
+        assert_eq!(self.kept(), Some(why));
+    }
+
     #[track_caller]
     fn until_linked(&self, want: Option<Linked>) {
         let end = Instant::now() + LIMIT;
@@ -512,14 +525,7 @@ fn a_process_with_something_inside_is_kept_and_says_why() {
         (left(None, false), Kept::Unknown),
     ] {
         stage.left(now);
-        // 完了の保存は、混んでいると、決まった時間には終わらない
-        let end = Instant::now() + LIMIT;
-        while play.kept() != Some(why) {
-            assert!(Instant::now() < end, "{why:?} のはず: {:?}", play.kept());
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        stage.assert_quiet();
-        assert_eq!(play.kept(), Some(why));
+        play.stays_kept(&stage, why);
     }
     // 裏の処理が、許可の答えを待っている
     stage.ask("q1", Some(first));
@@ -535,8 +541,7 @@ fn a_process_with_something_inside_is_kept_and_says_why() {
     let play = play_with(waits(0, 300));
     play.puppet.vague();
     let stage = play.answered();
-    stage.assert_quiet();
-    assert_eq!(play.kept(), Some(Kept::Unknown));
+    play.stays_kept(&stage, Kept::Unknown);
     play.finish();
 }
 
