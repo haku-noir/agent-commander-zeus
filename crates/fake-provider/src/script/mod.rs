@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::{Provider, RECORD_ENV, SESSION_ENV};
+pub(crate) use acp::print_usage;
 use parse::{Action, Line, Status, SteerMode};
 use record::Record;
 use session::{Open, Past, Session};

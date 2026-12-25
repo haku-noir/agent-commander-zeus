@@ -1,14 +1,13 @@
 //! 試験で、本物の `claude`、`codex`、`agy` の代わりに動く偽の CLI。
 //!
-//! 環境変数 [`SCRIPT_ENV`] があれば、その台本（JSON Lines）のとおりに動く。なければ、指示の
-//! 中の `scenario:<名前>` で振る舞いを選ぶ。本物のプロバイダも、外部のサービスも呼ばない。
+//! 環境変数 [`SCRIPT_ENV`] の台本（JSON Lines）か、作業フォルダの [`SCRIPT_FILE`] のとおりに動く。
+//! どちらもなければ、わけを示して終わる。本物のプロバイダも、外部のサービスも呼ばない。
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
 pub mod harness;
-mod scenario;
 mod script;
 
 /// 台本の場所。
@@ -31,19 +30,22 @@ pub enum Provider {
 
 /// 偽の CLI の本体。
 pub fn run(provider: Provider) {
-    // 利用枠を読むための `usage` は、台本に関係なく同じ答えを返す。
-    let usage = std::env::args().nth(1).as_deref() == Some("usage");
+    // agy の利用枠を読むための `usage` は、台本に関係なく同じ答えを返す。
+    if provider == Provider::Acp && std::env::args().nth(1).as_deref() == Some("usage") {
+        return script::print_usage();
+    }
     // 場所を変えても、記録の置き場所が替わらないようにする
     let here = std::env::current_dir().map(|dir| dir.join(SCRIPT_FILE));
     let here = here.ok().filter(|script| script.is_file());
     let script = std::env::var_os(SCRIPT_ENV).or(here.map(Into::into));
-    match script.filter(|path| !path.is_empty() && !usage) {
+    match script.filter(|path| !path.is_empty()) {
         Some(path) => script::run(provider, Path::new(&path)),
-        None => match provider {
-            Provider::Claude => scenario::claude::run(),
-            Provider::Codex => scenario::codex::run(),
-            Provider::Acp => scenario::acp::run(),
-        },
+        None => {
+            eprintln!(
+                "台本がありません。環境変数 {SCRIPT_ENV} で場所を渡すか、作業フォルダに {SCRIPT_FILE} を置いてください"
+            );
+            std::process::exit(2);
+        }
     }
 }
 
