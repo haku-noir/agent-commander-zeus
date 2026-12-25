@@ -42,6 +42,20 @@ pub enum MessageOp {
     TaskProgress { pair: Pair },
 }
 
+impl MessageOp {
+    /// この操作をする会話。利用者とACZの操作なら `None`。
+    pub fn by(&self) -> Option<ThreadId> {
+        match self {
+            MessageOp::Send { from: by, .. }
+            | MessageOp::Reply { by, .. }
+            | MessageOp::Withdraw { by, .. } => Some(*by),
+            MessageOp::Remove { .. }
+            | MessageOp::Withhold { .. }
+            | MessageOp::TaskProgress { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplyAs {
     /// 引き受ける。`text` は、文章を添えたか。添えなければ、相手を起こさない。

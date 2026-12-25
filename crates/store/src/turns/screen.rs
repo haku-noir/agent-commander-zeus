@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::names::{self, id};
-use super::places::{APPROVAL_MODE, PASS_NAMES};
+use super::places::{APPROVAL_MODE, pass_names};
 use super::read::{self, Depth, rows};
 use super::with::{ADDED, IN_FIELD, ON_CHANGE, RULES};
 use super::{Together, TurnError, Want, limit, send_why_words};
@@ -339,7 +339,7 @@ fn cut<T>(mut found: Vec<T>, limit: usize, back: bool) -> (Vec<T>, bool) {
     (found, more)
 }
 
-fn setting(conn: &Connection, key: &str) -> Result<Option<String>, TurnError> {
+pub(super) fn setting(conn: &Connection, key: &str) -> Result<Option<String>, TurnError> {
     let sql = "SELECT value FROM settings WHERE key = ?1";
     let mut read = conn.prepare_cached(sql)?;
     Ok(read.query_row([key], |row| row.get(0)).optional()?)
@@ -727,12 +727,7 @@ impl Reader {
 
     /// 利用者が足した、エージェントに渡す環境変数の名前
     pub fn pass_names(&self) -> Result<Vec<String>, TurnError> {
-        let value = setting(&self.conn, PASS_NAMES)?;
-        let names = value.map(|value| serde_json::from_str(&value));
-        Ok(names
-            .transpose()
-            .map_err(StoreError::from)?
-            .unwrap_or_default())
+        pass_names(&self.conn)
     }
 
     /// 利用上限が解けたときに、自動で続けるか

@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use crate::input::{Input, InputId, Inputs, ThreadId};
 use crate::next::Reason;
+use crate::permission::Permit;
 use crate::turn::{
     Hold, PrepId, Saving, Sending, Sent, SteerFate, Thread, Time, Token, Tokens, TurnNo, Why,
 };
@@ -306,6 +307,8 @@ pub enum Refusal {
     TaskIncomplete,
     /// 応答中の会話は、先に止める。
     StillAnswering,
+    /// この相手に、この操作をする権限がない（ACZ-15）。
+    NotPermitted(Permit),
     /// 送り手による依頼と質問の取り下げは、メッセージへの操作（M6）で行う。
     WithdrawMessage,
 }

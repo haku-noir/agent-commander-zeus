@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use acz_rules::{Refusal, Rule, ThreadId};
+use acz_rules::{Refusal, Rule};
 use acz_runner::NotClosed;
 use acz_store::{ChangeError, Remote, StoreError, TurnError, Ulid};
 use axum::body::to_bytes;
@@ -139,26 +139,6 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
     all.next()
         .is_none()
         .then(|| value.strip_prefix("Bearer "))?
-}
-
-/// 会話の鍵を付けた呼び出し。引数で名乗ったものは見ない（11章）。
-pub struct Agent {
-    pub desk: Arc<Desk>,
-    pub who: ThreadId,
-    /// 答えを待たせてよい時刻。
-    pub until: Instant,
-}
-
-impl FromRequestParts<Hub> for Agent {
-    type Rejection = Refused;
-
-    async fn from_request_parts(parts: &mut Parts, hub: &Hub) -> Result<Self, Refused> {
-        let until = waiting();
-        let key = bearer(&parts.headers).ok_or_else(Refused::unknown_caller)?;
-        let desk = hub.desk(until).await?;
-        let who = desk.keys.who(key).ok_or_else(Refused::unknown_caller)?;
-        Ok(Self { desk, who, until })
-    }
 }
 
 /// `sky/local.key` を読める、端末からの呼び出し。
@@ -307,6 +287,11 @@ impl Refused {
         }
     }
 
+    /// 権限がない。会話からの操作だけが当たる。
+    pub(super) fn not_permitted(say: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, "not_permitted", say)
+    }
+
     /// 見た後に、ほかの操作で変わった。
     fn conflict(say: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, "conflict", say)
@@ -317,7 +302,7 @@ impl Refused {
         Self::new(StatusCode::PAYLOAD_TOO_LARGE, "invalid_input", say)
     }
 
-    fn unknown_caller() -> Self {
+    pub(super) fn unknown_caller() -> Self {
         let say = "鍵がないか、使えない。端末で `acz open` を実行すると、画面を開ける";
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", say)
     }
@@ -383,6 +368,9 @@ impl From<ChangeError> for Refused {
             | ChangeError::LocalOnly
             | ChangeError::NoProvider
             | ChangeError::Taken => Self::blocked(error.to_string()),
+            ChangeError::NotPermitted | ChangeError::Wider => {
+                Self::not_permitted(error.to_string())
+            }
             ChangeError::Stale => Self::conflict(error.to_string()),
             ChangeError::Store(error) => error.into(),
         }
@@ -398,13 +386,19 @@ impl From<NotClosed> for Refused {
     }
 }
 
-/// 規則が断ったわけを、画面に出す文にする。画面の操作で起きないものは、まとめて示す。
+/// 規則が断ったわけを、画面とエージェントに出す文にする。
 fn refusal(why: &Refusal) -> Refused {
     Refused::blocked(match why {
         Refusal::NoSuchThread => return Refused::not_found("その会話はない"),
         Refusal::NoSuchTurn => return Refused::not_found("その応答はない"),
         Refusal::NoSuchInput => return Refused::not_found("その入力はない"),
         Refusal::ThreadGone => "片付けた会話なので、変えられない",
+        Refusal::NoSuchMessage => return Refused::not_found("そのメッセージはない"),
+        Refusal::NotPermitted(_) => {
+            return Refused::not_permitted("この相手に、その操作をする権限がない");
+        }
+        Refusal::ToSelf => "自分には送れない",
+        Refusal::NotYourTurn => "答える番ではない",
         Refusal::NoSuchHold => "その理由では、もう止めていない",
         Refusal::CannotRelease => {
             "この理由は、利用者の操作では外れない。もとのわけがなくなると外れる"

@@ -5,10 +5,11 @@
 //! - `scene`：会話の開き方。`rules`：「守ること」の組み立て。`first`：初めのProfile。`keys`：会話の鍵。
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
 //! - `shell`：Claudeのシェルの現在地。
-//! - `http`：受け付けの入口。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。
+//! - `http`：受け付けの入口。`agents`：会話からの操作の入口。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。
 //! - `changes`：画面への、変わったことの知らせ。`works`：長くかかる仕事の様子。
 //! - `talks`：実行係を使う、ただ一つの口。`web`：画面のファイル。
 
+pub mod agents;
 pub mod changes;
 pub mod env;
 pub mod first;

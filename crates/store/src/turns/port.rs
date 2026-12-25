@@ -7,8 +7,8 @@
 //! 確定した後に行うこと（`Act`）は、この口の返事でだけ渡る。返事が誤りなら、何も行わない。
 
 use acz_rules::{
-    Act, Hold, Input, InputId, MessageId, MessageOp, NextStep, Op, PrepId, Rule, Source, Spent,
-    Thread, ThreadId, Time, Token, TurnNo, WritePermit, next_step,
+    Act, Hold, Input, InputId, MessageId, MessageOp, NextStep, Op, PrepId, Refusal, Rule, Source,
+    Spent, Thread, ThreadId, Time, Token, TurnNo, WritePermit, next_step,
 };
 use rusqlite::params;
 
@@ -53,7 +53,16 @@ pub struct Fresh<'a, 'w> {
     failed: Option<TurnError>,
 }
 
-impl Fresh<'_, '_> {
+impl<'a, 'w> Fresh<'a, 'w> {
+    pub(super) fn new(tx: &'a mut WriteTx<'w>) -> Self {
+        Self { tx, failed: None }
+    }
+
+    /// 番号を作れなかったら、作ったものを使わずに断る
+    pub(super) fn done(self) -> Result<(), TurnError> {
+        self.failed.map_or(Ok(()), Err)
+    }
+
     fn number(&mut self) -> u128 {
         match self.tx.new_id() {
             Ok(id) => id.number(),
@@ -94,12 +103,10 @@ fn run(
     ask: impl FnOnce(&mut Fresh<'_, '_>) -> Ask,
     with: &With,
 ) -> Result<Answer, TurnError> {
-    let mut fresh = Fresh { tx, failed: None };
+    let mut fresh = Fresh::new(tx);
     let ask = ask(&mut fresh);
-    match fresh.failed {
-        Some(error) => Err(error),
-        None => step(tx, ask, with),
-    }
+    fresh.done()?;
+    step(tx, ask, with)
 }
 
 impl Writer {
@@ -141,6 +148,24 @@ impl Writer {
         with: &With,
     ) -> Result<Once, TurnError> {
         self.once(operation, |fresh| Ask::Message(op(fresh)), with)
+    }
+
+    /// 会話 `me` からの、メッセージへの操作。ほかの会話としての操作は断る
+    pub fn message_by(
+        &mut self,
+        operation: &Operation<'_>,
+        me: ThreadId,
+        op: impl FnOnce(&mut Fresh<'_, '_>) -> MessageOp,
+        with: &With,
+    ) -> Result<Once, TurnError> {
+        let ask = |fresh: &mut Fresh<'_, '_>| {
+            let op = op(fresh);
+            if op.by() != Some(me) {
+                fresh.failed = Some(TurnError::Refused(Rule::M1, Refusal::NotSender));
+            }
+            Ask::Message(op)
+        };
+        self.once(operation, ask, with)
     }
 
     fn once(
