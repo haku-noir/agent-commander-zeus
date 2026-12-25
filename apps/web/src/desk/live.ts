@@ -1,0 +1,266 @@
+// サーバーから読んだものと、変化の知らせ。知らせには中身がないので、変わったものを読み直す。
+import { useSyncExternalStore } from "react";
+
+import { Refused, ask, hasKey, remember, takeCode } from "./api.ts";
+import { byLast, merged, unsaved } from "./merge.ts";
+import type { Approval, Event, Grant, Link, Notice, Place, Repository, Server, Talk, Turn, Work } from "./types.ts";
+
+export interface View {
+  /** 鍵がなければ `locked`。 */
+  phase: "opening" | "locked" | "open";
+  why: string;
+  /** 変化の知らせを受けている。 */
+  joined: boolean;
+  server: Server | null;
+  places: Place[];
+  repositories: Repository[];
+  talks: Talk[];
+  approvals: Approval[];
+  grants: Grant[];
+  works: Work[];
+  notices: Notice[];
+  unread: number;
+  /** 開いている会話。 */
+  picked: string | null;
+  turns: Turn[];
+  events: Event[];
+  /** 前に、まだ読んでいないものがある。 */
+  older: { turns: boolean; events: boolean };
+  /** 書いている途中で、まだ保存されていない文章。 */
+  writing: { turn: number; text: string } | null;
+}
+
+const nothingOpen = { turns: [], events: [], older: { turns: false, events: false }, writing: null };
+let view: View = {
+  phase: "opening", why: "", joined: false, server: null, places: [], repositories: [], talks: [], approvals: [],
+  grants: [], works: [], notices: [], unread: 0, picked: null, ...nothingOpen,
+};
+const listeners = new Set<() => void>();
+const listen = (tell: () => void) => (listeners.add(tell), () => listeners.delete(tell));
+export const useView = () => useSyncExternalStore(listen, () => view);
+
+function set(part: Partial<View>) {
+  view = { ...view, ...part };
+  listeners.forEach((tell) => tell());
+}
+
+const get = <T>(rest: string) => ask<T>("GET", `/api/v1/${rest}`);
+
+/** 同時に一つだけ読む。読む間に変わったら、終わってから読み直す。読めなければ、間を空ける。 */
+function reader(read: () => Promise<void>): () => Promise<void> {
+  let [reading, again] = [false, false];
+  return async () => {
+    again = true;
+    if (reading) return;
+    reading = true;
+    while (again && view.phase === "open") {
+      again = false;
+      try {
+        await read();
+      } catch (error) {
+        checkKey();
+        if (error instanceof Refused) break;
+        again = true;
+        await new Promise((done) => setTimeout(done, 2000));
+      }
+    }
+    reading = false;
+  };
+}
+
+const readServer = reader(async () => set({ server: await get<Server>("state") }));
+const readPlaces = reader(async () => set(await get<{ workspaces: Place[] }>("workspaces").then(({ workspaces }) => ({ places: workspaces }))));
+const readRepositories = reader(async () => set(await get<Pick<View, "repositories">>("repositories")));
+const readWorks = reader(async () => set(await get<Pick<View, "works">>("works")));
+const readNotices = reader(async () => set(await get<Pick<View, "notices" | "unread">>("notices?limit=100")));
+/** 一覧を読む間に変わった会話。古い行で上書きするので、後で読み直す。 */
+const touched = new Set<string>();
+const readTalks = reader(async () => {
+  touched.clear();
+  set({ talks: byLast((await get<{ threads: Talk[] }>("threads")).threads) });
+  touched.forEach((id) => void readTalk(id));
+});
+const readApprovals = reader(async () => {
+  const [waiting, recent, { grants }] = await Promise.all([
+    get<Pick<View, "approvals">>("approvals?waiting=true&limit=500"),
+    get<Pick<View, "approvals">>("approvals?limit=50"),
+    get<Pick<View, "grants">>("push-grants"),
+  ]);
+  // 後から読んだ方を使う。古い順
+  const approvals = merged(waiting.approvals, recent.approvals, (one) => one.id);
+  set({ approvals, grants });
+  // 登録のないリポジトリからのpushは、受けたときに登録される
+  if (approvals.some(({ push }) => push && !view.repositories.some((one) => one.id === push.repository))) void readRepositories();
+});
+
+const rows = new Map<string, () => Promise<void>>();
+function readTalk(id: string) {
+  const read = rows.get(id) ?? reader(async () => {
+    const row = await get<Talk>(`threads/${id}`);
+    set({ talks: byLast([row, ...view.talks.filter((one) => one.id !== id)]) });
+  });
+  rows.set(id, read);
+  touched.add(id);
+  return read();
+}
+
+const readPicked = reader(async () => {
+  const id = view.picked;
+  if (!id) return;
+  const last = view.events.at(-1)?.seq;
+  // 先に応答を読む。後にすると、終わったと分かったのに、終わりの記録がない間ができる
+  const turns = await get<{ turns: Turn[]; more: boolean }>(`threads/${id}/turns`);
+  const found = await get<{ events: Event[]; more: boolean }>(`threads/${id}/events${last === undefined ? "" : `?after=${last}&limit=500`}`);
+  if (view.picked !== id) return void readPicked();
+  const events = merged(view.events, found.events, (one) => one.seq);
+  const fresh = view.turns.length === 0;
+  const { writing } = view;
+  const over = turns.turns.some((one) => one.number === writing?.turn && !["waiting", "sent"].includes(one.state));
+  const saved = events.filter((one) => one.kind === "agent" && one.turn === writing?.turn).map((one) => one.text).join("");
+  set({
+    turns: merged(view.turns, turns.turns, (one) => one.number),
+    events,
+    older: { turns: fresh ? turns.more : view.older.turns, events: last === undefined ? found.more : view.older.events },
+    writing: writing && !over ? { ...writing, text: unsaved(saved, writing.text) } : null,
+  });
+  if (last !== undefined && found.more) void readPicked();
+});
+
+/** 前の応答と記録を読み足す。 */
+export async function readOlder() {
+  const { picked: id, turns, events, older } = view;
+  const none = Promise.resolve(null);
+  const [before, said] = await Promise.all([
+    older.turns ? get<{ turns: Turn[]; more: boolean }>(`threads/${id}/turns?before=${turns[0].number}`) : none,
+    older.events ? get<{ events: Event[]; more: boolean }>(`threads/${id}/events?before=${events[0].seq}`) : none,
+  ]);
+  if (view.picked !== id) return;
+  set({
+    turns: merged(before?.turns ?? [], view.turns, (one) => one.number),
+    events: merged(said?.events ?? [], view.events, (one) => one.seq),
+    older: { turns: before?.more ?? false, events: said?.more ?? false },
+  });
+}
+
+function readAll() {
+  for (const read of [readServer, readPlaces, readRepositories, readTalks, readApprovals, readWorks, readNotices, readPicked]) void read();
+}
+
+let line: WebSocket | null = null;
+let failed = 0;
+let next: number | undefined;
+
+const watch = () => line?.readyState === WebSocket.OPEN && line.send(JSON.stringify({ watch: view.picked }));
+
+export function pick(id: string | null) {
+  if (id === view.picked) return;
+  set({ picked: id, ...nothingOpen });
+  watch();
+  void readPicked();
+}
+
+type Change =
+  | { kind: "thread"; thread: string }
+  | { kind: "link"; thread: string; link: Link | null }
+  | { kind: "text"; thread: string; turn: number; text: string }
+  | { kind: "hello" | "resync" | "approvals" | "notices" | "workspaces" | "repositories" | "works" | "settings" };
+
+function hear(change: Change) {
+  switch (change.kind) {
+    case "hello":
+      failed = 0;
+      set({ joined: true });
+      watch();
+      return readAll();
+    case "resync":
+      return readAll();
+    case "thread":
+      if (change.thread === view.picked) void readPicked();
+      return void readTalk(change.thread);
+    case "link":
+      set({ talks: view.talks.map((one) => (one.id === change.thread ? { ...one, link: change.link } : one)) });
+      return void readTalk(change.thread);
+    case "text": {
+      if (change.thread !== view.picked) return;
+      const before = view.writing?.turn === change.turn ? view.writing.text : "";
+      return set({ writing: { turn: change.turn, text: before + change.text } });
+    }
+    case "approvals":
+      return void readApprovals();
+    case "notices":
+      return void readNotices();
+    case "workspaces":
+      // Gitのフォルダを登録すると、リポジトリも増える
+      return void (readPlaces(), readRepositories());
+    case "repositories":
+      return void readRepositories();
+    case "works":
+      return void readWorks();
+    case "settings":
+      return void readServer();
+  }
+}
+
+/** 変化の知らせにつなぐ。切れたら、間を空けて、札を取り直す。 */
+async function join() {
+  leave();
+  let mine: WebSocket;
+  try {
+    const { ticket } = await ask<{ ticket: string }>("POST", "/api/v1/tickets", {});
+    const at = location.origin.replace(/^http/, "ws");
+    mine = new WebSocket(`${at}/api/v1/changes?ticket=${ticket}`);
+  } catch {
+    return hasKey() ? later() : lock("");
+  }
+  line = mine;
+  mine.onmessage = (said) => line === mine && hear(JSON.parse(said.data));
+  mine.onclose = () => line === mine && later();
+}
+
+function leave() {
+  const before = line;
+  line = null;
+  before?.close();
+  clearTimeout(next);
+}
+
+function later() {
+  leave();
+  set({ joined: false });
+  next = window.setTimeout(join, Math.min(15_000, 500 * 2 ** failed++));
+}
+
+function lock(why: string) {
+  leave();
+  set({ phase: "locked", why, joined: false });
+}
+
+/** 鍵が使えなくなっていれば、開き方を示す。 */
+export const checkKey = () => view.phase === "open" && !hasKey() && lock("");
+
+/** 画面を開く。リンクの符号は、まだ鍵がないか、鍵が使えないときだけ使う。 */
+export async function start() {
+  const code = takeCode();
+  // 開いたままの画面に、新しいリンクを入れたとき
+  addEventListener("hashchange", () => location.reload());
+  // 眠っていた間に切れても、分からないことがある
+  let hidden = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) hidden = Date.now();
+    else if (view.phase === "open" && (!view.joined || Date.now() - hidden > 60_000)) void join();
+  });
+  // 応答の途中の記録は、知らされない
+  setInterval(() => {
+    const now = view.talks.find((one) => one.id === view.picked);
+    if (view.joined && !document.hidden && (now?.sent != null || view.writing)) void readPicked();
+  }, 2000);
+  try {
+    if (hasKey() && code) await get("state").catch(() => undefined);
+    if (!hasKey() && code) await remember(code);
+  } catch (error) {
+    return lock((error as Error).message);
+  }
+  if (!hasKey()) return lock("");
+  set({ phase: "open" });
+  await join();
+}

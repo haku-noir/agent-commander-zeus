@@ -7,7 +7,7 @@
 //! - `shell`：Claudeのシェルの現在地。
 //! - `http`：受け付けの入口。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。
 //! - `changes`：画面への、変わったことの知らせ。`works`：長くかかる仕事の様子。
-//! - `talks`：実行係を使う、ただ一つの口。
+//! - `talks`：実行係を使う、ただ一つの口。`web`：画面のファイル。
 
 pub mod changes;
 pub mod env;
@@ -21,6 +21,7 @@ pub mod scene;
 mod screens;
 mod shell;
 pub mod talks;
+pub mod web;
 mod works;
 
 use std::collections::HashMap;

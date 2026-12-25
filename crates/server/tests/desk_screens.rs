@@ -281,8 +281,21 @@ fn acz_53_no_screen_route_answers_an_agent() {
         .with(json!({ "do": "ask", "command": "ls" }))
         .with(json!({ "do": "run", "argv": [acz, "open", "--print"] }))
         .then("hold");
-    let house = House::new(kind, &script);
+    let mut house = House::new(kind, &script);
+    std::fs::create_dir(house.at("web")).unwrap();
+    std::fs::write(house.at("web/index.html"), "<p>").unwrap();
+    house.web = Some(house.at("web"));
     let _live = house.start();
+    // 画面のファイルだけは、鍵なしで返す。入口の検査は、ここにも掛かる
+    for (path, host, status) in [
+        ("/", "", 200),
+        ("/", "example.test", 403),
+        ("/none.html", "", 404),
+        ("/api/v1/none", "", 404),
+    ] {
+        let told = house.call("GET", &[("Host", host)], path, None);
+        assert_eq!(told.unwrap().status, status, "{path} {host}");
+    }
     house.say("一番");
     house.wait_do("hold");
     let opened = house.records.of("command").pop().unwrap().to_string();

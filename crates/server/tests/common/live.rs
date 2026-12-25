@@ -72,6 +72,8 @@ pub struct House {
     pub who: ThreadId,
     pub key: String,
     pub records: Records,
+    /// 画面のファイルのフォルダ
+    pub web: Option<PathBuf>,
     kind: Kind,
     port: AtomicU32,
     /// Tailscaleの口の番号。設定の `REMOTE_PORT` に入れる
@@ -191,6 +193,7 @@ impl House {
             who: ThreadId(0),
             key: String::new(),
             records,
+            web: None,
             kind,
             port: AtomicU32::new(free_port()),
             remote: AtomicU32::new(free_port()),
@@ -232,7 +235,12 @@ impl House {
         let rest = rest.replace("REMOTE_PORT", &self.remote_port().to_string());
         let text = format!("port = {}\n{rest}", self.port());
         std::fs::write(self.at("conf/acz.toml"), text).unwrap();
-        self.spawn_with(&["--data", &self.root.path().to_string_lossy()], &[])
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let data = text(self.root.path());
+        let web = self.web.as_deref().map(text);
+        let mut args = vec!["--data", &data];
+        args.extend(web.iter().flat_map(|web| ["--web", web]));
+        self.spawn_with(&args, &[])
     }
 
     pub fn spawn_with(&self, args: &[&str], env: &[(&str, &str)]) -> Live {

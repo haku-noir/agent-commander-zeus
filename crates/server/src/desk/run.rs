@@ -30,6 +30,7 @@ use super::http::{self, Hub};
 use super::keys::new_key;
 use super::scene::Shared;
 use super::talks::Users;
+use super::web::Web;
 use super::{Desk, Here};
 
 /// この間に、決めた回数まで実行係が止まったら、始め直さずに終える。
@@ -50,19 +51,26 @@ enum Event {
 struct Args {
     data: Option<PathBuf>,
     create: bool,
+    /// 画面のファイルのフォルダ。開発のとき、組み立てた所を直に使う。
+    web: Option<PathBuf>,
 }
 
-const USAGE: &str = "使い方: acz-server [--data <データの根元>] [--create]";
+const USAGE: &str =
+    "使い方: acz-server [--data <データの根元>] [--create | --web <画面のファイルのフォルダ>]";
 
 fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let (mut parsed, mut args) = (Args::default(), args);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--create") => parsed.create = true,
-            Some("--data") => match args.next() {
-                Some(path) => parsed.data = Some(path.into()),
-                None => return Err(USAGE.into()),
-            },
+            Some(name @ ("--data" | "--web")) => {
+                let path = args.next().ok_or(USAGE)?;
+                let to = match name {
+                    "--data" => &mut parsed.data,
+                    _ => &mut parsed.web,
+                };
+                *to = Some(path.into());
+            }
             _ => return Err(USAGE.into()),
         }
     }
@@ -86,7 +94,27 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<(), String> {
         return create(&places.data);
     }
     let settings = settings(&places.config.at).map_err(|error| error.to_string())?;
-    serve(places, &settings)
+    serve(places, &settings, find_web(args.web)?)
+}
+
+/// 指定がなければ、実行ファイルの隣の `web`。なくても、画面のほかは動く。
+fn find_web(given: Option<PathBuf>) -> Result<Web, String> {
+    let beside = || std::env::current_exe().map(|own| own.with_file_name("web"));
+    let at = given.clone().map_or_else(beside, Ok);
+    let read = at.and_then(|at| {
+        Web::read(&at).map_err(|error| {
+            let say = format!("画面のファイルを読めない: {}: {error}", at.display());
+            std::io::Error::other(say)
+        })
+    });
+    match read {
+        Ok(web) => Ok(web),
+        Err(why) if given.is_some() => Err(why.to_string()),
+        Err(why) => {
+            eprintln!("{why}。ブラウザでは開けない");
+            Ok(Web::default())
+        }
+    }
 }
 
 /// 新しいデータを作る。もうあれば、何もしない。
@@ -125,7 +153,7 @@ fn listen(port: u16, name: &str) -> Result<TcpListener, String> {
     })
 }
 
-fn serve(places: Places, settings: &Settings) -> Result<(), String> {
+fn serve(places: Places, settings: &Settings, web: Web) -> Result<(), String> {
     if let Err(error) = end_children_with_me() {
         eprintln!("サーバーが落ちたときに、起動したプロセスが残ることがある: {error}");
     }
@@ -135,7 +163,7 @@ fn serve(places: Places, settings: &Settings) -> Result<(), String> {
     if let Some(remote) = &settings.remote {
         listeners.push(listen(remote.port, "remote.port")?);
     }
-    let mut server = Server::prepare(&places, settings, listeners)?;
+    let mut server = Server::prepare(&places, settings, web, listeners)?;
     let mut writer = Some(writer);
     let mut failed: Vec<Instant> = vec![];
     while let Some(ready) = writer.take() {
@@ -184,6 +212,7 @@ struct Server<'a> {
     here: Here,
     shared: Shared,
     hub: Hub,
+    web: Arc<Web>,
     tell: Sender<Event>,
     events: Receiver<Event>,
     /// 受け付けを始めるまで、ここに置く。このPCの中の口、あればTailscaleの口の順
@@ -223,6 +252,7 @@ impl<'a> Server<'a> {
     fn prepare(
         places: &Places,
         settings: &'a Settings,
+        web: Web,
         listeners: Vec<TcpListener>,
     ) -> Result<Self, String> {
         let not_started = |error: std::io::Error| format!("サーバーを始められない: {error}");
@@ -273,6 +303,7 @@ impl<'a> Server<'a> {
             here,
             shared,
             hub: Hub::default(),
+            web: Arc::new(web),
             tell,
             events,
             listeners,
@@ -314,8 +345,9 @@ impl<'a> Server<'a> {
         let _inside = runtime.enter();
         let stop = watch::Sender::new(false);
         let remote = self.settings.remote.as_ref();
-        let mut apps = vec![http::local(self.hub.clone())];
-        apps.extend(remote.map(|remote| http::remote(self.hub.clone(), remote)));
+        let mut apps = vec![http::local(self.hub.clone(), self.web.clone())];
+        let remote = remote.map(|to| http::remote(self.hub.clone(), self.web.clone(), to));
+        apps.extend(remote);
         let mut serving = vec![];
         for (listener, app) in listeners.into_iter().zip(apps) {
             listener.set_nonblocking(true)?;

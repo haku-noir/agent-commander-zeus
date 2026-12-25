@@ -1,0 +1,29 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { answered, byLast, joined, merged, unsaved } from "./merge.ts";
+
+test("読み足したものは、重ねずに番号の順に並ぶ", () => {
+  const row = (id: number, text: string) => ({ id, text });
+  assert.deepEqual(merged([row(9, "前"), row(10, "前")], [row(10, "後"), row(2, "後")], (one) => one.id), [row(2, "後"), row(9, "前"), row(10, "後")]);
+  const talk = (id: string, last_at: string | null) => ({ id, last_at, created_at: "2" });
+  assert.deepEqual(byLast([talk("a", "1"), talk("b", null), talk("c", "3")]).map((one) => one.id), ["c", "b", "a"]);
+  const turn = (number: number, order: number | null) => ({ number, order });
+  assert.deepEqual(answered([turn(1, 1), turn(2, null), turn(3, 2), turn(4, null)]).map((one) => one.number), [1, 3, 2, 4]);
+});
+
+test("保存の切れ目で分かれた文章は、つながって出る", () => {
+  const event = (seq: number, kind: string, text: string) => ({ seq, id: "", turn: 1, kind, text, data: null, result: null });
+  const events = [event(1, "agent", "太"), event(2, "agent", "字"), event(3, "tool_call", "x"), event(4, "agent", "終")];
+  const shown = (writing: string) => joined(events, writing).map((one) => one.text);
+  assert.deepEqual([shown(""), shown("わり")], [["太字", "x", "終"], ["太字", "x", "終わり"]]);
+  assert.deepEqual(joined([], "初め").map((one) => one.text), ["初め"]);
+});
+
+test("保存した文章は、書いている途中の文章から除く", () => {
+  assert.equal(unsaved("", "こん"), "こん");
+  assert.equal(unsaved("こんに", "こんにちは"), "ちは");
+  assert.equal(unsaved("前から開いていたこんに", "んにちは"), "ちは");
+  assert.equal(unsaved("こんにちは", "ちは"), "");
+  assert.equal(unsaved("別", "ちは"), "ちは");
+});
