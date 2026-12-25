@@ -25,6 +25,11 @@ pub(crate) const FORMS: &[&str] = &[concat!(
     include_str!("form1/7-records.sql"),
 )];
 
+/// この版の、データの形の番号。形を変えるたびに1つ上がる
+pub fn data_form() -> u32 {
+    FORMS.len() as u32
+}
+
 /// この版の形
 #[cfg(not(test))]
 pub(crate) fn forms() -> &'static [&'static str] {
@@ -129,8 +134,11 @@ impl Writer {
         ids.start_after(newest_id(&conn)?);
         // 同じ番号の控えを上書きしない
         ids.start_after(crate::backup::newest(root)?);
-        let ledger = Ledger::open(root, results.marks_lock().clone(), &mut conn, &mut ids)?;
+        let kept = crate::backup::Files::new(root).records()?;
+        let marks = results.marks_lock().clone();
+        let ledger = Ledger::open(root, marks, &mut conn, &mut ids, &kept)?;
         crate::redact::finish_on_open(root, &conn)?;
+        crate::once::settle(root, &conn)?;
         Ok(Self {
             conn,
             ids,
@@ -305,14 +313,16 @@ pub(crate) fn prepare_to_write(conn: &Connection) -> Result<(), StoreError> {
 /// 本体が空だったり、表が見えなかったりすれば、中身が失われたおそれがあるので、作り直させない
 pub(crate) fn examine(root: &DataRoot) -> Result<u32, StoreError> {
     let db = &root.db();
-    let remains = |path: &Path| match std::fs::metadata(path) {
-        Ok(found) => Ok(Some(found.len())),
+    // 開けないだけのものを、壊れたとは見なさない。SQLiteの誤りからは、見分けられない
+    let remains = |path: &Path| match std::fs::File::open(path).and_then(|file| file.metadata()) {
+        Ok(found) if found.is_file() => Ok(Some(found.len())),
+        Ok(_) => Err(StoreError::CannotRead(ErrorKind::IsADirectory.into())),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+        Err(error) => Err(StoreError::CannotRead(error)),
     };
     // 本体が空だと、SQLiteは開いただけで復旧用のファイルを消すことがあるので、先に見る
     match remains(db)? {
-        Some(1..) => {}
+        Some(1..) => _ = remains(&beside(db, "-wal"))?,
         Some(0) => return Err(StoreError::Damaged),
         None => {
             for suffix in ["-wal", "-journal"] {

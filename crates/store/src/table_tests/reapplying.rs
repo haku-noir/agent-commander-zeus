@@ -36,6 +36,8 @@ fn reapply(db: &Db, marks: &[Mark]) -> Fixed {
         ids: &mut ids,
         at: &fill("@9"),
         now: false,
+        seen: false,
+        newest: None,
         direct: false,
         fixed: Fixed::default(),
         notices: vec![],

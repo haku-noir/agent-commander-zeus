@@ -8,7 +8,7 @@ use super::*;
 use crate::table_tests::{erasing, fill};
 use crate::{
     Backups, Effect, Erased, Guard, RedactError, Redacted, RestoreFrom, Secrets, Wish, backups,
-    pending_erasures, redact, restore,
+    pending_erasures, redact,
 };
 
 /// 引用符、逆斜線、日本語が入り、JSONの中では別の書き方になる

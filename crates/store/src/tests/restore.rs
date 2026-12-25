@@ -10,11 +10,11 @@ use super::*;
 use crate::turns::whole_board;
 use crate::{
     BackupInfo, BackupReason, DataLack, Listed, MarksLack, NOTE_ITEMS, Previous, Reapplied,
-    RestoreFrom, RestoreNote, Restored, Unsure, backups, broken_dbs, restore,
+    RestoreFrom, RestoreNote, Restored, Unsure, backups, broken_dbs,
 };
 
 /// `#名前` を26文字のULIDに、`@数` を時刻にする。ULIDにない文字は、似た数字に替える
-fn fill(sql: &str) -> String {
+pub(super) fn fill(sql: &str) -> String {
     let mut out = String::new();
     let mut in_name = false;
     for c in sql.chars() {
@@ -48,13 +48,13 @@ fn readable_and_stopped(place: &Place, talks: &[&str]) {
     }
 }
 
-fn go(writer: &mut Writer, sql: &str) {
+pub(super) fn go(writer: &mut Writer, sql: &str) {
     let done = writer.change(|tx| Ok::<_, StoreError>(tx.conn().execute_batch(&fill(sql))?));
     done.unwrap_or_else(|error| panic!("{error}\n{sql}"));
 }
 
 /// 口を開けて行う
-fn erase(writer: &mut Writer, sql: &str) {
+pub(super) fn erase(writer: &mut Writer, sql: &str) {
     go(
         writer,
         &format!("INSERT INTO erase_gate DEFAULT VALUES; {sql}; DELETE FROM erase_gate"),
@@ -62,7 +62,7 @@ fn erase(writer: &mut Writer, sql: &str) {
 }
 
 /// 会話を消す
-fn erase_talk(writer: &mut Writer, thread: &str) {
+pub(super) fn erase_talk(writer: &mut Writer, thread: &str) {
     let done = writer.change(|tx| {
         tx.conn()
             .execute("INSERT INTO erase_gate DEFAULT VALUES", [])?;
@@ -73,7 +73,7 @@ fn erase_talk(writer: &mut Writer, thread: &str) {
     done.unwrap();
 }
 
-fn waiting(thread: &str, number: u64) -> String {
+pub(super) fn waiting(thread: &str, number: u64) -> String {
     format!(
         "INSERT INTO turns (thread_id, number, state, created_at) VALUES ('#{thread}', {number}, 'waiting', '@1');
          INSERT INTO turn_inputs (id, thread_id, turn, kind, body, created_at)
@@ -90,15 +90,15 @@ fn sent(thread: &str, number: u64) -> String {
     )
 }
 
-fn done(thread: &str, number: u64) -> String {
+pub(super) fn done(thread: &str, number: u64) -> String {
     format!(
         "{} UPDATE turns SET state = 'completed', ended_at = '@4' WHERE thread_id = '#{thread}' AND number = {number};",
         sent(thread, number)
     )
 }
 
-const ALLOW: &str = r#"{"all":"allow"}"#;
-const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
+pub(super) const ALLOW: &str = r#"{"all":"allow"}"#;
+pub(super) const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
 
 /// 控えの前の状態。四つの会話がある
 ///
@@ -106,7 +106,7 @@ const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
 /// - b：Turn 1が終わり、aからの依頼がTurn 2で待っている。cへ、読まれた質問がある
 /// - c：Turn 1が終わり、2に応答中で、差し込みがある
 /// - d：まだ何も送っていない
-fn story() -> (Place, BackupInfo) {
+pub(super) fn story() -> (Place, BackupInfo) {
     let place = empty();
     let mut writer = Writer::create(&place.root, SystemSource).unwrap();
     let mut sql = String::from(
@@ -175,7 +175,7 @@ fn story() -> (Place, BackupInfo) {
 }
 
 /// 控えの後にすること。会話を続け、厳しくし、消す
-fn later(place: &Place) {
+pub(super) fn later(place: &Place) {
     let mut writer = place.open().unwrap();
     let writer = &mut writer;
     // 待っていたTurnを送り、続けて新しいTurnを作る
@@ -217,11 +217,11 @@ fn later(place: &Place) {
     );
 }
 
-fn id(info: &BackupInfo) -> RestoreFrom {
+pub(super) fn id(info: &BackupInfo) -> RestoreFrom {
     RestoreFrom::Here(info.id.parse().unwrap())
 }
 
-fn back(place: &Place, info: &BackupInfo) -> Result<Restored, StoreError> {
+pub(super) fn back(place: &Place, info: &BackupInfo) -> Result<Restored, StoreError> {
     restore(
         &place.root,
         SystemSource,
@@ -248,20 +248,20 @@ pub(super) fn last(root: &DataRoot) -> Result<Restored, StoreError> {
 }
 
 /// 本体の初めを壊す
-fn break_db(place: &Place) {
+pub(super) fn break_db(place: &Place) {
     let mut bytes = fs::read(place.root.db()).unwrap();
     bytes[..3000].iter_mut().for_each(|byte| *byte = !*byte);
     fs::write(place.root.db(), bytes).unwrap();
 }
 
-fn text(place: &Place, sql: &str) -> String {
+pub(super) fn text(place: &Place, sql: &str) -> String {
     let sql = fill(sql);
     let read = |row: &rusqlite::Row<'_>| row.get::<_, Option<String>>(0);
     let found = place.direct().query_row(&sql, [], read).unwrap();
     found.unwrap_or_else(|| "なし".into())
 }
 
-fn numbers(place: &Place, sql: &str) -> Vec<i64> {
+pub(super) fn numbers(place: &Place, sql: &str) -> Vec<i64> {
     let conn = place.direct();
     let mut read = conn.prepare(&fill(sql)).unwrap();
     let found = read.query_map([], |row| row.get(0)).unwrap();
@@ -270,13 +270,13 @@ fn numbers(place: &Place, sql: &str) -> Vec<i64> {
 
 /// これまでに使った番号の、最も大きいもの
 #[derive(Default)]
-struct Used {
+pub(super) struct Used {
     turns: BTreeMap<String, i64>,
     numbers: i64,
 }
 
 impl Used {
-    fn note(&mut self, place: &Place) {
+    pub(super) fn note(&mut self, place: &Place) {
         let conn = place.direct();
         let mut read = conn
             .prepare("SELECT thread_id, max(number) FROM turns GROUP BY thread_id")
@@ -293,7 +293,7 @@ impl Used {
 
     /// 戻した直後。控えにあった番号のほかは、使ったどの番号よりも大きい
     #[track_caller]
-    fn check(&self, place: &Place, in_backup: &BTreeMap<String, i64>) {
+    pub(super) fn check(&self, place: &Place, in_backup: &BTreeMap<String, i64>) {
         for (thread, most) in &self.turns {
             let old = in_backup.get(thread).copied().unwrap_or(0);
             let sql =
@@ -312,7 +312,7 @@ impl Used {
     }
 }
 
-fn numbers_in(info: &BackupInfo, place: &Place) -> BTreeMap<String, i64> {
+pub(super) fn numbers_in(info: &BackupInfo, place: &Place) -> BTreeMap<String, i64> {
     // 控えの中の番号は、`story` で決まっている
     assert_eq!(info.counts["turns"], 7);
     let _ = place;
@@ -323,7 +323,7 @@ fn numbers_in(info: &BackupInfo, place: &Place) -> BTreeMap<String, i64> {
 
 /// 戻した後に、いつも成り立つこと
 #[track_caller]
-fn sound(place: &Place) {
+pub(super) fn sound(place: &Place) {
     readable_and_stopped(place, &["a", "b", "d"]);
     for (what, sql) in [
         (
@@ -359,7 +359,7 @@ fn sound(place: &Place) {
 
 /// `later` の後の控えから戻したときの、当て直しがそろっているか
 #[track_caller]
-fn strict(place: &Place) {
+pub(super) fn strict(place: &Place) {
     assert_eq!(
         text(place, "SELECT ai FROM threads WHERE id = '#b'"),
         NO_CODEX
@@ -811,9 +811,9 @@ fn an_unknown_loss_is_not_restored_silently() {
     }
 }
 
-/// 上限が失われていても、控えに書いた上限から、日数の分だけ飛ばす
+/// 上限が失われていれば、どの控えから戻しても、時刻から決めた数の先まで飛ばす
 #[test]
-fn a_backup_carried_to_another_place_skips_by_days() {
+fn a_backup_carried_to_another_place_skips_by_the_clock() {
     let (place, info) = story();
     later(&place);
     for with_all in [true, false] {
@@ -840,8 +840,7 @@ fn a_backup_carried_to_another_place_skips_by_days() {
         // 写した後に、元の場所で厳しくしたことは分からない
         let refused = restore(&there.root, SystemSource, &from, None, false);
         assert!(matches!(refused, Err(StoreError::LossNotAccepted(_))));
-        let days = 10;
-        let later_on = crate::id::ms_of(&info.at).unwrap() + days * 86_400_000 + 60_000;
+        let later_on = crate::id::ms_of(&info.at).unwrap() + 10 * 86_400_000 + 60_000;
         let source = Fixed([later_on].into(), 9);
         let done = restore(&there.root, source, &from, None, true).unwrap();
         assert!(done.skipped && done.accepted_loss);
@@ -849,8 +848,7 @@ fn a_backup_carried_to_another_place_skips_by_days() {
             &there,
             "SELECT min(turn) FROM turn_inputs WHERE moved_from IS NOT NULL",
         )[0];
-        let skip = (days as i64 + 1) * 100_000;
-        assert!((skip..skip + 3000).contains(&first), "{first}");
+        assert_eq!(first, by_clock(later_on) + 1);
         sound(&there);
         // 写した印にあった分は、当て直す
         assert_eq!(place.count("threads"), 4);
@@ -878,6 +876,163 @@ fn a_backup_carried_to_another_place_skips_by_days() {
             text(&there, "SELECT ai FROM threads WHERE id = '#d'"),
             NO_CODEX
         );
+    }
+}
+
+/// 使った番号が分からないときの、新しい上限（製品間の約束の5章）
+fn by_clock(ms: u64) -> i64 {
+    (ms - 1_767_225_600_000).div_ceil(100) as i64
+}
+
+/// 控えを、ほかの場所へ写す。`all` なら、上限と印も一緒に写す
+pub(super) fn copy_out(place: &Place, info: &BackupInfo, all: bool) -> TempDir {
+    let to = tempfile::tempdir().unwrap();
+    for file in fs::read_dir(place.root.backup()).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if all || name.starts_with(&info.id) {
+            fs::copy(&path, to.path().join(name)).unwrap();
+        }
+    }
+    to
+}
+
+/// ACZ-42。すべてを失い、写しだけから立て直すことを繰り返す。写しを作った時刻の順に関わらず、同じ日に同じ写しを
+/// 二度使っても、前の立て直しの後に使った番号と重ならない
+#[test]
+fn copies_of_different_times_never_meet() {
+    const DAY: u64 = 86_400_000;
+    let (place, info) = story();
+    let made = crate::id::ms_of(&info.at).unwrap();
+    let source = |ms: u64| Fixed([ms].into(), 3);
+    let inside = numbers_in(&info, &place);
+    let mut inside_newer = inside.clone();
+    inside_newer.insert(fill("#d"), 1);
+    let mut writer = Writer::open(&place.root, source(made + 9 * DAY)).unwrap();
+    go(&mut writer, &(waiting("d", 1) + &done("d", 1)));
+    let newer = take(&mut writer);
+    drop(writer);
+    assert!(crate::id::ms_of(&newer.at).unwrap() >= made + 9 * DAY);
+    for all in [false, true] {
+        let (old, new) = (copy_out(&place, &info, all), copy_out(&place, &newer, all));
+        let mut used = Used::default();
+        for (from, info, late) in [
+            (&old, &info, 0),
+            (&new, &newer, 3_600_000),
+            (&new, &newer, 3_800_000),
+            (&old, &info, 4_000_000),
+        ] {
+            let at = made + 10 * DAY + late;
+            let there = empty();
+            fs::create_dir_all(there.root.sky()).unwrap();
+            let from = if all {
+                fs::create_dir(there.root.backup()).unwrap();
+                for file in fs::read_dir(from.path()).unwrap() {
+                    let file = file.unwrap();
+                    fs::copy(file.path(), there.root.backup().join(file.file_name())).unwrap();
+                }
+                id(info)
+            } else {
+                RestoreFrom::Folder(from.path().into(), info.id.parse().unwrap())
+            };
+            let done = restore(&there.root, source(at), &from, None, true).unwrap();
+            assert!(done.skipped);
+            assert_eq!(done.position as i64, by_clock(at) + 1);
+            let least = "SELECT min(turn) FROM turn_inputs WHERE moved_from IS NOT NULL";
+            assert_eq!(numbers(&there, least), [by_clock(at) + 1]);
+            let inside = if info.id == newer.id {
+                &inside_newer
+            } else {
+                &inside
+            };
+            used.check(&there, inside);
+            // 上限の近くまで使う
+            let next = by_clock(at) as u64 + 900;
+            let mut writer = there.open().unwrap();
+            go(
+                &mut writer,
+                &(waiting("d", next)
+                    + &format!("UPDATE threads SET rev = {next};")
+                    + "INSERT INTO changes (type, thread_id, op_id, at) VALUES ('redacted', '#a', 'op', '@6');"),
+            );
+            drop(writer);
+            used.note(&there);
+        }
+    }
+}
+
+/// ACZ-42。時計が、控えを作った時刻か、2026年より前なら、写しだけからは戻さない。何も変えない
+#[test]
+fn a_clock_that_went_back_stops_a_recovery_from_a_copy() {
+    let (place, info) = story();
+    let made = crate::id::ms_of(&info.at).unwrap();
+    let copy = copy_out(&place, &info, false);
+    let from = RestoreFrom::Folder(copy.path().into(), info.id.parse().unwrap());
+    let go_back = |root: &DataRoot, ms: u64| {
+        let source = Fixed([ms].into(), 3);
+        restore(root, source, &from, None, true)
+    };
+    for ms in [made - 1, 1_767_225_599_999] {
+        let there = empty();
+        let refused = go_back(&there.root, ms);
+        assert!(matches!(refused, Err(StoreError::ClockBehind)));
+        assert_eq!(code(refused), "unavailable");
+        assert!(!there.root.db().exists());
+        assert!(!there.root.backup().join("numbers.json").exists());
+    }
+    go_back(&empty().root, made).unwrap();
+    // 番号を引き継げるときは、時計が戻っていても戻せる
+    let source = Fixed([made - 1].into(), 3);
+    let done = restore(&place.root, source, &id(&info), None, false).unwrap();
+    assert!(!done.skipped);
+}
+
+/// ACZ-42。上限のファイルを失うか、古い写しに替わった後に、古いDBから作り直した上限は、使った番号を表さない。
+/// ふつうに開いた後でも同じ。古いDBとの違いに、印が付いていなくても（`marked`）同じ
+#[test]
+fn a_ceiling_made_again_from_an_older_database_is_not_trusted() {
+    for case in 0..8 {
+        let (lost, opened, marked) = (case & 1 == 0, case & 2 == 0, case & 4 == 0);
+        let (place, info) = story();
+        let file = place.root.backup().join("numbers.json");
+        let first = fs::read(&file).unwrap();
+        let mut writer = place.open().unwrap();
+        go(&mut writer, &waiting("d", 2_500));
+        drop(writer);
+        let old = place.root.sky().join("old");
+        fs::copy(place.root.db(), &old).unwrap();
+        let mut writer = place.open().unwrap();
+        go(&mut writer, &waiting("d", 9_000));
+        if marked {
+            set_ai(&mut writer, "d", NO_CODEX);
+        }
+        drop(writer);
+        let mut used = Used::default();
+        used.note(&place);
+        fs::copy(&old, place.root.db()).unwrap();
+        if lost {
+            fs::remove_file(&file).unwrap();
+        } else {
+            fs::write(&file, first).unwrap();
+        }
+        if opened {
+            drop(place.open().unwrap());
+        }
+        let done = back(&place, &info).unwrap();
+        assert!(done.skipped, "{lost} {opened} {marked}");
+        used.check(&place, &numbers_in(&info, &place));
+        used.note(&place);
+        assert_eq!(ai_of(&place, "d") == NO_CODEX, marked);
+
+        // 戻した後は、この場所の上限として続ける
+        assert!(
+            fs::read_to_string(&file)
+                .unwrap()
+                .contains(r#""guessed":false"#)
+        );
+        break_db(&place);
+        back(&place, &info).unwrap();
+        used.check(&place, &numbers_in(&info, &place));
     }
 }
 
@@ -1201,21 +1356,21 @@ fn any_order(mut seed: u64) {
 
 /// 断られたわけ
 #[track_caller]
-fn refused(place: &Place, info: &BackupInfo) -> Unsure {
+pub(super) fn refused(place: &Place, info: &BackupInfo) -> Unsure {
     match back(place, info) {
         Err(StoreError::LossNotAccepted(unsure)) => unsure,
         other => panic!("{other:?}"),
     }
 }
 
-fn set_ai(writer: &mut Writer, thread: &str, ai: &str) {
+pub(super) fn set_ai(writer: &mut Writer, thread: &str, ai: &str) {
     go(
         writer,
         &format!("UPDATE threads SET ai = '{ai}' WHERE id = '#{thread}'"),
     );
 }
 
-fn ai_of(place: &Place, thread: &str) -> String {
+pub(super) fn ai_of(place: &Place, thread: &str) -> String {
     text(
         place,
         &format!("SELECT ai FROM threads WHERE id = '#{thread}'"),

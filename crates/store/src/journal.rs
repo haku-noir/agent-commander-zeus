@@ -48,6 +48,8 @@ pub(crate) enum State {
 pub(crate) struct Lines {
     all: Vec<Line>,
     pub(crate) state: State,
+    /// 読めない行の所。その前にある、読めた行の数で示す
+    unread: Vec<usize>,
 }
 
 /// 今の世代
@@ -68,13 +70,21 @@ impl Lines {
         let bytes = match fs::read(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 let state = State::Missing;
-                return Ok(Self { all: vec![], state });
+                return Ok(Self {
+                    all: vec![],
+                    state,
+                    unread: vec![],
+                });
             }
-            bytes => bytes?,
+            bytes => bytes.map_err(StoreError::CannotRead)?,
         };
         let (mut all, mut good, mut state) = (vec![], 0, State::Whole);
+        let mut unread = vec![];
         for line in bytes.split_inclusive(|byte| *byte == b'\n') {
             let read = std::str::from_utf8(line).ok().and_then(sealed::unseal);
+            if read.is_none() {
+                unread.push(all.len());
+            }
             // 読めない行の後にも行があれば、書きかけではない
             state = match (read, state) {
                 (Some(read), State::Whole) if line.ends_with(b"\n") => {
@@ -92,7 +102,7 @@ impl Lines {
         if all.is_empty() {
             state = State::Broken;
         }
-        Ok(Self { all, state })
+        Ok(Self { all, state, unread })
     }
 
     fn void(&self) -> HashSet<u64> {
@@ -124,6 +134,37 @@ impl Lines {
             before: live.next_back(),
             max: lines.iter().map(|line| line.n).max()?,
         })
+    }
+
+    /// DBが覚えている世代と番号より後にある、無効でない印の行の数。読めない行も、後ろにあれば数える。世代が
+    /// ここになければ、どれが後かは分からないので、読めたすべてを後のものとする。時刻や、世代の名前の順からは、
+    /// 推し量らない
+    pub(crate) fn later(&self, series: Option<&str>, mark: u64) -> usize {
+        let all = self.series();
+        let found = all.iter().rfind(|(_, name)| Some(*name) == series);
+        let next = found.and_then(|(at, _)| all.iter().find(|(start, _)| start > at));
+        let void = self.void();
+        let inside = |at: &usize, line: &Line| {
+            found.is_some_and(|(start, _)| {
+                at < start || (next.is_none_or(|(next, _)| at < next) && line.n <= mark)
+            })
+        };
+        let all = || self.all.iter().enumerate();
+        let later = all().filter(|(at, line)| {
+            matches!(line.kind, Kind::Marks(_)) && !inside(at, line) && !void.contains(&line.n)
+        });
+        let last = all().rfind(|(at, line)| inside(at, line));
+        let unread = last.map_or(0, |(last, line)| {
+            let after = self.unread.iter().filter(|at| **at > last).count();
+            // DBの覚えている行が読めなければ、そのうちの一つは、その行
+            after.saturating_sub(usize::from(line.n != mark))
+        });
+        later.count() + unread
+    }
+
+    /// 行はあるのに、一つも読めない
+    pub(crate) fn all_unread(&self) -> bool {
+        self.all.is_empty() && !self.unread.is_empty()
     }
 
     /// 印の中身を直した並び。`change` は、直したら真。どれも直さないか、欠けがあれば `None`
@@ -272,6 +313,7 @@ mod tests {
         Lines {
             all: all.into_iter().map(line).collect(),
             state: State::Whole,
+            unread: vec![],
         }
     }
 
@@ -302,6 +344,38 @@ mod tests {
         assert_eq!(after("b", 5), [6]);
         assert_eq!(after("other", 9), [1, 3, 5, 6]);
         assert_eq!(numbers(all.after(None, &BTreeSet::new())), [1, 3, 5, 6]);
+    }
+
+    #[test]
+    fn lines_later_than_the_database_are_counted() {
+        let all = lines(vec![
+            start(0, "a"),
+            mark(1),
+            mark(2),
+            (2, Kind::Void(())),
+            mark(3),
+            start(4, "b"),
+            mark(5),
+        ]);
+        let later = |series, mark| all.later(series, mark);
+        assert_eq!(
+            [0, 1, 3, 9].map(|mark| later(Some("a"), mark)),
+            [3, 2, 1, 1]
+        );
+        assert_eq!([4, 5].map(|mark| later(Some("b"), mark)), [1, 0]);
+        // 覚えている世代がなければ、名前の順に関わらず、すべて後
+        assert_eq!([later(Some("z"), 9), later(None, 9)], [3, 3]);
+        assert_eq!(lines(vec![start(9, "b")]).later(Some("a"), 5), 0);
+
+        // 読めない行は、DBの覚えている行より後ろなら数える
+        let unread = |at: &[usize], mark_: u64| {
+            let mut all = lines(vec![start(0, "a"), mark(1), mark(2)]);
+            all.unread = at.to_vec();
+            all.later(Some("a"), mark_)
+        };
+        assert_eq!([unread(&[2], 2), unread(&[3], 2)], [0, 1]);
+        // 覚えている行そのものが読めない
+        assert_eq!([unread(&[3], 3), unread(&[3, 3], 3)], [0, 1]);
     }
 
     /// 控えの中まで直した消去の行だけを外す。ほかの行は、後のものも前のものも当てる

@@ -7,7 +7,7 @@
 //! 2. 今のDBと、`backup/` の印を読む。どちらからも、控えの後のことが分からなければ、止める。
 //! 3. 写しを直す：厳しくしたこと、消したこと、Session、許し、番号、待ちの入力、全Threadの停止、世代。
 //! 4. 今のDBが読めれば、その控えを取る。
-//! 5. 新しい上限と、印に揃っていなかった厳しさを、`backup/` に書く。
+//! 5. この操作の番号と、新しい上限と、印に揃っていなかった厳しさを、`backup/` に書く。
 //! 6. 書き戻す。今のDBが読めれば、SQLiteの控えの機能で、一つのトランザクションにする。読めなければ、
 //!    壊れたファイルを `broken-<番号>/` へ移し、写しを置く。移した後に落ちると、開く口は `Damaged` で
 //!    断るので、もう一度戻す。番号は、5で書いた上限の次から続く。
@@ -33,6 +33,7 @@ use crate::db::{
 use crate::id::{Ids, Source, Ulid};
 use crate::ledger::{Ceilings, Ledger, Outside, Saved, copied};
 use crate::note::{RESTORED, RestoreNote};
+use crate::once::{self, RestoredBefore};
 use crate::reapply::{Fix, Reapplied};
 use crate::results::{ResultStore, Results};
 use crate::sealed::UNFINISHED;
@@ -44,6 +45,26 @@ pub enum RestoreFrom {
     Here(Ulid),
     /// ほかの場所へ写した控え。記録と本体を、同じフォルダに置く
     Folder(PathBuf, Ulid),
+}
+
+/// 戻す操作
+#[derive(Debug, Clone, Copy)]
+pub struct Restoring<'a> {
+    /// 送り直されても、一度だけ行うための番号
+    pub op: Ulid,
+    pub from: &'a RestoreFrom,
+    /// 戻す前の控えの作り手
+    pub by: Option<&'a str>,
+    /// 控えの後に厳しくしたことと消したことが、すべては分からなくても続けるか
+    pub accept_loss: bool,
+}
+
+/// [`restore`] の答え
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreDone {
+    First(Box<Restored>),
+    /// 同じ操作IDで、前に戻してある。何も変えていない
+    Again(RestoredBefore),
 }
 
 /// 今のDBだけでは、控えの後のことが分からないわけ
@@ -104,7 +125,7 @@ pub struct Restored {
     pub lost_turns: Vec<LostTurns>,
     /// 全文のファイルが欠けている、ツールの結果
     pub lost_results: Vec<LostResult>,
-    /// 番号を、前のDBから引き継げず、上限の先まで飛ばした
+    /// 番号を、前のDBから引き継げず、上限か、時刻から決めた数の先まで飛ばした
     pub skipped: bool,
     /// 控えの後に厳しくしたことと消したことが、すべては分からないまま戻した
     pub accepted_loss: bool,
@@ -164,22 +185,30 @@ pub(crate) fn clear_unfinished(root: &DataRoot) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// 控えから戻す。ACZを止めてから、利用者が端末で行う。
-///
-/// `by` は、戻す前の控えの作り手。`accept_loss` は、控えの後に厳しくしたことと消したことが分からなくても
-/// 続けるか。
+/// 控えから戻す。ACZを止めてから、利用者が端末で行う
 pub fn restore(
     root: &DataRoot,
     source: impl Source + Send + 'static,
-    from: &RestoreFrom,
-    by: Option<&str>,
-    accept_loss: bool,
-) -> Result<Restored, StoreError> {
+    wish: &Restoring<'_>,
+) -> Result<RestoreDone, StoreError> {
+    let Restoring {
+        op,
+        from,
+        by,
+        accept_loss,
+    } = *wish;
     // 1
     fs::create_dir_all(root.backup())?;
     let lock = lock(root)?;
     clear_unfinished(root)?;
     backup::clear_unfinished(root)?;
+    if let Ok(conn) = examine(root).and_then(|_| connect_to_read(&root.db())) {
+        // 世代も読めないほど壊れていれば、終わったかを決めないまま続ける
+        let _ = once::settle(root, &conn);
+    }
+    if let Some(before) = once::before(root, wish)? {
+        return Ok(RestoreDone::Again(before));
+    }
     let mut ids = Ids::new(source);
     let (files, id) = match from {
         RestoreFrom::Here(id) => (Files::new(root), *id),
@@ -198,8 +227,8 @@ pub fn restore(
     crate::stop::at("restore:unpacked");
 
     // 2
-    let current = open_current(root, &results, &mut ids)?;
     let mut kept = Files::new(root).records()?;
+    let current = open_current(root, &results, &mut ids, &kept)?;
     kept.push(info.clone());
     let outside = Outside::read(root, &kept)?;
     let mut copy = connect(&plain.0, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -212,10 +241,15 @@ pub fn restore(
     ids.start_after(newest_id(&copy)?);
     ids.start_after(newest(root)?);
     let mut processes = vec![];
-    let (mut now, mut direct) = (false, false);
+    let (mut now, mut direct, mut newest) = (false, false, None);
     if let Current::Readable(open) = &current {
         let (conn, ledger) = &**open;
-        ids.start_after(newest_id(conn)?);
+        let sql = "SELECT 1 FROM requests WHERE op_id = ?1";
+        if conn.prepare(sql)?.exists([op.to_string()])? {
+            return Err(StoreError::OpMismatch);
+        }
+        newest = newest_id(conn)?;
+        ids.start_after(newest);
         processes = running(conn)?;
         now = ledger.latest();
         direct = now && generation(conn)?.to_string() == info.generation;
@@ -251,6 +285,9 @@ pub fn restore(
         ids: &mut ids,
         at: &at,
         now,
+        // 印が揃っていれば、古いDBから分かることは、すべて入っている
+        seen: now || (matches!(current, Current::Readable(..)) && !covered),
+        newest,
         direct,
         fixed: Default::default(),
         notices: vec![],
@@ -263,7 +300,7 @@ pub fn restore(
         info: &info,
         at: &at,
         readable: matches!(current, Current::Readable(..)),
-        now,
+        now: now && !outside.guessed(),
         ceilings: outside.ceilings(),
         skipped: false,
     };
@@ -280,7 +317,11 @@ pub fn restore(
         }
     };
     // 印が揃っていなかったら、今のDBから読んだ厳しさを書き足す。次に戻すときは、今のDBが読めないかもしれない
-    let missing = if now && !covered { fixed.marks } else { vec![] };
+    let missing = if conn.is_some() && !covered {
+        fixed.marks
+    } else {
+        fixed.spread
+    };
     let planned = ledger.plan(&outside, !missing.is_empty(), &mut ids)?;
     let generation = ids.next()?.to_string();
     tx.execute(
@@ -348,6 +389,14 @@ pub fn restore(
     crate::stop::at("restore:kept");
 
     // 5
+    let record = RestoredBefore {
+        op: op.to_string(),
+        backup: restored.backup.id.clone(),
+        generation: restored.generation.clone(),
+        position: restored.position,
+        at: at.clone(),
+    };
+    once::begin(root, wish, record)?;
     ledger.before_restore(outside, &planned, ceilings, missing, &at)?;
     #[cfg(test)]
     crate::stop::at("restore:noted");
@@ -363,7 +412,9 @@ pub fn restore(
     };
     #[cfg(test)]
     crate::stop::at("restore:done");
-    Ok(restored)
+    // 書けなくても、戻し終えている。終わったことは、次に開いたときに、世代から分かる
+    let _ = once::finish(root, &restored.generation);
+    Ok(RestoreDone::First(Box::new(restored)))
 }
 
 /// 今のDBを開く。壊れているものは、開けないものとして扱う。ほかの製品のDBなら、触らずに断る
@@ -371,6 +422,7 @@ fn open_current(
     root: &DataRoot,
     results: &ResultStore,
     ids: &mut Ids,
+    kept: &[BackupInfo],
 ) -> Result<Current, StoreError> {
     let known = forms().len();
     match examine(root) {
@@ -388,7 +440,7 @@ fn open_current(
     let mut conn = connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     prepare_to_write(&conn)?;
     conn.execute("DELETE FROM erase_gate", [])?;
-    let ledger = Ledger::open(root, results.marks_lock().clone(), &mut conn, ids)?;
+    let ledger = Ledger::open(root, results.marks_lock().clone(), &mut conn, ids, kept)?;
     Ok(Current::Readable(Box::new((conn, ledger))))
 }
 
@@ -453,13 +505,13 @@ fn lost_results(conn: &Connection, results: &Results) -> Result<Vec<LostResult>,
 /// 番号を使い回さないように決める（手順の2、ACZ-42）。計算は `acz-rules`
 struct Numbering<'a> {
     outside: &'a Outside,
-    /// 控えが、ほかの場所で作られた。その場所で使った番号は、控えの記録の上限から長めに数える
+    /// 控えが、ほかの場所で作られた。その場所で使った番号は、上限に入っていない
     foreign: bool,
     info: &'a BackupInfo,
     at: &'a str,
     /// 今のDBが読める
     readable: bool,
-    /// 今のDBが最新。最後の番号をそのまま引き継げる
+    /// 今のDBが最新で、上限とも合う。最後の番号をそのまま引き継げる
     now: bool,
     ceilings: Ceilings,
     skipped: bool,
@@ -484,7 +536,12 @@ impl Numbering<'_> {
         if before.is_some() || own.is_some() {
             candidates.push((before, own));
         }
-        if self.foreign || candidates.is_empty() {
+        // この場所で使い続けてきた上限か、最新のDBの番号がなければ、時刻から決める
+        let sure = match own {
+            Some(ceiling) => matches!(ceiling, Ceiling::Here(_)),
+            None => before.is_some() && self.now,
+        };
+        if self.foreign || !sure {
             candidates.push((None, copied()));
         }
         self.skipped |= candidates.iter().any(|(_, ceiling)| ceiling.is_some());
@@ -495,7 +552,10 @@ impl Numbering<'_> {
                 before,
                 ceiling,
             });
-            let one = one.map_err(|_| StoreError::NumbersUsedUp)?;
+            let one = one.map_err(|refused| match refused {
+                NumbersRefusal::Clock => StoreError::ClockBehind,
+                NumbersRefusal::Exhausted | NumbersRefusal::Unknown => StoreError::NumbersUsedUp,
+            })?;
             if found.is_none_or(|found| found.next < one.next) {
                 found = Some(one);
             }
@@ -510,9 +570,7 @@ impl Numbering<'_> {
     fn extend(ceiling: &mut u64, upto: u64) -> Result<(), StoreError> {
         match extend_ceiling(upto, Some(*ceiling)) {
             Ok(next) => *ceiling = next.unwrap_or(*ceiling),
-            Err(NumbersRefusal::Exhausted | NumbersRefusal::Unknown) => {
-                return Err(StoreError::NumbersUsedUp);
-            }
+            Err(_) => return Err(StoreError::NumbersUsedUp),
         }
         Ok(())
     }

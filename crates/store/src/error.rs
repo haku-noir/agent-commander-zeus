@@ -30,6 +30,10 @@ pub enum StoreError {
     #[error("番号を使い切った")]
     NumbersUsedUp,
     #[error(
+        "PCの時計が、控えを作った時刻か、2026年より前になっているので、番号を決められない。時計を合わせてから、もう一度戻してください"
+    )]
+    ClockBehind,
+    #[error(
         "控えを作る間と書き出す間は、掃除も消去もできず、掃除と消去の間は、控えも書き出しも作れない"
     )]
     BackupRunning,
@@ -49,6 +53,11 @@ pub enum StoreError {
     NotRestored(&'static str),
     #[error("IDを作れない: {0}")]
     Id(#[from] IdError),
+    /// なくなったのでも、壊れたのでもないかもしれない。ほかのプロセスが開いているか、権限がない
+    #[error(
+        "データのファイルを、今は読めない。使っているものを閉じてから、もう一度行ってください: {0}"
+    )]
+    CannotRead(std::io::Error),
     #[error("保存の入出力に失敗した: {0}")]
     Io(#[from] std::io::Error),
     #[error("DBの操作に失敗した: {0}")]
@@ -63,7 +72,9 @@ impl StoreError {
         match self {
             Self::Busy | Self::BackupRunning | Self::InUse => "busy",
             Self::NoBackup => "not_found",
-            Self::Missing | Self::OldForm => "unavailable",
+            Self::Missing | Self::OldForm | Self::ClockBehind | Self::CannotRead(_) => {
+                "unavailable"
+            }
             Self::AlreadyExists | Self::BackupUsable | Self::LossNotAccepted(_) => "blocked",
             Self::NotAcz | Self::TooNew { .. } | Self::OldSqlite(_) | Self::NoWal => "unsupported",
             Self::OpMismatch => "op_mismatch",

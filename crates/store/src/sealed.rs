@@ -45,7 +45,7 @@ pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> Result<Found<T>, StoreEr
             .and_then(unseal)
             .map_or(Found::Broken, Found::Good)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(Found::Missing),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(StoreError::CannotRead(error)),
     }
 }
 

@@ -83,6 +83,9 @@ fn run(args: &[String]) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if acz_cli::version::is_asked(&args) {
+        return acz_cli::version::run(&args);
+    }
     if let Some((command, rest)) = args.split_first()
         && command == "open"
     {

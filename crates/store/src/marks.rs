@@ -44,7 +44,7 @@ pub(crate) enum Mark {
     Browser { id: String },
     /// 守りに関わる設定が変わった。中身は書けないので、変わったことだけを残す
     Changed { table: String },
-    /// この行の印は、秘密を消した、この操作のもの。その操作で中まで直した控えには、当てない
+    /// この行の印は、秘密を消した、この番号の分のもの。その分を中まで直した控えには、当てない
     Erasure { op: String },
     /// 送らない場所を、秘密を含まない上のフォルダへ広げた。元の規則は消した印で消えるので、これがないと、
     /// 守りがなくなる
@@ -421,7 +421,7 @@ const ORIGINS: &str = "
     SELECT id FROM up WHERE id <> ?1";
 
 /// 移したか送り直した入力の印を、元の入力にも付ける
-fn with_origins(conn: &Connection, marks: Vec<Mark>) -> Result<Vec<Mark>, StoreError> {
+pub(crate) fn with_origins(conn: &Connection, marks: Vec<Mark>) -> Result<Vec<Mark>, StoreError> {
     let mut all = vec![];
     for mark in marks {
         let row = match &mark {

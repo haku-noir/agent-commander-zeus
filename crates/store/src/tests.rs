@@ -16,10 +16,11 @@ use crate::db::{FORMS, bring_up, check_sqlite};
 use crate::id::{Ids, rfc3339};
 use crate::stop::{REACHED, STOP_AT};
 use crate::{
-    Applied, DataRoot, IdError, Item, Operation, Reader, Source, StoreError, SystemSource, Ulid,
-    WriteTx, Writer,
+    Applied, DataRoot, IdError, Item, Operation, Reader, RestoreDone, RestoreFrom, Restored,
+    Restoring, Source, StoreError, SystemSource, Ulid, WriteTx, Writer,
 };
 
+mod ahead;
 mod backup;
 mod broken;
 mod export;
@@ -93,6 +94,26 @@ impl Place {
 
     fn open(&self) -> Result<Writer, StoreError> {
         Writer::open(&self.root, SystemSource)
+    }
+}
+
+/// 新しい操作IDで、控えから戻す
+fn restore(
+    root: &DataRoot,
+    source: impl Source + Send + 'static,
+    from: &RestoreFrom,
+    by: Option<&str>,
+    accept_loss: bool,
+) -> Result<Restored, StoreError> {
+    let wish = Restoring {
+        op: Ids::new(SystemSource).next().unwrap(),
+        from,
+        by,
+        accept_loss,
+    };
+    match crate::restore(root, source, &wish)? {
+        RestoreDone::First(done) => Ok(*done),
+        RestoreDone::Again(before) => panic!("{before:?}"),
     }
 }
 

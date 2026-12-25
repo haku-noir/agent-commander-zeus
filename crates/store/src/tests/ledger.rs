@@ -136,10 +136,17 @@ fn the_ceiling_is_written_ahead_of_the_numbers() {
 
 #[test]
 fn numbers_past_the_largest_are_refused() {
+    // JSONの整数として、どの言語でも崩れない最も大きい数
+    let most = (1_u64 << 53) - 1;
     let place = talk();
     let mut writer = place.open().unwrap();
-    add_turn(&mut writer, i64::MAX as u64).unwrap();
-    assert_eq!(numbers(&place)["ceilings"]["turns"], i64::MAX);
+    add_turn(&mut writer, most).unwrap();
+    assert_eq!(numbers(&place)["ceilings"]["turns"], most);
+    assert_eq!(meta(&place).1, most as i64);
+    assert_eq!(code(add_turn(&mut writer, most + 1)), "internal");
+    drop(writer);
+    drop(place.open().unwrap());
+    assert_eq!(numbers(&place)["ceilings"]["turns"], most);
 }
 
 /// ACZ-44：確定する前に書く。確定しなかった印は、次に開いたときに無効になる
@@ -278,7 +285,7 @@ fn a_change_is_refused_when_its_mark_cannot_be_written() {
     fs::create_dir(&file).unwrap();
     assert_eq!(code(set_value(&mut writer, DENY)), "internal");
     assert!(!denied(&place));
-    assert_eq!(code(set_value(&mut writer, DENY)), "internal");
+    assert_eq!(code(set_value(&mut writer, DENY)), "unavailable");
     fs::remove_dir(&file).unwrap();
     fs::rename(&aside, &file).unwrap();
     set_value(&mut writer, DENY).unwrap();
@@ -510,7 +517,7 @@ fn how_long_many_marks_take() {
         drop(writer);
         let from = crate::RestoreFrom::Here(info.id.parse().unwrap());
         clock("戻す", &mut || {
-            crate::restore(&place.root, SystemSource, &from, None, false).unwrap();
+            restore(&place.root, SystemSource, &from, None, false).unwrap();
         });
     }
 }

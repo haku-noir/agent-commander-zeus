@@ -5,9 +5,7 @@ use super::redact::{SECRET, clean, cut, holding, one, run, saying, secrets, stor
 use super::results::{THREAD, save, talk};
 use super::*;
 use crate::table_tests::fill;
-use crate::{
-    RedactError, Redacted, RestoreFrom, Restored, Wish, backups, pending_erasures, restore,
-};
+use crate::{RedactError, Redacted, RestoreFrom, Restored, Wish, backups, pending_erasures};
 
 const KEY: &str = "hunter22-zz";
 
