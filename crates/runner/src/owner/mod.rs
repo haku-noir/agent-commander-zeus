@@ -188,6 +188,8 @@ pub(crate) struct Owner {
     now: Option<Now>,
     /// 「停止した」で止まっていれば、止めた人。
     stopped: Option<Stopper>,
+    /// 作業場所が凍結されている。応答をやめさせ、CLIも閉じる。
+    frozen: bool,
     /// 最後に応答したTurn。
     last: Option<TurnNo>,
     turns: VecDeque<(Token, TurnNo)>,
@@ -195,7 +197,7 @@ pub(crate) struct Owner {
     pending: Pending,
     /// 最後に開いた接続に渡した環境変数。鍵を伏せるために使う。
     env: EnvVars,
-    /// 利用者が、CLIを閉じるよう頼んだ。閉じ終わるまで、次を始めない。
+    /// 利用者が、CLIを閉じるよう頼んだか、作業場所を凍結した。閉じ終わるまで、次を始めない。
     letting_go: bool,
     /// 計画した停止で、応答を待つ時刻。
     leaving: Option<Instant>,
@@ -214,6 +216,7 @@ impl Owner {
             prep: None,
             now: None,
             stopped: None,
+            frozen: false,
             last: None,
             turns: VecDeque::new(),
             asks: HashMap::new(),
@@ -443,6 +446,7 @@ impl Owner {
     fn refresh(&mut self) -> Result<(), End> {
         let thread = self.shared.db.with(|writer| writer.thread(self.who))?;
         let mut holds = thread.iter().flat_map(|t| t.holds().as_slice());
+        self.frozen = holds.clone().any(|hold| *hold == Hold::Frozen);
         self.stopped = holds.find_map(|hold| match hold {
             Hold::Stopped(by) => Some(*by),
             _ => None,
@@ -496,7 +500,15 @@ impl Owner {
     /// 規則に聞いて保存する。
     fn op(&mut self, op: impl FnOnce(&mut Fresh<'_, '_>) -> Op, with: &With) -> Result<Done, End> {
         let who = self.who;
-        let (items, then) = match self.shared.db.ask(|writer| writer.turn(who, op, with)) {
+        self.saved(|writer| writer.turn(who, op, with))
+    }
+
+    fn saved(
+        &mut self,
+        save: impl FnOnce(&mut acz_store::Writer) -> Result<Answer, TurnError>,
+    ) -> Result<Done, End> {
+        let who = self.who;
+        let (items, then) = match self.shared.db.ask(save) {
             Ok(Answer::Changed { items, then }) => (items, then),
             Ok(Answer::Recorded(_)) => return Ok(Done::Recorded),
             Err(Fault::Refused(_, why)) => return Ok(Done::Refused(why)),
@@ -875,6 +887,9 @@ impl Owner {
         if self.standing()? != Standing::Open {
             // 使うことは、もうない。裏の処理が残っていても止める
             self.start_closing();
+        }
+        if self.frozen {
+            self.halt()?;
         }
         if let Some(now) = self.now.as_ref().filter(|_| self.live.is_none()) {
             let (token, no) = (now.tokens[0], now.no);

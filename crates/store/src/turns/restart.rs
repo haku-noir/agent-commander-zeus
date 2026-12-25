@@ -8,7 +8,7 @@ use rusqlite::params;
 use super::names::{id, number};
 use super::read::{self, Depth};
 use super::with::{self, Notice};
-use super::{Ask, Mismatch, Standing, TurnError, Want, With, save, step, time};
+use super::{Ask, Mismatch, Standing, TurnError, Want, With, freeze, save, step, time};
 use crate::Ulid;
 use crate::db::{WriteTx, Writer};
 
@@ -38,6 +38,8 @@ impl Writer {
         self.change(|tx| {
             let kind = count_crash(tx)?;
             let broken = restart(tx, kind, None, remaining)?;
+            // 控えから戻したときは、凍結の印だけが付き直していることがある
+            freeze::fit_holds(tx)?;
             Ok(Started { kind, broken })
         })
     }

@@ -69,8 +69,13 @@ pub(super) fn change(
 
 /// 規則を通さずに止める。起動し直したときに、食い違ったThreadに使う
 pub(super) fn stop(tx: &mut WriteTx<'_>, who: ThreadId, hold: Hold) -> Result<(), TurnError> {
+    only(tx, who, Save::AddHold(hold))
+}
+
+/// 規則を通さずに、一つだけを書く
+pub(super) fn only(tx: &mut WriteTx<'_>, who: ThreadId, one: Save) -> Result<(), TurnError> {
     let now = time::read(&tx.now())?;
-    let saves = [BoardSave::Thread(who, Save::AddHold(hold))];
+    let saves = [BoardSave::Thread(who, one)];
     change(tx, &saves, now, &With::default(), None)?;
     Ok(())
 }

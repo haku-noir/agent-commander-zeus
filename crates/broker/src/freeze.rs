@@ -2,12 +2,13 @@
 //!
 //! 凍結は、次の順に行う。
 //!
-//! 1. [`Broker::freeze`]：印を保存する。ここから、pushと実行の規則は、もう効いている。
-//! 2. サーバーが、返された会話を止める。動いているプロセスは、開いているファイルへ書き続けられるため。
+//! 1. [`Broker::mark_frozen`]：印と、会話を止める理由を保存する。ここから、pushと実行の規則は、もう効いていて、
+//!    会話は次を始めない。
+//! 2. サーバーが、応答をやめさせ、CLIが終わるのを待つ。動いているプロセスは、開いているファイルへ書き続けられるため。
 //! 3. [`Broker::ban_frozen`]：OSの設定を付ける。
 //!
-//! 解除（[`Broker::thaw`]）は、OSの設定を外してから、印を消す。どこで落ちても、印は残り、
-//! [`Broker::mend_frozen`] が、始め直した後に裏で付け直す。
+//! 解除（[`Broker::ask_thaw`] と [`Broker::thaw_asked`]）は、OSの設定を外してから、印と理由を消す。どこで落ちても、
+//! どちらも残り、[`Broker::mend_frozen`] が、始め直した後に裏で付け直す。
 //!
 //! 同じリポジトリの付け外しは、一つずつ行う。最後の利用者の操作のとおりになるよう、操作のたびに番号を進め、
 //! 後から別の操作があったものは、途中でやめる。
@@ -21,7 +22,7 @@ use acz_os_platform::{
     lift_write_ban, write_ban,
 };
 use acz_rules::ThreadId;
-use acz_store::{ChangeError, Notice};
+use acz_store::{Applied, ChangeError, Notice, Operation};
 use acz_workspace_git::Reading;
 use serde_json::json;
 
@@ -67,6 +68,13 @@ pub struct FreezeReport {
     pub more: u64,
 }
 
+/// 頼まれた解除。後から別の操作があれば、行わない。
+#[derive(Debug)]
+pub struct Thawing {
+    repository: String,
+    mine: u64,
+}
+
 /// 凍結の前に、済ませておくか決めるためのもの。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BeforeFreeze {
@@ -107,15 +115,23 @@ impl<B: Books> Broker<B> {
         })
     }
 
-    /// 凍結の印を保存する。待っているpushの確認は取り下げ、まとめての許しは終わる。
+    /// 凍結の印を保存し、その作業場所を使っている会話を、次を始めないようにする。待っているpushの確認は取り下げ、
+    /// まとめての許しは終わる。サーバーが止まりかけていれば `None`
     ///
-    /// その作業場所を使っている会話を返す。**止めてから**、[`Self::ban_frozen`] を呼ぶ。
-    pub fn freeze(&self, repository: &str) -> Result<Vec<ThreadId>, String> {
+    /// 会話の応答とCLIが終わってから、[`Self::ban_frozen`] を呼ぶ。
+    pub fn mark_frozen(
+        &self,
+        operation: &Operation<'_>,
+        repository: &str,
+    ) -> Option<Result<Applied, ChangeError>> {
         let turn = self.0.freezing.turn(repository);
-        self.0.change(|w| {
-            let threads = w.freeze_repository(repository)?;
-            *lock(&turn.asked) += 1;
-            Ok(threads)
+        self.0.books.with(|w| {
+            let done = w.freeze_repository(operation, repository)?;
+            // 送り直しは、後の操作を追い越さない
+            if matches!(done, Applied::First(_)) {
+                *lock(&turn.asked) += 1;
+            }
+            Ok(done)
         })
     }
 
@@ -126,19 +142,39 @@ impl<B: Books> Broker<B> {
         self.0.ban(repository, true)
     }
 
+    /// 解除を頼まれた。順番だけを決めて、すぐ返す。同じ頼みの送り直しなら、行うことはない。サーバーが止まりかけて
+    /// いれば `None`
+    pub fn ask_thaw(
+        &self,
+        operation: &Operation<'_>,
+        repository: &str,
+    ) -> Option<Result<Option<Thawing>, ChangeError>> {
+        let turn = self.0.freezing.turn(repository);
+        self.0.books.with(|w| {
+            if w.is_frozen(repository)?.is_none() {
+                return Err(ChangeError::NotThere("リポジトリ"));
+            }
+            let done = w.apply(operation, |_| Ok::<_, ChangeError>(vec![]))?;
+            Ok(matches!(done, Applied::First(_)).then(|| {
+                let mut asked = lock(&turn.asked);
+                *asked += 1;
+                Thawing {
+                    repository: repository.into(),
+                    mine: *asked,
+                }
+            }))
+        })
+    }
+
     /// OSの設定を外してから、凍結の印を消す。凍結していなくても、残っている設定を外す。
     ///
-    /// 見つからない場所があっても、解除する。二つ目は、作業場所を使っている会話。解除しなかったなら空。
-    pub fn thaw(&self, repository: &str) -> Result<(FreezeReport, Vec<ThreadId>), String> {
+    /// 見つからない場所があっても、解除する。二つ目は、続けられるようになった会話。解除しなかったなら空。
+    pub fn thaw_asked(&self, thawing: &Thawing) -> Result<(FreezeReport, Vec<ThreadId>), String> {
+        let Thawing { repository, mine } = thawing;
         let turn = self.0.freezing.turn(repository);
-        let mine = self.0.change(|_| {
-            let mut asked = lock(&turn.asked);
-            *asked += 1;
-            Ok(*asked)
-        })?;
         let (report, threads) = {
             let _work = lock(&turn.work);
-            if self.0.change(|_| Ok(*lock(&turn.asked)))? != mine {
+            if self.0.change(|_| Ok(*lock(&turn.asked)))? != *mine {
                 return Ok(Default::default());
             }
             let mut report = self.0.each_place(repository, &lift_write_ban)?;
@@ -146,10 +182,11 @@ impl<B: Books> Broker<B> {
             self.0.stop.at("lifted");
             let threads = self.0.change(|w| {
                 // 外している間に、利用者がまた凍結したら、印を消さない。設定は、その凍結が付け直す。
-                match *lock(&turn.asked) == mine {
-                    true => w.thaw_repository(repository).map(Some),
-                    false => Ok(None),
+                if *lock(&turn.asked) != *mine {
+                    return Ok(None);
                 }
+                w.thaw_repository(repository)?;
+                Ok(Some(w.repository_threads(repository)?))
             })?;
             report.done = threads.is_some();
             (report, threads.unwrap_or_default())
@@ -188,7 +225,7 @@ impl<B: Books> Broker<B> {
 }
 
 impl<B: Books> Inner<B> {
-    fn change<T>(
+    pub(crate) fn change<T>(
         &self,
         work: impl FnOnce(&mut acz_store::Writer) -> Result<T, ChangeError>,
     ) -> Result<T, String> {

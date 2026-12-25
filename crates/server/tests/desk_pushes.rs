@@ -1,6 +1,6 @@
-//! pushの許可と、まとめての許し。本物のサーバーを、画面の口だけで動かす。
+//! pushの許可、まとめての許し、凍結と解除。本物のサーバーを、画面の口だけで動かす。
 //!
-//! 送るのは、一時フォルダの中のリポジトリだけ。
+//! 送るのも、凍結するのも、一時フォルダの中のリポジトリだけ。
 
 mod common;
 
@@ -8,12 +8,23 @@ use std::ops::Deref;
 use std::time::{Duration, Instant};
 
 use acz_fake_provider::harness::Script;
+use acz_os_platform::{BanError, lift_write_ban, write_ban};
 use serde_json::{Value, json};
 
 use common::live::*;
 
 const KIND: Kind = Kind::Claude;
+const HOLDS: &str = "SELECT group_concat(reason) FROM thread_holds";
+/// このOSで、書き込みの拒否を付けられるか。
+fn can_ban() -> bool {
+    !matches!(write_ban(&std::env::temp_dir()), Err(BanError::Unsupported))
+}
 
+/// 凍結の印と、会話の理由。
+const BOTH: &str = "SELECT (SELECT count(*) FROM repositories WHERE frozen_at IS NOT NULL)
+    || (SELECT count(*) FROM thread_holds WHERE reason = 'frozen')";
+
+/// どう終わっても、凍結のOSの設定を外してから捨てる。
 struct Yard {
     house: House,
     repository: String,
@@ -24,6 +35,12 @@ impl Deref for Yard {
 
     fn deref(&self) -> &House {
         &self.house
+    }
+}
+
+impl Drop for Yard {
+    fn drop(&mut self) {
+        let _ = lift_write_ban(&self.house.at("work"));
     }
 }
 
@@ -84,6 +101,15 @@ impl Yard {
         assert_eq!(told.status, 200, "{told:?}");
     }
 
+    /// 凍結か解除を頼む。
+    #[track_caller]
+    fn press(&self, what: &str) -> Value {
+        self.done(
+            &self.of(&format!("/{what}")),
+            json!({ "operation": new_operation() }),
+        )
+    }
+
     #[track_caller]
     fn wait(&self, path: &str, ready: impl Fn(&Value) -> bool) -> Value {
         let end = Instant::now() + LIMIT;
@@ -96,6 +122,22 @@ impl Yard {
             // 読むたびに、新しい接続を使う。短いと、同時に流したときに、PCの接続の番号を使い切る
             std::thread::sleep(Duration::from_millis(300));
         }
+    }
+
+    /// 仕事が終わるのを待ち、結果を返す。
+    #[track_caller]
+    fn finished(&self, kind: &str) -> Value {
+        let find = |all: &Value| {
+            let all = all["works"].as_array().unwrap().iter();
+            let mut mine = all.filter(|one| one["kind"] == kind);
+            mine.next().cloned().unwrap_or_default()
+        };
+        let all = self.wait("/api/v1/works", |all| {
+            !["running", ""].contains(&find(all)["state"].as_str().unwrap_or_default())
+        });
+        let mine = find(&all);
+        assert_eq!(mine["state"], "done", "{mine}");
+        mine["result"].clone()
     }
 
     /// `branch` への、調べ終えた確認の番号。
@@ -127,6 +169,22 @@ impl Yard {
             .unwrap_or_default()
             .lines()
             .count()
+    }
+
+    fn can_write(&self) -> bool {
+        let file = self.at("work/written.txt");
+        let done = std::fs::write(&file, "x").is_ok();
+        let _ = std::fs::remove_file(file);
+        done
+    }
+
+    #[track_caller]
+    fn until_writable(&self, want: bool) {
+        let end = Instant::now() + LIMIT;
+        while self.can_write() != want {
+            assert!(Instant::now() < end, "{want}\n{}", self.picture());
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -353,4 +411,205 @@ fn acz_31_a_kill_right_after_the_answer_sends_nothing_twice() {
             other => panic!("{wait} {other} {arrived}\n{}", yard.picture()),
         }
     }
+}
+
+/// 止める準備を始めたら、許可も凍結も受けない。確認は待ったまま残る
+#[test]
+fn nothing_is_begun_while_the_server_is_leaving() {
+    let script = KIND.begin(Script::new().with(launch(1)));
+    let (yard, live) = Yard::new(&push_to(script, "a").then("hold"));
+    yard.set(json!({ "audience": "private" }));
+    yard.say("一番");
+    let a = yard.asked("a");
+    yard.wait_do("hold");
+    live.ask_to_stop();
+    live.until_said("応答が終わるのを待って止める", 1);
+    let new = || json!({ "operation": new_operation() });
+    for (path, body) in [
+        (push(&a, "allow"), json!({})),
+        (push(&a, "deny"), json!({})),
+        (yard.of("/freeze"), new()),
+        (yard.of("/thaw"), new()),
+    ] {
+        assert_eq!(
+            refused(&yard.post(&path, body)),
+            (503, "unavailable", NOTHING),
+            "{path}"
+        );
+    }
+    assert_eq!(yard.one("SELECT state FROM approvals"), "waiting");
+    assert_eq!((yard.one(BOTH).as_str(), yard.updates("a")), ("00", 0));
+}
+
+/// ACZ-35：応答をやめさせ、CLIが終わってから、書けないようにする。凍結している間は次を始めず、解除すると続く
+#[test]
+fn acz_35_a_frozen_place_stops_its_talks_until_it_is_thawed() {
+    if !can_ban() {
+        return;
+    }
+    let script = KIND.begin(Script::new().with(launch(1)));
+    let script = push_to(script, "a").with(text("途中")).then("hold");
+    let (yard, _live) = Yard::new(&answers(script.with(launch(2)), 2));
+    yard.say("一番");
+    let a = yard.asked("a");
+    yard.wait_do("hold");
+    std::fs::write(yard.at("work/half.txt"), "書きかけ").unwrap();
+    yard.done(&yard.of("/look"), json!({}));
+    let look = yard.finished("look");
+    assert_eq!(look["gone"], json!([]));
+    assert!(look["places"][0]["unsaved"].as_u64() >= Some(1), "{look}");
+    yard.say("二番");
+
+    let pids = yard.cli_pids();
+    let freeze = json!({ "operation": new_operation() });
+    let begun = Instant::now();
+    let told = yard.done(&yard.of("/freeze"), freeze.clone());
+    // 終わるのを待たせない。印と理由は、返事の前に付いている
+    assert_eq!(
+        (&told["again"], &told["work"]["state"]),
+        (&json!(false), &json!("running"))
+    );
+    assert!(
+        begun.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        begun.elapsed()
+    );
+    assert_eq!(
+        (yard.one(BOTH).as_str(), yard.one(HOLDS).as_str()),
+        ("11", "frozen")
+    );
+    let again = yard.done(&yard.of("/freeze"), freeze);
+    assert_eq!(
+        (&again["again"], &again["work"]["kind"]),
+        (&json!(true), &json!("freeze"))
+    );
+    let ended = yard.finished("freeze");
+    assert_eq!(
+        (&ended["done"], &ended["still_running"], &ended["unreached"]),
+        (&json!(true), &json!([]), &json!([])),
+        "{ended}"
+    );
+    yard.assert_ended(&pids);
+    assert!(!yard.can_write());
+    assert_eq!(yard.one(HOLDS), "frozen");
+    assert_eq!(yard.one(STATES), "interrupted:stopped waiting");
+    // 待っていた確認は取り下げてある。会話も作れず、利用者の操作でも、理由は外れない
+    assert_eq!(yard.post(&push(&a, "allow"), json!({})).status, 409);
+    let release = json!({ "operation": new_operation(), "reason": "frozen" });
+    assert_eq!(yard.post(&yard.thread("release"), release).status, 409);
+    yard.say("三番");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!((yard.arrivals("二番"), yard.arrivals("三番")), (0, 0));
+    yard.done(&yard.of("/check"), json!({}));
+    assert_eq!(yard.finished("check")["unreached"], json!([]));
+
+    assert_eq!(yard.press("thaw")["again"], json!(false));
+    assert_eq!(yard.finished("thaw")["done"], json!(true));
+    assert!(yard.can_write());
+    yard.settle();
+    assert_eq!(
+        (yard.one(BOTH).as_str(), yard.one(HOLDS).as_str()),
+        ("00", "")
+    );
+    assert_eq!((yard.arrivals("二番"), yard.arrivals("三番")), (1, 1));
+    // 前の応答が切れたことを、続きの入力と一緒に知らせる
+    assert_eq!(yard.arrivals("利用者が止めたので、途中で終わっている"), 1);
+    for (what, status) in [("/freeze", 404), ("/thaw", 404), ("/look", 404)] {
+        let path = format!("/api/v1/repositories/none{what}");
+        let body = match what {
+            "/look" => json!({}),
+            _ => json!({ "operation": new_operation() }),
+        };
+        assert_eq!(yard.post(&path, body).status, status, "{what}");
+    }
+}
+
+/// 続けて押しても、最後に押したとおりになる。印、会話の理由、OSの設定がそろう
+#[test]
+fn acz_35_the_last_press_decides_everything() {
+    if !can_ban() {
+        return;
+    }
+    let (yard, _live) = Yard::new(&answers(Script::new(), 6));
+    for (gap, presses) in [
+        (0, &["freeze", "thaw"][..]),
+        (0, &["freeze", "thaw", "freeze"]),
+        (300, &["thaw", "freeze", "thaw"]),
+        (
+            0,
+            &[
+                "freeze", "thaw", "freeze", "thaw", "freeze", "thaw", "freeze",
+            ],
+        ),
+        (100, &["thaw", "freeze", "freeze", "thaw"]),
+    ] {
+        for what in presses {
+            yard.press(what);
+            std::thread::sleep(Duration::from_millis(gap));
+        }
+        let last = *presses.last().unwrap();
+        assert_eq!(yard.finished(last)["done"], json!(true), "{presses:?}");
+        let frozen = last == "freeze";
+        let want = if frozen { "11" } else { "00" };
+        assert_eq!(yard.one(BOTH), want, "{presses:?}");
+        assert_eq!(yard.can_write(), !frozen, "{presses:?}");
+        let other = if frozen { "thaw" } else { "freeze" };
+        let works = yard.get("/api/v1/works").to_string();
+        assert!(!works.contains(&format!("\"{other}\"")), "{works}");
+    }
+    yard.say("一番");
+    yard.settle();
+    assert_eq!(yard.one(STATES), "completed");
+}
+
+/// 凍結と解除のどこで落ちても、印と会話の理由はそろっている。印が残れば、始め直した後に付け直す
+#[test]
+fn acz_35_a_kill_while_freezing_or_thawing_leaves_no_half() {
+    if !can_ban() {
+        return;
+    }
+    let script = Script::new().with(launch(1));
+    let script = KIND.begin(script).with(text("途中")).then("hold");
+    let (yard, mut live) = Yard::new(&answers(script.with(launch(2)), 8));
+    yard.say("一番");
+    yard.wait_do("hold");
+    yard.until("SELECT count(received_at) FROM turns", "1");
+    // 続けて落ちたとは、数えさせない
+    let start = || {
+        yard.sql("UPDATE meta SET crashed_at = NULL");
+        yard.start()
+    };
+    for wait in [0, 300, 1200, 2500] {
+        yard.press("freeze");
+        std::thread::sleep(Duration::from_millis(wait));
+        live.kill();
+        assert_eq!(yard.one(BOTH), "11", "{wait}");
+        live = start();
+        assert_eq!(yard.one(BOTH), "11", "{wait}");
+        yard.until_writable(false);
+        yard.assert_ended(&yard.cli_pids());
+
+        yard.press("thaw");
+        std::thread::sleep(Duration::from_millis(wait / 4));
+        live.kill();
+        let left = yard.one(BOTH);
+        assert!(["11", "00"].contains(&left.as_str()), "{wait} {left}");
+        live = start();
+        assert_eq!(yard.one(BOTH), left, "{wait}");
+        yard.until_writable(left == "00");
+        if left == "11" {
+            yard.press("thaw");
+            yard.finished("thaw");
+        }
+        assert_eq!(
+            (yard.one(BOTH).as_str(), yard.can_write()),
+            ("00", true),
+            "{wait}"
+        );
+    }
+    yard.say("二番");
+    yard.settle();
+    assert_eq!(yard.arrivals("二番"), 1);
+    assert_eq!(yard.one(STATES), "interrupted:server_crash completed");
+    yard.check();
 }

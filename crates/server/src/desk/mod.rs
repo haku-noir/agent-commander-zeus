@@ -50,6 +50,9 @@ use works::Works;
 /// 使えるプロバイダの名前。接続、会話の行、会話の値で、同じ名前を使う。
 pub const PROVIDERS: [&str; 3] = ["claude", "codex", "agy"];
 
+/// 凍結したときに、開いている途中だったCLIのために、余分に待つ時間。
+const OPENING: Duration = Duration::from_secs(10);
+
 /// 動いている間は変わらない、場所と口。
 #[derive(Debug, Clone)]
 pub struct Here {
@@ -105,6 +108,8 @@ pub struct Desk {
     pub tickets: open::Codes,
     pub changes: Changes,
     pub works: Works,
+    /// 凍結で、会話の応答とCLIが終わるのを待つ上限。
+    pub halting: Duration,
     /// 始めたときの様子。
     pub started: RestartKind,
     /// 最後に使った時刻を、DBに書いた時。
@@ -151,7 +156,10 @@ impl Desk {
             config: UserConfig::default(),
             limits: settings.push.clone(),
         });
-        let pushes = broker.and_then(|broker| Pushes::start(broker, started.kind));
+        let pushes = broker.and_then(|broker| {
+            broker.mend_frozen();
+            Pushes::start(broker, started.kind)
+        });
         let pushes = pushes.map_err(|error| format!("pushの仲介を始められない: {error}"))?;
         let desk = Self {
             here: here.clone(),
@@ -162,6 +170,10 @@ impl Desk {
             tickets: open::Codes::tickets(),
             works: Works::new(changes.clone()),
             changes,
+            halting: {
+                let process = &settings.process;
+                process.stop_limit + process.keep_after_answer + process.exit_limit + OPENING
+            },
             started: started.kind,
             browsers: Mutex::default(),
             reader,

@@ -5,6 +5,7 @@ use acz_rules::{Audience, PushPolicy, RepositoryRule, ThreadId};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
+use super::freeze::fit_holds;
 use super::names::{id, number};
 use super::push::{KnownRepository, PushFrom, known_repositories, repository};
 use super::with::{self, Notice};
@@ -221,6 +222,8 @@ impl Writer {
                     (me, true)
                 }
             };
+            // 別のリポジトリに結び付け直すと、凍結が移ることがある
+            fit_holds(tx)?;
             let sql = "SELECT rev FROM workspaces WHERE id = ?1";
             let rev: i64 = tx.conn().query_row(sql, [&me], |row| row.get(0))?;
             Ok(vec![item("workspace", &me, Some(rev), created)])

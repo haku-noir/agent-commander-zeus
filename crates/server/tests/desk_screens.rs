@@ -260,6 +260,10 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", format!("{grant}/revoke")),
         ("GET", "/api/v1/repositories".into()),
         ("PATCH", "/api/v1/repositories/r".into()),
+        ("POST", "/api/v1/repositories/r/look".into()),
+        ("POST", "/api/v1/repositories/r/freeze".into()),
+        ("POST", "/api/v1/repositories/r/thaw".into()),
+        ("POST", "/api/v1/repositories/r/check".into()),
         ("GET", "/api/v1/works".into()),
     ]
 }

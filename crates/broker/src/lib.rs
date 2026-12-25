@@ -42,7 +42,7 @@ use acz_store::{
 use acz_workspace_git::UserConfig;
 
 pub use equip::{Equipment, agent_environment, check_equipment};
-pub use freeze::{BeforeFreeze, FreezeReport, PlaceBefore};
+pub use freeze::{BeforeFreeze, FreezeReport, PlaceBefore, Thawing};
 
 use meet::Refused;
 

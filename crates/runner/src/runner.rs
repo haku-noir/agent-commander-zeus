@@ -221,6 +221,19 @@ impl Runner {
         self.shared.wait_empty(Instant::now() + wait)
     }
 
+    /// 凍結した会話の持ち主に、すぐ見直させる。応答をやめさせ、CLIを閉じる。頼まなくても、次の見張りで行う。
+    pub fn halt_frozen(&self, who: &[ThreadId]) {
+        let seated = self.shared.seated();
+        for who in who.iter().filter(|who| seated.contains(who)) {
+            self.shared.tell(*who, Msg::Check);
+        }
+    }
+
+    /// これらのうち、応答、準備、CLIのどれかが、まだ終わっていない会話。なくなるのを `wait` まで待つ。
+    pub fn still_going(&self, who: &[ThreadId], wait: Duration) -> Vec<ThreadId> {
+        self.shared.wait_gone(who, Instant::now() + wait)
+    }
+
     /// 計画した停止を始め、閉じ終わるまで待つ。返すのは、待っても閉じ終わらなかった会話の数。
     pub fn wind_down(&self, limit: Duration) -> usize {
         let end = self.leave(limit);

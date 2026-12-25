@@ -1,16 +1,18 @@
 //! リポジトリの凍結の印（docs/DETAIL.md 10章）。OSの設定は、`acz-broker` が組み合わせる。
 //!
 //! 効いているまとめての許しは、印を付けると、表の決まりで終わる。
+//!
+//! 会話を止める理由「凍結」は、印と同じ確定で付け外しする。どこで落ちても、片方だけが残ることはない。
 
-use acz_rules::ThreadId;
+use acz_rules::{Hold, Op, ReleasedBy, Save, Stopper, ThreadId};
 use rusqlite::{OptionalExtension, params};
 
-use super::names::number;
+use super::names::{id, number};
 use super::push::{settle, tell};
 use super::read::rows;
-use super::{ChangeError, TurnError};
-use crate::Ulid;
+use super::{Answer, Ask, ChangeError, TurnError, With, save, step};
 use crate::db::{WriteTx, Writer};
+use crate::{Applied, Operation, Ulid};
 
 const REPOSITORY: ChangeError = ChangeError::NotThere("リポジトリ");
 
@@ -22,11 +24,16 @@ pub struct RepositoryPlace {
 }
 
 impl Writer {
-    /// 凍結の印を付け、待っているpushの確認を取り下げて、会話に知らせる。もう凍結していても、同じに行う。
+    /// 凍結の印を付け、その作業場所を使っている会話を「凍結」で止める。待っているpushの確認は取り下げて、会話に
+    /// 知らせる。もう凍結していても、同じに行う。
     ///
-    /// その作業場所を使っている会話を返す。会話を止めるのは、呼んだ側
-    pub fn freeze_repository(&mut self, repository: &str) -> Result<Vec<ThreadId>, ChangeError> {
-        self.change(|tx| {
+    /// 応答しているものは、次を始めないだけで、まだ動いている。やめさせるのは、実行係
+    pub fn freeze_repository(
+        &mut self,
+        operation: &Operation<'_>,
+        repository: &str,
+    ) -> Result<Applied, ChangeError> {
+        self.apply(operation, |tx| {
             let at = tx.now();
             let sql = "UPDATE repositories SET frozen_at = ifnull(frozen_at, ?2) WHERE id = ?1";
             if tx.conn().execute(sql, params![repository, at])? == 0 {
@@ -46,18 +53,53 @@ impl Writer {
                 settle(tx, push, "withdrawn", Some("リポジトリを凍結した"))?;
                 tell(tx, ThreadId(number(&who)?), push)?;
             }
-            Ok(threads_in(tx, repository)?)
+            fit_holds(tx)?;
+            Ok(vec![])
         })
     }
 
-    /// 凍結の印を消す。その作業場所を使っている会話を返す
-    pub fn thaw_repository(&mut self, repository: &str) -> Result<Vec<ThreadId>, ChangeError> {
+    /// 凍結の印を消し、その作業場所を使っている会話を、続けられるようにする
+    pub fn thaw_repository(&mut self, repository: &str) -> Result<(), ChangeError> {
         self.change(|tx| {
             let sql = "UPDATE repositories SET frozen_at = NULL WHERE id = ?1";
             if tx.conn().execute(sql, [repository])? == 0 {
                 return Err(REPOSITORY);
             }
-            Ok(threads_in(tx, repository)?)
+            Ok(fit_holds(tx)?)
+        })
+    }
+
+    /// その作業場所を使っている会話。片付けたものは入らない
+    pub fn repository_threads(&self, repository: &str) -> Result<Vec<ThreadId>, TurnError> {
+        let sql = "SELECT t.id FROM threads AS t JOIN workspaces AS w ON w.id = t.workspace_id
+                   WHERE w.repository_id = ?1 AND t.archived_at IS NULL AND t.deleted_at IS NULL
+                   ORDER BY t.id";
+        let found: Vec<String> = rows(&self.conn, sql, [repository], |row| row.get(0))?;
+        found.iter().map(|id| Ok(ThreadId(number(id)?))).collect()
+    }
+
+    /// 凍結したので、応答をやめさせる。止める理由は「凍結」だけにし、解除すると続けられるようにする。
+    ///
+    /// 会話の持ち主だけが呼ぶ
+    pub fn stop_frozen(&mut self, who: ThreadId) -> Result<Answer, TurnError> {
+        self.change(|tx| {
+            let sql = "SELECT 1 FROM thread_holds WHERE thread_id = ?1 AND reason = 'stopped'
+                       AND peer IS NULL";
+            let stopped = tx.conn().prepare_cached(sql)?.exists([id(who.0)])?;
+            let (by, unwritten) = (Stopper::User, None);
+            let with = With {
+                end_note: Some("作業場所を凍結したので、応答をやめさせた".into()),
+                ..With::default()
+            };
+            let answer = step(tx, Ask::Op(who, Op::Stop { by, unwritten }), &with)?;
+            if !stopped {
+                let release = Op::Release {
+                    hold: Hold::Stopped(by),
+                    by: ReleasedBy::User,
+                };
+                step(tx, Ask::Op(who, release), &With::default())?;
+            }
+            Ok(answer)
         })
     }
 
@@ -94,11 +136,34 @@ impl Writer {
     }
 }
 
-/// 片付けていない会話だけ
-fn threads_in(tx: &WriteTx<'_>, repository: &str) -> Result<Vec<ThreadId>, TurnError> {
-    let sql = "SELECT t.id FROM threads AS t JOIN workspaces AS w ON w.id = t.workspace_id
-               WHERE w.repository_id = ?1 AND t.archived_at IS NULL AND t.deleted_at IS NULL
+/// 「凍結」の理由を、凍結したリポジトリの作業場所を使う会話だけに付ける。片付けた会話には、始めるものがない
+pub(super) fn fit_holds(tx: &mut WriteTx<'_>) -> Result<(), TurnError> {
+    let sql = "SELECT t.id, r.frozen_at IS NOT NULL FROM threads AS t
+               JOIN workspaces AS w ON w.id = t.workspace_id
+               LEFT JOIN repositories AS r ON r.id = w.repository_id
+               WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND (r.frozen_at IS NOT NULL)
+                   <> EXISTS (SELECT 1 FROM thread_holds WHERE thread_id = t.id AND reason = 'frozen')
                ORDER BY t.id";
-    let found: Vec<String> = rows(tx.conn(), sql, [repository], |row| row.get(0))?;
-    found.iter().map(|id| Ok(ThreadId(number(id)?))).collect()
+    let differ: Vec<(String, bool)> =
+        rows(tx.conn(), sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    for (who, frozen) in differ {
+        let who = ThreadId(number(&who)?);
+        let (hold, by) = (Hold::Frozen, ReleasedBy::Cleared);
+        let (op, only) = match frozen {
+            true => (Op::Hold(hold), Save::AddHold(hold)),
+            false => (Op::Release { hold, by }, Save::RemoveHold(hold)),
+        };
+        tx.conn().execute_batch("SAVEPOINT fit_hold")?;
+        match step(tx, Ask::Op(who, op), &With::default()) {
+            Ok(_) => {}
+            // 記録の食い違った会話が一つあっても、凍結と解除はできるようにする
+            Err(TurnError::Mismatch(_)) => {
+                tx.conn().execute_batch("ROLLBACK TO fit_hold")?;
+                save::only(tx, who, only)?;
+            }
+            Err(error) => return Err(error),
+        }
+        tx.conn().execute_batch("RELEASE fit_hold")?;
+    }
+    Ok(())
 }
