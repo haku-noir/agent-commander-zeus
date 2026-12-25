@@ -2,8 +2,6 @@
 //!
 //! プロバイダが何を「始めた」「読んだ」「終えた」と言ったかを、入力の番号（[`Token`]）つきの
 //! 合図（[`Signal`]）で伝える。判断も保存もしない。
-//!
-//! 上の階層の `ProviderAdapter` と `NormalizedStreamEvent` は、前の形の接続。どのサーバーも使わない。
 
 mod asks;
 mod process;

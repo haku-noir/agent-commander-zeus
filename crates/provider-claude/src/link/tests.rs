@@ -640,3 +640,20 @@ fn the_arguments_are_given_whole_every_time() {
     let resumed = launch_args(&spec).unwrap();
     assert_eq!(resumed[plain.len()..], ["--resume", "abc"]);
 }
+#[test]
+fn text_only_input_stays_a_plain_string() {
+    assert_eq!(content_of(&TurnInput::text("やあ")).unwrap(), json!("やあ"));
+    let missing = TurnInput {
+        text: "図".into(),
+        attachments: vec![acz_provider_traits::TurnAttachment {
+            id: "a".into(),
+            mime: "image/png".into(),
+            filename: "a.png".into(),
+            path: "acz-no-such-file.png".into(),
+        }],
+    };
+    assert!(matches!(
+        content_of(&missing),
+        Err(ProviderError::Transport(_))
+    ));
+}

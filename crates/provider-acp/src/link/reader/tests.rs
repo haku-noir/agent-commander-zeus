@@ -594,3 +594,22 @@ fn the_point_of_a_fork_is_the_last_thing_said() {
         assert_eq!(talk.reader.replayed(), None);
     }
 }
+
+#[test]
+fn one_time_options_are_preferred_and_nothing_is_invented() {
+    let options = json!([
+        { "optionId": "always", "kind": "allow_always" },
+        { "optionId": "once", "kind": "allow_once" },
+        { "optionId": "no", "kind": "reject_once" },
+    ]);
+    assert_eq!(choose_option(&options, true).as_deref(), Some("once"));
+    assert_eq!(choose_option(&options, false).as_deref(), Some("no"));
+    let only_allow = json!([{ "optionId": "always", "kind": "allow_always" }]);
+    assert_eq!(choose_option(&only_allow, true).as_deref(), Some("always"));
+    assert_eq!(
+        choose_option(&only_allow, false),
+        None,
+        "拒否の選択肢が無ければ選ばない"
+    );
+    assert_eq!(choose_option(&Value::Null, true), None);
+}

@@ -388,3 +388,17 @@ fn a_missing_program_is_a_spawn_error() {
     let opened = connector.open(trial.spec.clone());
     assert!(matches!(opened, Err(ProviderError::Spawn(_))));
 }
+
+#[test]
+fn point_requires_qualified_version_and_capabilities() {
+    let mut init = json!({"agentInfo":{"version":"1.5.28"},"agentCapabilities":{"sessionCapabilities":{"fork":{}},"loadSession":true}});
+    assert!(supports_point("agy", &init));
+    assert!(!supports_point("other", &init));
+    for version in ["1.5.27", "1.5.28-beta", ""] {
+        init["agentInfo"]["version"] = json!(version);
+        assert!(!supports_point("agy", &init));
+    }
+    init["agentInfo"]["version"] = json!("1.5.29");
+    init["agentCapabilities"]["sessionCapabilities"] = json!({});
+    assert!(!supports_point("agy", &init));
+}

@@ -3,6 +3,10 @@
 //! 始めるたびに、尋ねるモードにして、効いていることを確かめる。確かめられなければ、始めない。
 
 mod acts;
+mod intent;
+mod options;
+mod prompt;
+mod quota;
 mod reader;
 #[cfg(test)]
 #[path = "../../../provider-traits/tests/support/show.rs"]
@@ -21,11 +25,38 @@ use acz_provider_traits::link::{
 use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::{Value, json};
 
-use crate::{
-    ConfigOption, ConfigOptions, SUPPORTED_PROTOCOL_VERSIONS, prompt_of, quota_windows_of_usage,
-    supports_point,
-};
+use options::{ConfigOption, ConfigOptions};
+use prompt::prompt_of;
+use quota::quota_windows_of_usage;
 use reader::{ASKING, AcpReader, Call, Setup, mode_of};
+
+/// このクライアントが話せる ACP の版。新しい順。
+const SUPPORTED_PROTOCOL_VERSIONS: &[i64] = &[1];
+
+fn text_of(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+// 古い agy は session/fork を宣言していても、途中の位置を無視する。
+fn supports_point(provider: &str, init: &Value) -> bool {
+    let caps = &init["agentCapabilities"];
+    let Some(version) = init["agentInfo"]["version"].as_str() else {
+        return false;
+    };
+    let Ok(numbers) = version
+        .trim_start_matches('v')
+        .split('.')
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    provider == "agy"
+        && numbers.len() == 3
+        && numbers.as_slice() >= &[1, 5, 28][..]
+        && caps["sessionCapabilities"]["fork"].is_object()
+        && caps["loadSession"] == true
+}
 
 /// 会話を開くまでの、返事 1 つを待つ上限。
 const OPEN_LIMIT: Duration = Duration::from_secs(60);
