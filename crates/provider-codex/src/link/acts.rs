@@ -4,7 +4,7 @@ use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Outer, Shell, ToolAct, Unwrapped, unwrap_shell};
 use serde_json::{Value, json};
 
-use crate::text_of;
+use super::text_of;
 
 /// 道具として伝える項目か。
 pub(super) fn is_tool(item: &Value) -> bool {

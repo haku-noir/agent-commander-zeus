@@ -4,7 +4,7 @@ A local app that launches several AI agents and manages their conversations, req
 
 [日本語](README.md)
 
-> Work in progress. Not usable yet.
+> Work in progress. A small screen lets you try conversations, permissions, push confirmations and freezing a workspace. Not ready for everyday work.
 
 ## Goals
 
@@ -29,6 +29,30 @@ You need Rust and Node.js.
 cd apps/web && npm ci && npm run build && cd ../..
 cargo build --release
 ```
+
+This puts `acz-server` (the server), `acz` (the terminal command) and `git-remote-acz` (receives pushes from agents) in `target/release/`. Keep the three in the same folder.
+
+## Getting started
+
+You need Git and the CLIs of the providers you use (`claude`, `codex`, `agy`), already signed in.
+
+```sh
+# 1. Create the data (only once). It prints where
+target/release/acz-server --create
+
+# 2. Start the server
+target/release/acz-server --web apps/web/dist
+
+# 3. In another terminal, open the screen
+target/release/acz open
+```
+
+4. Register a folder under 「作業場所」 (workspaces), then start a conversation under 「会話」. The screen is in Japanese.
+
+- Each browser needs `acz open` only the first time. A link works once, within 60 seconds. After that, open `http://127.0.0.1:4420/`.
+- To stop, press Ctrl-C in the server's terminal. It waits for the current answers; press it again to interrupt them.
+- Use `--data <folder>` or `ACZ_DATA` to change where the data is, and `ACZ_CONFIG` for the settings folder. See [acz.example.toml](acz.example.toml).
+- `--create` is a development entry, used only until the first-time setup screen exists.
 
 The documents under `docs/` are written in Japanese.
 

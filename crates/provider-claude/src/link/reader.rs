@@ -9,15 +9,12 @@ use acz_provider_traits::link::{
     Ask, AskId, Asked, Asks, Break, Dropped, EnvVars, Exit, Item, Leftover, NewToken, Out,
     Question, Reader, Shell, Signal, SteerAnswer, Token, ToolAct, Unwritten, Verdict, token_of,
 };
-use acz_provider_traits::{
-    CompactionPhase, NormalizedStreamEvent as Event, ProviderQuotaSnapshot, ShellOrigin, ToolIntent,
-};
+use acz_provider_traits::{CompactionPhase, ProviderQuotaSnapshot, ShellOrigin, ToolIntent};
 use serde_json::{Value, json};
 
-use crate::{
-    LastInput, intent_of, looks_like_limit, observe_message, quota_windows_of, text_of, usages_of,
-    valid_id,
-};
+use super::intent::intent_of;
+use super::report::{LastInput, looks_like_limit, observe_message, quota_windows_of, usages_of};
+use super::{text_of, valid_id};
 
 /// 終えた入力の番号を覚えておく数。後から同じ番号が来ても、もう一度始めたことにしない。
 const DONE_KEPT: usize = 64;
@@ -322,7 +319,7 @@ impl ClaudeReader {
         ) {
             self.agents.insert(agent, call);
         }
-        if let Some(Event::ContextUpdate { context }) = self.context.observe(line) {
+        if let Some(context) = self.context.observe(line) {
             self.output(Item::Context(context), out);
         }
         match (kind, sub) {
@@ -645,7 +642,7 @@ impl ClaudeReader {
             let mut known = self.setup.quota.lock().unwrap_or_else(|p| p.into_inner());
             let update = ProviderQuotaSnapshot {
                 windows,
-                observed_at_ms: acz_core_domain::now_ms(),
+                observed_at_ms: acz_provider_traits::quota::now_ms(),
                 ..known.clone()
             };
             *known = known.merged_with(&update);
@@ -1012,7 +1009,7 @@ fn act_of(tool: &str, input: &Value, call_id: &str) -> ToolAct {
         ToolIntent::FileSearch { path } => ToolAct::Search { path },
         ToolIntent::FileWrite { path } => ToolAct::Write { path },
         ToolIntent::FileDelete { path } => ToolAct::Delete { path },
-        ToolIntent::Batch { .. } | ToolIntent::Other => ToolAct::Unknown,
+        ToolIntent::Other => ToolAct::Unknown,
     }
 }
 

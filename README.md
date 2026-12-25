@@ -4,7 +4,7 @@
 
 [English](README.en.md)
 
-> 開発中です。まだ使える状態ではありません。
+> 開発中です。小さな画面で、会話、許可、pushの確認、作業場所の凍結を試せます。ふだんの仕事に使える状態ではありません。
 
 ## 目指すこと
 
@@ -30,6 +30,30 @@ cd apps/web && npm ci && npm run build && cd ../..
 cargo build --release
 ```
 
+`target/release/` に、サーバーの `acz-server`、端末で使う `acz`、エージェントのpushを受ける `git-remote-acz` ができる。三つは、同じフォルダに置いて使う。
+
+## 始め方
+
+Gitと、使うプロバイダのCLI（`claude`、`codex`、`agy`）が要る。CLIには、先にログインしておく。
+
+```sh
+# 1. データを作る（最初の一度だけ）。作った場所が出る
+target/release/acz-server --create
+
+# 2. サーバーを始める
+target/release/acz-server --web apps/web/dist
+
+# 3. 別の端末で、画面を開く
+target/release/acz open
+```
+
+4. 画面の「作業場所」でフォルダを登録し、「会話」で会話を作る。
+
+- `acz open` は、ブラウザごとに最初の一度だけ要る。リンクは60秒の間に一度だけ使える。次からは `http://127.0.0.1:4420/` で開ける。
+- 止めるときは、サーバーの端末でCtrl-Cを押す。応答が終わるのを待って止まる。もう一度押すと、応答をやめさせて止まる。
+- データの場所は `--data <場所>` か環境変数 `ACZ_DATA` で、設定のフォルダは `ACZ_CONFIG` で変えられる。設定の例は [acz.example.toml](acz.example.toml)。
+- `--create` は開発のための入口で、初めの設定の画面ができるまでの間だけ使う。
+
 ## 文書
 
 | 文書 | 内容 |
@@ -37,6 +61,7 @@ cargo build --release
 | [docs/DESIGN.md](docs/DESIGN.md) | 基本設計。何をするか |
 | [docs/DETAIL.md](docs/DETAIL.md) | 詳細設計。どう作るか、守る決まり |
 | [docs/REASONS.md](docs/REASONS.md) | 決めた理由 |
+| [crates/server/README.md](crates/server/README.md) | 画面が使う口、画面の作り |
 | [models/README.md](models/README.md) | 決まりを調べたTLA+のモデル |
 | [AGENTS.md](AGENTS.md) | 開発の決まり |
 

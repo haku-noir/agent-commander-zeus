@@ -6,13 +6,7 @@ publish.workspace = true
 license.workspace = true
 authors.workspace = true
 
-[[bin]]
-name = "acz-server"
-path = "src/main.rs"
-
 [dependencies]
-acz-core-domain.workspace = true
-acz-storage.workspace = true
 acz-broker.workspace = true
 acz-guard.workspace = true
 acz-rules.workspace = true
@@ -28,21 +22,15 @@ acz-provider-claude.workspace = true
 acz-provider-codex.workspace = true
 axum.workspace = true
 tokio.workspace = true
-tower-http.workspace = true
 getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-thiserror.workspace = true
-toml.workspace = true
-uuid.workspace = true
 
 [dev-dependencies]
 acz-fake-provider.workspace = true
 rusqlite.workspace = true
-tower.workspace = true
 tempfile.workspace = true
-http-body-util = "0.1"
 tokio-tungstenite = "0.26"
 futures-util = "0.3"
 ureq.workspace = true

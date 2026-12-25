@@ -7,9 +7,41 @@ use super::parse::Status;
 use super::session::{Open, Session};
 use super::{Call, Decision, Failure, Input, Outcome, State, Wire, send};
 use crate::Provider;
-use crate::scenario::acp::config_options;
 
 pub struct Acp;
+
+/// 設定の選択肢。いまの値を入れて返す。
+fn config_options(model: &str, effort: &str) -> Value {
+    json!([
+        { "id": "model", "name": "Model", "category": "model", "type": "select",
+          "currentValue": model, "options": [
+              { "value": "fake-acp", "name": "Fake ACP" },
+              { "value": "model-x", "name": "Model X" } ] },
+        { "id": "effort", "name": "Reasoning", "category": "thought_level", "type": "select",
+          "currentValue": effort, "options": [
+              { "group": "levels", "name": "Levels", "options": [
+                  { "value": "low", "name": "Low" },
+                  { "value": "medium", "name": "Medium" },
+                  { "value": "high", "name": "High" } ] } ] },
+    ])
+}
+
+/// 利用枠を出すコマンドの出力。本物と同じく、モデルの組ごとに残りの割合を返す。
+pub(crate) fn print_usage() {
+    println!(
+        "{}",
+        json!({ "status": "SUCCESS", "command": { "name": "usage", "data": { "groups": [
+            { "name": "Group A", "buckets": [
+                { "name": "Weekly", "window": "weekly", "remaining_fraction": 0.75,
+                  "reset_time": "2027-01-15T08:00:00Z" },
+                { "name": "Five hour", "window": "5h", "remaining_fraction": 0.5,
+                  "reset_time": "2027-01-15T08:00:00Z" } ] },
+            // 使っていない組は、戻る時刻が無い。
+            { "name": "Group B", "buckets": [
+                { "name": "Weekly", "window": "weekly", "remaining_fraction": 1 },
+                { "name": "Five hour", "window": "5h" } ] } ] } } })
+    );
+}
 
 fn reply(id: &Value, result: Value) {
     send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));

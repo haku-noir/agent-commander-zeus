@@ -7,7 +7,6 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-acz-core-domain.workspace = true
 acz-provider-traits.workspace = true
 serde_json.workspace = true
 

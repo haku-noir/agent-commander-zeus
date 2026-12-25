@@ -4,7 +4,7 @@ use acz_provider_traits::ToolIntent;
 use acz_provider_traits::link::{Outer, Shell, ToolAct, Unwrapped, unwrap_shell};
 use serde_json::Value;
 
-use crate::text_of;
+use super::text_of;
 
 /// 画面と記録に出す名前。MCP の道具は、ほかのプロバイダと同じ形にする。
 pub(super) fn name_of(call: &Value) -> String {
@@ -56,7 +56,7 @@ pub(super) fn act_of(call: &Value, intent: ToolIntent) -> ToolAct {
         ToolIntent::FileSearch { path } => ToolAct::Search { path },
         ToolIntent::FileWrite { path } => ToolAct::Write { path },
         ToolIntent::FileDelete { path } => ToolAct::Delete { path },
-        ToolIntent::Batch { .. } | ToolIntent::Other => ToolAct::Unknown,
+        ToolIntent::Other => ToolAct::Unknown,
     }
 }
 
@@ -64,8 +64,8 @@ pub(super) fn act_of(call: &Value, intent: ToolIntent) -> ToolAct {
 mod tests {
     use serde_json::json;
 
+    use super::super::intent::intent_of;
     use super::*;
-    use crate::intent_of;
 
     fn act(call: Value) -> ToolAct {
         let intent = intent_of(&call);

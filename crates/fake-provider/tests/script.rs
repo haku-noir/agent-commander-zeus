@@ -170,3 +170,20 @@ fn opened(program: &str, place: &Path, resume: Option<&str>) -> String {
     let session = records.of("session").pop().expect("会話を開いた");
     session["id"].as_str().unwrap().into()
 }
+
+#[test]
+fn a_fake_without_a_script_says_why_and_stops() {
+    for program in [CLAUDE, CODEX, ACP] {
+        let dir = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(program)
+            .current_dir(dir.path())
+            .env_remove(SCRIPT_ENV)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{program}");
+        assert!(output.stdout.is_empty(), "{program}");
+        let why = String::from_utf8_lossy(&output.stderr);
+        assert!(why.contains(SCRIPT_FILE), "{program}: {why}");
+    }
+}

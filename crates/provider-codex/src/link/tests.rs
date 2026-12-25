@@ -178,6 +178,10 @@ fn a_plain_round_trip_and_what_codex_is_given() {
     assert!(
         matches!(end, Signal::Completed { point: Some(at), doubt: None, .. } if at == "turn-1-1")
     );
+    let told: Vec<String> = talk.seen.iter().map(show).collect();
+    for kind in ["U1: usage", "U1: context"] {
+        assert!(told.iter().any(|s| s == kind), "{kind}: {told:?}");
+    }
     assert_eq!(
         talk.finish(),
         [

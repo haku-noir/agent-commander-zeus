@@ -5,6 +5,7 @@ use acz_rules::{Audience, PushPolicy, RepositoryRule, ThreadId};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
+use super::checks::MOST_WORDS;
 use super::freeze::fit_holds;
 use super::names::id;
 use super::push::{KnownRepository, PushFrom, known_repositories, repository};
@@ -40,11 +41,20 @@ pub enum ChangeError {
     /// 見ていたものと、今のものが違う
     #[error("見た後に変わっている。読み直してから、もう一度直す")]
     Stale,
+    /// 何番目かだけを示す。語は出さない（ACZ-33）
+    #[error("探す語の{}番目は、もう一方の種類で、もうある。種類を変えるなら、先に消す", .at + 1)]
+    OtherKind { at: usize },
+    #[error("探す語は、合わせて{MOST_WORDS}まで。今は{now}ある")]
+    TooManyWords { now: u64 },
     #[error(transparent)]
     Store(#[from] TurnError),
 }
 
-fn write_setting(tx: &mut WriteTx<'_>, key: &str, value: &Value) -> Result<(), TurnError> {
+pub(super) fn write_setting(
+    tx: &mut WriteTx<'_>,
+    key: &str,
+    value: &Value,
+) -> Result<(), TurnError> {
     let at = tx.now();
     tx.conn().execute(
         "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)

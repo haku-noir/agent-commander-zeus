@@ -2,11 +2,10 @@
 //!
 //! プロバイダが何を「始めた」「読んだ」「終えた」と言ったかを、入力の番号（[`Token`]）つきの
 //! 合図（[`Signal`]）で伝える。判断も保存もしない。
-//!
-//! 上の階層の `ProviderAdapter` と `NormalizedStreamEvent` は、古いサーバーだけが使う。
 
 mod asks;
 mod process;
+mod redact;
 mod rpc;
 mod signal;
 mod talk;
@@ -81,7 +80,7 @@ impl EnvVars {
         for secret in self.secrets() {
             text = text.replace(secret, "[伏せた値]");
         }
-        acz_core_domain::handoff::redact_secrets(&text)
+        redact::redact_secrets(&text)
     }
 }
 
@@ -317,5 +316,28 @@ mod tests {
             env.redact("a abcdef-架空の鍵 http://127.0.0.1:1 password=hello"),
             "a [伏せた値] http://127.0.0.1:1 password=[伏せた値]"
         );
+    }
+
+    #[test]
+    fn words_shaped_like_keys_are_hidden_without_knowing_the_value() {
+        let env = EnvVars::default();
+        for (text, shown) in [
+            ("鍵は sk-abcdefghijklmnop です", "鍵は [伏せた値] です"),
+            ("(ghp_abcdefghijkl),", "[伏せた値]"),
+            ("API_KEY=supersecretvalue", "API_KEY=[伏せた値]"),
+            ("token:abc\nnext", "token:[伏せた値]\nnext"),
+            (
+                "Authorization: Bearer abc.def.ghi",
+                "Authorization: Bearer [伏せた値]",
+            ),
+            ("-----BEGIN PRIVATE", "[伏せた値] PRIVATE"),
+            // 短いものと、鍵の名前でないものは、そのまま。
+            (
+                "sk-1 path=src/a.rs password=",
+                "sk-1 path=src/a.rs password=",
+            ),
+        ] {
+            assert_eq!(env.redact(text), shown, "{text}");
+        }
     }
 }

@@ -1,6 +1,6 @@
 # acz-server
 
-サーバー。設計は `docs/DETAIL.md` 4章「サーバーの始まりと終わり」と11章。新しい形は `src/desk/` にあり、実行ファイルは `acz-server-desk`。
+サーバー。設計は `docs/DETAIL.md` 4章「サーバーの始まりと終わり」と11章。実行ファイルは `acz-server` で、中身は `src/desk/`と、入口の検査の `guard.rs`。始め方は、リポジトリの `README.md`。
 
 | 場所 | 受け持つこと |
 |---|---|
@@ -72,11 +72,22 @@
 | `POST …/look`、`…/check` | | 凍結の前の調べ、付いているかの確かめ。何も変えないので、`operation` は要らない。仕事を返す |
 | `POST …/freeze`、`…/thaw` | | 凍結、解除。始めたら返す。`again` と `work`（仕事）が付く |
 | `GET /api/v1/works` | | 長くかかる仕事の様子と結果。新しい順 |
+| `GET /api/v1/allowed-addresses` | | pushの検査の作者欄で、許したメールアドレス |
+| `POST /api/v1/allowed-addresses` | `address` | 足す。小文字にして置き、置いた形を `added` に返す |
+| `POST /api/v1/allowed-addresses/remove` | `address` | 消す |
+| `GET /api/v1/push-hosts` | | pushの確認の前に、今の番号を尋ねてよいホスト |
+| `POST /api/v1/push-hosts` | `host` | 足す。`example.test:8443` のような名前とポートか、`https://`、`ssh://` で始まる送り先。比べる形にそろえて置き、`added` に返す |
+| `POST /api/v1/push-hosts/remove` | `host` | 消す。一覧に出た形で渡す |
+| `GET /api/v1/scan-words` | | pushの検査で探す語。伏せ字（`word`）、番号、種類（`personal`、`video`）、足した時刻。足せる数の上限（`most`）も返す |
+| `POST /api/v1/scan-words` | `words`（`kind` と `word` の並び） | まとめて足す。一つでも足せなければ、何も足さない。`items` は、渡した順 |
+| `POST /api/v1/scan-words/{語}/remove` | | 番号で消す |
 
 - **応答が終わったか**は、会話の `sent` が `null`、`waiting` が0、`link` が `null` か `idle` で分かる。`waiting` が残ったまま進まなければ、`holds`（止めている理由）、`unknown`（利用者が決めるもの）、`approvals`（答え待ち）を見る。
 - 断る答えは `{"error": <記号>, "message": <わけ>, "rule": <決まりの番号>}`。記号は `contracts/COMMON-CONTRACT.md` の2章と同じ。鍵がないか使えなければ `unauthorized`。
 - **pushを許せないとき**は `blocked` で断り、`needs` に、先に要るものを並べる。`audience`（公開の区分を決める）、`findings`（見つけたものの全部に印を付ける）、`scan`（調べ終わるのを待つ）、`once`（まとめては許せない。1回だけなら許せる）。
 - pushの許可、断り、凍結、解除などは、前に落ちたときの片付けが済むまで待たせ、サーバーを止める準備を始めたら `unavailable` で断る。
+- **名前だけで足したホストは、二つになることがある。** 比べる形が、`https` と `ssh` で違うため。例えば `Work` は、`Work`（`ssh` の別名）と `work`（`https`）になる。消すのは一つずつ。
+- **探す語は、どの返事にも出ない。** 断るわけには、何番目かだけを書く。伏せ字はどの語でも同じなので、どの番号か分からなければ、同じ語をもう一度足すと、もうある行の番号が返る（`created` が偽）。
 - 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。会話を開くときに指示欄へ入れたものは、出さない。
 - 画面の口を足すときは、`screens/` に置く。鍵の確かめと入口の検査が、まとめて掛かる。`tests/desk_screens.rs` の `routes` にも足す。
 
@@ -115,7 +126,7 @@
 | `thread` | `thread` | 会話の行、応答、記録。知らせの数も変わり得る。応答の途中に保存した記録は知らせないので、開いている会話では、応答が終わるまで、間を空けて続きを読む |
 | `link` | `thread`、`link` | CLIの様子は、欄のとおり |
 | `text` | `thread`、`turn`、`text` | 書いている途中の文章の続き。`{"watch": "<会話>"}` を送った画面にだけ届く。保存した記録が原本 |
-| `approvals`、`notices`、`workspaces`、`repositories`、`works`、`settings`、`profiles` | | それぞれの一覧。`profiles` には、共通の指示も入る。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある |
+| `approvals`、`notices`、`workspaces`、`repositories`、`works`、`settings`、`profiles` | | それぞれの一覧。`profiles` には、共通の指示も入る。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある。`settings` は、設定と、pushの検査の設定（許すアドレス、ホスト、探す語） |
 
 - サーバーを止めるときと、始め直すときは、番号1012で閉じる。札を取り直して、つなぎ直す。
 - つながっている画面は、実行係を持たない。持たせると、始め直しと停止を待たせる。
