@@ -102,7 +102,7 @@ pub enum How {
 }
 
 /// [`GivenItem::from_acz`] の `section`
-pub(super) const ADDED: &str = "acz";
+pub(crate) const ADDED: &str = "acz";
 
 /// [`GivenItem::rule`] の `section` の始まり
 pub(super) const RULES: &str = "rules:";

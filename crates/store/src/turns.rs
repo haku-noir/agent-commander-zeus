@@ -58,6 +58,7 @@ pub use screen::{
 };
 pub use session::Session;
 pub use view::{InputText, Standing, Watched};
+pub(crate) use with::ADDED;
 pub use with::{
     Checked, Content, Event, GivenItem, How, Letter, NewSession, Notice, Records, Removal,
     SendWith, SessionChange, Usage, With,

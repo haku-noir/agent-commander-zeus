@@ -5,6 +5,9 @@ use crate::id::IdError;
 pub enum StoreError {
     #[error("ほかの操作がデータを使っている")]
     Busy,
+    /// 読むだけの口が、DBを入れ替えている間に当たった
+    #[error("控えから戻している途中です")]
+    Restoring,
     #[error("データがまだない。初めの設定を行うか、データの根元の指定を確かめてください")]
     Missing,
     #[error(
@@ -70,7 +73,7 @@ impl StoreError {
     /// 製品間の約束の、断る記号
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Busy | Self::BackupRunning | Self::InUse => "busy",
+            Self::Busy | Self::Restoring | Self::BackupRunning | Self::InUse => "busy",
             Self::NoBackup => "not_found",
             Self::Missing | Self::OldForm | Self::ClockBehind | Self::CannotRead(_) => {
                 "unavailable"
