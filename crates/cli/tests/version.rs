@@ -12,11 +12,7 @@ fn acz(args: &[&str]) -> Output {
     for name in ["ACZ_DATA", "ACZ_CONFIG", "ACZ_URL"] {
         command.env(name, "絶対パスでない");
     }
-    command
-        .env_remove("ACZ_TOKEN")
-        .env_remove("ACZ_THREAD_ID")
-        .output()
-        .unwrap()
+    command.env_remove("ACZ_TOKEN").output().unwrap()
 }
 
 fn read(path: &str) -> Value {

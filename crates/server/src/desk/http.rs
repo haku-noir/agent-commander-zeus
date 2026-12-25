@@ -22,7 +22,6 @@ pub use axum::Json;
 
 use super::web::Web;
 use super::{Desk, changes, keys, open, pushes, screens};
-use crate::config::RemoteConfig;
 use crate::guard;
 
 /// 始める途中と、始め直す間に、呼び出しを待たせる上限。`git-remote-acz` が、送り先の今の番号を待つ90秒から、
@@ -85,12 +84,8 @@ pub fn local(hub: Hub, web: Arc<Web>) -> Router {
 
 /// Tailscaleの口。画面のファイルと口だけを出す。許したログイン名が要り、口には、覚えたブラウザの鍵も要る。
 pub fn remote(hub: Hub, web: Arc<Web>, remote: &Remote) -> Router {
-    let remote = RemoteConfig {
-        port: remote.port,
-        origin: remote.origin.clone(),
-        allowed_logins: remote.allowed_logins.clone(),
-    };
-    let guard = middleware::from_fn_with_state(Arc::new(remote), guard::remote_guard);
+    let remote = Arc::new(remote.clone());
+    let guard = middleware::from_fn_with_state(remote, guard::remote_guard);
     let router = screen_router(&hub, web, Router::new());
     router
         .layer(guard)

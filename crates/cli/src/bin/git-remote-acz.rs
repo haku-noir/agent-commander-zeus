@@ -8,7 +8,7 @@ use acz_cli::push::{
     ANSWER_WITHIN, Ask, LIST_PATH, OFFER_PATH, PushAnswer, PushList, PushListed, PushOffer,
     Stopped, Where, helper, hook,
 };
-use acz_cli::{ENV_THREAD_ID, ENV_TOKEN, ENV_URL, HEADER_THREAD_ID, is_loopback_url};
+use acz_cli::{ENV_TOKEN, ENV_URL, is_loopback_url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -25,7 +25,6 @@ fn env(name: &str) -> Result<String, String> {
 struct Server {
     base: String,
     token: String,
-    thread: Option<String>,
 }
 
 impl Server {
@@ -37,7 +36,6 @@ impl Server {
         Ok(Self {
             base: base.trim_end_matches('/').into(),
             token: env(ENV_TOKEN)?,
-            thread: env(ENV_THREAD_ID).ok(),
         })
     }
 
@@ -49,13 +47,10 @@ impl Server {
     ) -> Result<T, Stopped> {
         // 鍵を、別の所へ回させない。
         let agent = ureq::AgentBuilder::new().redirects(0).build();
-        let mut request = agent
+        let request = agent
             .post(&format!("{}{path}", self.base))
             .timeout(limit)
             .set("Authorization", &format!("Bearer {}", self.token));
-        if let Some(thread) = &self.thread {
-            request = request.set(HEADER_THREAD_ID, thread);
-        }
         // 誤りの文に、相手の返した文や、送り先を入れない。
         let answer = request.send_json(body).map_err(|error| match error {
             // 受ける前に断った。

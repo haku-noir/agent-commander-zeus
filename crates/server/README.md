@@ -1,6 +1,6 @@
 # acz-server
 
-サーバー。設計は `docs/DETAIL.md` 4章「サーバーの始まりと終わり」と11章。実行ファイルは `acz-server` で、中身は `src/desk/`（ほかに、`guard.rs` の入口の検査を使う）。始め方は、リポジトリの `README.md`。
+サーバー。設計は `docs/DETAIL.md` 4章「サーバーの始まりと終わり」と11章。実行ファイルは `acz-server` で、中身は `src/desk/`と、入口の検査の `guard.rs`。始め方は、リポジトリの `README.md`。
 
 | 場所 | 受け持つこと |
 |---|---|

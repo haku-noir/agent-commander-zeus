@@ -1,0 +1,239 @@
+/* Markdownの表示の見た目。`MarkdownView.tsx` を使う画面が読み込む。 */
+
+:root {
+  --surface: #ffffff;
+  --surface-2: #eff1f5;
+  --border: #e3e6ec;
+  --text: #1b2130;
+  --muted: #667085;
+  --accent: #4338ca;
+  --accent-soft: #eceafc;
+  --warn: #b45309;
+  --warn-soft: #fff7e8;
+  --radius: 8px;
+}
+
+:root[data-theme="dark"] {
+  --surface: #1b1f26;
+  --surface-2: #232832;
+  --border: #303745;
+  --text: #e4e8ef;
+  --muted: #98a2b3;
+  --accent: #8e97ff;
+  --accent-soft: #2a2e52;
+  --warn: #e3b566;
+  --warn-soft: #2e2818;
+}
+
+/* ---- Markdown ---- */
+
+.md-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.md-toggle button {
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+
+.md-toggle button[aria-pressed="true"] {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.md-view-head {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 4px;
+}
+
+.md-view {
+  min-width: 0;
+}
+
+.md-view.document {
+  white-space: normal;
+}
+
+.md {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > :last-child {
+  margin-bottom: 0;
+}
+
+.md p,
+.md ul,
+.md ol,
+.md blockquote,
+.md .md-code,
+.md .md-table-wrap {
+  margin: 0 0 8px;
+}
+
+.md ul,
+.md ol {
+  padding-left: 1.5em;
+}
+
+.md li > ul,
+.md li > ol {
+  margin-bottom: 0;
+}
+
+.md-heading {
+  margin: 12px 0 6px;
+  color: var(--text);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.md-h1 {
+  font-size: 1.2rem;
+}
+
+.md-h2 {
+  font-size: 1.1rem;
+}
+
+.md-h3 {
+  font-size: 1rem;
+}
+
+.md-h4,
+.md-h5,
+.md-h6 {
+  font-size: 0.9rem;
+}
+
+.md blockquote {
+  padding: 2px 12px;
+  border-left: 3px solid var(--border);
+  color: var(--muted);
+}
+
+.md hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+}
+
+.md a {
+  color: var(--accent);
+}
+
+.md-inline-code,
+.md-code pre,
+.md-raw {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  font-size: 0.85em;
+}
+
+.md-inline-code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+
+.md-code,
+.md-table-wrap,
+.mm-scroll {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.md-code {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.md-code-head {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 8px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.mm-scroll {
+  overflow: auto;
+  max-height: 75vh;
+  background: var(--surface);
+}
+
+.mm-scroll svg { display: block; margin: auto; }
+
+.mm-scroll text { fill: var(--text); font: 13px system-ui, sans-serif; text-anchor: middle; }
+
+.mm-node { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+
+.mm-detail { fill: none; stroke: var(--accent); }
+
+.mm-note { fill: var(--warn-soft); stroke: var(--warn); }
+
+.mm-frame { fill: none; stroke: var(--muted); stroke-dasharray: 5 3; }
+
+.mm-line { fill: none; stroke: var(--muted); stroke-width: 1.6; }
+
+.mm-tip { fill: var(--muted); }
+
+.mm-bold { stroke-width: 3; }
+
+.mm-dash { stroke-dasharray: 5 4; }
+
+.mm-bg { fill: var(--surface); }
+
+.mm-help { padding: 6px 8px; color: var(--muted); font-size: 0.85em; }
+
+.md-code pre {
+  margin: 0;
+  padding: 8px;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.md-raw {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.md-table-wrap {
+  overflow-x: auto;
+}
+
+.md table {
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+
+.md th,
+.md td {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.md th {
+  background: var(--surface-2);
+}
+
+legend .md p {
+  margin: 0;
+}
