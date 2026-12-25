@@ -14,8 +14,7 @@ use axum::routing::{get, post};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
-use super::{Done, Range, number, short};
-use crate::desk::PROVIDERS;
+use super::{Done, Range, number, provider, short};
 use crate::desk::changes::Link;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::talks::settled;
@@ -160,16 +159,6 @@ async fn result(
 
 // ── 作る、変える ──
 
-fn provider(name: String) -> Result<String, Refused> {
-    match PROVIDERS.contains(&name.as_str()) {
-        true => Ok(name),
-        false => {
-            let say = format!("プロバイダは、{} のどれか", PROVIDERS.join("、"));
-            Err(Refused::invalid(say))
-        }
-    }
-}
-
 /// 今作った会話。
 fn made(done: &Applied) -> Vec<ThreadId> {
     let Applied::First(items) = done else {
@@ -187,19 +176,24 @@ fn made(done: &Applied) -> Vec<ThreadId> {
 struct Add {
     operation: String,
     workspace: String,
-    provider: String,
+    /// 書かなければ、使えるもののうち、いちばん古いもの。
+    profile: Option<String>,
+    /// 書かなければ、Profileの値。
+    provider: Option<String>,
     title: Option<String>,
-    /// 書かなければ、プロバイダの初めの値。
+    /// この会話だけの値。書かなければ、Profileの値、プロバイダの初めの値の順。
     model: Option<String>,
     effort: Option<String>,
 }
 
 async fn add(screen: Screen, Body(add): Body<Add>) -> Result<Json<Done>, Refused> {
     let id = number(&add.operation, "操作")?;
-    let input = json!({ "workspace": add.workspace, "provider": add.provider, "title": add.title,
-                        "model": add.model, "effort": add.effort });
+    let input = json!({ "workspace": add.workspace, "profile": add.profile, "title": add.title,
+                        "provider": add.provider, "model": add.model, "effort": add.effort });
     let workspace = number(&add.workspace, "作業場所")?;
-    let provider = provider(add.provider)?;
+    let profile = add.profile.as_deref().map(|id| number(id, "Profile"));
+    let profile = profile.transpose()?;
+    let provider = add.provider.map(provider).transpose()?;
     let title = short(add.title.as_deref(), "題")?;
     let model = short(add.model.as_deref(), "モデル")?;
     let effort = short(add.effort.as_deref(), "努力度")?;
@@ -212,8 +206,6 @@ async fn add(screen: Screen, Body(add): Body<Add>) -> Result<Json<Done>, Refused
             input: &input,
         };
         let add = |writer: &mut Writer| {
-            // Profileを選べるようになるまでは、いつも初めの一つ
-            let profile = writer.first_profile("標準")?;
             let new = NewThread {
                 title,
                 workspace,

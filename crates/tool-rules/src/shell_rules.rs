@@ -1483,7 +1483,7 @@ impl<R: PathResolver> Scope<'_, R> {
             return;
         }
 
-        // アプリ自身の制御 CLI。権限はサーバーがトークンの役割で確かめる。
+        // アプリ自身の `acz`。できることは、サーバーが会話の鍵で確かめる。
         if let Some(given) = self.ctx.given.as_ref().filter(|_| self.overrides.is_some())
             && products::is_product(&program)
         {

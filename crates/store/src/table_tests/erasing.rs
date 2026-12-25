@@ -45,6 +45,7 @@ pub(crate) const ERASABLE: &[(&str, &str, &str)] = &[
     ("workspaces", "path_key", "秘密"),
     ("profiles", "name", "秘密"),
     ("profile_versions", "instructions", "秘密"),
+    ("profile_versions", "with_kbp", "秘密"),
     ("profile_versions", "run", "{\"x\":\"秘密\"}"),
     ("profile_versions", "permissions", "{\"x\":\"秘密\"}"),
     ("profile_versions", "skills", "[\"秘密\"]"),

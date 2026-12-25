@@ -2,9 +2,11 @@
 //!
 //! 変更の口は、画面が作る操作ID（`operation`）を受ける。返事がなければ、同じ操作IDで送り直す。二度は行わない。
 
+mod checks;
 mod notices;
 mod permits;
 mod places;
+mod profiles;
 mod pushes;
 mod repositories;
 mod settings;
@@ -18,6 +20,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Desk;
+use super::PROVIDERS;
+use super::env::is_ours;
 use super::http::{Hub, Refused, Screen, known_screen};
 use super::works::{Kind, Work};
 
@@ -30,10 +34,12 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(settings::router())
         .merge(notices::router())
         .merge(places::router())
+        .merge(profiles::router())
         .merge(threads::router())
         .merge(permits::router())
         .merge(pushes::router())
         .merge(repositories::router())
+        .merge(checks::router())
         .route_layer(middleware::from_fn_with_state(hub, known_screen))
 }
 
@@ -135,4 +141,32 @@ fn short(text: Option<&str>, what: &str) -> Result<Option<String>, Refused> {
         return Err(Refused::invalid(say));
     }
     Ok((!text.is_empty()).then(|| text.into()))
+}
+
+/// 利用者が足す、エージェントに渡す環境変数の名前。並べて、重なりを除く。
+fn variable_names(mut names: Vec<String>) -> Result<Vec<String>, Refused> {
+    for name in &names {
+        let odd = |c: char| c.is_control() || c.is_whitespace() || c == '=';
+        if name.is_empty() || name.len() > 200 || name.contains(odd) {
+            return Err(Refused::invalid("環境変数の名前が正しくない"));
+        }
+        if is_ours(name) {
+            let say = format!("{name} は、ACZが決めて渡すので、足せない");
+            return Err(Refused::invalid(say));
+        }
+    }
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// 会話で使える、プロバイダの名前。
+fn provider(name: String) -> Result<String, Refused> {
+    match PROVIDERS.contains(&name.as_str()) {
+        true => Ok(name),
+        false => {
+            let say = format!("プロバイダは、{} のどれか", PROVIDERS.join("、"));
+            Err(Refused::invalid(say))
+        }
+    }
 }

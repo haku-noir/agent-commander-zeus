@@ -3,7 +3,8 @@
 use super::*;
 use crate::{ApprovalKind, Notice, Operation};
 use crate::{
-    ChangeError, GitPlace, NewApproval, NewThread, NewWorkspace, Page, Reader, ThreadChange,
+    ChangeError, GitPlace, NewApproval, NewProfile, NewThread, NewWorkspace, Page, ProfileContent,
+    Reader, ThreadChange,
 };
 
 const ROOT: &str = "1111111111111111111111111111111111111111";
@@ -48,8 +49,8 @@ fn new_thread(workspace: Ulid, profile: Ulid) -> NewThread {
     NewThread {
         title: None,
         workspace,
-        profile,
-        provider: "claude".into(),
+        profile: Some(profile),
+        provider: Some("claude".into()),
         model: Some("m1".into()),
         effort: None,
     }
@@ -58,12 +59,11 @@ fn new_thread(workspace: Ulid, profile: Ulid) -> NewThread {
 /// 作業場所と会話を作り、`writer` と会話を返す
 fn made_thread() -> (Place, Writer, ThreadId) {
     let (place, mut writer) = begin();
-    let profile = writer.first_profile("標準").unwrap();
-    assert_eq!(
-        writer.first_profile("標準").unwrap(),
-        profile,
-        "一つだけ作る"
-    );
+    let new = NewProfile {
+        name: "リード".into(),
+        content: ProfileContent::default(),
+    };
+    let (profile, _) = made_id(writer.add_profile(&op_id(900), &new).unwrap());
     let done = writer.add_workspace(&op_id(1), &folder("Z:/work/photo", None));
     let (workspace, _) = made_id(done.unwrap());
     let done = writer.add_thread(&op_id(2), &new_thread(workspace, profile));

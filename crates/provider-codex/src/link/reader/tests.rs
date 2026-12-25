@@ -2,6 +2,8 @@
 
 use std::sync::Mutex;
 
+use acz_provider_traits::ShellOrigin;
+
 use super::*;
 use crate::link::show::steps;
 
@@ -748,6 +750,9 @@ fn the_ends_are_told_apart() {
     };
     for (info, want) in [
         (json!("usageLimitExceeded"), "broken U1 Limit"),
+        (json!("sessionBudgetExceeded"), "broken U1 Limit"),
+        (json!("rateLimitExceeded"), "broken U1 Limit"),
+        (json!("serverOverloaded"), "broken U1 Failed"),
         (json!("cyberPolicy"), "broken U1 Safety"),
         (json!("contextWindowExceeded"), "broken U1 Failed"),
         (
@@ -953,4 +958,43 @@ fn another_agent_that_goes_on_is_counted() {
     assert!(talk.left(&[end]).is_empty(), "裏に回したコマンドが残る");
     let last = item_in("child", "completed", "k1", command("c1", "completed"));
     assert_eq!(talk.left(&[last]), ["background 0"]);
+}
+
+/// 問い合わせに作業場所がなければ、同じ会話の、同じ応答の、同じ項目のものを使う。
+#[test]
+fn a_question_takes_its_place_from_its_own_item() {
+    let place = |thread: &str, turn: &str, item: &str, cwd: Value| {
+        let mut talk = Talk::started();
+        talk.hear(&[item_in(
+            "main",
+            "started",
+            "t1",
+            command("c1", "inProgress"),
+        )]);
+        let mut question = ask_in(thread, 1, turn, item);
+        question["params"]["cwd"] = cwd;
+        let out = talk.hear(&[question]);
+        let [Signal::Ask(ask)] = out.signals.as_slice() else {
+            panic!("{:?}", out.signals)
+        };
+        match &ask.act {
+            ToolAct::Shell { cwd, .. } => cwd.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let at = |path: &str| ShellOrigin::Directory(path.into());
+    assert_eq!(place("main", "t1", "c1", Value::Null), at("w"));
+    // 問い合わせにあれば、そちらを使う。
+    assert_eq!(place("main", "t1", "c1", json!("lib")), at("lib"));
+    for (thread, turn, item) in [
+        ("child", "t1", "c1"),
+        ("main", "t0", "c1"),
+        ("main", "t1", "c2"),
+    ] {
+        assert_eq!(
+            place(thread, turn, item, Value::Null),
+            ShellOrigin::Unknown,
+            "{thread} {turn} {item}"
+        );
+    }
 }

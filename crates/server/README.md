@@ -1,11 +1,12 @@
 # acz-server
 
-サーバー。設計は `docs/DETAIL.md` 4章「サーバーの始まりと終わり」と11章。実行ファイルは `acz-server` で、中身は `src/desk/`（ほかに、`guard.rs` の入口の検査を使う）。始め方は、リポジトリの `README.md`。
+サーバー。設計は `docs/DETAIL.md` 4章「サーバーの始まりと終わり」と11章。実行ファイルは `acz-server` で、中身は `src/desk/`と、入口の検査の `guard.rs`。始め方は、リポジトリの `README.md`。
 
 | 場所 | 受け持つこと |
 |---|---|
 | `run.rs` | 始める順、始め直し、止める順 |
 | `scene.rs`、`env.rs`、`keys.rs` | 会話の開き方、渡す環境変数、会話の鍵 |
+| `rules.rs`、`first.rs` | 「守ること」の組み立てと、変わった部分。新しいデータに入れる、初めのProfileと共通の指示 |
 | `gate.rs`、`shell.rs` | 道具の許可の判断、シェルの現在地 |
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
 | `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵）、札 |
@@ -38,9 +39,9 @@
 | `GET /api/v1/workspaces` | `archived` | 作業場所の一覧 |
 | `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す |
 | `GET /api/v1/threads` | | 会話の一覧。最後に入力のあった順 |
-| `POST /api/v1/threads` | `workspace`、`provider`、`title`、`model`、`effort` | 会話を作る |
+| `POST /api/v1/threads` | `workspace`、`profile`、`provider`、`title`、`model`、`effort` | 会話を作る。`profile` を書かなければ、使えるもののうち、いちばん古いもの。`provider` を書かなければ、Profileの値。作った後は、Profileを直しても、プロバイダは替わらない |
 | `GET /api/v1/threads/{会話}` | | 会話の行と、CLIの様子（`link`） |
-| `PATCH /api/v1/threads/{会話}` | `title`、`provider`、`model`、`effort` | 書いたものだけを変える。`model` と `effort` の `null` は、初めの値に戻す |
+| `PATCH /api/v1/threads/{会話}` | `title`、`provider`、`model`、`effort` | 書いたものだけを変える。`model` と `effort` は、この会話だけの値。`null` は、Profileの値（なければ、プロバイダの初めの値）に戻す |
 | `GET …/turns`、`…/events` | `before`、`after`、`limit` | 応答と、記録。何も書かなければ、終わりの方から100件 |
 | `GET …/results/{記録}` | | 大きな結果の全文 |
 | `POST …/inputs` | `text`、`now` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む |
@@ -49,6 +50,14 @@
 | `POST …/close` | | 使っていないCLIを閉じる。裏の処理と予約は失われる（`link.kept`） |
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |
 | `POST …/resolve` | `turn`、`input`、`resend` | 届いたか分からないものを、もう一度送るか、届いたものとする |
+| `GET /api/v1/profiles` | `archived` | Profileの一覧と、今の中身。作った順 |
+| `GET /api/v1/profiles/{Profile}` | `version` | 中身と、版の並び（`versions`）。`version` を書くと、前の版 |
+| `POST /api/v1/profiles` | 下の欄 | 作る。`name` のほかは省ける |
+| `PATCH /api/v1/profiles/{Profile}` | `rev`、下の欄 | 書いたものだけを直す。`rev` は、見ていた更新番号 |
+| `POST …/archive` | | 片付ける。新しい会話で選べなくなる。使っている会話は、そのまま続く |
+| `GET /api/v1/instructions` | | 共通の指示。先頭が全体、続きが作業場所ごと。`unwritten` は、まだ書いていない所を書くときの `seen` |
+| `PUT /api/v1/instructions` | `workspace`、`seen`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの |
+| `GET /api/v1/rules` | `profile`、`workspace`、`provider` | 会話を開くときに渡す「守ること」。部分ごとの文と分量（`bytes`）、上限（`limit`）。会話ごとに違う一時フォルダの場所は `<会話ごとの場所>` と出すので、渡すものとは分量が少し違う |
 | `GET /api/v1/approvals`、`/{許可}` | `waiting`、`limit` | 許可と確認。新しい順 |
 | `POST /api/v1/approvals/{許可}/answer` | `allow`、`text` | 許可に答える。一度だけ決まるので、`operation` は要らない。同じ答えの送り直しは受ける。pushの確認には使えない |
 | `POST /api/v1/approvals/{許可}/push/allow` | `hours`、`every_thread` | pushを許す。`hours`（1、4、8）を書くと、続くpushもまとめて許す。送るのは裏で、結果は `push.send_state` に出る。`operation` は要らず、同じ許し方の送り直しは受ける |
@@ -63,13 +72,38 @@
 | `POST …/look`、`…/check` | | 凍結の前の調べ、付いているかの確かめ。何も変えないので、`operation` は要らない。仕事を返す |
 | `POST …/freeze`、`…/thaw` | | 凍結、解除。始めたら返す。`again` と `work`（仕事）が付く |
 | `GET /api/v1/works` | | 長くかかる仕事の様子と結果。新しい順 |
+| `GET /api/v1/allowed-addresses` | | pushの検査の作者欄で、許したメールアドレス |
+| `POST /api/v1/allowed-addresses` | `address` | 足す。小文字にして置き、置いた形を `added` に返す |
+| `POST /api/v1/allowed-addresses/remove` | `address` | 消す |
+| `GET /api/v1/push-hosts` | | pushの確認の前に、今の番号を尋ねてよいホスト |
+| `POST /api/v1/push-hosts` | `host` | 足す。`example.test:8443` のような名前とポートか、`https://`、`ssh://` で始まる送り先。比べる形にそろえて置き、`added` に返す |
+| `POST /api/v1/push-hosts/remove` | `host` | 消す。一覧に出た形で渡す |
+| `GET /api/v1/scan-words` | | pushの検査で探す語。伏せ字（`word`）、番号、種類（`personal`、`video`）、足した時刻。足せる数の上限（`most`）も返す |
+| `POST /api/v1/scan-words` | `words`（`kind` と `word` の並び） | まとめて足す。一つでも足せなければ、何も足さない。`items` は、渡した順 |
+| `POST /api/v1/scan-words/{語}/remove` | | 番号で消す |
 
 - **応答が終わったか**は、会話の `sent` が `null`、`waiting` が0、`link` が `null` か `idle` で分かる。`waiting` が残ったまま進まなければ、`holds`（止めている理由）、`unknown`（利用者が決めるもの）、`approvals`（答え待ち）を見る。
 - 断る答えは `{"error": <記号>, "message": <わけ>, "rule": <決まりの番号>}`。記号は `contracts/COMMON-CONTRACT.md` の2章と同じ。鍵がないか使えなければ `unauthorized`。
 - **pushを許せないとき**は `blocked` で断り、`needs` に、先に要るものを並べる。`audience`（公開の区分を決める）、`findings`（見つけたものの全部に印を付ける）、`scan`（調べ終わるのを待つ）、`once`（まとめては許せない。1回だけなら許せる）。
 - pushの許可、断り、凍結、解除などは、前に落ちたときの片付けが済むまで待たせ、サーバーを止める準備を始めたら `unavailable` で断る。
-- 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。
+- **名前だけで足したホストは、二つになることがある。** 比べる形が、`https` と `ssh` で違うため。例えば `Work` は、`Work`（`ssh` の別名）と `work`（`https`）になる。消すのは一つずつ。
+- **探す語は、どの返事にも出ない。** 断るわけには、何番目かだけを書く。伏せ字はどの語でも同じなので、どの番号か分からなければ、同じ語をもう一度足すと、もうある行の番号が返る（`created` が偽）。
+- 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。会話を開くときに指示欄へ入れたものは、出さない。
 - 画面の口を足すときは、`screens/` に置く。鍵の確かめと入口の検査が、まとめて掛かる。`tests/desk_screens.rs` の `routes` にも足す。
+
+### Profileと「守ること」
+
+| 欄 | 中身 |
+|---|---|
+| `name` | 使っているものの間で、一つだけ |
+| `instructions`、`with_kbp` | 役割の指示。`with_kbp` は、KBPにつないだときだけ渡す続き。どちらも8 KBまで |
+| `run` | `provider`、`model`、`effort`。`others` は、代わりの候補（同じ3つの組の並び）。`env` は、この役割の会話にだけ渡す環境変数の名前で、設定の `pass_names` に足す。`web_search` は、CodexのWebの検索 |
+| `permissions` | 操作（`start`、`instruct`、`stop`、`contact`、`merge`）ごとの、相手の範囲（`starter`、`started`、`same_workspace`、`derived_worktree`、`same_project`）の並び |
+| `skills`、`context` | スキルの名前と、Contextの方針（`knowledge`、`limits`）。保存だけで、まだ使っていない |
+
+- 見た後にほかの操作で変わっていれば、`conflict` で断る。読み直して、もう一度直す。
+- 直したものは、使っている会話でも、次の応答から効く。会話の途中では指示欄が替わらないので、変わった部分を、次の入力に添えて渡す（応答の `added` に出る）。CLIは、同じ会話の続きから開き直す。
+- モデルと努力度は、会話の値、その会話のプロバイダについてProfileに書いた値、プロバイダの初めの値の順に決まる。
 
 ### 長くかかる仕事
 
@@ -92,7 +126,7 @@
 | `thread` | `thread` | 会話の行、応答、記録。知らせの数も変わり得る。応答の途中に保存した記録は知らせないので、開いている会話では、応答が終わるまで、間を空けて続きを読む |
 | `link` | `thread`、`link` | CLIの様子は、欄のとおり |
 | `text` | `thread`、`turn`、`text` | 書いている途中の文章の続き。`{"watch": "<会話>"}` を送った画面にだけ届く。保存した記録が原本 |
-| `approvals`、`notices`、`workspaces`、`repositories`、`works`、`settings` | | それぞれの一覧。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある |
+| `approvals`、`notices`、`workspaces`、`repositories`、`works`、`settings`、`profiles` | | それぞれの一覧。`profiles` には、共通の指示も入る。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある。`settings` は、設定と、pushの検査の設定（許すアドレス、ホスト、探す語） |
 
 - サーバーを止めるときと、始め直すときは、番号1012で閉じる。札を取り直して、つなぎ直す。
 - つながっている画面は、実行係を持たない。持たせると、始め直しと停止を待たせる。

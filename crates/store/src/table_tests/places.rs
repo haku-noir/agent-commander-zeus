@@ -70,7 +70,7 @@ fn a_place_is_registered_once() {
 fn saved_versions_never_change() {
     let db = Db::new();
     db.accept(
-        "INSERT INTO profile_versions VALUES ('#p', 2, '', '{}', '{}', '[]', '{}', '@1');
+        "INSERT INTO profile_versions VALUES ('#p', 2, '', '', '{}', '{}', '[]', '{}', '@1');
          INSERT INTO shared_instructions VALUES (NULL, 1, '全体', '@1');
          INSERT INTO shared_instructions VALUES (NULL, 2, '全体', '@1');
          INSERT INTO shared_instructions VALUES ('#w', 1, '作業場所', '@1')",
@@ -78,7 +78,7 @@ fn saved_versions_never_change() {
     db.refuse_all(&[
         (
             "版は増えるだけ",
-            "INSERT OR REPLACE INTO profile_versions VALUES ('#p', 2, 'x', '{}', '{}', '[]', '{}', '@1')",
+            "INSERT OR REPLACE INTO profile_versions VALUES ('#p', 2, 'x', '', '{}', '{}', '[]', '{}', '@1')",
         ),
         ("変えられない", "UPDATE profile_versions SET permissions = '{\"start\":1}'"),
         ("消せない", "DELETE FROM profile_versions"),

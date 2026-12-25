@@ -15,8 +15,10 @@ use acz_provider_traits::{CompactionPhase, QuotaStatus};
 use serde_json::{Value, json};
 
 use super::acts::{act_of, failed, input_of, is_tool, mcp_name, name_of, output_of, shell};
+use super::quota::{QuotaBook, quota_windows_of};
 use super::rollout::Seen;
-use crate::{QuotaBook, Totals, context_of, text_of};
+use super::text_of;
+use super::usage::{Totals, context_of};
 
 /// 終わった応答を覚えておく数。終わった後に届く出力を、前の記録に足すため。
 const PAST_KEPT: usize = 32;
@@ -1032,7 +1034,7 @@ impl CodexReader {
             .iter()
             .filter(|w| w.status == QuotaStatus::Exhausted);
         self.until = spent.filter_map(|w| w.resets_at_ms).max();
-        let fresh = crate::quota_windows_of(limits).into_iter().map(|w| w.label);
+        let fresh = quota_windows_of(limits).into_iter().map(|w| w.label);
         let fresh = fresh.collect();
         out.tell(Signal::Quota { snapshot, fresh });
         if let (Some(told), Some(until)) = (self.limited, self.until)

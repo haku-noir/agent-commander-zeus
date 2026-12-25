@@ -26,6 +26,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use super::first;
 use super::http::{self, Hub};
 use super::keys::new_key;
 use super::scene::Shared;
@@ -128,13 +129,17 @@ fn create(data: &Located<DataRoot>) -> Result<(), String> {
     let sky = data.at.sky();
     println!("データを作る場所: {}（{from}）", sky.display());
     let made = Writer::create(&data.at, SystemSource).map_err(|error| error.to_string());
-    let made = made.and_then(|mut writer| {
-        let first = writer.first_profile("標準");
-        first.map(|_| ()).map_err(|error| error.to_string())
-    });
+    let made = made.and_then(|mut writer| begin_profiles(&mut writer));
     made.map_err(|why| format!("作れない: {why}"))?;
     println!("作った");
     Ok(())
+}
+
+/// 初めの共通の指示とProfile。Profileを一度でも作ってあれば、何もしない。
+fn begin_profiles(writer: &mut Writer) -> Result<(), String> {
+    let begun = writer.begin_profiles(first::INSTRUCTIONS, &first::profiles());
+    let begun = begun.map_err(|error| format!("初めのProfileを入れられない: {error}"));
+    begun.map(|_| ())
 }
 
 fn unopened(data: &DataRoot, error: &StoreError) -> String {
@@ -158,12 +163,14 @@ fn serve(places: Places, settings: &Settings, web: Web) -> Result<(), String> {
         eprintln!("サーバーが落ちたときに、起動したプロセスが残ることがある: {error}");
     }
     let data = &places.data.at;
-    let writer = Writer::open(data, SystemSource).map_err(|error| unopened(data, &error))?;
+    let mut writer = Writer::open(data, SystemSource).map_err(|error| unopened(data, &error))?;
     let mut listeners = vec![listen(settings.port, "port")?];
     if let Some(remote) = &settings.remote {
         listeners.push(listen(remote.port, "remote.port")?);
     }
     let mut server = Server::prepare(&places, settings, web, listeners)?;
+    // データを作った直後に落ちていれば、まだない。始めるのを断るときは何も変えないので、ここまで待つ
+    begin_profiles(&mut writer)?;
     let mut writer = Some(writer);
     let mut failed: Vec<Instant> = vec![];
     while let Some(ready) = writer.take() {

@@ -88,6 +88,14 @@ impl ProviderQuotaSnapshot {
     }
 }
 
+/// 現在時刻（UNIX エポックからのミリ秒）。利用枠を知らされた時刻に使う。
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// 秒かミリ秒か分からない時刻を、ミリ秒にそろえる。
 pub fn epoch_to_ms(value: i64) -> i64 {
     // 10^11 より小さければ秒（西暦 5138 年まで）。

@@ -22,7 +22,6 @@ pub use axum::Json;
 
 use super::web::Web;
 use super::{Desk, changes, keys, open, pushes, screens};
-use crate::config::RemoteConfig;
 use crate::guard;
 
 /// 始める途中と、始め直す間に、呼び出しを待たせる上限。`git-remote-acz` が、送り先の今の番号を待つ90秒から、
@@ -85,12 +84,8 @@ pub fn local(hub: Hub, web: Arc<Web>) -> Router {
 
 /// Tailscaleの口。画面のファイルと口だけを出す。許したログイン名が要り、口には、覚えたブラウザの鍵も要る。
 pub fn remote(hub: Hub, web: Arc<Web>, remote: &Remote) -> Router {
-    let remote = RemoteConfig {
-        port: remote.port,
-        origin: remote.origin.clone(),
-        allowed_logins: remote.allowed_logins.clone(),
-    };
-    let guard = middleware::from_fn_with_state(Arc::new(remote), guard::remote_guard);
+    let remote = Arc::new(remote.clone());
+    let guard = middleware::from_fn_with_state(remote, guard::remote_guard);
     let router = screen_router(&hub, web, Router::new());
     router
         .layer(guard)
@@ -242,6 +237,19 @@ impl<T: DeserializeOwned> FromRequest<Hub> for Body<T> {
     }
 }
 
+/// 探す語のように、出してはいけないものが入る本文。[`Body`] のわけには、書いた値が入ることがあるので、出さない。
+pub struct Quiet<T>(pub T);
+
+impl<T: DeserializeOwned> FromRequest<Hub> for Quiet<T> {
+    type Rejection = Refused;
+
+    async fn from_request(request: Request, hub: &Hub) -> Result<Self, Refused> {
+        let read = Json::from_request(request, hub).await;
+        read.map(|Json(body)| Self(body))
+            .map_err(|_| Refused::invalid("本文を読めない。項目の名前と、値の形を確かめる"))
+    }
+}
+
 /// URLの `?` より後ろ。
 pub struct Params<T>(pub T);
 
@@ -297,6 +305,11 @@ impl Refused {
             needs: needs.to_vec(),
             ..Self::blocked(say)
         }
+    }
+
+    /// 見た後に、ほかの操作で変わった。
+    fn conflict(say: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "conflict", say)
     }
 
     fn too_large() -> Self {
@@ -365,7 +378,12 @@ impl From<ChangeError> for Refused {
             | ChangeError::ProviderFixed
             | ChangeError::Frozen
             | ChangeError::NotInEffect
-            | ChangeError::LocalOnly => Self::blocked(error.to_string()),
+            | ChangeError::OtherKind { .. }
+            | ChangeError::TooManyWords { .. }
+            | ChangeError::LocalOnly
+            | ChangeError::NoProvider
+            | ChangeError::Taken => Self::blocked(error.to_string()),
+            ChangeError::Stale => Self::conflict(error.to_string()),
             ChangeError::Store(error) => error.into(),
         }
     }

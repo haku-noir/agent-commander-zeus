@@ -13,9 +13,3 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 tempfile.workspace = true
-
-[dev-dependencies]
-acz-provider-traits.workspace = true
-acz-provider-acp.workspace = true
-acz-provider-claude.workspace = true
-acz-provider-codex.workspace = true

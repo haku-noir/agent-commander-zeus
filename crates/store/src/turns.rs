@@ -4,6 +4,7 @@
 //! 読むのも書くのも、書く権利を取った [`WriteTx`] の中で行う。先に読むと、古い状態で判断し得る。
 //! 確定した後に行うこと（`Act`）は、確定した後にだけ、呼ぶ側へ渡す。サーバーが使う口は [`port`] にある。
 
+mod checks;
 mod freeze;
 mod grants;
 mod limit;
@@ -11,6 +12,7 @@ mod names;
 mod permit;
 mod places;
 mod port;
+mod profiles;
 mod push;
 mod pushed;
 mod read;
@@ -32,6 +34,7 @@ use crate::StoreError;
 use crate::db::WriteTx;
 use crate::talk::Unsettled;
 
+pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use freeze::RepositoryPlace;
 pub use grants::Together;
 pub use limit::Limited;
@@ -40,6 +43,10 @@ pub use places::{
     ChangeError, GitPlace, NewThread, NewWorkspace, RepositoryChange, SettingChange, ThreadChange,
 };
 pub use port::{Answer, Fresh, Once, Startable};
+pub use profiles::{
+    ContextPolicy, NewProfile, ProfileChange, ProfileContent, ProfileRow, RunAs, RunChoice,
+    SharedRow, VersionRow, permissions_named,
+};
 pub use push::{Asked, Found, KnownRepository, NewPush, PushFrom, ScanSettings, Unscanned};
 pub use pushed::{
     Allowing, SendEnd, StoredRef, ToSend, UnsettledPush, push_step_name, send_why_words,
@@ -47,7 +54,7 @@ pub use pushed::{
 pub use restart::Started;
 pub use screen::{
     ApprovalRow, CutResult, CutTurn, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow, InputRow,
-    NoticeRow, Page, PushRow, RepositoryRow, ThreadRow, TurnRow, WorkspaceRow,
+    NoticeRow, Page, PushRow, RepositoryRow, ThreadRow, ToldRules, TurnRow, WorkspaceRow,
 };
 pub use session::Session;
 pub use view::{InputText, Standing, Watched};

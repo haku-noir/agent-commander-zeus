@@ -1,4 +1,4 @@
-//! 新しいサーバーの試験の土台。`Desk` は許可の判断だけ、`live` は本物の実行ファイル。データはすべて一時フォルダに置く。
+//! サーバーの試験の土台。`Desk` は許可の判断だけ、`live` は本物の実行ファイル。データはすべて一時フォルダに置く。
 #![allow(dead_code)]
 
 pub mod live;
@@ -13,8 +13,8 @@ use acz_runner::{Gate, Heard, Ruling};
 use acz_server::desk::Here;
 use acz_server::desk::gate::RuleGate;
 use acz_store::{
-    Answer, Applied, ApprovalKind, Content, DataRoot, GitPlace, NewThread, NewWorkspace, Operation,
-    Reader, SystemSource, Ulid, With, Writer,
+    Answer, Applied, ApprovalKind, Content, DataRoot, GitPlace, NewProfile, NewThread,
+    NewWorkspace, Operation, ProfileContent, Reader, SystemSource, Ulid, With, Writer,
 };
 use serde_json::{Value, json};
 
@@ -99,6 +99,12 @@ impl Desk {
             gate,
             ops: 0,
         };
+        let profile = NewProfile {
+            name: "試験".into(),
+            content: ProfileContent::default(),
+        };
+        let added = desk.writer.add_profile(&operation(9999), &profile);
+        added.unwrap();
         desk.who = desk.another_talk("work");
         std::fs::create_dir_all(desk.here.scratch(desk.who)).unwrap();
         desk.open(false);
@@ -124,8 +130,8 @@ impl Desk {
         let new = NewThread {
             title: None,
             workspace: self.place(place, None),
-            profile: self.writer.first_profile("標準").unwrap(),
-            provider: "claude".into(),
+            profile: None,
+            provider: Some("claude".into()),
             model: None,
             effort: None,
         };

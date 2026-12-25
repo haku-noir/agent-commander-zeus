@@ -3,7 +3,9 @@
 //! 道具の許可は、起動の後の `initialize` で登録する `PreToolUse` のフックで受ける。利用者の設定で
 //! 許可済みのものも含めて、すべての道具が届く。
 
+mod intent;
 mod reader;
+mod report;
 #[cfg(test)]
 #[path = "../../../provider-traits/tests/support/show.rs"]
 mod show;
@@ -21,8 +23,8 @@ use acz_provider_traits::link::{
 use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::{Value, json};
 
-use crate::{content_of, unknown_quota, valid_id};
 use reader::{ClaudeReader, Reply, Setup};
+use report::unknown_quota;
 
 /// CLI が、フックの答えを待つ上限（秒）。過ぎた後に何が起きるかには頼らない。
 /// その前に、こちらから必ず拒否で答える（[`Limits::ask`]）。
@@ -66,6 +68,38 @@ impl ClaudeConnector {
             quota: Arc::new(Mutex::new(unknown_quota())),
         }
     }
+}
+
+fn text_of(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+/// 入力を、メッセージの中身にする。画像があれば、画像のブロックを文章の前に並べる。
+fn content_of(input: &TurnInput) -> Result<Value, ProviderError> {
+    if input.attachments.is_empty() {
+        return Ok(json!(input.text));
+    }
+    let mut blocks = Vec::with_capacity(input.attachments.len() + 1);
+    let mut text = input.text.clone();
+    for (file, body) in input.files() {
+        file.append_hint(&mut text);
+        if file.is_image() || (file.is_pdf() && file.fits(20 * 1024 * 1024)) {
+            let kind = if file.is_image() { "image" } else { "document" };
+            blocks.push(json!({"type":kind,"source":{"type":"base64","media_type":file.mime,"data":file.read_base64()?}}));
+        } else if let Some(body) = body {
+            blocks.push(json!({"type":"document","title":file.filename,"source":{"type":"text","media_type":"text/plain","data":body}}));
+        }
+    }
+    blocks.push(json!({"type":"text","text":text}));
+    Ok(Value::Array(blocks))
 }
 
 /// 起動の引数。利用者の設定に任せず、毎回渡す。

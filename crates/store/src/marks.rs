@@ -97,7 +97,14 @@ pub(crate) const ERASED: &[(&str, &[&str], &[&str])] = &[
     (
         "profile_versions",
         &["profile_id", "version"],
-        &["instructions", "run", "permissions", "skills", "context"],
+        &[
+            "instructions",
+            "with_kbp",
+            "run",
+            "permissions",
+            "skills",
+            "context",
+        ],
     ),
     (
         "shared_instructions",

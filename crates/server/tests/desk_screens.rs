@@ -235,6 +235,20 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", "/api/v1/notices/read".into()),
         ("GET", "/api/v1/workspaces".into()),
         ("POST", "/api/v1/workspaces".into()),
+        ("GET", "/api/v1/profiles".into()),
+        ("POST", "/api/v1/profiles".into()),
+        ("GET", "/api/v1/profiles/00000000000000000000000001".into()),
+        (
+            "PATCH",
+            "/api/v1/profiles/00000000000000000000000001".into(),
+        ),
+        (
+            "POST",
+            "/api/v1/profiles/00000000000000000000000001/archive".into(),
+        ),
+        ("GET", "/api/v1/instructions".into()),
+        ("PUT", "/api/v1/instructions".into()),
+        ("GET", "/api/v1/rules".into()),
         ("GET", "/api/v1/threads".into()),
         ("POST", "/api/v1/threads".into()),
         ("GET", one("")),
@@ -265,6 +279,18 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", "/api/v1/repositories/r/thaw".into()),
         ("POST", "/api/v1/repositories/r/check".into()),
         ("GET", "/api/v1/works".into()),
+        ("GET", "/api/v1/allowed-addresses".into()),
+        ("POST", "/api/v1/allowed-addresses".into()),
+        ("POST", "/api/v1/allowed-addresses/remove".into()),
+        ("GET", "/api/v1/push-hosts".into()),
+        ("POST", "/api/v1/push-hosts".into()),
+        ("POST", "/api/v1/push-hosts/remove".into()),
+        ("GET", "/api/v1/scan-words".into()),
+        ("POST", "/api/v1/scan-words".into()),
+        (
+            "POST",
+            "/api/v1/scan-words/00000000000000000000000001/remove".into(),
+        ),
     ]
 }
 
@@ -389,7 +415,9 @@ const WHOLE: &str = "SELECT (SELECT count(*) FROM requests)
     || (SELECT group_concat(id || rev || ifnull(title, '') || ifnull(model, '')) FROM threads)
     || (SELECT group_concat(number || state || ifnull(why, '')) FROM turns)
     || (SELECT group_concat(id || ifnull(withdrawn_at, '') || ifnull(steer_state, '')) FROM turn_inputs)
-    || ifnull((SELECT group_concat(reason) FROM thread_holds), '')";
+    || ifnull((SELECT group_concat(reason) FROM thread_holds), '')
+    || ifnull((SELECT group_concat(key || value) FROM settings), '')
+    || ifnull((SELECT group_concat(id || kind || word) FROM scan_words), '')";
 
 /// ACZ-56：どの変更の口でも、同じ操作IDの送り直しは一度だけ行う。内容が違えば断る
 #[test]
@@ -461,6 +489,36 @@ fn acz_56_every_change_is_done_once() {
     let state = house.get("/api/v1/state");
     let set = (&state["approval_mode"], &state["auto_resume"]);
     assert_eq!(set, (&json!("turbo"), &json!(false)));
+
+    for (path, name, one, other) in [
+        ("allowed-addresses", "address", "a@x.test", "b@x.test"),
+        ("push-hosts", "host", "a.test", "b.test"),
+    ] {
+        let path = format!("/api/v1/{path}");
+        let (one, other) = (json!({ name: one }), json!({ name: other }));
+        twice("POST", &path, one.clone(), other.clone());
+        twice("POST", &format!("{path}/remove"), one, other);
+    }
+    let word = |word: &str| json!({ "words": [{ "kind": "video", "word": word }] });
+    let added = twice("POST", "/api/v1/scan-words", word("架空"), word("別名"));
+    let path = format!("/api/v1/scan-words/{}/remove", id_of(&added));
+    let gone = json!({ "operation": new_operation() });
+    for (path, status, again) in [
+        (path.as_str(), 200, json!(false)),
+        (&path, 200, json!(true)),
+        (
+            "/api/v1/scan-words/00000000000000000000000009/remove",
+            409,
+            Value::Null,
+        ),
+    ] {
+        let told = house.change("POST", path, &gone);
+        assert_eq!(
+            (told.status, &told.body["again"]),
+            (status, &again),
+            "{told:?}"
+        );
+    }
 
     let inputs = house.thread("inputs");
     twice(
@@ -736,4 +794,78 @@ fn a_long_read_does_not_hold_back_a_save() {
     });
     assert_eq!(mode.unwrap().as_deref(), Some("turbo"));
     desk.talks.close();
+}
+
+/// 検査の設定は、使えないものを、わけを示して断る。断る文にも一覧にも、探す語は出ない（ACZ-33）
+#[test]
+fn acz_33_unusable_checks_are_refused_without_the_word() {
+    let house = House::new(Kind::Claude, &Script::new());
+    let _live = house.start();
+    let ask = |path: &str, mut body: Value| {
+        body["operation"] = json!(new_operation());
+        house.change("POST", &format!("/api/v1/{path}"), &body)
+    };
+    let refused = |told: &Told, status: u16, why: &str| {
+        let say = told.body["message"].as_str().unwrap_or_default();
+        assert_eq!(told.status, status, "{told:?}");
+        assert!(say.contains(why), "{told:?}");
+        assert!(!told.body.to_string().contains("架空"), "{told:?}");
+    };
+    let address = |text: &str| ask("allowed-addresses", json!({ "address": text }));
+    let host = |text: &str| ask("push-hosts", json!({ "host": text }));
+    refused(&address("dev"), 400, "name@example.test");
+    refused(&host("http://example.test"), 400, "https://");
+    let nowhere = json!({ "address": "x@example.test" });
+    refused(&ask("allowed-addresses/remove", nowhere), 404, "ない");
+    refused(
+        &ask("push-hosts/remove", json!({ "host": "x" })),
+        404,
+        "ない",
+    );
+
+    let words = |all: Value| ask("scan-words", json!({ "words": all }));
+    let one = |kind: &str, word: &str| json!({ "kind": kind, "word": word });
+    let good = one("personal", "架空の名");
+    let long = "架空".repeat(101);
+    for (bad, why) in [
+        (one("personal", "-"), "2番目"),
+        (one("personal", "架空\n名"), "2番目"),
+        (one("personal", &long), "200文字まで"),
+        (one("架空", "x1"), "種類"),
+        // 形が違うときのわけには、書いた値が入りやすい
+        (json!("架空"), "本文を読めない"),
+        (json!({ "kind": "video", "架空": "x" }), "本文を読めない"),
+        (
+            json!({ "kind": "video", "word": ["架空"] }),
+            "本文を読めない",
+        ),
+    ] {
+        refused(&words(json!([good, bad])), 400, why);
+    }
+    refused(&words(json!("架空")), 400, "本文を読めない");
+    refused(&words(json!([])), 400, "探す語がない");
+    let many: Vec<Value> = (0..1001)
+        .map(|n| one("video", &format!("架空{n}")))
+        .collect();
+    assert_eq!(
+        house.get("/api/v1/scan-words"),
+        json!({ "words": [], "most": 1000 })
+    );
+
+    let both = json!([good, one("video", "x1")]);
+    assert_eq!(words(both).status, 200);
+    refused(&words(json!(many)), 409, "合わせて1000まで。今は2ある");
+    let other = json!([one("video", "架空の名")]);
+    refused(&words(other), 409, "もう一方の種類");
+    let all = house.get("/api/v1/scan-words");
+    let mut rows = all["words"].as_array().unwrap().clone();
+    for row in &mut rows {
+        let row = row.as_object_mut().unwrap();
+        assert!(row.remove("id").is_some() && row.remove("added_at").is_some());
+    }
+    // 長さが違っても、同じ伏せ字になる
+    let veiled = |kind: &str| json!({ "word": "••••", "kind": kind });
+    assert_eq!(rows, [veiled("personal"), veiled("video")]);
+    let id = "scan-words/00000000000000000000000009/remove";
+    refused(&ask(id, json!({})), 404, "ない");
 }

@@ -9,10 +9,10 @@ use axum::routing::{get, patch, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Done, number};
+use super::{Done, number, variable_names};
 use crate::desk::PROVIDERS;
 use crate::desk::changes::Change;
-use crate::desk::env::{Withheld, is_ours, pick};
+use crate::desk::env::{Withheld, pick};
 use crate::desk::http::{Body, Hub, Json, Refused, Screen, blocking};
 use crate::desk::talks::settled;
 
@@ -107,21 +107,7 @@ async fn change(screen: Screen, Body(ask): Body<Ask>) -> Result<Json<Done>, Refu
     {
         return Err(Refused::invalid("その承認モードはない"));
     }
-    let mut names = ask.pass_names;
-    for name in names.iter().flatten() {
-        let odd = |c: char| c.is_control() || c.is_whitespace() || c == '=';
-        if name.is_empty() || name.len() > 200 || name.contains(odd) {
-            return Err(Refused::invalid("環境変数の名前が正しくない"));
-        }
-        if is_ours(name) {
-            let say = format!("{name} は、ACZが決めて渡すので、足せない");
-            return Err(Refused::invalid(say));
-        }
-    }
-    if let Some(names) = &mut names {
-        names.sort();
-        names.dedup();
-    }
+    let names = ask.pass_names.map(variable_names).transpose()?;
     let input = json!({ "approval_mode": ask.approval_mode, "auto_resume": ask.auto_resume,
                         "pass_names": names });
     let change = SettingChange {

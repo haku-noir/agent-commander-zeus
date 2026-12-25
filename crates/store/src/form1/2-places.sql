@@ -55,11 +55,13 @@ CREATE TABLE profiles (
 -- 起動するとき、名前で選ぶ
 CREATE UNIQUE INDEX profiles_name ON profiles (name) WHERE archived_at IS NULL;
 
--- run は実行設定、context はContextの方針
+-- with_kbp は、KBPにつないだときだけ渡す、指示の続き。run は実行設定、context はContextの方針。中身の形は
+-- turns/profiles.rs
 CREATE TABLE profile_versions (
     profile_id   TEXT NOT NULL REFERENCES profiles (id),
     version      INTEGER NOT NULL CHECK (version >= 1),
     instructions TEXT NOT NULL,
+    with_kbp     TEXT NOT NULL,
     run          TEXT NOT NULL CHECK (json_type(run) = 'object'),
     permissions  TEXT NOT NULL CHECK (json_type(permissions) = 'object'),
     skills       TEXT NOT NULL CHECK (json_type(skills) = 'array'),

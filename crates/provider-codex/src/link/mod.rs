@@ -4,14 +4,18 @@
 //! 確かめられなければ、始めない。
 
 mod acts;
+mod program;
+mod quota;
 mod reader;
 mod rollout;
 mod settings;
 #[cfg(test)]
 #[path = "../../../provider-traits/tests/support/show.rs"]
 mod show;
+mod start;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -24,11 +28,36 @@ use acz_provider_traits::link::{
 use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::{Value, json};
 
-use crate::{
-    CodexConfig, Launch as Start, QuotaBook, RATE_LIMITS_READ, on_path, resolve_program, user_items,
-};
+use program::{on_path, resolve_program};
+use quota::{QuotaBook, RATE_LIMITS_READ};
 use reader::{Call, CodexReader, Setup};
 use settings::Server;
+use start::Start;
+
+fn text_of(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn user_items(input: &TurnInput) -> Vec<Value> {
+    let mut text = input.text.clone();
+    for (file, body) in input.files() {
+        file.append_hint(&mut text);
+        if let Some(body) = body {
+            text.push('\n');
+            text.push_str(&body);
+        }
+    }
+    let mut items = vec![json!({"type":"text","text":text})];
+    // 画像は、ファイルの場所で渡す。
+    items.extend(
+        input
+            .attachments
+            .iter()
+            .filter(|file| file.is_image())
+            .map(|attachment| json!({ "type": "localImage", "path": attachment.path })),
+    );
+    items
+}
 
 /// 会話を開くまでの、返事 1 つを待つ上限。
 const OPEN_LIMIT: Duration = Duration::from_secs(60);
@@ -261,10 +290,7 @@ impl CodexConnector {
 
     fn program(&self) -> Result<String, ProviderError> {
         resolve_program(
-            &CodexConfig {
-                program: self.program.clone(),
-                ..CodexConfig::default()
-            },
+            self.program.as_deref(),
             on_path("codex"),
             acz_os_platform::find_app_package_location,
         )

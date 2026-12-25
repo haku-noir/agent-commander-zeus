@@ -15,7 +15,9 @@ use acz_provider_traits::{ContextUsage, Usage};
 use serde_json::{Value, json};
 
 use super::acts::{act_of, name_of};
-use crate::{ConfigOptions, ToolCalls, choose_option, intent_in, is_limit_text, text_of};
+use super::intent::{ToolCalls, intent_in};
+use super::options::ConfigOptions;
+use super::text_of;
 
 /// 尋ねるモード。ほかのモードでは、道具が問い合わせずに動く。
 pub(super) const ASKING: &str = "default";
@@ -567,6 +569,36 @@ impl AcpReader {
 }
 
 /// 設定の一覧に出る、今のモード。
+/// 許可の選択肢から、回答に合うものを選ぶ。1 回限りのものを優先する。
+fn choose_option(options: &Value, allow: bool) -> Option<String> {
+    let wanted: &[&str] = if allow {
+        &["allow_once", "allow_always"]
+    } else {
+        &["reject_once", "reject_always"]
+    };
+    let options = options.as_array()?;
+    wanted.iter().find_map(|kind| {
+        options
+            .iter()
+            .find(|option| option["kind"] == *kind)
+            .and_then(|option| text_of(option, "optionId"))
+    })
+}
+
+/// 利用上限に達したことを示す文面か。
+fn is_limit_text(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    [
+        "rate limit",
+        "quota",
+        "usage limit",
+        "resource exhausted",
+        "resource_exhausted",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
 pub(super) fn mode_of(value: &Value) -> Option<&str> {
     let options = value["configOptions"].as_array()?;
     let mode = options.iter().find(|option| option["id"] == "mode")?;
