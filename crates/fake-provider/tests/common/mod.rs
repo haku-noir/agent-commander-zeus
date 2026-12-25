@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 
+use acz_fake_provider::SESSION_ENV;
 use acz_fake_provider::harness::{LIMIT, Records, Script};
 use serde_json::{Value, json};
 
@@ -33,6 +34,8 @@ impl Fake {
             .args(args)
             .current_dir(dir)
             .envs(script_env(dir, script))
+            // 会話の番号を `fake-session-1` から始める
+            .env(SESSION_ENV, "fake-session")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -82,6 +82,15 @@ impl Play {
         self.place.until(&states(A), want);
     }
 
+    /// 利用者が、不明のTurnを決める。
+    #[track_caller]
+    pub fn resolve(&self, turn: u64, resend: bool) {
+        let target = ResolveTarget::Turn(TurnNo(turn));
+        let op = Op::Resolve { target, resend };
+        let done = self.runner.save(|w| w.turn(A, |_| op, &With::default()));
+        done.unwrap().unwrap();
+    }
+
     #[track_caller]
     pub fn finish(self) -> Place {
         self.place.assert_nothing_is_stuck();

@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use acz_fake_provider::harness::{Records, Script};
 use acz_provider_traits::TurnInput;
-use acz_rules::{Source, Stopper};
+use acz_rules::{Op, ResolveTarget, Source, Stopper, TurnNo};
 use acz_runner::{Answered, Kept, Linked, NotSteered, Request, Runner, Steered};
-use acz_store::{Applied, Content, Handed, Ulid};
+use acz_store::{Applied, Content, Handed, Ulid, With};
 use serde_json::{Value, json};
 
 use common::cli::Kind::*;
@@ -131,6 +131,68 @@ fn a_crashed_cli_is_opened_again_with_each_provider() {
         say(&runner, A, "二番");
         place.until(&states(A), "interrupted:process_exit completed");
         assert_eq!(place.one("SELECT count(*) FROM sessions"), "1", "{kind:?}");
+        finish(&place, runner);
+    });
+}
+
+/// 入力を受け取ったと見せてから、受領の前にCLIが終わったら、不明。送り直すと決めたときだけ、もう一度届く
+#[test]
+fn acz_2_8_a_cli_that_ends_before_the_receipt_is_unknown_with_each_provider() {
+    for resend in [false, true] {
+        each(|kind| {
+            let place = Place::new();
+            let script = Script::new()
+                .with(json!({ "do": "launch", "n": 1 }))
+                .then("await_input");
+            let script = script
+                .with(json!({ "do": "stderr", "text": "架空の誤り" }))
+                .with(json!({ "do": "exit", "code": 3 }))
+                .with(json!({ "do": "launch", "n": 2 }));
+            let script = kind.begin(script).then("complete");
+            let (runner, records) = start(kind, &place, &kind.begin(script).then("complete"));
+            say(&runner, A, "一番");
+            let arrivals = || {
+                let stdin: String = records.of("stdin").iter().map(Value::to_string).collect();
+                stdin.matches("一番").count()
+            };
+            if kind == Agy {
+                // 受け取ったことを知らせず、何も出さずに終わったと分かるので、一度だけ待ちに戻る（T8）
+                place.until(&states(A), "completed");
+                assert_eq!(arrivals(), 2);
+                return finish(&place, runner);
+            }
+            place.until(&states(A), "unknown");
+            let why = "SELECT text FROM events WHERE kind = 'exit_unclear'";
+            assert!(place.one(why).contains("架空の誤り"), "{kind:?}");
+            let target = ResolveTarget::Turn(TurnNo(1));
+            let op = Op::Resolve { target, resend };
+            let done = runner.save(|w| w.turn(A, |_| op, &With::default()));
+            done.unwrap().unwrap();
+            say(&runner, A, "二番");
+            let decided = "SELECT count(*) FROM turns WHERE state <> 'completed'";
+            place.until(decided, "1");
+            assert_eq!(arrivals(), 1 + usize::from(resend), "{kind:?}");
+            finish(&place, runner);
+        });
+    }
+}
+
+/// 受領の前でも、CLIが失敗を答えてから終わった（ログインしていない、など）なら、利用者に尋ねずに次へ進む
+#[test]
+fn a_cli_that_tells_its_failure_is_not_unknown_with_each_provider() {
+    each(|kind| {
+        let place = Place::new();
+        let script = Script::new()
+            .with(json!({ "do": "launch", "n": 1 }))
+            .then("await_input")
+            .with(json!({ "do": "complete", "status": "failed", "inputs": [1] }))
+            .with(json!({ "do": "exit", "code": 1 }))
+            .with(json!({ "do": "launch", "n": 2 }));
+        let (runner, _) = start(kind, &place, &kind.begin(script).then("complete"));
+        say(&runner, A, "一番");
+        place.until(&states(A), "interrupted:failed");
+        say(&runner, A, "二番");
+        place.until(&states(A), "interrupted:failed completed");
         finish(&place, runner);
     });
 }

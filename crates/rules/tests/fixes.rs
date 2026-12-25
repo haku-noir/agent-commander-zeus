@@ -858,10 +858,10 @@ fn acz_2_t8_t13_nothing_written_goes_back_to_waiting() {
 
 /// 受領していなければ不明、受領していれば中断。どちらも、待つ側に知らせる。
 #[test]
-fn acz_8_acz_51_t7_unsure_is_unknown_only_before_the_receipt() {
+fn acz_8_acz_51_t7_an_exit_is_unknown_only_before_the_receipt() {
     let halted = |turn| (A, Source::Acz(Own::Halted(M, TurnNo(turn))));
     let (mut t, _) = sent_request();
-    assert_eq!(t.fail(B, Cause::Unsure), [halted(1)]);
+    assert_eq!(t.fail(B, Cause::ProcessExit), [halted(1)]);
     assert!(matches!(t.s.thread(B).state(1), TurnState::Unknown { .. }));
     t.arrive(B, Source::User);
     let prep = PrepId(1);
@@ -870,14 +870,14 @@ fn acz_8_acz_51_t7_unsure_is_unknown_only_before_the_receipt() {
     assert_eq!(got, Decision::Refuse(Rule::T2, why));
 
     let mut t = answering();
-    t.fail(B, Cause::Unsure);
+    t.fail(B, Cause::ProcessExit);
     let TurnState::Interrupted { why, .. } = t.s.thread(B).state(1) else {
         panic!()
     };
     assert_eq!(*why, Why::ProcessExit);
     // 引き継いだ入力は、もう届いている。ほかの中断と同じに、どれも不明の差し込みにする
     let mut t = carried();
-    t.fail(B, Cause::Unsure);
+    t.fail(B, Cause::ProcessExit);
     let TurnState::Interrupted { body, .. } = t.s.thread(B).state(2) else {
         panic!()
     };

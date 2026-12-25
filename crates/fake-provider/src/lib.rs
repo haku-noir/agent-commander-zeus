@@ -18,6 +18,9 @@ pub const SCRIPT_ENV: &str = "ACZ_FAKE_SCRIPT";
 pub const SCRIPT_FILE: &str = "fake-cli.jsonl";
 /// 記録を置くフォルダ。指定しなければ、台本の場所に `.records` を付けたもの。
 pub const RECORD_ENV: &str = "ACZ_FAKE_RECORD_DIR";
+/// 会話の番号を決めておくときの頭。`<頭>-<何回目に開いたか>` になる。指定しなければ、ほかのどの会話とも重ならない
+/// 番号を付ける。
+pub const SESSION_ENV: &str = "ACZ_FAKE_SESSION";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {

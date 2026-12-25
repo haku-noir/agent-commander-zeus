@@ -37,6 +37,8 @@ struct Plan {
     answers: VecDeque<Wrote>,
     /// 閉じても、終わりを知らせない。
     hangs: bool,
+    /// 終わりを知らせずに、合図の列が閉じる接続を開く。
+    mute: bool,
     /// 次に開くときの誤り。
     refusals: VecDeque<String>,
     /// 次に開くのを、試験が許すまで待たせる。
@@ -83,7 +85,7 @@ pub struct Stage {
 
 struct Strings {
     plan: Arc<Mutex<Plan>>,
-    signals: Sender<Signal>,
+    signals: Option<Sender<Signal>>,
     did: Sender<Did>,
     closed: Mutex<bool>,
 }
@@ -147,6 +149,11 @@ impl Puppet {
     pub fn hang(&self) {
         self.plan.lock().unwrap().hangs = true;
     }
+
+    /// [`Stage`] を捨てると、終わりの知らせがないまま、合図の列が閉じるようにする。
+    pub fn mute(&self) {
+        self.plan.lock().unwrap().mute = true;
+    }
 }
 
 impl Connector for Puppet {
@@ -176,7 +183,7 @@ impl Connector for Puppet {
         let (did, done) = channel();
         let link = Strings {
             plan: self.plan.clone(),
-            signals: signals.clone(),
+            signals: (!self.plan.lock().unwrap().mute).then(|| signals.clone()),
             did,
             closed: Mutex::new(false),
         };
@@ -238,8 +245,10 @@ impl Link for Strings {
             return;
         }
         let _ = self.did.send(Did::Closed);
-        if !self.plan.lock().unwrap().hangs {
-            let _ = self.signals.send(exited(None, false));
+        if let Some(signals) = &self.signals
+            && !self.plan.lock().unwrap().hangs
+        {
+            let _ = signals.send(exited(None, false));
         }
     }
 }

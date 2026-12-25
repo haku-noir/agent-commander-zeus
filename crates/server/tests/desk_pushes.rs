@@ -8,7 +8,7 @@ use std::ops::Deref;
 use std::time::{Duration, Instant};
 
 use acz_fake_provider::harness::Script;
-use acz_os_platform::{BanError, lift_write_ban, write_ban};
+use acz_os_platform::{BanError, WriteBan, lift_write_ban, write_ban};
 use serde_json::{Value, json};
 
 use common::live::*;
@@ -23,6 +23,9 @@ fn can_ban() -> bool {
 /// 凍結の印と、会話の理由。
 const BOTH: &str = "SELECT (SELECT count(*) FROM repositories WHERE frozen_at IS NOT NULL)
     || (SELECT count(*) FROM thread_holds WHERE reason = 'frozen')";
+
+/// ファイルの多いworktree。場所は名前の順に止めるので、`work` にOSの設定が付くのが、その分だけ遅れる。
+const SLOW: &str = "many";
 
 /// どう終わっても、凍結のOSの設定を外してから捨てる。
 struct Yard {
@@ -40,7 +43,9 @@ impl Deref for Yard {
 
 impl Drop for Yard {
     fn drop(&mut self) {
-        let _ = lift_write_ban(&self.house.at("work"));
+        for place in ["work", SLOW] {
+            let _ = lift_write_ban(&self.house.at(place));
+        }
     }
 }
 
@@ -882,4 +887,51 @@ fn an_added_host_is_asked_before_the_permission() {
     assert_eq!(yard.get("/api/v1/push-hosts"), json!({ "hosts": ["work"] }));
     yard.go("last");
     assert_eq!((first_host("c"), calls()), (json!(true), asked));
+}
+
+/// 凍結の印を保存した後、OSの設定が付く前に落ちた。始め直して、まだ付かないうちに入力しても、応答は始まらない。
+/// 解除すれば、一度だけ届く
+#[test]
+fn acz_35_an_input_before_the_ban_is_back_waits_for_the_thaw() {
+    if !can_ban() {
+        return;
+    }
+    let (yard, live) = Yard::new(&answers(Script::new(), 3));
+    let tree = format!("../{SLOW}");
+    git(&yard.at("work"), &["worktree", "add", "-q", &tree]);
+    for n in 0..5000 {
+        std::fs::write(yard.at(SLOW).join(format!("{n}.txt")), "").unwrap();
+    }
+    let banned = || write_ban(&yard.at("work")).unwrap();
+    yard.say("一番");
+    yard.until(STATES, "completed");
+    let opened = yard.cli_pids().len();
+
+    yard.press("freeze");
+    live.kill();
+    assert_eq!((yard.one(BOTH).as_str(), banned()), ("11", WriteBan::None));
+    // 止まっている間に保存された入力と、始め直した直後の入力
+    yard.say_offline("二番");
+    let _live = yard.start();
+    yard.say("三番");
+    assert_eq!(banned(), WriteBan::None, "入力より先に、OSの設定が付いた");
+    let waiting = |when: &str| {
+        let picture = yard.picture();
+        assert_eq!(yard.one(STATES), "completed waiting", "{when}\n{picture}");
+        // ほかの理由で止まっているのではない
+        assert_eq!(yard.one(HOLDS), "frozen", "{when}\n{picture}");
+        assert_eq!(yard.cli_pids().len(), opened, "{when}: CLIを開いた");
+    };
+    while banned() != WriteBan::Whole {
+        waiting("付く前");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    waiting("付いた後");
+
+    yard.press("thaw");
+    yard.finished("thaw");
+    yard.until(STATES, "completed completed");
+    assert_eq!((yard.arrivals("二番"), yard.arrivals("三番")), (1, 1));
+    yard.check();
 }

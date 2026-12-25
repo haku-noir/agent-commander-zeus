@@ -11,6 +11,8 @@ use serde_json::json;
 
 use common::live::*;
 
+const EXAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../acz.example.toml");
+
 /// 落ちた回数と、会話の様子。
 const WHOLE: &str = "SELECT (SELECT ifnull(run_started_at, '-') || ifnull(run_ended_at, '-')
         || ifnull(crashed_at, '-') FROM meta)
@@ -97,6 +99,37 @@ fn what_cannot_be_read_is_left_as_it_is() {
     let (status, said) = house.spawn_with(&["--data", &data], &[]).ended();
     assert!(!status.success());
     assert!(said.contains("acz.toml") && said.contains("port"), "{said}");
+}
+
+/// 設定の例は、そのまま読める。`#` を外すと、書いてある数は、どれも初めの値と同じ
+#[test]
+fn the_example_shows_the_first_values() {
+    let example = std::fs::read_to_string(EXAMPLE).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let read = |text: &str| {
+        std::fs::write(dir.path().join("acz.toml"), text).unwrap();
+        acz_store::settings(dir.path()).unwrap()
+    };
+    let first = read("");
+    assert_eq!(read(&example), first);
+
+    let word = |c: char| c.is_ascii_lowercase() || c == '_';
+    let used = example.lines().filter_map(|line| line.strip_prefix("# "));
+    let used = used
+        .filter(|line| line.starts_with('[') || line.trim_start_matches(word).starts_with(" = "));
+    let place = dir.path().to_string_lossy();
+    let used: Vec<String> = used
+        .map(|line| match line.contains("実行ファイルの絶対パス") {
+            true => format!("{} = '{place}'", line.split(" = ").next().unwrap()),
+            false => line.replace("<Tailscaleで配るホスト名>", "host.example.test"),
+        })
+        .collect();
+    let mut shown = read(&used.join("\n"));
+    assert!(shown.remote.take().is_some() && shown.programs.agy.is_some());
+    shown.programs = first.programs.clone();
+    assert_eq!(shown, first);
+    let numbers = used.iter().filter(|line| !line.contains('\''));
+    assert!(numbers.count() >= 20, "{used:?}");
 }
 
 /// `--create` は、場所を示してから作り、もうあれば何もしない

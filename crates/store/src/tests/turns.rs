@@ -603,6 +603,7 @@ fn what_the_rules_do_not_know_is_saved_with_the_change() {
         Some(super::results::long())
     );
 
+    op(&mut writer, A, Op::Ack { token });
     // プロセスの終わりを、Turnの中断と一度に
     let usage = Usage {
         provider: "claude".into(),
