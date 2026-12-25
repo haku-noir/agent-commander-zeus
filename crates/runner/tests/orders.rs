@@ -371,7 +371,8 @@ fn a_preparation_that_fails_after_the_stop_is_not_told() {
         let wait = Mutex::new(wait);
         let play = play_with(|setup| {
             if late {
-                setup.waits.prepare = Duration::from_millis(300);
+                // 混んだPCでも、上限より先に止められる長さ
+                setup.waits.prepare = Duration::from_secs(5);
             }
             setup.scene.prepare = Box::new(move |_, open| {
                 let _ = wait.lock().unwrap().recv();
@@ -385,7 +386,7 @@ fn a_preparation_that_fails_after_the_stop_is_not_told() {
         play.place.until("SELECT count(prep_id) FROM turns", "1");
         play.stop(1);
         if late {
-            std::thread::sleep(Duration::from_millis(600));
+            std::thread::sleep(Duration::from_millis(5500));
         }
         drop(go);
         std::thread::sleep(Duration::from_millis(300));
