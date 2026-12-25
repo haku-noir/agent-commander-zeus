@@ -1211,12 +1211,9 @@ impl World {
                 let tokens = vec![token];
                 let unread = vec![];
                 let cause = Cause::UsageLimit { until: None };
-                let unsure = Cause::Unsure;
+                let exit = Cause::ProcessExit;
                 let late = [
-                    Op::Interrupt {
-                        token,
-                        cause: unsure,
-                    },
+                    Op::Interrupt { token, cause: exit },
                     Op::Ack { token },
                     Op::Complete { tokens, unread },
                     Op::Interrupt { token, cause },
@@ -1231,7 +1228,7 @@ impl World {
                 let Some(token) = started else { return false };
                 let until = flag.then_some(Time(self.now.0 + 50_000));
                 let limit = Cause::UsageLimit { until };
-                let cause = [Cause::Failed, Cause::ProcessExit, limit, Cause::Safety][more % 4];
+                let cause = [Cause::Failed, limit, Cause::Safety][more % 3];
                 self.op(who, Op::Interrupt { token, cause })
             }
             "limit" => {
@@ -1245,7 +1242,7 @@ impl World {
                 let (Some(token), Some((no, sent))) = (started, sent) else {
                     return false;
                 };
-                let cause = Cause::Unsure;
+                let cause = Cause::ProcessExit;
                 assert!(self.op(who, Op::Interrupt { token, cause }));
                 let state = self.s.thread(who).state(no.0);
                 let carried = matches!(sent, Sent::Unreceived { carried: true, .. });
@@ -1255,7 +1252,7 @@ impl World {
                         assert!(carried || matches!(sent, Sent::Received { .. }));
                         assert_eq!(*why, Why::ProcessExit);
                     }
-                    _ => panic!("書けたか分からないのに、決まらない: {state:?}"),
+                    _ => panic!("プロセスが終わったのに、決まらない: {state:?}"),
                 }
                 true
             }

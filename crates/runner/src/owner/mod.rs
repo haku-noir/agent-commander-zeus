@@ -628,7 +628,7 @@ impl Owner {
         let ours = self.now.as_ref().filter(|now| now.has(token));
         let ours = ours.map(|now| (now.no, now.received || now.carried));
         if let Some((no, read)) = ours {
-            let state = match cause == Cause::Unsure && !read {
+            let state = match cause == Cause::ProcessExit && !read {
                 true => "unknown",
                 false => "interrupted",
             };
@@ -725,7 +725,7 @@ impl Owner {
                 let cause = match self.leaving.is_some() && read {
                     // 閉じる間に、受領が届いた。起動した後に続けられる
                     true => Cause::PlannedStop,
-                    false => Cause::Unsure,
+                    false => Cause::ProcessExit,
                 };
                 self.interrupt(token, cause, Some(why.clone()), stopped)?;
             }
@@ -743,7 +743,14 @@ impl Owner {
                 let proof = acz_rules::ReturnProof::SilentExit(token);
                 self.op(|_| Op::Return(proof), &with)?;
             }
+            // 書き込めていても、受領の前なら、読まれたかは分からない。不明になる
             (Some((token, _)), None, None) => {
+                let doubt = |now: &Now| !(now.received || now.carried);
+                if self.now.as_ref().is_some_and(doubt) {
+                    // 不明のTurnには、わけを添えられない。利用者が決められるように、会話の記録に残す
+                    let event = said("exit_unclear", gone.note.clone(), None);
+                    self.note(Some(token), event)?;
+                }
                 self.interrupt(token, Cause::ProcessExit, gone.note, stopped)?;
             }
         }
@@ -895,7 +902,7 @@ impl Owner {
             let (token, no) = (now.tokens[0], now.no);
             self.rescued(&format!("送信済みのTurn {} に、接続がない", no.0))?;
             // 書いたかどうかも分からない
-            self.interrupt(token, Cause::Unsure, None, vec![])?;
+            self.interrupt(token, Cause::ProcessExit, None, vec![])?;
         }
         let thread = self.shared.db.with(|writer| writer.thread(self.who))?;
         let preparing = thread.and_then(|t| t.preparing());
