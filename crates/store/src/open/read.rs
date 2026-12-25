@@ -264,6 +264,7 @@ impl Shot<'_> {
             }
             _ => {
                 all.warnings.push(kept_title(None));
+                all.data["hidden"] = json!(["title"]);
                 Value::Null
             }
         }
@@ -307,21 +308,26 @@ impl Shot<'_> {
             .sent_at
             .as_ref()
             .and(turn.provider.as_ref().or(talk.provider.as_ref()));
-        Ok(json!({
+        let (utterances, hidden) = self.utterances(talk, turn, provider)?;
+        let mut shown = json!({
             "no": turn.no, "status": undone(turn.undone), "state": turn.state, "ai": ai(&turn.ai),
             "started_at": turn.sent_at, "ended_at": turn.ended_at,
             "provider": provider, "model": turn.model,
-            "utterances": self.utterances(talk, turn, provider)?,
-        }))
+            "utterances": utterances,
+        });
+        if !hidden.is_empty() {
+            shown["hidden"] = json!(hidden);
+        }
+        Ok(shown)
     }
 
-    /// 発言。道具の呼び出しと結果は含まない
+    /// 発言と、その中で伏せた項目の名前。道具の呼び出しと結果は含まない
     fn utterances(
         &self,
         talk: &Talk,
         turn: &Head,
         provider: Option<&String>,
-    ) -> Result<Vec<Value>, OpenError> {
+    ) -> Result<(Vec<Value>, Vec<String>), OpenError> {
         let mut said: Vec<(String, Said)> = vec![];
         let at = turn.sent_at.as_ref().unwrap_or(&turn.created_at);
         // ACZが添えた文。待ちに戻して送り直すと、同じ文がもう一行できる
@@ -349,7 +355,9 @@ impl Shot<'_> {
             let speaker = if row.get(4)? {
                 self.sender(&turn.ai, row.get(5)?, row.get(6)?, row.get(7)?)?
             } else if row.get::<_, String>(1)? == "user" {
-                json!({ "kind": "person", "name": "利用者", "actor": person(self.conn)? })
+                Speaker::open(
+                    json!({ "kind": "person", "name": "利用者", "actor": person(self.conn)? }),
+                )
             } else {
                 system()
             };
@@ -381,7 +389,8 @@ impl Shot<'_> {
         });
         let mut parts = veil_parts(&parts.collect::<Vec<_>>()).into_iter();
         let agent = json!({ "kind": "agent", "name": provider, "actor": self.actor_of(&talk.id)? });
-        let mut all: Vec<(String, Value, String)> = vec![];
+        let agent = Speaker::open(agent);
+        let mut all: Vec<(String, Speaker, String)> = vec![];
         let mut going = false;
         for (_, one) in said {
             match one {
@@ -400,24 +409,29 @@ impl Shot<'_> {
             going = false;
         }
         all.retain(|(_, _, text)| !text.trim().is_empty());
+        let hidden = all.iter().enumerate();
+        let hidden = hidden.filter(|(_, (_, speaker, _))| speaker.hidden);
+        let hidden = hidden.map(|(at, _)| format!("utterances.{at}.speaker.thread"));
+        let hidden = hidden.collect();
         let numbered = all.into_iter().zip(1..).map(|((at, speaker, text), no)| {
             let masked = text.matches(VEIL).count();
+            let speaker = speaker.shown;
             json!({ "no": no, "at": at, "speaker": speaker, "text": text, "masked": masked })
         });
-        Ok(numbered.collect())
+        Ok((numbered.collect(), hidden))
     }
 
-    /// ほかのThreadから届いた発言の送り手。送り手のTurnが、このTurnより厳しければ、その参照は出さない。参照だけでも、
-    /// 送れないものと結び付いていることが分かる
+    /// ほかのThreadから届いた発言の送り手。送り手のTurnが、このTurnより厳しければ、その参照は伏せて、伏せた
+    /// と示す。参照だけでも、送れないものと何が結び付いているかが分かる
     fn sender(
         &self,
         own: &AiValue,
         message: Option<String>,
         thread: Option<String>,
         turn: Option<i64>,
-    ) -> Result<Value, OpenError> {
+    ) -> Result<Speaker, OpenError> {
         let (Some(message), Some(thread), Some(turn)) = (message, thread, turn) else {
-            return Ok(json!({ "kind": "thread" }));
+            return Ok(Speaker::open(json!({ "kind": "thread" })));
         };
         let sql = "SELECT p.name FROM threads AS t JOIN profiles AS p ON p.id = t.profile_id WHERE t.id = ?1";
         let name: String = self.conn.query_row(sql, [&thread], |row| row.get(0))?;
@@ -427,10 +441,13 @@ impl Shot<'_> {
         });
         let from = self.values.turn(&thread, turn);
         let seen = to_rules(&from).readable(&self.reading.reader);
-        if self.reading.reader == acz_rules::Reader::Human || (seen && covers(own, &from)) {
+        let hidden =
+            self.reading.reader != acz_rules::Reader::Human && !(seen && covers(own, &from));
+        if !hidden {
             speaker["thread"] = format!("acz:thread/{thread}#turn={turn}").into();
         }
-        Ok(speaker)
+        let shown = speaker;
+        Ok(Speaker { shown, hidden })
     }
 
     /// 会話の担当。一つの会話の担当は替わらないので、外した後も、発言した担当は同じ
@@ -454,19 +471,34 @@ fn person(conn: &Connection) -> Result<Option<String>, OpenError> {
     Ok(actor(found.flatten()))
 }
 
+/// 発言した人
+#[derive(Clone)]
+struct Speaker {
+    shown: Value,
+    /// 送り手のTurnの参照を伏せた
+    hidden: bool,
+}
+
+impl Speaker {
+    fn open(shown: Value) -> Self {
+        let hidden = false;
+        Self { shown, hidden }
+    }
+}
+
 enum Said {
-    Plain(String, Value, String),
+    Plain(String, Speaker, String),
     Agent(String, String),
     /// 道具の呼び出しと結果。発言の切れ目になる
     Tool,
 }
 
 impl Said {
-    fn plain(at: &str, speaker: Value, text: String) -> Self {
+    fn plain(at: &str, speaker: Speaker, text: String) -> Self {
         Self::Plain(at.to_owned(), speaker, text)
     }
 }
 
-fn system() -> Value {
-    json!({ "kind": "system", "name": "ACZ" })
+fn system() -> Speaker {
+    Speaker::open(json!({ "kind": "system", "name": "ACZ" }))
 }

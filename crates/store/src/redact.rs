@@ -171,6 +171,9 @@ pub struct Look {
     pub short: bool,
     /// 前に書き出した場所。ACZの外にあるので、ここからは消えない
     pub exports: Vec<ExportPlace>,
+    /// 作業フォルダのファイル。見つかった会話のTurnで変わったものだけを調べる
+    pub files: Vec<Beyond>,
+    pub workspaces: Workspaces,
 }
 
 /// 会話を渡したプロバイダと、最後に送った時刻
@@ -277,8 +280,6 @@ struct Survey {
     backups: Vec<InBackup>,
     /// 見つかった会話
     threads: BTreeSet<String>,
-    /// 消去の届かない所と、作業フォルダの調べ方。消す用意のときに調べる
-    outside: (Vec<Beyond>, Workspaces),
 }
 
 /// 探す口。`Writer` とは別に持てるので、探している間も会話を続けられる。残っている間は、鍵を放さない
@@ -290,7 +291,9 @@ impl Redactor {
     pub fn look(&self, secrets: &Secrets) -> Result<Look, StoreError> {
         // 掃除に消されないように、控えを作るときと同じ印を立てる
         let _working = self.0.start_working()?;
-        Ok(self.survey(secrets, &[], &[])?.look)
+        let mut survey = self.survey(secrets, &[], &[])?;
+        survey.look_at_files(&connect_to_read(&self.0.root().db())?, secrets)?;
+        Ok(survey.look)
     }
 
     fn survey(
@@ -404,6 +407,8 @@ impl Redactor {
             },
             short: secrets.short(),
             exports: masked(exports, secrets),
+            files: vec![],
+            workspaces: Workspaces::default(),
         };
         Ok(Survey {
             look,
@@ -412,7 +417,6 @@ impl Redactor {
             papers,
             backups,
             threads,
-            outside: Default::default(),
         })
     }
 
@@ -540,9 +544,6 @@ impl Redactor {
         if !done && !counted(&wish, look, look.total) {
             return Err(RedactError::Many(look.total));
         }
-        let (files, workspaces) = workspace::search(&conn, &wish.secrets, survey.threads.iter())?;
-        let mut outside = told::beyond(look);
-        outside.extend(files);
         // 同じ文字列か確かめられなければ、前の操作の分まで済ませたとは、控えに書かない
         let mut ops = before
             .as_ref()
@@ -598,7 +599,7 @@ impl Redactor {
             survey.swaps.known.remove(digest);
         }
         look_at_results(&self.0, &wish.secrets, &mut survey.swaps, hits, true)?;
-        survey.outside = (outside, workspaces);
+        survey.look_at_files(&conn, &wish.secrets)?;
         let chosen = &wish.attachments;
         survey.papers =
             look_at_attachments(root, &conn, &wish.secrets, chosen, &entry.papers, true)?.0;
@@ -650,6 +651,12 @@ impl Redactor {
 }
 
 impl Survey {
+    fn look_at_files(&mut self, conn: &Connection, secrets: &Secrets) -> Result<(), StoreError> {
+        let look = &mut self.look;
+        (look.files, look.workspaces) = workspace::search(conn, secrets, self.threads.iter())?;
+        Ok(())
+    }
+
     /// どこかで見つかったか
     fn anywhere(&self) -> bool {
         self.look.total > 0
@@ -949,7 +956,7 @@ impl Writer {
             // 仕上げで決め直す。ここで止まれば、残っている
             pending: true,
             backups_erased: survey.backups.iter().filter(|one| one.has_it()).count() as u64,
-            outside: survey.outside.0.clone(),
+            outside: told::beyond(&survey.look),
         };
         match before.as_ref().and_then(|before| before.told.clone()) {
             Some(before) => told = told.after(before),
@@ -1081,7 +1088,6 @@ impl Erasing {
             mut swaps,
             papers,
             backups,
-            outside: (_, workspaces),
             ..
         } = survey;
         let root = store.root();
@@ -1208,7 +1214,7 @@ impl Erasing {
             unsure,
             exports: look.exports,
             sent: look.sent,
-            workspaces,
+            workspaces: look.workspaces,
             told,
             pending,
         })

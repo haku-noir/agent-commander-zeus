@@ -127,8 +127,6 @@ pub enum Reply {
     Done {
         data: Value,
         warnings: Vec<Warning>,
-        /// 消す前に見たときの、消しても残る所。`data` の形では、消した後にだけ示す。
-        stays: Vec<String>,
     },
     Refused {
         code: String,
@@ -288,11 +286,31 @@ impl Warnings {
 
     fn memory(&mut self, memory: &Memory) {
         let say = "この会話が答えないので、まだ保存していない文章を確かめられない。もう一度行う";
-        self.each("talk_not_checked", say, &memory.silent);
+        self.each("not_checked", say, &memory.silent);
         let say = "この会話は、鍵の途中に見える文章を持っている。応答が進んでから、もう一度行う";
-        self.each("talk_not_checked", say, &memory.held);
+        self.each("not_checked", say, &memory.held);
         let say = "この会話は応答中で、この後にも、同じ文字列を書くことがある";
         self.each("still_answering", say, &memory.answering);
+    }
+
+    /// 作業フォルダの調べ残し。前にも後にも示す。
+    fn workspaces(&mut self, how: Workspaces) {
+        match how {
+            Workspaces {
+                looked: 0,
+                skipped: 0,
+            } => {
+                let say = "作業フォルダは調べていない。調べるファイルの記録がないため。残っていないかは、自分で確かめる";
+                self.say("not_checked", say);
+            }
+            Workspaces { skipped: 0, .. } => {}
+            Workspaces { skipped, .. } => {
+                let say = format!(
+                    "会話が変えた作業フォルダのファイルのうち、{skipped}件は調べていない。大きいか、読ませない場所か、作業場所の外にある"
+                );
+                self.say("not_checked", say);
+            }
+        }
     }
 
     /// 消していない所。前にも後にも示す。
@@ -302,9 +320,9 @@ impl Warnings {
             self.say("newline_trimmed", say);
         }
         let say = "ACZの決めた言葉と重なるので、消さない所";
-        self.names("fixed_words", say, fixed.iter().map(|(name, _)| name));
+        self.names("not_erased", say, fixed.iter().map(|(name, _)| name));
         let say = "文字列が入っている、文章ではない添付。画面で選ぶと消せる";
-        self.names("attachment_kept", say, others);
+        self.names("not_erased", say, others);
     }
 }
 
@@ -317,9 +335,10 @@ fn looked(look: &Look, memory: &Memory) -> Reply {
     let say = "使えないので、中を調べられない控え";
     let unusable = look.unusable.iter().map(|one| &one.id);
     warnings.names("unusable_backup", say, unusable);
-    let say = "DBと控えのほかにもある所";
+    warnings.workspaces(look.workspaces);
+    let say = "DBと控えのほかにもある所。消せないことがある";
     let elsewhere = look.elsewhere.iter().map(|one| &one.place);
-    warnings.names("found_elsewhere", say, elsewhere);
+    warnings.names("not_erased", say, elsewhere);
     warnings.names("not_checked", "確かめられなかったファイル", &look.unread);
     let changed = look.guards.iter().any(|one| one.loosens);
     if changed {
@@ -330,16 +349,9 @@ fn looked(look: &Look, memory: &Memory) -> Reply {
         pending: !memory.is_settled(),
         ..look.into()
     };
-    let sent = look.sent.iter();
-    let sent = sent.map(|one| format!("{} に、{} まで送った分", one.provider, one.at));
-    let exports = look.exports.iter();
-    let exports = exports.map(|one| format!("{} に書き出したもの", one.place));
-    let broken = look.broken.iter();
-    let broken = broken.map(|one| format!("壊れて移したDB broken-{}", one.id));
     Reply::Done {
         data: json!(told),
         warnings: warnings.0,
-        stays: sent.chain(exports).chain(broken).collect(),
     }
 }
 
@@ -347,11 +359,15 @@ fn erased(done: Option<Redacted>, memory: &Memory) -> Reply {
     let mut warnings = Warnings::default();
     let told = match done {
         // 見つからなかったが、見切れてもいない。操作IDは覚えていない
-        None => Told {
-            pending: true,
-            ..Told::default()
-        },
+        None => {
+            warnings.workspaces(Workspaces::default());
+            Told {
+                pending: true,
+                ..Told::default()
+            }
+        }
         Some(Redacted::Nothing(searched)) => {
+            warnings.workspaces(Workspaces::default());
             warnings.beyond_columns(&[], vec![], searched.trimmed);
             Told::default()
         }
@@ -385,7 +401,6 @@ fn erased(done: Option<Redacted>, memory: &Memory) -> Reply {
     Reply::Done {
         data: json!(told),
         warnings: warnings.0,
-        stays: vec![],
     }
 }
 
@@ -402,29 +417,14 @@ fn finished(done: &Erased, warnings: &mut Warnings) {
     let others = done.other_attachments.iter().filter(|one| one.found);
     let others = others.map(|one| &one.id).collect();
     warnings.beyond_columns(&done.fixed, others, done.searched.trimmed);
-    match done.workspaces {
-        Workspaces {
-            looked: 0,
-            skipped: 0,
-        } => {
-            let say = "作業フォルダは調べていない。会話が変えたファイルの記録がないため。残っていないかは、自分で確かめる";
-            warnings.say("workspace_not_searched", say);
-        }
-        Workspaces { skipped: 0, .. } => {}
-        Workspaces { skipped, .. } => {
-            let say = format!(
-                "会話が変えた作業フォルダのファイルのうち、{skipped}件は調べていない。大きいか、読ませない場所か、作業場所の外にある"
-            );
-            warnings.say("workspace_not_searched", say);
-        }
-    }
+    warnings.workspaces(done.workspaces);
     let names = |again: bool| {
         let left = done.left.iter().filter(move |one| one.again == again);
         left.map(|one| &one.place)
     };
-    warnings.names("still_there", "消した後にも残っている所", names(false));
+    warnings.names("not_erased", "消した後にも残っている所", names(false));
     let say = "消した後に、また書かれた所";
-    warnings.names("written_again", say, names(true));
+    warnings.names("not_erased", say, names(true));
     warnings.names("not_checked", "確かめられなかったファイル", &done.unread);
     let say = "使えないので、中を消せない控え。なくなるまで、消し終えたことにしない";
     let unusable = done.unusable.iter().map(|one| &one.id);
@@ -435,7 +435,7 @@ fn finished(done: &Erased, warnings: &mut Warnings) {
     }
     if done.unsure {
         let say = "前の消去と同じ文字列かは、確かめられなかった。もうどこにもなかったため";
-        warnings.say("same_word_unsure", say);
+        warnings.say("not_checked", say);
     }
 }
 
@@ -587,19 +587,12 @@ fn user(root: &acz_store::DataRoot) -> Result<Option<String>, Refused> {
 fn show(args: &Args<'_>, op: Option<Ulid>, reply: Reply) -> ExitCode {
     let json = args.has("--json");
     match reply {
-        Reply::Done {
-            data,
-            warnings,
-            stays,
-        } => {
+        Reply::Done { data, warnings } => {
             if json {
                 println!("{}", done(op, &data, &warnings, &no_more()));
                 return ExitCode::SUCCESS;
             }
             println!("{data:#}");
-            for one in stays {
-                println!("消しても残る：{one}");
-            }
             for one in &warnings {
                 let of = one.reference.as_deref().unwrap_or_default();
                 eprintln!("{}: {} {of}", one.code, one.message);

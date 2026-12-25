@@ -10,8 +10,8 @@ use serde_json::{Map, Value, json};
 use super::needle::Secrets;
 use super::table::Place;
 use super::{Look, Sent};
-use crate::StoreError;
-use crate::id::ms_of;
+use crate::id::{ms_of, rfc3339};
+use crate::{StoreError, Ulid};
 
 /// 見つけた所の種類。並びは、返す順
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -20,7 +20,11 @@ pub enum Field {
     Title,
     Input,
     Utterance,
+    /// 道具の呼び出しと、その許可の記録
+    ToolCall,
     ToolResult,
+    /// Turnで変わったファイルの名前
+    FileName,
     Note,
     Message,
     Handover,
@@ -45,12 +49,11 @@ impl Field {
             ("turn_inputs", _) => Self::Input,
             ("events", _) => match kind {
                 Some("agent" | "nested") => Self::Utterance,
-                // 道具の呼び出しに当たる種類は、約束にない
-                Some("tool_call" | "tool_result" | "ruled" | "ask_gone") => Self::ToolResult,
+                Some("tool_call" | "ruled" | "ask_gone") => Self::ToolCall,
+                Some("tool_result") => Self::ToolResult,
                 _ => Self::Notice,
             },
-            // 道具が変えたファイルの名前
-            ("turn_files", _) => Self::ToolResult,
+            ("turn_files", _) => Self::FileName,
             ("notes", _) => Self::Note,
             ("messages", _) => Self::Message,
             ("given_texts" | "given_items", _) => Self::Handover,
@@ -68,7 +71,7 @@ impl Field {
 /// 見つけた所
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spot {
-    /// 会話に属さなければ `None`
+    /// 設定のように、開ける参照がなければ `None`
     #[serde(rename = "ref")]
     pub reference: Option<String>,
     pub field: Field,
@@ -85,17 +88,25 @@ pub enum BeyondKind {
     WorkspaceFile,
     /// 前に書き出したもの
     Export,
+    /// 使えないので、中を調べられない控え
+    UnusableBackup,
     /// 壊れて移したDB
     Broken,
 }
 
 impl BeyondKind {
-    const ALL: [(Self, &'static str); 4] = [
+    const ALL: [(Self, &'static str); 5] = [
         (Self::ProviderHistory, "provider_history"),
         (Self::WorkspaceFile, "workspace_file"),
         (Self::Export, "export"),
+        (Self::UnusableBackup, "unusable_backup"),
         (Self::Broken, "broken"),
     ];
+
+    /// なくなれば、消去が終わるもの。残っている間は、`pending` が真になる
+    fn is_waited_for(self) -> bool {
+        matches!(self, Self::UnusableBackup | Self::Broken)
+    }
 
     fn name(self) -> &'static str {
         let mut all = Self::ALL.into_iter();
@@ -108,7 +119,7 @@ impl BeyondKind {
 pub struct Beyond {
     pub kind: BeyondKind,
     pub place: String,
-    /// 最後に送った時刻か、書き出した時刻
+    /// 最後に送った時刻か、書き出した時刻か、控えを作った時刻
     pub at: Option<String>,
 }
 
@@ -135,6 +146,7 @@ impl From<&Look> for Told {
     fn from(look: &Look) -> Self {
         Self {
             found: spots(&look.places),
+            outside: beyond(look),
             ..Self::default()
         }
     }
@@ -144,9 +156,8 @@ impl From<&Look> for Told {
 pub(super) fn spots(places: &[Place]) -> Vec<Spot> {
     let mut all: Vec<Spot> = vec![];
     for place in places {
-        let of_talk = |one: &&String| one.starts_with("acz:thread/");
         let spot = Spot {
-            reference: place.reference.as_ref().filter(of_talk).cloned(),
+            reference: place.reference.clone(),
             field: place.field,
             count: place.count,
         };
@@ -164,7 +175,7 @@ fn add(all: &mut Vec<Spot>, spot: Spot) {
     }
 }
 
-/// 種類、会話、Turnの順
+/// 種類、対象、Turnの順
 fn order(spot: &Spot) -> (Field, bool, String, u64) {
     let reference = spot.reference.clone().unwrap_or_default();
     let (thread, turn) = reference.split_once("#turn=").unwrap_or((&reference, "0"));
@@ -173,7 +184,7 @@ fn order(spot: &Spot) -> (Field, bool, String, u64) {
     (spot.field, nowhere, thread.to_owned(), turn)
 }
 
-/// ファイルを開かずに分かる、届かない所
+/// 届かない所
 pub(super) fn beyond(look: &Look) -> Vec<Beyond> {
     let of = |kind, place: &str, at: Option<&str>| Beyond {
         kind,
@@ -184,9 +195,20 @@ pub(super) fn beyond(look: &Look) -> Vec<Beyond> {
     let exports = look.exports.iter();
     let broken = look.broken.iter();
     let mut all: Vec<_> = look.sent.iter().map(sent).collect();
+    all.extend(look.files.iter().cloned());
+    all.extend(look.unusable.iter().map(|one| {
+        let made = one.id.parse::<Ulid>().ok();
+        let made = made.map(|id| rfc3339(id.time_ms()));
+        of(BeyondKind::UnusableBackup, &one.id, made.as_deref())
+    }));
     all.extend(exports.map(|one| of(BeyondKind::Export, &one.place, Some(&one.at))));
     all.extend(broken.map(|one| of(BeyondKind::Broken, &format!("broken-{}", one.id), None)));
+    sort(&mut all);
     all
+}
+
+fn sort(all: &mut [Beyond]) {
+    all.sort_by(|a, b| (a.kind, &a.place).cmp(&(b.kind, &b.place)));
 }
 
 impl Told {
@@ -204,7 +226,8 @@ impl Told {
 
     /// 前の操作の続きとして行うとき。届かない所は、前の回に見つけたものも要る
     pub(super) fn reaching(mut self, before: Vec<Beyond>) -> Self {
-        for one in before {
+        // 使えない控えなどは、今もあるものだけを、探すたびに挙げる
+        for one in before.into_iter().filter(|one| !one.kind.is_waited_for()) {
             let same = |now: &&mut Beyond| (now.kind, &now.place) == (one.kind, &one.place);
             match self.outside.iter_mut().find(same) {
                 Some(now) => now.at = now.at.take().max(one.at),
@@ -219,8 +242,7 @@ impl Told {
         for one in &mut self.outside {
             one.place = secrets.masked(&one.place);
         }
-        self.outside
-            .sort_by(|a, b| (a.kind, &a.place).cmp(&(b.kind, &b.place)));
+        sort(&mut self.outside);
         self
     }
 
