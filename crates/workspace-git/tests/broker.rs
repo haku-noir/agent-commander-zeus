@@ -384,6 +384,49 @@ fn a_far_or_merged_history_is_followed_to_the_same_answer() {
     }
 }
 
+/// 親子の索引（`commit-graph`）が、コミットそのものと食い違っていても、送るコミットは抜けず、親も取り違えない
+#[test]
+fn a_wrong_index_of_parents_hides_nothing() {
+    let place = Place::new();
+    place.repository("a");
+    let old = place.commit("a", "1");
+    let hidden = place.commit("a", "2");
+    let next = place.commit("a", "3");
+    // 先端だけは、Gitも本体から読む
+    let tip = place.commit("a", "4");
+    place.git("a", &["commit-graph", "write", "--reachable"]);
+
+    // `next` の親を、`old` に書き換える。索引の中では、コミットは番号の順に並ぶ
+    let index = place.at("a/.git/objects/info/commit-graph");
+    let mut raw = std::fs::read(&index).unwrap();
+    let entry = raw.windows(4).position(|four| four == b"CDAT").unwrap() + 4;
+    let start = u64::from_be_bytes(raw[entry..entry + 8].try_into().unwrap());
+    let mut order = [&old, &hidden, &next, &tip];
+    order.sort_by_key(|oid| oid.as_str());
+    let at = |oid: &Oid| order.iter().position(|one| *one == oid).unwrap();
+    // 一つ分は、木の番号、二つの親の位置、日時
+    let parent = usize::try_from(start).unwrap() + at(&next) * (20 + 4 + 4 + 8) + 20;
+    let known = |oid| u32::try_from(at(oid)).unwrap().to_be_bytes();
+    assert_eq!(raw[parent..parent + 4], known(&hidden));
+    raw[parent..parent + 4].copy_from_slice(&known(&old));
+    std::fs::remove_file(&index).unwrap();
+    std::fs::write(&index, raw).unwrap();
+    let range = format!("{old}..{tip}");
+    let told = place.git("a", &["-c", "core.commitGraph=true", "rev-list", &range]);
+    assert_eq!(
+        told,
+        format!("{tip}\n{next}"),
+        "索引を使うと、間のコミットが抜ける"
+    );
+
+    let reading = place.reading("a");
+    let mut objects = reading.objects().unwrap();
+    let found = reading.outgoing(&mut objects, from_ref(&tip), from_ref(&old));
+    assert_eq!(found, Ok(vec![tip.clone(), next, hidden.clone()]));
+    drop(objects);
+    assert_eq!(reading.is_forward(&hidden, &tip), Ok(Some(true)));
+}
+
 #[test]
 fn a_forward_push_is_told_from_the_others() {
     let place = Place::new();

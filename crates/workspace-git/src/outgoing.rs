@@ -169,7 +169,9 @@ pub(crate) fn plain_git() -> Command {
 /// 利用者の設定も読まない `git`。
 fn git(nothing: &Path) -> Command {
     let mut command = plain_git();
+    // 親子の索引は、コミットそのものと食い違っていても、Gitは気付かない。調べるコミットが抜けるので、使わない。
     command
+        .args(["-c", "core.commitGraph=false"])
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", nothing);
     command
