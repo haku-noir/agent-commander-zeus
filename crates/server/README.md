@@ -11,6 +11,7 @@
 | `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵）、札 |
 | `changes.rs` | 変わったことの知らせ（WebSocket） |
 | `screens/` | 画面の口 |
+| `works.rs` | 長くかかる仕事の様子（pushの確かめ直し） |
 | `pushes.rs` | エージェントのpushを受ける口 |
 | `talks.rs` | 実行係を使う、ただ一つの口 |
 
@@ -48,12 +49,32 @@
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |
 | `POST …/resolve` | `turn`、`input`、`resend` | 届いたか分からないものを、もう一度送るか、届いたものとする |
 | `GET /api/v1/approvals`、`/{許可}` | `waiting`、`limit` | 許可と確認。新しい順 |
-| `POST /api/v1/approvals/{許可}/answer` | `allow`、`text` | 許可に答える。一度だけ決まるので、`operation` は要らない。同じ答えの送り直しは受ける |
+| `POST /api/v1/approvals/{許可}/answer` | `allow`、`text` | 許可に答える。一度だけ決まるので、`operation` は要らない。同じ答えの送り直しは受ける。pushの確認には使えない |
+| `POST /api/v1/approvals/{許可}/push/allow` | `hours`、`every_thread` | pushを許す。`hours`（1、4、8）を書くと、続くpushもまとめて許す。送るのは裏で、結果は `push.send_state` に出る。`operation` は要らず、同じ許し方の送り直しは受ける |
+| `POST …/push/deny` | `text` | pushを断る。`operation` は要らない |
+| `POST …/push/seen` | `findings`（並びの番号。0から） | 見つけたものに、確かめた印を付ける。外すことはない |
+| `POST …/push/check` | | `send_state` が `unknown` のpushを、もう一度確かめる。送らない。仕事を返す |
+| `GET /api/v1/push-grants` | `ended`、`limit` | 効いているまとめての許しと、それで送ったもの。`ended` なら、終わったものも |
+| `POST /api/v1/push-grants/{許し}/renew` | `hours`、`every_thread` | 時間を選び直すか、どの会話にも広げる。新しい許しに替わる |
+| `POST …/revoke` | | 取り消す。`operation` は要らない |
+| `GET /api/v1/repositories` | | リポジトリの公開の区分、pushの方針、凍結した時刻。作業場所の `repository` と結び付く |
+| `PATCH /api/v1/repositories/{リポジトリ}` | `audience`、`push_policy`、`push_refs` | 書いたものだけを変える。`push_refs` は、方針が `listed` のときに要る |
+| `GET /api/v1/works` | | 長くかかる仕事の様子と結果。新しい順 |
 
 - **応答が終わったか**は、会話の `sent` が `null`、`waiting` が0、`link` が `null` か `idle` で分かる。`waiting` が残ったまま進まなければ、`holds`（止めている理由）、`unknown`（利用者が決めるもの）、`approvals`（答え待ち）を見る。
 - 断る答えは `{"error": <記号>, "message": <わけ>, "rule": <決まりの番号>}`。記号は `contracts/COMMON-CONTRACT.md` の2章と同じ。鍵がないか使えなければ `unauthorized`。
+- **pushを許せないとき**は `blocked` で断り、`needs` に、先に要るものを並べる。`audience`（公開の区分を決める）、`findings`（見つけたものの全部に印を付ける）、`scan`（調べ終わるのを待つ）、`once`（まとめては許せない。1回だけなら許せる）。
+- pushの許可、断りなどは、前に落ちたときの片付けが済むまで待たせ、サーバーを止める準備を始めたら `unavailable` で断る。
 - 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。
 - 画面の口を足すときは、`screens/` に置く。鍵の確かめと入口の検査が、まとめて掛かる。`tests/desk_screens.rs` の `routes` にも足す。
+
+### 長くかかる仕事
+
+`{"kind", "of", "at", "state", "step", "result", "why"}`。`of` は、許可の番号。`state` は `running`、`done`、`failed`。サーバーが落ちるか、始め直すと消えるので、そのときは、許可の `send_state` を見る。
+
+| `kind` | `result` |
+|---|---|
+| `push` | `send_state`（`sent`、`failed`、`unknown`、`settled`（待つ間に決まった）） |
 
 ### 変化の知らせ
 
@@ -65,7 +86,7 @@
 | `thread` | `thread` | 会話の行、応答、記録。知らせの数も変わり得る |
 | `link` | `thread`、`link` | CLIの様子は、欄のとおり |
 | `text` | `thread`、`turn`、`text` | 書いている途中の文章の続き。`{"watch": "<会話>"}` を送った画面にだけ届く。保存した記録が原本 |
-| `approvals`、`notices`、`workspaces`、`settings` | | それぞれの一覧 |
+| `approvals`、`notices`、`workspaces`、`repositories`、`works`、`settings` | | それぞれの一覧 |
 
 - サーバーを止めるときと、始め直すときは、番号1012で閉じる。札を取り直して、つなぎ直す。
 - つながっている画面は、実行係を持たない。持たせると、始め直しと停止を待たせる。

@@ -265,6 +265,7 @@ impl<'a> Server<'a> {
             remote,
             push_broker: equipment.helper,
             push_hook: equipment.hook,
+            push_grant: settings.deadlines.push_grant,
             connected: vec![],
         };
         Ok(Self {

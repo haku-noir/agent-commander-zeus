@@ -11,7 +11,7 @@ use super::grants::{self, Place, Together};
 use super::names::{self, number, unknown};
 use super::push::{Found, known_repositories, settle, tell};
 use super::with::{self, Notice};
-use super::{Standing, TurnError};
+use super::{ChangeError, Standing, TurnError};
 use crate::db::Writer;
 use crate::reapply::SIGN;
 use crate::{StoreError, Ulid};
@@ -121,6 +121,8 @@ impl Writer {
                 }
                 PushRuling::Ask { .. } | PushRuling::Send => {}
             }
+            // 許しと許可は、同じ時刻にする。どのpushと一緒に許したかが、後から分かるように
+            let at = tx.now();
             if let Some(how) = how {
                 if !how.fits() || !may_grant(&facts) {
                     return Ok(Allowing::NotTogether);
@@ -136,10 +138,9 @@ impl Writer {
                         remote: &to.remote,
                         branch: &one.name,
                     };
-                    grants::grant(tx, &place, who.as_deref(), how.length)?;
+                    grants::grant(tx, &place, who.as_deref(), (how.length, &at))?;
                 }
             }
-            let at = tx.now();
             // 送り始めることを経て変えるのは、表の決まり
             tx.conn().execute(
                 "UPDATE approvals SET state = 'allowed', decided_at = ?2, send_state = 'sending'
@@ -147,6 +148,31 @@ impl Writer {
                 params![push.to_string(), at],
             )?;
             Ok(Allowing::Sending(to))
+        })
+    }
+
+    /// 見つけたものと調べていない部分に、利用者が確かめた印を付ける。`which` は、並びの番号。外すことはない。
+    ///
+    /// もう待っていないか、まだ調べていれば偽
+    pub fn see_findings(&mut self, push: Ulid, which: &[usize]) -> Result<bool, ChangeError> {
+        self.change(|tx| {
+            let sql = "SELECT findings FROM approvals WHERE id = ?1 AND kind = 'push'
+                       AND state = 'waiting' AND findings IS NOT NULL";
+            let found = tx
+                .conn()
+                .query_row(sql, [push.to_string()], |row| row.get::<_, String>(0));
+            let Some(found) = found.optional()? else {
+                return Ok(false);
+            };
+            let mut found: Vec<Found> = serde_json::from_str(&found).map_err(StoreError::from)?;
+            for at in which {
+                let one = found.get_mut(*at);
+                one.ok_or(ChangeError::NotThere("見つけたもの"))?.seen = true;
+            }
+            let sql = "UPDATE approvals SET findings = ?2 WHERE id = ?1";
+            let all = json!(found).to_string();
+            tx.conn().execute(sql, params![push.to_string(), all])?;
+            Ok(true)
         })
     }
 

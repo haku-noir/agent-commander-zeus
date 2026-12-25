@@ -5,14 +5,21 @@
 mod notices;
 mod permits;
 mod places;
+mod pushes;
+mod repositories;
 mod settings;
 mod threads;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use acz_store::{Applied, Item, Page, Ulid};
 use axum::{Router, middleware};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::http::{Hub, Refused, known_screen};
+use super::Desk;
+use super::http::{Hub, Refused, Screen, known_screen};
+use super::works::{Kind, Work};
 
 /// 一度に返す数。
 const USUAL: usize = 100;
@@ -25,6 +32,8 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(places::router())
         .merge(threads::router())
         .merge(permits::router())
+        .merge(pushes::router())
+        .merge(repositories::router())
         .route_layer(middleware::from_fn_with_state(hub, known_screen))
 }
 
@@ -55,6 +64,31 @@ impl From<acz_store::Once> for Done {
             Once::Again(items) => Applied::Again(items).into(),
         }
     }
+}
+
+/// 長くかかる仕事を裏で始め、その様子を返す。同じ仕事がもう動いていれば、それを返す。`job` には、仕事の番号も渡る。
+fn started(
+    screen: &Screen,
+    kind: Kind,
+    of: &str,
+    job: impl FnOnce(&Desk, u64) -> Result<Value, String> + Send + 'static,
+) -> Result<Work, Refused> {
+    let works = &screen.desk.works;
+    if let Some(number) = works.begin(kind, of) {
+        let desk = screen.desk.clone();
+        let run = move || {
+            let done = catch_unwind(AssertUnwindSafe(|| job(&desk, number)));
+            let done = done.unwrap_or_else(|_| Err("途中で、異常に終わった".into()));
+            desk.works.end(number, done);
+        };
+        let made = std::thread::Builder::new().name("acz-work".into());
+        if made.spawn(run).is_err() {
+            works.end(number, Err("始められない".into()));
+        }
+    }
+    let mut all = works.all().into_iter();
+    let mine = all.find(|one| one.kind == kind && one.of == of);
+    mine.ok_or_else(Refused::internal)
 }
 
 fn number(text: &str, what: &str) -> Result<Ulid, Refused> {

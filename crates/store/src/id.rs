@@ -73,6 +73,13 @@ pub trait Source {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemSource;
 
+impl SystemSource {
+    /// 今の時刻。DBに書くのと同じ形
+    pub fn now(&mut self) -> String {
+        rfc3339(self.now_ms())
+    }
+}
+
 impl Source for SystemSource {
     fn now_ms(&mut self) -> u64 {
         let since = SystemTime::now()

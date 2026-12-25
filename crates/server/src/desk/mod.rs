@@ -6,7 +6,7 @@
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
 //! - `shell`：Claudeのシェルの現在地。
 //! - `http`：受け付けの入口。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。
-//! - `changes`：画面への、変わったことの知らせ。
+//! - `changes`：画面への、変わったことの知らせ。`works`：長くかかる仕事の様子。
 //! - `talks`：実行係を使う、ただ一つの口。
 
 pub mod changes;
@@ -21,6 +21,7 @@ pub mod scene;
 mod screens;
 mod shell;
 pub mod talks;
+mod works;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -44,6 +45,7 @@ use keys::Keys;
 use pushes::Pushes;
 use scene::TalkScene;
 use talks::Talks;
+use works::Works;
 
 /// 使えるプロバイダの名前。接続、会話の行、会話の値で、同じ名前を使う。
 pub const PROVIDERS: [&str; 3] = ["claude", "codex", "agy"];
@@ -64,6 +66,8 @@ pub struct Here {
     pub push_broker: bool,
     /// 送る直前のフックも働く。
     pub push_hook: bool,
+    /// pushをまとめて許す時間の、初めの値。
+    pub push_grant: Duration,
     /// つないでいて、版も合う製品（`wmh`、`kbp`）。
     pub connected: Vec<&'static str>,
 }
@@ -100,6 +104,7 @@ pub struct Desk {
     pub links: open::Codes,
     pub tickets: open::Codes,
     pub changes: Changes,
+    pub works: Works,
     /// 始めたときの様子。
     pub started: RestartKind,
     /// 最後に使った時刻を、DBに書いた時。
@@ -155,6 +160,7 @@ impl Desk {
             pushes,
             links: open::Codes::links(),
             tickets: open::Codes::tickets(),
+            works: Works::new(changes.clone()),
             changes,
             started: started.kind,
             browsers: Mutex::default(),

@@ -8,9 +8,10 @@ use acz_rules::{ThreadId, Time};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::names::id;
-use super::{TurnError, time};
+use super::places::item;
+use super::{ChangeError, TurnError, time};
 use crate::db::{WriteTx, Writer};
-use crate::{StoreError, Ulid};
+use crate::{Applied, Operation, StoreError, Ulid};
 
 /// 利用者が選んだ、許しの範囲
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,11 +56,11 @@ pub(super) fn grant(
     tx: &mut WriteTx<'_>,
     place: &Place<'_>,
     who: Option<&str>,
-    length: Duration,
+    (length, at): (Duration, &str),
 ) -> Result<Ulid, TurnError> {
-    let (made, at) = (tx.new_id().map_err(StoreError::from)?, tx.now());
+    let made = tx.new_id().map_err(StoreError::from)?;
     let length = i64::try_from(length.as_millis()).unwrap_or(i64::MAX);
-    let until = time::write(Time(time::read(&at)?.0.saturating_add(length)))?;
+    let until = time::write(Time(time::read(at)?.0.saturating_add(length)))?;
     tx.conn().execute(
         "UPDATE push_grants SET revoked_at = ?5 WHERE (repository_id, remote, branch) = (?1, ?2, ?3)
          AND (?4 IS NULL OR thread_id = ?4) AND revoked_at IS NULL AND expires_at > ?5",
@@ -74,15 +75,16 @@ pub(super) fn grant(
 }
 
 impl Writer {
-    /// 利用者が、時間を選び直すか、どの会話にも広げる。今からの新しい許しに替え、その番号を返す。
+    /// 利用者が、時間を選び直すか、どの会話にも広げる。今からの新しい許しに替える。
     ///
-    /// もう効いていないか、今の設定ではまとめて許せなければ、何も変えずに `None`
+    /// もう効いていないか、今の設定ではまとめて許せなければ、何も変えずに [`ChangeError::NotInEffect`]
     pub fn renew_push_grant(
         &mut self,
+        operation: &Operation<'_>,
         old: Ulid,
         how: Together,
-    ) -> Result<Option<Ulid>, TurnError> {
-        self.change(|tx| {
+    ) -> Result<Applied, ChangeError> {
+        self.apply(operation, |tx| {
             let at = tx.now();
             let sql = "SELECT g.repository_id, g.remote, g.branch, g.thread_id
                        FROM push_grants AS g JOIN repositories AS r ON r.id = g.repository_id
@@ -100,19 +102,18 @@ impl Writer {
                         row.get::<_, Option<String>>(3)?,
                     ))
                 });
-            let Some((repository, remote, branch, who)) = found.optional()? else {
-                return Ok(None);
+            let found = found.optional()?.filter(|_| how.fits());
+            let Some((repository, remote, branch, who)) = found else {
+                return Err(ChangeError::NotInEffect);
             };
-            if !how.fits() {
-                return Ok(None);
-            }
             let place = Place {
                 repository: &repository,
                 remote: &remote,
                 branch: &branch,
             };
             let who = who.filter(|_| !how.every_thread);
-            grant(tx, &place, who.as_deref(), how.length).map(Some)
+            let made = grant(tx, &place, who.as_deref(), (how.length, &at))?;
+            Ok(vec![item("push_grant", &made.to_string(), None, true)])
         })
     }
 

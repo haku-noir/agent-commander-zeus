@@ -1,0 +1,356 @@
+//! pushの許可と、まとめての許し。本物のサーバーを、画面の口だけで動かす。
+//!
+//! 送るのは、一時フォルダの中のリポジトリだけ。
+
+mod common;
+
+use std::ops::Deref;
+use std::time::{Duration, Instant};
+
+use acz_fake_provider::harness::Script;
+use serde_json::{Value, json};
+
+use common::live::*;
+
+const KIND: Kind = Kind::Claude;
+
+struct Yard {
+    house: House,
+    repository: String,
+}
+
+impl Deref for Yard {
+    type Target = House;
+
+    fn deref(&self) -> &House {
+        &self.house
+    }
+}
+
+fn push_to(script: Script, branch: &str) -> Script {
+    let to = format!("main:refs/heads/{branch}");
+    script.with(json!({ "do": "run", "argv": ["git", "push", "../dst.git", to] }))
+}
+
+/// 開くたびに、`times` 回の入力に答える。
+fn answers(script: Script, times: usize) -> Script {
+    (0..times).fold(script, |script, _| KIND.begin(script).then("complete"))
+}
+
+impl Yard {
+    /// 作業フォルダを、Gitのリポジトリとして登録する。
+    fn new(script: &Script) -> (Self, Live) {
+        let house = House::with(KIND, script, "exit_limit_seconds = 10\n");
+        git(
+            &house.at("dst.git"),
+            &["config", "core.logAllRefUpdates", "true"],
+        );
+        // 検査で見つかるものを、二つ入れる
+        let found = ["one", "two"].map(|name| ["C:", "Users", "someone", name].join("\\"));
+        let found = found.join("\n");
+        std::fs::write(house.at("work/b.txt"), found).unwrap();
+        git(&house.at("work"), &["add", "b.txt"]);
+        git(&house.at("work"), &["commit", "-q", "-m", "y"]);
+        let live = house.start();
+        let place = json!({ "operation": new_operation(), "path": house.at("work") });
+        let told = house.change("POST", "/api/v1/workspaces", &place);
+        assert_eq!(told.status, 200, "{told:?}");
+        let all = house.get("/api/v1/repositories");
+        let repository = all["repositories"][0]["id"].as_str().unwrap().into();
+        (Self { house, repository }, live)
+    }
+
+    #[track_caller]
+    fn post(&self, path: &str, body: Value) -> Told {
+        self.change("POST", path, &body)
+    }
+
+    #[track_caller]
+    fn done(&self, path: &str, body: Value) -> Value {
+        let told = self.post(path, body);
+        assert_eq!(told.status, 200, "{path} {told:?}\n{}", self.picture());
+        told.body
+    }
+
+    fn of(&self, rest: &str) -> String {
+        format!("/api/v1/repositories/{}{rest}", self.repository)
+    }
+
+    #[track_caller]
+    fn set(&self, what: Value) {
+        let mut body = what;
+        body["operation"] = json!(new_operation());
+        let told = self.change("PATCH", &self.of(""), &body);
+        assert_eq!(told.status, 200, "{told:?}");
+    }
+
+    #[track_caller]
+    fn wait(&self, path: &str, ready: impl Fn(&Value) -> bool) -> Value {
+        let end = Instant::now() + LIMIT;
+        loop {
+            let now = self.get(path);
+            if ready(&now) {
+                return now;
+            }
+            assert!(Instant::now() < end, "{path} {now}\n{}", self.picture());
+            // 読むたびに、新しい接続を使う。短いと、同時に流したときに、PCの接続の番号を使い切る
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    /// `branch` への、調べ終えた確認の番号。
+    #[track_caller]
+    fn asked(&self, branch: &str) -> String {
+        let name = format!("refs/heads/{branch}");
+        let mine = |one: &&Value| {
+            one["subject"]["refs"][0]["name"] == json!(name) && one["push"]["findings"].is_array()
+        };
+        let find = |all: &Value| {
+            let all = all["approvals"].as_array().unwrap().iter();
+            let found = all.filter(|one| one["state"] == "waiting").find(mine);
+            found.map(|one| one["id"].as_str().unwrap().to_string())
+        };
+        let all = self.wait("/api/v1/approvals", |all| find(all).is_some());
+        find(&all).unwrap()
+    }
+
+    #[track_caller]
+    fn until_sent(&self, approval: &str, want: &str) {
+        let sql = format!("SELECT send_state FROM approvals WHERE id = '{approval}'");
+        self.until(&sql, want);
+    }
+
+    /// 送り先のブランチが動いた回数。
+    fn updates(&self, branch: &str) -> usize {
+        let log = self.at("dst.git/logs/refs/heads").join(branch);
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+}
+
+fn push(approval: &str, what: &str) -> String {
+    format!("/api/v1/approvals/{approval}/push/{what}")
+}
+
+fn refused(told: &Told) -> (u16, &str, Value) {
+    let error = told.body["error"].as_str().unwrap_or_default();
+    (told.status, error, told.body["needs"].clone())
+}
+
+const NOTHING: Value = Value::Null;
+
+/// ACZ-31、34：何が要るかを順に返し、そろうまで送らない。許したら、何度押しても、送るのは一度だけ
+#[test]
+fn acz_31_what_is_lacking_is_told_and_it_is_sent_once() {
+    let script = KIND.begin(Script::new().with(launch(1)));
+    let script = push_to(push_to(script, "a"), "b").then("complete");
+    let (yard, _live) = Yard::new(&answers(script, 3));
+    yard.say("一番");
+    let (a, b) = (yard.asked("a"), yard.asked("b"));
+    let allow = |body: Value| yard.post(&push(&a, "allow"), body);
+    let lacks = |needs: Value| (409, "blocked", needs);
+    let both = json!(["audience", "findings"]);
+    assert_eq!(refused(&allow(json!({}))), lacks(both));
+    yard.set(json!({ "audience": "public" }));
+    assert_eq!(refused(&allow(json!({}))), lacks(json!(["findings"])));
+    let row = yard.get(&format!("/api/v1/approvals/{a}"));
+    let count = row["push"]["findings"].as_array().unwrap().len();
+    assert!(count >= 2, "{row}");
+    let seen = |which: Vec<usize>| yard.post(&push(&a, "seen"), json!({ "findings": which }));
+    assert_eq!(seen(vec![count]).status, 404);
+    assert_eq!(seen(vec![0]).status, 200);
+    assert_eq!(refused(&allow(json!({}))), lacks(json!(["findings"])));
+    assert_eq!(seen((1..count).collect()).status, 200);
+    // 公開のリポジトリは、まとめて許せない
+    assert_eq!(
+        refused(&allow(json!({ "hours": 1 }))),
+        lacks(json!(["once"]))
+    );
+    for wrong in [json!({ "hours": 2 }), json!({ "every_thread": true })] {
+        assert_eq!(allow(wrong).status, 400);
+    }
+    assert_eq!(yard.updates("a"), 0);
+
+    // ふつうの許可の口では、答えられない
+    let answer = format!("/api/v1/approvals/{a}/answer");
+    assert_eq!(yard.post(&answer, json!({ "allow": true })).status, 409);
+    let all: Vec<Told> = std::thread::scope(|scope| {
+        let each: Vec<_> = (0..6).map(|_| scope.spawn(|| allow(json!({})))).collect();
+        each.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    let first = all.iter().filter(|told| told.body["again"] == false);
+    assert_eq!(first.count(), 1, "{all:?}");
+    assert!(all.iter().all(|told| told.status == 200), "{all:?}");
+    yard.until_sent(&a, "sent");
+    assert_eq!(allow(json!({})).body["again"], json!(true));
+    // 違う答えは、送り直しとみなさない
+    assert_eq!(refused(&allow(json!({ "hours": 1 }))), lacks(NOTHING));
+    let deny = |id: &str, text: &str| yard.post(&push(id, "deny"), json!({ "text": text }));
+    assert_eq!(refused(&deny(&a, "x")), lacks(NOTHING));
+    assert_eq!(deny(&b, "やめる").body["again"], json!(false));
+    assert_eq!(deny(&b, "やめる").body["again"], json!(true));
+    assert_eq!(refused(&deny(&b, "違う")), lacks(NOTHING));
+    // 届いたと分かっているものは、確かめ直さない
+    assert_eq!(yard.post(&push(&a, "check"), json!({})).status, 409);
+    yard.settle();
+    assert_eq!((yard.updates("a"), yard.updates("b")), (1, 0));
+    assert_eq!(yard.arrivals("わけ：やめる"), 1);
+}
+
+/// 許すのと断るのが同時でも、効くのはどちらか一つで、送ったかはそのとおりになる
+#[test]
+fn acz_31_allowing_and_denying_at_once_does_one_of_them() {
+    let names = ["a", "b", "c", "d", "e"];
+    let script = KIND.begin(Script::new().with(launch(1)));
+    let script = names
+        .iter()
+        .fold(script, |script, name| push_to(script, name));
+    let (yard, _live) = Yard::new(&answers(script.then("complete"), 6));
+    yard.set(json!({ "audience": "private" }));
+    yard.say("一番");
+    for name in names {
+        let id = yard.asked(name);
+        let told: Vec<(bool, Told)> = std::thread::scope(|scope| {
+            let press = |allow: bool| {
+                let (yard, id) = (&yard, &id);
+                scope.spawn(move || {
+                    let what = if allow { "allow" } else { "deny" };
+                    (allow, yard.post(&push(id, what), json!({})))
+                })
+            };
+            let each = [true, false, true, false].map(press);
+            each.map(|one| one.join().unwrap()).into()
+        });
+        let row = yard.get(&format!("/api/v1/approvals/{id}"));
+        let allowed = row["state"] == "allowed";
+        for (allow, told) in told {
+            let want = if allow == allowed { 200 } else { 409 };
+            assert_eq!(told.status, want, "{name} {told:?}");
+        }
+        if allowed {
+            yard.until_sent(&id, "sent");
+        }
+        assert_eq!(yard.updates(name), usize::from(allowed), "{name}");
+    }
+}
+
+/// ACZ-41：許した範囲は、確認なしで送る。選び直しと取り消しは一度だけで、エージェントには、許しがあることを言わない
+#[test]
+fn acz_41_a_grant_is_given_renewed_and_revoked_on_the_screen() {
+    let script = KIND.begin(Script::new().with(launch(1)));
+    let script = push_to(script, "a").with(json!({ "do": "wait", "file": "more" }));
+    let commit = [
+        "git",
+        "-c",
+        "user.name=Dev",
+        "-c",
+        "user.email=dev@example.test",
+    ];
+    let commit = [&commit[..], &["commit", "-q", "--allow-empty", "-m", "z"]].concat();
+    let again = |script: Script| {
+        let script = script.with(json!({ "do": "run", "argv": commit }));
+        push_to(script, "a")
+    };
+    let script = again(script).with(json!({ "do": "wait", "file": "last" }));
+    let (yard, _live) = Yard::new(&answers(again(script).then("complete"), 3));
+    yard.set(
+        json!({ "audience": "private", "push_policy": "listed", "push_refs": ["refs/heads/a"] }),
+    );
+    // 作者欄のアドレスを許していないと、見つけたものがあるとして、1回ずつの確認に戻る
+    yard.sql(
+        "INSERT INTO settings (key, value, updated_at)
+         VALUES ('allowed_addresses', '[\"dev@example.test\"]', 'x')",
+    );
+    yard.say("一番");
+    let first = yard.asked("a");
+    let allow = |hours: u64| yard.post(&push(&first, "allow"), json!({ "hours": hours }));
+    assert_eq!(allow(1).body["again"], json!(false));
+    assert_eq!(allow(1).body["again"], json!(true));
+    assert_eq!(allow(4).status, 409);
+    yard.until_sent(&first, "sent");
+    let grants = || yard.get("/api/v1/push-grants")["grants"].clone();
+    let old = grants();
+    assert_eq!(old.as_array().unwrap().len(), 1, "{old}");
+    assert!(old[0]["thread"].is_string());
+    yard.go("more");
+    // 混んでいると、一度のpushで動かす数十個の`git`だけで1分を超えるので、受け終えるのと、送り終えるのを、分けて待つ
+    let granted = "SELECT count(*) FROM approvals WHERE grant_id NOTNULL";
+    yard.until(granted, "1");
+    yard.until(&format!("{granted} AND send_state = 'sent'"), "1");
+    assert_eq!(yard.updates("a"), 2);
+    let sent = yard.wait("/api/v1/push-grants", |all| {
+        all["grants"][0]["pushes"][0]["send_state"] == "sent"
+    });
+    assert_eq!(sent["grants"][0]["pushes"].as_array().unwrap().len(), 1);
+
+    let renew = |id: &Value| format!("/api/v1/push-grants/{}/renew", id.as_str().unwrap());
+    let wider = json!({ "operation": new_operation(), "hours": 8, "every_thread": true });
+    let made = yard.done(&renew(&old[0]["id"]), wider.clone());
+    let same = yard.done(&renew(&old[0]["id"]), wider);
+    assert_eq!(
+        (&same["again"], &same["items"]),
+        (&json!(true), &made["items"])
+    );
+    let new = grants();
+    assert_eq!(new.as_array().unwrap().len(), 1, "{new}");
+    assert!(new[0]["thread"].is_null() && new[0]["id"] != old[0]["id"]);
+    let late = json!({ "operation": new_operation(), "hours": 1 });
+    assert_eq!(yard.post(&renew(&old[0]["id"]), late).status, 409);
+    let revoke = format!(
+        "/api/v1/push-grants/{}/revoke",
+        new[0]["id"].as_str().unwrap()
+    );
+    assert_eq!(yard.done(&revoke, json!({})), json!({ "again": false }));
+    assert_eq!(yard.done(&revoke, json!({})), json!({ "again": true }));
+    assert_eq!(grants(), json!([]));
+    yard.go("last");
+    yard.asked("a");
+    assert_eq!(yard.updates("a"), 2);
+    let ran = yard.records.of("command");
+    let ran: String = ran.iter().map(Value::to_string).collect();
+    assert!(!ran.contains("まとめ") && !ran.contains("許し"), "{ran}");
+}
+
+/// 許した直後に落ちても、二度は送らない。始め直してすぐの許可も、落ちる前のものと取り違えない
+#[test]
+fn acz_31_a_kill_right_after_the_answer_sends_nothing_twice() {
+    for wait in [0, 150, 400, 900, 1500] {
+        let script = KIND.begin(Script::new().with(launch(1)));
+        let script = push_to(push_to(script, "a"), "b").then("complete");
+        let script = answers(script, 1).with(launch(2));
+        let (yard, live) = Yard::new(&answers(script, 4));
+        yard.set(json!({ "audience": "private" }));
+        yard.say("一番");
+        let (a, b) = (yard.asked("a"), yard.asked("b"));
+        yard.done(&push(&a, "allow"), json!({}));
+        std::thread::sleep(Duration::from_millis(wait));
+        live.kill();
+
+        let _live = yard.start();
+        // 片付けを待ってから受ける。落ちる前に許したものは、もう送り始めない
+        assert_eq!(
+            yard.done(&push(&b, "allow"), json!({}))["again"],
+            json!(false)
+        );
+        assert_eq!(
+            yard.done(&push(&a, "allow"), json!({}))["again"],
+            json!(true)
+        );
+        yard.until_sent(&b, "sent");
+        yard.until(
+            "SELECT count(*) FROM approvals WHERE send_state = 'sending'",
+            "0",
+        );
+        let sql = format!("SELECT send_state FROM approvals WHERE id = '{a}'");
+        let ended = yard.one(&sql);
+        let arrived = yard.updates("a");
+        assert_eq!(yard.updates("b"), 1, "{wait}");
+        match ended.as_str() {
+            "sent" => assert_eq!(arrived, 1, "{wait}"),
+            "failed" => assert_eq!(arrived, 0, "{wait}"),
+            other => panic!("{wait} {other} {arrived}\n{}", yard.picture()),
+        }
+    }
+}

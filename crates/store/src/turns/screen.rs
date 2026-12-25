@@ -2,16 +2,18 @@
 //!
 //! IDと時刻は、DBに書いたままの文字で返す。会話の値（送ってよいか）は、まだ返さない。
 
+use std::time::Duration;
+
 use acz_rules::{ThreadId, Turn, TurnNo};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::names::id;
+use super::names::{self, id};
 use super::places::{APPROVAL_MODE, PASS_NAMES};
 use super::read::{self, Depth, rows};
 use super::with::ADDED;
-use super::{TurnError, Want, limit};
+use super::{Together, TurnError, Want, limit, send_why_words};
 use crate::ai::{Access, AiValue};
 use crate::db::Reader;
 use crate::{StoreError, Ulid};
@@ -29,6 +31,17 @@ pub struct WorkspaceRow {
     pub push_policy: Option<String>,
     pub frozen: bool,
     pub archived: bool,
+}
+
+/// 公開の区分、pushの方針、凍結を決める相手
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RepositoryRow {
+    pub id: String,
+    pub audience: Option<String>,
+    pub push_policy: Option<String>,
+    /// 方針が `listed` のとき、送ってよいブランチとタグ
+    pub push_refs: Option<Value>,
+    pub frozen_at: Option<String>,
 }
 
 /// 途中で終わった、直前の応答
@@ -158,6 +171,8 @@ pub struct PushRow {
     pub findings: Option<Value>,
     pub send_state: Option<String>,
     pub send_why: Option<String>,
+    /// `send_why` を示す文
+    pub send_words: Option<&'static str>,
     /// まとめての許しで送ったなら、その許し
     pub grant: Option<String>,
 }
@@ -340,6 +355,27 @@ impl Reader {
         })
     }
 
+    /// 登録したリポジトリ。作業場所のないものも入る（pushで登録したもの）
+    pub fn repositories(&self) -> Result<Vec<RepositoryRow>, TurnError> {
+        let sql =
+            "SELECT id, audience, push_policy, push_refs, frozen_at FROM repositories ORDER BY id";
+        let found = rows(&self.conn, sql, [], |row| {
+            let one = RepositoryRow {
+                id: row.get(0)?,
+                audience: row.get(1)?,
+                push_policy: row.get(2)?,
+                push_refs: None,
+                frozen_at: row.get(4)?,
+            };
+            Ok((one, row.get::<_, Option<String>>(3)?))
+        })?;
+        let found = found.into_iter().map(|(one, refs)| {
+            let push_refs = refs.as_deref().map(json).transpose()?;
+            Ok(RepositoryRow { push_refs, ..one })
+        });
+        found.collect()
+    }
+
     /// 新しいTurnのある順。保管したものも入る
     pub fn threads(&self) -> Result<Vec<ThreadRow>, TurnError> {
         threads(&self.conn, None)
@@ -506,6 +542,8 @@ impl Reader {
                 text.as_deref().map(json).transpose()
             };
             let repository: Option<String> = row.get(10)?;
+            let send_why: Option<String> = row.get(15)?;
+            let words = send_why.as_deref().map(names::read_send_why).transpose()?;
             let push = match repository {
                 None => None,
                 Some(repository) => Some(PushRow {
@@ -514,7 +552,8 @@ impl Reader {
                     commits: some(12)?,
                     findings: some(13)?,
                     send_state: row.get(14)?,
-                    send_why: row.get(15)?,
+                    send_words: words.map(send_why_words),
+                    send_why,
                     grant: row.get(16)?,
                 }),
             };
@@ -575,6 +614,25 @@ impl Reader {
             }
         }
         Ok(found)
+    }
+
+    /// このpushと一緒に作った、まとめての許し。1回だけ許したなら `None`
+    pub fn granted_with(&self, push: Ulid) -> Result<Option<Together>, TurnError> {
+        let sql = "SELECT CAST(round((julianday(g.expires_at) - julianday(g.granted_at)) * 86400) AS INTEGER),
+                       g.thread_id IS NULL
+                   FROM approvals AS a JOIN push_grants AS g
+                       ON (g.repository_id, g.remote, g.granted_at) = (a.repository_id, a.remote, a.decided_at)
+                       AND ifnull(g.thread_id, a.thread_id) = a.thread_id
+                   WHERE a.id = ?1 AND a.grant_id IS NULL
+                   AND g.branch IN (SELECT value ->> 'name' FROM json_each(a.subject, '$.refs')) LIMIT 1";
+        let mut read = self.conn.prepare_cached(sql)?;
+        let found = read.query_row([push.to_string()], |row| {
+            Ok(Together {
+                length: Duration::from_secs(count(row, 0)?),
+                every_thread: row.get(1)?,
+            })
+        });
+        Ok(found.optional()?)
     }
 
     /// 知らせを新しい順に。二つ目は、読んでいないものの全部の数

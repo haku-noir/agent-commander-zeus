@@ -1,4 +1,4 @@
-//! 許可の一覧と、答え。pushの確認は、見せるだけ。
+//! 許可の一覧と、答え。pushの確認は、見せるだけ。答えるのは `pushes`。
 
 use acz_rules::ThreadId;
 use acz_runner::{Answered, Runner};
@@ -44,7 +44,7 @@ async fn list(screen: Screen, Params(which): Params<Which>) -> Result<Json<All>,
     Ok(Json(All { approvals }))
 }
 
-fn find(screen: &Screen, approval: &str) -> Result<ApprovalRow, Refused> {
+pub(super) fn find(screen: &Screen, approval: &str) -> Result<ApprovalRow, Refused> {
     let id = number(approval, "許可")?;
     let found = screen.desk.read(|reader| reader.approval(id))?;
     found.ok_or_else(|| Refused::not_found("その許可はない"))
@@ -63,10 +63,16 @@ struct Reply {
 }
 
 #[derive(Serialize)]
-struct Told {
+pub(super) struct Told {
     approval: ApprovalRow,
     /// もう同じ答えになっていた。何も変えていない
     again: bool,
+}
+
+impl Told {
+    pub fn new(approval: ApprovalRow, again: bool) -> Self {
+        Self { approval, again }
+    }
 }
 
 /// 答える。許可は一度だけ決まるので、操作IDの代わりに、許可の番号で送り直せる。

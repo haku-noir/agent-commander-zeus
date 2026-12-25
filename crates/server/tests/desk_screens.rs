@@ -93,7 +93,10 @@ fn a_talk_is_begun_and_ended_from_the_terminal() {
 
         let state = house.get("/api/v1/state");
         assert_eq!(state["providers"], json!(["claude", "codex", "agy"]));
-        assert_eq!(state["push"], json!({ "broker": true, "hook": true }));
+        assert_eq!(
+            state["push"],
+            json!({ "broker": true, "hook": true, "grant_seconds": 14400 })
+        );
         let hidden = json!({ "name": "SOME_SECRET_TOKEN", "why": "secret_name" });
         assert!(state["withheld"].as_array().unwrap().contains(&hidden));
         assert!(!state.to_string().contains("a-value-the-agent"));
@@ -223,6 +226,7 @@ fn acz_54_a_link_is_spent_and_nothing_of_it_is_kept() {
 fn routes(house: &House) -> Vec<(&'static str, String)> {
     let one = |rest: &str| house.thread(rest);
     let approval = "/api/v1/approvals/00000000000000000000000001";
+    let grant = "/api/v1/push-grants/00000000000000000000000001";
     vec![
         ("GET", "/api/v1/state".into()),
         ("PATCH", "/api/v1/settings".into()),
@@ -247,6 +251,16 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("GET", "/api/v1/approvals".into()),
         ("GET", approval.into()),
         ("POST", format!("{approval}/answer")),
+        ("POST", format!("{approval}/push/allow")),
+        ("POST", format!("{approval}/push/deny")),
+        ("POST", format!("{approval}/push/seen")),
+        ("POST", format!("{approval}/push/check")),
+        ("GET", "/api/v1/push-grants".into()),
+        ("POST", format!("{grant}/renew")),
+        ("POST", format!("{grant}/revoke")),
+        ("GET", "/api/v1/repositories".into()),
+        ("PATCH", "/api/v1/repositories/r".into()),
+        ("GET", "/api/v1/works".into()),
     ]
 }
 
@@ -676,6 +690,7 @@ fn a_long_read_does_not_hold_back_a_save() {
         remote: None,
         push_broker: false,
         push_hook: false,
+        push_grant: Duration::from_secs(4 * 3600),
         connected: vec![],
     };
     let shared = Shared::of(&house.at("bin/git-remote-acz"), "");

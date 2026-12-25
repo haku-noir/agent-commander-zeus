@@ -84,6 +84,7 @@ impl Desk {
             remote: None,
             push_broker: true,
             push_hook: true,
+            push_grant: std::time::Duration::from_secs(4 * 3600),
             connected: vec![],
         };
         change(&mut here);

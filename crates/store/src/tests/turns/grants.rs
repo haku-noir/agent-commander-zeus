@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use super::*;
 use crate::{
-    Allowing, Asked, Found, IdError, NewPush, PushFrom, Reader, SendEnd, Source as Clock, Together,
+    Allowing, Applied, Asked, ChangeError, Found, IdError, NewPush, Operation, PushFrom, Reader,
+    SendEnd, Source as Clock, Together,
 };
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -390,6 +391,20 @@ fn only_an_ordinary_private_push_can_be_granted() {
     ));
 }
 
+fn renew(
+    writer: &mut Writer,
+    number: u128,
+    old: &str,
+    how: Together,
+) -> Result<Applied, ChangeError> {
+    let (input, id) = (json!({}), Ulid::from_number(number << 60));
+    let operation = Operation {
+        id,
+        ..operation(&input)
+    };
+    writer.renew_push_grant(&operation, old.parse().unwrap(), how)
+}
+
 /// 選び直すと、今からの新しい許しになる。取り消したものと切れたものは、選び直せない
 #[test]
 fn a_grant_is_renewed_widened_and_revoked_by_the_person() {
@@ -415,17 +430,22 @@ fn a_grant_is_renewed_widened_and_revoked_by_the_person() {
         length: Duration::ZERO,
         ..wide
     };
-    assert_eq!(writer.renew_push_grant(id(&first.id), none).unwrap(), None);
-    let second = writer
-        .renew_push_grant(id(&first.id), wide)
-        .unwrap()
-        .unwrap();
+    let not = |done| matches!(done, Err(ChangeError::NotInEffect));
+    assert!(not(renew(&mut writer, 1, &first.id, none)));
+    let done = renew(&mut writer, 2, &first.id, wide).unwrap();
+    let Applied::First(items) = &done else {
+        panic!("{done:?}")
+    };
+    let second = id(items[0].reference.rsplit('/').next().unwrap());
+    // 送り直しても、もう一度は選び直さない
+    let again = renew(&mut writer, 2, &first.id, wide).unwrap();
+    assert_eq!(again, Applied::Again(items.clone()));
     let [only] = &list(&now)[..] else { panic!() };
     assert_eq!(
         (only.id.clone(), only.thread.clone()),
         (second.to_string(), None)
     );
-    assert_eq!(writer.renew_push_grant(id(&first.id), wide).unwrap(), None);
+    assert!(not(renew(&mut writer, 3, &first.id, wide)));
     // 広げたので、別の会話からも送れる
     let push = push_to("r", &[(MAIN, "forward")]);
     let sent = writer.ask_push(B, &push, Some(&[])).unwrap();
@@ -441,10 +461,10 @@ fn a_grant_is_renewed_widened_and_revoked_by_the_person() {
     let waiting = "SELECT count(*) FROM approvals WHERE state = 'waiting'";
     assert_eq!(place.one(waiting), "1");
     // 凍結すると、その時に終わり、解除しても戻らない
-    let third = id(&list(&now).pop().unwrap().id);
+    let third = list(&now).pop().unwrap().id;
     place.raw("UPDATE repositories SET frozen_at = 'x'");
     assert!(list(&now).is_empty());
-    assert_eq!(writer.renew_push_grant(third, wide).unwrap(), None);
+    assert!(not(renew(&mut writer, 4, &third, wide)));
     place.raw("UPDATE repositories SET frozen_at = NULL");
     assert!(list(&now).is_empty());
     let asked = writer.ask_push(A, &push, Some(&[])).unwrap();
@@ -456,8 +476,12 @@ fn a_grant_is_renewed_widened_and_revoked_by_the_person() {
         panic!()
     };
     writer.allow_push_together(again, wide).unwrap();
-    let fourth = id(&list(&now).pop().unwrap().id);
+    // どう許したかは、後から分かる
+    let reader = Reader::open(&place.root).unwrap();
+    assert_eq!(reader.granted_with(again).unwrap(), Some(wide));
+    drop(reader);
+    let fourth = list(&now).pop().unwrap().id;
     now.0.fetch_add(4 * 3_600_000, Ordering::Relaxed);
-    assert_eq!(writer.renew_push_grant(fourth, wide).unwrap(), None);
-    assert!(!writer.revoke_push_grant(fourth).unwrap());
+    assert!(not(renew(&mut writer, 5, &fourth, wide)));
+    assert!(!writer.revoke_push_grant(id(&fourth)).unwrap());
 }
