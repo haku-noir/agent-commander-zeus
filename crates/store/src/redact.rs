@@ -59,8 +59,8 @@ pub enum RedactError {
         unusable: Vec<Unusable>,
         broken: Vec<BrokenDb>,
     },
-    /// 短い文字列なのに、件数を見て選んでいないか、見た時より増えている
-    #[error("短い文字列なので、消す前に件数（{0}件）を確かめる")]
+    /// 短い文字列なのに、件数を渡していないか、渡した件数が、今の件数と違う
+    #[error("消す前に、件数を確かめる。今は{0}件に当たる")]
     Many(u64),
     #[error("前に消し始めた文字列と違う。前と同じ文字列を渡すか、前の続きをやめる")]
     NotTheSame,
@@ -95,7 +95,7 @@ pub struct Wish {
     pub continues: Option<Ulid>,
     /// 使えない控えと、壊れて移したDBに残ることを承知した
     pub accept_unreachable: bool,
-    /// 短い文字列のとき、利用者に示した件数
+    /// 利用者に示した件数（[`Look::total`]）。短い文字列では必ず要る。長くても、渡せば確かめる
     pub shown: Option<u64>,
     /// 中を調べられない添付のうち、消すと選んだもの
     pub attachments: Vec<Ulid>,
@@ -133,7 +133,7 @@ pub struct Look {
     pub places: Vec<Place>,
     /// 文字列の入っている控えと、その数
     pub backups: Vec<(String, u64)>,
-    /// 今のDBと控えの、件数の合計。短い文字列を消すとき、`Wish::shown` に渡す
+    /// `places` の件数の合計。控えの中の分は含めない。短い文字列を消すとき、`Wish::shown` に渡す
     pub total: u64,
     /// 消すと変わる守り
     pub guards: Vec<Guard>,
@@ -213,6 +213,8 @@ struct InBackup {
 /// 探した結果の、中で使う分
 struct Survey {
     look: Look,
+    /// 今のDBの列で当たった数
+    in_data: u64,
     swaps: Swaps,
     papers: BTreeMap<String, Paper>,
     backups: Vec<InBackup>,
@@ -246,6 +248,7 @@ impl Redactor {
         let finder = Finder::new(secrets, &swaps, &papers);
         let found = finder.scan(&conn)?;
         let mut places = found.places();
+        let in_data = places.iter().map(|place| place.count).sum();
         // 書き出した場所の名前にも、入っていることがある
         let exports = export::places(root)?;
         let named = exports.iter().map(|one| secrets.count(&one.place, false));
@@ -319,9 +322,8 @@ impl Redactor {
         let in_backups: Vec<_> = in_backups
             .map(|one| (one.info.id.clone(), one.count))
             .collect();
-        let count = places.iter().map(|place| place.count).sum::<u64>();
         let look = Look {
-            total: count + in_backups.iter().map(|(_, count)| count).sum::<u64>(),
+            total: places.iter().map(|place| place.count).sum(),
             guards: finder.guards(&conn, &found)?,
             fixed: finder.fixed(&conn)?,
             places,
@@ -340,6 +342,7 @@ impl Redactor {
         };
         Ok(Survey {
             look,
+            in_data,
             swaps,
             papers,
             backups,
@@ -425,6 +428,7 @@ impl Redactor {
         // 全部のファイルを確かめて、何もないときだけ、ないと答える。中を調べられない添付を消すと
         // 選んだだけのときも続ける
         let nothing = look.total == 0
+            && look.backups.is_empty()
             && emptied
             && survey.papers.values().all(|paper| paper.count == 0)
             && survey.swaps.hits.is_empty()
@@ -435,9 +439,6 @@ impl Redactor {
         if before.is_none() && !stored_before && nothing {
             return Ok(Ready::Nothing(look.searched));
         }
-        if look.short && wish.shown.is_none_or(|shown| look.total > shown) {
-            return Err(RedactError::Many(look.total));
-        }
 
         let conn = connect_to_read(&root.db())?;
         let with_it = survey.backups.iter().filter(|one| one.count > 0);
@@ -445,6 +446,11 @@ impl Redactor {
         let committed = before
             .as_ref()
             .is_some_and(|before| before.stage >= Stage::Stored);
+        // 前に確かめて、DBから消してあれば、残りを終えるだけ
+        let done = look.total == 0 && (committed || stored_before);
+        if !done && !counted(&wish, look, look.total) {
+            return Err(RedactError::Many(look.total));
+        }
         // 同じ文字列か確かめられなければ、前の操作の分まで済ませたとは、控えに書かない
         let mut ops = before
             .as_ref()
@@ -541,6 +547,11 @@ impl Redactor {
             Same::Unsure
         })
     }
+}
+
+/// 件数を確かめてあるか。`now` は、今の件数
+fn counted(wish: &Wish, look: &Look, now: u64) -> bool {
+    wish.shown.map_or(!look.short, |shown| shown == now)
 }
 
 /// 前に消し始めた文字列と、同じか
@@ -707,6 +718,18 @@ impl Writer {
         let finder = Finder::new(&wish.secrets, &survey.swaps, &survey.papers);
         let found = finder.scan(tx.conn())?;
         let (places, mut names) = (found.places(), found.names());
+        // 見てもらった後に、件数が変わった。消した後の続きなら、残りを終えるだけなので、確かめない
+        let look = &survey.look;
+        let now = places.iter().map(|place| place.count).sum::<u64>();
+        let now = look.total - survey.in_data + now;
+        if now != look.total && !counted(wish, look, now) {
+            drop(tx);
+            if entry.stage == Stage::Noted && entry.op == wish.op.to_string() {
+                set(&root, &entry.op, None)?;
+                settle_attachments(&root, &self.conn)?;
+            }
+            return Err(RedactError::Many(now));
+        }
         let guards = finder.guards(tx.conn(), &found)?;
         let threads = found.threads(tx.conn())?;
         let at = tx.now();
@@ -836,6 +859,7 @@ impl Erasing {
             mut swaps,
             papers,
             backups,
+            in_data: _,
         } = survey;
         let root = store.root();
         let secrets = &wish.secrets;

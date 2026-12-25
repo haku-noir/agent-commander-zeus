@@ -27,6 +27,7 @@ mod export;
 mod keep;
 mod ledger;
 mod redact;
+mod resend;
 mod restore;
 mod results;
 mod turns;

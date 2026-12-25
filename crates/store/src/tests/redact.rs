@@ -935,9 +935,10 @@ fn a_string_like_a_number_is_checked_by_columns_only() {
     let mut writer = place.open().unwrap();
     for secret in ["00000", "thread_id"] {
         save(&mut writer, &format!("x {secret} y")).unwrap();
+        let look = writer.redactor().look(&secrets(&[secret])).unwrap();
         let done = writer
             .redact(Wish {
-                shown: Some(99),
+                shown: Some(look.total),
                 ..wish(secret)
             })
             .unwrap()
