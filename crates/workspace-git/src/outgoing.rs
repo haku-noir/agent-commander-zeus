@@ -9,9 +9,11 @@
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 
 use acz_os_platform::configure_background;
+
+use crate::bounded::{Heard, LOCAL, Running, Unheard, local, talk};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReadError {
@@ -21,8 +23,20 @@ pub enum ReadError {
     Failed(&'static str),
     #[error("git {0} の返事を読めない")]
     Unreadable(&'static str),
+    #[error("git {0} が、時間の上限までに終わらなかった")]
+    TooLong(&'static str),
     #[error("送るものが、リポジトリにない")]
     Missing,
+}
+
+impl Unheard {
+    pub(crate) fn of(self, name: &'static str) -> ReadError {
+        match self {
+            Self::Spawn => ReadError::Spawn,
+            Self::TooLong => ReadError::TooLong(name),
+            Self::Unreadable => ReadError::Unreadable(name),
+        }
+    }
 }
 
 /// オブジェクトの番号。
@@ -122,15 +136,12 @@ fn git(nothing: &Path) -> Command {
     command
 }
 
-fn text_of(mut command: Command, name: &'static str) -> Result<String, ReadError> {
-    let out = command
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|_| ReadError::Spawn)?;
-    if !out.status.success() {
+fn text_of(command: Command, name: &'static str) -> Result<String, ReadError> {
+    let (status, told) = local(command).map_err(|why| why.of(name))?;
+    if !status.success() {
         return Err(ReadError::Failed(name));
     }
-    let text = String::from_utf8(out.stdout).map_err(|_| ReadError::Unreadable(name))?;
+    let text = String::from_utf8(told).map_err(|_| ReadError::Unreadable(name))?;
     Ok(text.trim_end_matches(['\r', '\n']).to_string())
 }
 
@@ -211,20 +222,14 @@ impl Reading {
         name: &'static str,
         input: String,
     ) -> Result<Piped, ReadError> {
-        let mut child = self
-            .command(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|_| ReadError::Spawn)?;
-        let mut stdin = child.stdin.take().ok_or(ReadError::Spawn)?;
-        let output = BufReader::new(child.stdout.take().ok_or(ReadError::Spawn)?);
+        let started = talk(self.command(args), LOCAL);
+        let (running, mut stdin, output) = started.map_err(|why| why.of(name))?;
         // 書き終える前に、相手の出力が詰まることがある。
         std::thread::spawn(move || {
             let _ = stdin.write_all(input.as_bytes());
         });
         Ok(Piped {
-            child,
+            running,
             output,
             name,
         })
@@ -316,18 +321,12 @@ impl Reading {
     }
 
     pub fn objects(&self) -> Result<Objects, ReadError> {
-        let mut child = self
-            .command(&["cat-file", "--batch-command"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|_| ReadError::Spawn)?;
-        let input = child.stdin.take().ok_or(ReadError::Spawn)?;
-        let output = BufReader::new(child.stdout.take().ok_or(ReadError::Spawn)?);
+        let started = talk(self.command(&["cat-file", "--batch-command"]), LOCAL);
+        let (running, input, output) = started.map_err(|why| why.of("cat-file"))?;
         Ok(Objects {
-            child,
             input,
             output,
+            _running: running,
         })
     }
 }
@@ -335,8 +334,8 @@ impl Reading {
 /// 動いている `git`。
 #[derive(Debug)]
 pub(crate) struct Piped {
-    child: Child,
-    output: BufReader<ChildStdout>,
+    running: Running,
+    output: BufReader<Heard>,
     name: &'static str,
 }
 
@@ -351,17 +350,10 @@ impl Piped {
     }
 
     fn finish(&mut self) -> Result<(), ReadError> {
-        match self.child.wait() {
-            Ok(status) if status.success() => Ok(()),
-            _ => Err(ReadError::Failed(self.name)),
+        match self.running.succeeded() {
+            true => Ok(()),
+            false => Err(ReadError::Failed(self.name)),
         }
-    }
-}
-
-impl Drop for Piped {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -449,9 +441,9 @@ const AT_ONCE: usize = 32;
 /// オブジェクトの中身を読む。
 #[derive(Debug)]
 pub struct Objects {
-    child: Child,
     input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    output: BufReader<Heard>,
+    _running: Running,
 }
 
 impl Objects {
@@ -551,12 +543,5 @@ impl Objects {
     pub(crate) fn commit_of(&mut self, tip: &Oid) -> Result<Option<Oid>, ReadError> {
         let (_, kind, at) = self.tags(tip)?;
         Ok((kind == ObjectKind::Commit).then_some(at))
-    }
-}
-
-impl Drop for Objects {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }

@@ -262,11 +262,29 @@ impl Shared {
 
     /// 席がすべて空くのを待つ。返すのは、`until` を過ぎても残った数。
     pub fn wait_empty(&self, until: Instant) -> usize {
+        self.wait_seats(until, |desk| desk.keys().copied().collect())
+            .len()
+    }
+
+    /// `who` の席が空くのを待つ。返すのは、`until` を過ぎても残ったもの。
+    pub fn wait_gone(&self, who: &[ThreadId], until: Instant) -> Vec<ThreadId> {
+        self.wait_seats(until, |desk| {
+            let left = who.iter().filter(|who| desk.contains_key(who));
+            left.copied().collect()
+        })
+    }
+
+    fn wait_seats(
+        &self,
+        until: Instant,
+        left: impl Fn(&HashMap<ThreadId, Seat>) -> Vec<ThreadId>,
+    ) -> Vec<ThreadId> {
         let mut desk = locked(&self.desk);
         loop {
             let wait = until.saturating_duration_since(Instant::now());
-            if desk.is_empty() || wait.is_zero() || self.is_over() {
-                return desk.len();
+            let left = left(&desk);
+            if left.is_empty() || wait.is_zero() || self.is_over() {
+                return left;
             }
             let waited = self.left.wait_timeout(desk, wait);
             desk = waited.unwrap_or_else(PoisonError::into_inner).0;

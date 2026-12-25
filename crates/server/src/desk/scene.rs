@@ -1,4 +1,4 @@
-//! 会話の開き方と、渡す文章。入力の文章は、そのまま渡す。
+//! 会話の開き方と、渡す文章。入力の文章は、そのまま渡す。前の応答が途中で終わっていれば、ACZからの一文を前に添える。
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{ThreadId, TurnSet};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare, plain_text};
-use acz_store::{Reader, TurnError};
+use acz_store::{CutTurn, GivenItem, Reader, TurnError};
 
 use super::env::pick;
 use super::{Here, Keys};
@@ -89,9 +89,9 @@ impl Scene for TalkScene {
         let found = self.read(|reader| {
             let row = reader.thread_row(who)?;
             let place = reader.gate_facts(who)?.map(|facts| facts.place);
-            Ok((row.zip(place), reader.pass_names()?))
+            Ok((row.zip(place), reader.pass_names()?, reader.cut_turn(who)?))
         });
-        let (found, names) = found.map_err(PrepareError::Materials)?;
+        let (found, names, cut) = found.map_err(PrepareError::Materials)?;
         let cannot = |why: &str| PrepareError::CannotStart(why.into());
         let (row, place) = found.ok_or_else(|| cannot("この会話は、もうない"))?;
         let provider = row
@@ -106,6 +106,11 @@ impl Scene for TalkScene {
             .map_err(|why| cannot(&format!("一時フォルダを用意できない: {why}")))?;
         let workspace = row.workspace.parse();
         let workspace = workspace.map_err(|_| cannot("作業場所の番号を読めない"))?;
+        let mut input = plain_text(&turn.inputs);
+        let added = cut.map(|cut| cut_words(&cut));
+        if let Some(added) = &added {
+            input.text = format!("{added}\n\n{}", input.text);
+        }
         Ok(Ready {
             open: OpenAs {
                 env: self.env(&names, self.here.given(who, &provider)),
@@ -118,8 +123,8 @@ impl Scene for TalkScene {
                 web_search: false,
                 stamp: String::new(),
             },
-            input: plain_text(&turn.inputs),
-            given: vec![],
+            input,
+            given: added.map(GivenItem::from_acz).into_iter().collect(),
             left_out: TurnSet::default(),
             workspace,
             profile: None,
@@ -146,6 +151,25 @@ impl Scene for TalkScene {
         let env = self.env(&names, vec![]);
         Some(Aside { cwd, env })
     }
+}
+
+/// 前の応答が途中で終わったことを、エージェントに伝える文。どのプロバイダも、CLIごと止まったときのことは覚えて
+/// いない。利用者が止めたときも、道具の途中だったかもしれないので、同じに伝える。
+fn cut_words(cut: &CutTurn) -> String {
+    let why = match (cut.why.as_str(), &cut.by) {
+        ("stopped", None) => "利用者が止めた",
+        ("stopped", Some(_)) => "別の会話から止められた",
+        ("usage_limit", _) => "利用上限になった",
+        ("safety", _) => "プロバイダの安全の仕組みで打ち切られた",
+        ("planned_stop", _) => "ACZを止めた",
+        ("server_crash", _) => "ACZが落ちた",
+        ("process_exit", _) => "CLIのプロセスが終わった",
+        _ => "失敗した",
+    };
+    format!(
+        "[ACZからの知らせ。利用者の文ではない]\n前の応答は、{why}ので、途中で終わっている。最後に行っていた操作は、\
+         済んだか分からない。もう一度行う前に、済んでいるかを確かめる。\n[知らせの終わり]"
+    )
 }
 
 /// `<データ>/<種類>/<名前>` を用意する。リンクを経由して、別の場所に書く権利を渡さない。

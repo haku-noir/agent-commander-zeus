@@ -3,6 +3,7 @@
 //! ここにあるのは読み取りだけで、`git` コマンドを呼んで結果を解釈する。
 //! worktree の作成やコピーオンライトでの複製は、まだ無い。
 
+mod bounded;
 mod origin;
 mod outgoing;
 mod parse;

@@ -161,7 +161,10 @@ impl Owner {
             Done::Changed(_) => {
                 self.put_model(token)?;
                 self.drop_reopening();
-                self.stop_self_began()?;
+                match self.frozen {
+                    true => self.halt()?,
+                    false => self.stop_self_began()?,
+                }
                 match self.leaving.is_some() && self.now.is_some() {
                     // 計画した停止の間は、新しく始めない。起動した後に続ける
                     true => self.leave_now(),

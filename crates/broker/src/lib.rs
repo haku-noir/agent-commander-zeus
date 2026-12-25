@@ -36,13 +36,13 @@ use acz_rules::{
     decide_push,
 };
 use acz_store::{
-    Allowing, Asked, DataRoot, Found, NewPush, Push, SendEnd, ToSend, Together, TurnError, Ulid,
-    Writer, send_why_words,
+    Allowing, Asked, ChangeError, DataRoot, Found, NewPush, Push, SendEnd, ToSend, Together,
+    TurnError, Ulid, Writer, send_why_words,
 };
 use acz_workspace_git::UserConfig;
 
 pub use equip::{Equipment, agent_environment, check_equipment};
-pub use freeze::{BeforeFreeze, FreezeReport, PlaceBefore};
+pub use freeze::{BeforeFreeze, FreezeReport, PlaceBefore, Thawing};
 
 use meet::Refused;
 
@@ -181,6 +181,12 @@ impl<B: Books> Broker<B> {
             Allowing::Refused(why) => Allowed::Refused(denied(why)),
             Allowing::NotWaiting => Allowed::NotWaiting,
         })
+    }
+
+    /// 見つけたものに、利用者が確かめた印を付ける。`which` は、並びの番号。もう待っていないか、まだ調べていれば偽。
+    /// サーバーが止まりかけていれば `None`
+    pub fn see(&self, push: Ulid, which: &[usize]) -> Option<Result<bool, ChangeError>> {
+        self.0.books.with(|w| w.see_findings(push, which))
     }
 
     /// 利用者が断った。わけがあれば、会話に添える。もう待っていなければ偽。

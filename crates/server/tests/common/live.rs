@@ -303,7 +303,7 @@ impl House {
             path,
             None,
         );
-        let told = told.expect("返事がない");
+        let told = self.answered(told);
         assert_eq!(told.status, 200, "{path} {told:?}");
         told.body
     }
@@ -313,7 +313,13 @@ impl House {
     pub fn change(&self, method: &str, path: &str, body: &Value) -> Told {
         let key = bearer(Some(&self.key));
         let told = self.call(method, &[("Authorization", &key)], path, Some(body));
-        told.expect("返事がない")
+        self.answered(told)
+    }
+
+    /// 答えがなければ、サーバーの側の様子を見せる。
+    #[track_caller]
+    fn answered(&self, told: Option<Told>) -> Told {
+        told.unwrap_or_else(|| panic!("返事がない\n{}", self.picture()))
     }
 
     /// 答えがなければ `None`。値が空の見出しは付けない。
@@ -354,7 +360,7 @@ impl House {
     pub fn say(&self, words: &str) {
         let body = json!({ "operation": new_operation(), "text": words });
         let told = self.post(Some(&self.key), &self.thread("inputs"), &body);
-        let told = told.expect("返事がない");
+        let told = self.answered(told);
         assert_eq!(told.status, 200, "{told:?}");
         self.said.lock().unwrap().push(words.into());
     }
@@ -363,7 +369,7 @@ impl House {
     pub fn stop_talk(&self) {
         let body = json!({ "operation": new_operation() });
         let told = self.post(Some(&self.key), &self.thread("stop"), &body);
-        assert_eq!(told.expect("返事がない").status, 200);
+        assert_eq!(self.answered(told).status, 200);
     }
 
     /// サーバーが止まっている間に、入力を保存しておく。

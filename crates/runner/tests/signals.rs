@@ -760,14 +760,14 @@ fn the_watch_clears_what_nobody_holds() {
     let play = play();
     // 準備する係のいない準備。片付けると、改めて準備して送る
     let none = With::default();
-    let hold = Hold::Frozen;
+    let hold = Hold::ConfirmSend;
     let op = |who, op: Op| {
         let done = play.runner.save(|w| w.turn(who, |_| op, &none));
         done.unwrap().unwrap()
     };
     op(A, Op::Hold(hold));
     say(&play.runner, A, "一");
-    let by = ReleasedBy::Cleared;
+    let by = ReleasedBy::User;
     let took = play.runner.save(|w| {
         w.turn(A, |_| Op::Release { hold, by }, &none).unwrap();
         w.turn(A, |new| Op::Prepare { prep: new.prep() }, &none)

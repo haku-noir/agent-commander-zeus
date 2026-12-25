@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use crate::bounded::local;
 use crate::outgoing::{Oid, ReadError, Reading};
 use crate::parse_worktree_list;
 
@@ -136,7 +137,8 @@ impl Reading {
             return Ok(Some(false));
         };
         let args = ["merge-base", "--is-ancestor", from.as_str(), to.as_str()];
-        let status = self.command(&args).status().map_err(|_| ReadError::Spawn)?;
+        let done = local(self.command(&args));
+        let (status, _) = done.map_err(|why| why.of("merge-base"))?;
         match status.code() {
             Some(0) => Ok(Some(true)),
             Some(1) => Ok(Some(false)),

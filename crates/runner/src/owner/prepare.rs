@@ -192,6 +192,8 @@ impl Owner {
     /// 準備を捨てて、探し直す。
     pub(super) fn forget_prep(&mut self) -> Result<(), End> {
         self.prep = None;
+        // 閉じるはずだったCLIが、開かなかった
+        self.letting_go &= self.live.is_some();
         self.shared.poke();
         Ok(())
     }

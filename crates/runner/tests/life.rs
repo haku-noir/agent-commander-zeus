@@ -240,7 +240,7 @@ fn another_reason_keeps_the_talk_from_going_on() {
 
     let case = Limited::new();
     let stage = case.limited(open_week(), BOTH);
-    let hold = Hold::Frozen;
+    let hold = Hold::ConfirmSend;
     let save = |op: Op| {
         let done = case
             .play
@@ -251,7 +251,7 @@ fn another_reason_keeps_the_talk_from_going_on() {
     save(Op::Hold(hold));
     case.clock.set(DUE);
     case.assert_still(&stage);
-    let by = ReleasedBy::Cleared;
+    let by = ReleasedBy::User;
     save(Op::Release { hold, by });
     stage.completed(stage.sent(RESUME));
     case.play.finish();
@@ -633,6 +633,135 @@ fn a_close_waits_for_an_answer_that_began_by_itself() {
     play.finish();
 }
 
+// ── 凍結 ──
+
+fn a_holds() -> String {
+    format!("{HOLDS} WHERE CAST(thread_id AS INTEGER) = 1")
+}
+
+const WORDS: &str = "作業場所を凍結したので、応答をやめさせた";
+
+impl Play {
+    /// 作業場所を、リポジトリ `r` のものにする。
+    fn in_a_repository(&self) {
+        self.place.raw(
+            "INSERT INTO repositories (id) VALUES ('r');
+             UPDATE workspaces SET kind = 'git', repository_id = 'r'",
+        );
+    }
+
+    fn freeze(&self, n: u128) {
+        let input = json!({});
+        let operation = acz_store::Operation {
+            id: Ulid::from_number(2 << 100 | n),
+            name: "freeze",
+            caller: "wmh:actor/1",
+            input: &input,
+        };
+        let freeze = |w: &mut acz_store::Writer| w.freeze_repository(&operation, "r").map(drop);
+        self.runner.save(freeze).unwrap().unwrap();
+        self.runner.halt_frozen(&[A]);
+    }
+
+    fn thaw(&self) {
+        let thaw = |w: &mut acz_store::Writer| w.thaw_repository("r");
+        self.runner.save(thaw).unwrap().unwrap();
+    }
+
+    #[track_caller]
+    fn until_gone(&self) {
+        assert_eq!(self.runner.still_going(&[A], LIMIT), []);
+        assert!(self.runner.links().is_empty());
+    }
+}
+
+/// 凍結すると、応答をやめさせてCLIを閉じる。待っている入力は、解除すると、同じ会話の続きに届く
+#[test]
+fn acz_35_a_frozen_talk_ends_its_process_and_goes_on_after_the_thaw() {
+    let play = play_with(waits(300, 600_000));
+    play.in_a_repository();
+    let (stage, token) = play.answering();
+    say(&play.runner, A, "二");
+    play.freeze(1);
+    assert_eq!(stage.did(), Did::Interrupted);
+    assert_eq!(play.place.one(&a_holds()), "frozen");
+    assert_eq!(play.runner.still_going(&[A], Duration::ZERO), [A]);
+    // 続けて頼んでも、やめるよう求めるのは一度だけ
+    play.runner.halt_frozen(&[A]);
+    stage.broken(token, Break::Interrupted);
+    assert_eq!(stage.did(), Did::Closed);
+    play.until_gone();
+    play.until_states("interrupted:stopped waiting");
+    assert_eq!(
+        play.place
+            .one("SELECT end_note FROM turns WHERE number = 1"),
+        WORDS
+    );
+    assert!(play.stages.try_recv().is_err(), "凍結している間に開いた");
+    play.thaw();
+    let stage = play.stage();
+    let native_id = "n1".into();
+    assert_eq!(stage.how, How::Resume { native_id });
+    stage.completed(stage.sent("二"));
+    play.until_states("interrupted:stopped completed");
+    play.finish();
+}
+
+/// 開いている途中のCLIも、使っていないCLIも閉じる。自分から始めた応答は、続けさせない
+#[test]
+fn acz_35_nothing_is_left_running_in_a_frozen_place() {
+    // 開いている途中
+    let play = play_with(waits(0, 600_000));
+    play.in_a_repository();
+    let gate = play.puppet.hold_opening();
+    say(&play.runner, A, "一");
+    gate.wait_opening();
+    play.freeze(1);
+    assert_eq!(
+        play.runner.still_going(&[A], Duration::from_millis(200)),
+        [A]
+    );
+    gate.open();
+    let stage = play.stage();
+    assert_eq!(stage.did(), Did::Closed, "入力を書かずに閉じる");
+    play.until_gone();
+    play.until_states("waiting");
+    play.thaw();
+    let stage = play.stage();
+    stage.completed(stage.sent("一"));
+    play.until_states("completed");
+    play.finish();
+
+    // 使っていないCLIが、閉じる前に、自分から応答を始める
+    let play = play_with(waits(500, 600_000));
+    play.in_a_repository();
+    let stage = play.answered();
+    play.freeze(1);
+    let own = Token(77);
+    stage.tell(Signal::SelfBegan { token: own });
+    assert_eq!(stage.did(), Did::Interrupted);
+    stage.broken(own, Break::Interrupted);
+    assert_eq!(stage.did(), Did::Closed);
+    play.until_gone();
+    assert_eq!(play.place.one(&a_holds()), "frozen");
+    play.finish();
+}
+
+/// 遅れて届いた見直しでは、解除した後の応答を止めない
+#[test]
+fn a_late_halt_does_not_touch_a_thawed_talk() {
+    let play = play_with(waits(0, 600_000));
+    play.in_a_repository();
+    play.freeze(1);
+    play.thaw();
+    let (stage, token) = play.answering();
+    play.runner.halt_frozen(&[A]);
+    stage.assert_quiet();
+    stage.completed(token);
+    play.until_states("completed");
+    play.finish();
+}
+
 /// 開き方が変わっても、応答の直後には閉じない。残っていたものが失われたら、そのことを知らせる
 #[test]
 fn a_changed_setting_waits_a_little_and_tells_what_it_cost() {
@@ -834,7 +963,7 @@ fn a_self_started_answer_during_a_planned_stop_is_put_off() {
     let play = play_with(waits(3_000, 600_000));
     let stage = play.answered();
     // 確かめに使う入力で、Turnが始まらないようにする
-    let hold = Hold::Frozen;
+    let hold = Hold::ConfirmSend;
     let save = |runner: &Runner, op: Op| {
         let done = runner.save(|w| w.turn(A, |_| op, &With::default()));
         done.unwrap().unwrap();
@@ -867,7 +996,7 @@ fn a_self_started_answer_during_a_planned_stop_is_put_off() {
     });
     play.runner.close();
     let play = play_in(play.place, |_| {});
-    let by = ReleasedBy::Cleared;
+    let by = ReleasedBy::User;
     save(&play.runner, Op::Release { hold, by });
     let stage = play.stage();
     let Did::Sent(token, words) = stage.did() else {

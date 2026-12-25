@@ -5,6 +5,7 @@ use acz_rules::{Audience, PushPolicy, RepositoryRule, ThreadId};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
+use super::freeze::fit_holds;
 use super::names::{id, number};
 use super::push::{KnownRepository, PushFrom, known_repositories, repository};
 use super::with::{self, Notice};
@@ -28,6 +29,10 @@ pub enum ChangeError {
     /// 渡した内容を、別のプロバイダへ送ってよいかを確かめる所がまだない（9章）
     #[error("最初の入力を送った後は、プロバイダを変えられない")]
     ProviderFixed,
+    #[error("この許しは、もう効いていないか、今の設定ではまとめて許せない")]
+    NotInEffect,
+    #[error("「このPCだけ」のリポジトリでは、pushの方針は「禁止」だけ")]
+    LocalOnly,
     #[error(transparent)]
     Store(#[from] TurnError),
 }
@@ -94,6 +99,13 @@ pub struct ThreadChange {
     pub effort: Option<Option<String>>,
 }
 
+/// リポジトリの設定で、画面から変えられるもの。書いたものだけを変える
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepositoryChange {
+    pub audience: Option<Audience>,
+    pub policy: Option<PushPolicy>,
+}
+
 /// 画面から変えられる設定。書いたものだけを変える
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SettingChange {
@@ -129,6 +141,39 @@ impl Writer {
                 }
             }
             Ok(vec![])
+        })
+    }
+
+    /// 公開の区分とpushの方針を決める。「このPCだけ」にすると、方針は禁止になる。ほかの区分に替えても、禁止は残る。
+    ///
+    /// 非公開でなくなるか、禁止になると、効いているまとめての許しは、表の決まりで終わる
+    pub fn change_repository(
+        &mut self,
+        operation: &Operation<'_>,
+        repository: &str,
+        change: &RepositoryChange,
+    ) -> Result<Applied, ChangeError> {
+        self.apply(operation, |tx| {
+            let known = known_repositories(tx.conn(), &[repository.into()], &[])?;
+            let mut known = known.into_iter().filter(|one| one.id == repository);
+            let mut rule = known
+                .next()
+                .ok_or(ChangeError::NotThere("リポジトリ"))?
+                .rule;
+            rule.audience = change.audience.or(rule.audience);
+            rule.policy = change.policy.clone().or(rule.policy);
+            if rule.audience == Some(Audience::Local) {
+                if change
+                    .policy
+                    .as_ref()
+                    .is_some_and(|to| *to != PushPolicy::Deny)
+                {
+                    return Err(ChangeError::LocalOnly);
+                }
+                rule.policy = Some(PushPolicy::Deny);
+            }
+            write_rule(tx, repository, &rule)?;
+            Ok(vec![item("repository", repository, None, false)])
         })
     }
 
@@ -177,9 +222,11 @@ impl Writer {
                     (me, true)
                 }
             };
+            // 別のリポジトリに結び付け直すと、凍結が移ることがある
+            fit_holds(tx)?;
             let sql = "SELECT rev FROM workspaces WHERE id = ?1";
             let rev: i64 = tx.conn().query_row(sql, [&me], |row| row.get(0))?;
-            Ok(vec![item("workspace", &me, rev, created)])
+            Ok(vec![item("workspace", &me, Some(rev), created)])
         })
     }
 
@@ -242,7 +289,7 @@ impl Writer {
                     at
                 ],
             )?;
-            Ok(vec![item("thread", &me, 1, true)])
+            Ok(vec![item("thread", &me, Some(1), true)])
         })
     }
 
@@ -293,7 +340,7 @@ impl Writer {
             }
             let sql = "SELECT rev FROM threads WHERE id = ?1";
             let rev: i64 = tx.conn().query_row(sql, [&me], |row| row.get(0))?;
-            Ok(vec![item("thread", &me, rev, false)])
+            Ok(vec![item("thread", &me, Some(rev), false)])
         })
     }
 
@@ -347,12 +394,12 @@ impl Writer {
     }
 }
 
-fn item(kind: &str, me: &str, rev: i64, created: bool) -> Item {
+pub(super) fn item(kind: &str, me: &str, rev: Option<i64>, created: bool) -> Item {
     Item {
         reference: format!("acz:{kind}/{me}"),
         state: Some("active".into()),
         version: None,
-        rev: Some(rev.cast_unsigned()),
+        rev: rev.map(i64::cast_unsigned),
         created,
     }
 }
@@ -413,7 +460,7 @@ fn repository_of(
     };
     let rules = same.into_iter().map(|known| known.rule);
     let rule = rules.fold(before.rule, strictest);
-    tighten(tx, &to, &rule)?;
+    write_rule(tx, &to, &rule)?;
     if replaced {
         let body = json!({ "before": before.id, "after": to });
         let notice = Notice {
@@ -469,7 +516,7 @@ fn strictest(a: RepositoryRule, b: RepositoryRule) -> RepositoryRule {
 }
 
 /// リポジトリの行を、`rule` に合わせる。凍結の時刻は、もうあれば変えない
-fn tighten(tx: &mut WriteTx<'_>, id: &str, rule: &RepositoryRule) -> Result<(), TurnError> {
+fn write_rule(tx: &mut WriteTx<'_>, id: &str, rule: &RepositoryRule) -> Result<(), TurnError> {
     let audience = rule.audience.map(|audience| match audience {
         Audience::Public => "public",
         Audience::Private => "private",

@@ -53,8 +53,11 @@ pub enum Change {
         turn: u64,
         text: String,
     },
-    /// 許可か確認が増えたか、決まった。
+    /// 許可か確認が増えたか、決まった。まとめての許しも。
     Approvals,
+    Repositories,
+    /// 長くかかる仕事が始まったか、進んだか、終わった。
+    Works,
     Notices,
     Workspaces,
     Settings,

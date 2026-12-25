@@ -6,7 +6,7 @@
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
 //! - `shell`：Claudeのシェルの現在地。
 //! - `http`：受け付けの入口。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。
-//! - `changes`：画面への、変わったことの知らせ。
+//! - `changes`：画面への、変わったことの知らせ。`works`：長くかかる仕事の様子。
 //! - `talks`：実行係を使う、ただ一つの口。
 
 pub mod changes;
@@ -21,6 +21,7 @@ pub mod scene;
 mod screens;
 mod shell;
 pub mod talks;
+mod works;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -44,9 +45,13 @@ use keys::Keys;
 use pushes::Pushes;
 use scene::TalkScene;
 use talks::Talks;
+use works::Works;
 
 /// 使えるプロバイダの名前。接続、会話の行、会話の値で、同じ名前を使う。
 pub const PROVIDERS: [&str; 3] = ["claude", "codex", "agy"];
+
+/// 凍結したときに、開いている途中だったCLIのために、余分に待つ時間。
+const OPENING: Duration = Duration::from_secs(10);
 
 /// 動いている間は変わらない、場所と口。
 #[derive(Debug, Clone)]
@@ -64,6 +69,8 @@ pub struct Here {
     pub push_broker: bool,
     /// 送る直前のフックも働く。
     pub push_hook: bool,
+    /// pushをまとめて許す時間の、初めの値。
+    pub push_grant: Duration,
     /// つないでいて、版も合う製品（`wmh`、`kbp`）。
     pub connected: Vec<&'static str>,
 }
@@ -100,6 +107,9 @@ pub struct Desk {
     pub links: open::Codes,
     pub tickets: open::Codes,
     pub changes: Changes,
+    pub works: Works,
+    /// 凍結で、会話の応答とCLIが終わるのを待つ上限。
+    pub halting: Duration,
     /// 始めたときの様子。
     pub started: RestartKind,
     /// 最後に使った時刻を、DBに書いた時。
@@ -146,7 +156,10 @@ impl Desk {
             config: UserConfig::default(),
             limits: settings.push.clone(),
         });
-        let pushes = broker.and_then(|broker| Pushes::start(broker, started.kind));
+        let pushes = broker.and_then(|broker| {
+            broker.mend_frozen();
+            Pushes::start(broker, started.kind)
+        });
         let pushes = pushes.map_err(|error| format!("pushの仲介を始められない: {error}"))?;
         let desk = Self {
             here: here.clone(),
@@ -155,7 +168,12 @@ impl Desk {
             pushes,
             links: open::Codes::links(),
             tickets: open::Codes::tickets(),
+            works: Works::new(changes.clone()),
             changes,
+            halting: {
+                let process = &settings.process;
+                process.stop_limit + process.keep_after_answer + process.exit_limit + OPENING
+            },
             started: started.kind,
             browsers: Mutex::default(),
             reader,

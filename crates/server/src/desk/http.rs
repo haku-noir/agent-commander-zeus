@@ -249,7 +249,7 @@ impl<T: DeserializeOwned> FromRequestParts<Hub> for Params<T> {
     }
 }
 
-/// 断った答え。本文は `{"error": <記号>, "message": <わけ>, "rule": <決まりの番号>}`。記号は、製品間の約束の
+/// 断った答え。本文は `{"error": <記号>, "message": <わけ>, "rule": <決まりの番号>, "needs": [<先に要るもの>]}`。記号は、製品間の約束の
 /// 2章に合わせる。鍵のないものだけは `unauthorized`。DBの誤りの中身と、ほかの会話のことは入れない。
 #[derive(Debug)]
 pub struct Refused {
@@ -257,6 +257,8 @@ pub struct Refused {
     code: &'static str,
     say: String,
     rule: Option<Rule>,
+    /// 先に要るもの。
+    needs: Vec<&'static str>,
 }
 
 impl Refused {
@@ -266,6 +268,7 @@ impl Refused {
             code,
             say: say.into(),
             rule: None,
+            needs: vec![],
         }
     }
 
@@ -280,6 +283,14 @@ impl Refused {
     /// 今の状態では、できない。
     pub fn blocked(say: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, "blocked", say)
+    }
+
+    /// 先に、利用者がすることがある。`needs` は、画面が次に開くものを決めるための名前。
+    pub fn needs(needs: &[&'static str], say: impl Into<String>) -> Self {
+        Self {
+            needs: needs.to_vec(),
+            ..Self::blocked(say)
+        }
     }
 
     fn too_large() -> Self {
@@ -310,8 +321,11 @@ impl Refused {
 
     /// 行われたか分からないこともある。同じ操作IDで、もう一度頼める。
     pub fn unavailable() -> Self {
-        let say = "サーバーを始めているか、止めている途中";
-        Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", say)
+        Self::unavailable_because("サーバーを始めているか、止めている途中")
+    }
+
+    pub fn unavailable_because(why: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", why)
     }
 
     pub fn internal() -> Self {
@@ -341,9 +355,11 @@ impl From<ChangeError> for Refused {
     fn from(error: ChangeError) -> Self {
         match error {
             ChangeError::NotThere(what) => Self::not_found(format!("その{what}はない")),
-            ChangeError::Closed | ChangeError::ProviderFixed | ChangeError::Frozen => {
-                Self::blocked(error.to_string())
-            }
+            ChangeError::Closed
+            | ChangeError::ProviderFixed
+            | ChangeError::Frozen
+            | ChangeError::NotInEffect
+            | ChangeError::LocalOnly => Self::blocked(error.to_string()),
             ChangeError::Store(error) => error.into(),
         }
     }
@@ -382,6 +398,9 @@ impl IntoResponse for Refused {
         let mut body = json!({ "error": self.code, "message": self.say });
         if let Some(rule) = self.rule {
             body["rule"] = json!(format!("{rule:?}"));
+        }
+        if !self.needs.is_empty() {
+            body["needs"] = json!(self.needs);
         }
         (self.status, Json(body)).into_response()
     }

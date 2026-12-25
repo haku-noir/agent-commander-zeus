@@ -2,8 +2,11 @@
 //! `README.md`。
 
 use std::ops::Deref;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use acz_os_platform::{BanError, WriteBan, ban_writes, lift_write_ban, write_ban};
+use acz_store::{Operation, Source};
+use serde_json::json;
 
 use super::recovering::close;
 use super::sending::told;
@@ -25,6 +28,34 @@ impl Deref for Cage {
 impl Drop for Cage {
     fn drop(&mut self) {
         let _ = lift_write_ban(&self.0.0);
+    }
+}
+
+/// 押すたびに、別の操作になる。
+fn pressed<T>(press: impl FnOnce(&Operation<'_>) -> T) -> T {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let count = u64::from(std::process::id()) << 32 | NEXT.fetch_add(1, Ordering::Relaxed);
+    let id = Ulid::from_number(u128::from(SystemSource.now_ms()) << 80 | u128::from(count));
+    let input = json!({});
+    press(&Operation {
+        id,
+        name: "x",
+        caller: "wmh:actor/1",
+        input: &input,
+    })
+}
+
+impl Broker<Shelf> {
+    fn freeze(&self, id: &str) -> Result<Vec<ThreadId>, String> {
+        let done = pressed(|operation| self.mark_frozen(operation, id));
+        done.unwrap().map_err(|why| why.to_string())?;
+        self.0.change(|w| Ok(w.repository_threads(id)?))
+    }
+
+    pub(super) fn thaw(&self, id: &str) -> Result<(FreezeReport, Vec<ThreadId>), String> {
+        let asked = pressed(|operation| self.ask_thaw(operation, id));
+        let asked = asked.unwrap().map_err(|why| why.to_string())?;
+        self.thaw_asked(&asked.unwrap())
     }
 }
 

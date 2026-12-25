@@ -118,6 +118,29 @@ impl Owner {
         self.refuse_rest(turn);
     }
 
+    /// 作業場所が凍結された。応答をやめさせ、CLIを閉じる。動いているプロセスは、前から開いているファイルへ書き
+    /// 続けられるため。何度呼んでもよい。
+    pub(super) fn halt(&mut self) -> Result<(), End> {
+        self.flush(true)?;
+        if self.now.is_some() {
+            let who = self.who;
+            if let Done::Changed(acts) = self.saved(|writer| writer.stop_frozen(who))?
+                && let Some(turn) = self.begin_stopping(&acts)
+            {
+                self.stop_provider(turn);
+            }
+        }
+        // DBのTurnはもう終わっているのに、プロバイダが終えていない
+        let going = |live: &Live| !live.running.is_empty() && live.until().is_none();
+        if self.live.as_ref().is_some_and(going) {
+            self.mark_stopping();
+        }
+        self.drop_reopening();
+        // 開いている途中のものも、開いたら閉じる
+        self.letting_go = self.live.is_some() || self.prep.is_some();
+        Ok(())
+    }
+
     /// 停止している会話で、裏の処理が終わって、自分から応答を始めた。続けさせず、そのことを知らせる。
     pub(super) fn stop_self_began(&mut self) -> Result<(), End> {
         let (Some(by), Some(turn)) = (self.stopped, self.now.as_ref().map(|now| now.no)) else {

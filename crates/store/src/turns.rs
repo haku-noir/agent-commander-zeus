@@ -36,7 +36,9 @@ pub use freeze::RepositoryPlace;
 pub use grants::Together;
 pub use limit::Limited;
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
-pub use places::{ChangeError, GitPlace, NewThread, NewWorkspace, SettingChange, ThreadChange};
+pub use places::{
+    ChangeError, GitPlace, NewThread, NewWorkspace, RepositoryChange, SettingChange, ThreadChange,
+};
 pub use port::{Answer, Fresh, Once, Startable};
 pub use push::{Asked, Found, KnownRepository, NewPush, PushFrom, ScanSettings, Unscanned};
 pub use pushed::{
@@ -44,8 +46,8 @@ pub use pushed::{
 };
 pub use restart::Started;
 pub use screen::{
-    ApprovalRow, CutResult, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow, InputRow,
-    NoticeRow, Page, PushRow, ThreadRow, TurnRow, WorkspaceRow,
+    ApprovalRow, CutResult, CutTurn, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow, InputRow,
+    NoticeRow, Page, PushRow, RepositoryRow, ThreadRow, TurnRow, WorkspaceRow,
 };
 pub use session::Session;
 pub use view::{InputText, Standing, Watched};

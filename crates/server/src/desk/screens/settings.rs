@@ -49,6 +49,8 @@ struct Push {
     broker: bool,
     /// `pushurl` のあるリポジトリからのpushも受けられる
     hook: bool,
+    /// まとめて許す時間の、初めの値
+    grant_seconds: u64,
 }
 
 #[derive(Serialize)]
@@ -79,6 +81,7 @@ async fn state(screen: Screen) -> Result<Json<State>, Refused> {
             push: Push {
                 broker: desk.here.push_broker,
                 hook: desk.here.push_hook,
+                grant_seconds: desk.here.push_grant.as_secs(),
             },
             remote: desk.here.remote.clone(),
             withheld: withheld.map(|(name, why)| Hidden { name, why }).collect(),
