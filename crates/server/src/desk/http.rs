@@ -76,7 +76,7 @@ impl Hub {
 pub fn local(hub: Hub, web: Arc<Web>) -> Router {
     let more = pushes::router()
         .merge(letters::router())
-        .merge(asks::router())
+        .merge(asks::router().merge(super::notes::router()))
         .merge(others::router());
     let more = more.merge(open::terminal());
     let guard = middleware::from_fn(guard::local_guard);

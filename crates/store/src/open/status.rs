@@ -60,7 +60,7 @@ pub(super) fn moved_at(conn: &Connection, id: &str) -> Result<String, StoreError
         .query_row([id], |row| row.get(0))?)
 }
 
-fn store(error: TurnError) -> OpenError {
+pub(super) fn store(error: TurnError) -> OpenError {
     match error {
         TurnError::Store(error) => error.into(),
         _ => StoreError::Damaged.into(),

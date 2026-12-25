@@ -91,7 +91,7 @@ pub fn note_kind_named(name: &str) -> Option<NoteKind> {
 }
 
 /// 値の元。Turnと、それまでに読んだものの数
-type Origin = Option<(i64, i64)>;
+pub(crate) type Origin = Option<(i64, i64)>;
 
 struct Stored {
     version: i64,
@@ -217,6 +217,21 @@ fn one(
     let wrong = |_| Mismatch::Row(format!("現在地の版 {} を読めない", found.version));
     found.note = read(&found.content).map_err(wrong)?;
     Ok(Some(found))
+}
+
+/// 今の版と、その値の元（Turnと、それまでに読んだものの数）
+pub(crate) fn note_with_origin(
+    conn: &Connection,
+    me: &str,
+) -> Result<(NoteRow, Origin), TurnError> {
+    let found = current(conn, me)?;
+    let origin = found.origin;
+    Ok((found.row(), origin))
+}
+
+/// エージェントが今いるTurn
+pub(crate) fn note_answering(conn: &Connection, me: &str) -> Result<Option<i64>, TurnError> {
+    Ok(seat(conn, me)?.map(|seat| seat.turn))
 }
 
 /// エージェントが今いるTurn

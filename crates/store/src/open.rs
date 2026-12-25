@@ -7,6 +7,7 @@
 //! 全体の値に従うので、送れるTurnを返すときにも、題だけは返せないことがある。
 
 mod changed;
+mod note;
 mod read;
 mod status;
 
@@ -21,6 +22,7 @@ use crate::values::{Computed, to_rules};
 use crate::{StoreError, Ulid};
 
 pub use changed::{ChangeKind, Since};
+pub use note::NoteShown;
 pub use read::Range;
 pub use status::{StatusRow, Statuses};
 

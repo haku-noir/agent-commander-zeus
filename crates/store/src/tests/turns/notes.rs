@@ -409,3 +409,46 @@ fn a_closed_talk_keeps_its_note_unchanged() {
 fn empty_seen() -> String {
     now(&talk()).seen
 }
+
+/// エージェントに返すのは、今のプロバイダに送れるものだけ。前のTurnで書いたものには、参照と値を付ける
+#[test]
+fn acz_24_the_agent_reads_its_note_only_if_it_can_be_given() {
+    const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
+    let place = a_is_answering();
+    let mut writer = place.open().unwrap();
+    let mut item = GivenItem::new(How::Opened);
+    item.reference = Some("wmh:task/1".into());
+    item.value.enforced = Some(NO_CODEX.parse().unwrap());
+    let records = Records {
+        given: vec![item],
+        ..Records::default()
+    };
+    writer.record(A, TurnNo(1), &records).unwrap();
+    // 直す道具は、自分で開く
+    drop(writer);
+    edit(&place, 1, NoteBy::Agent, &next("架空の次の一手"));
+    let mut writer = place.open().unwrap();
+
+    let read = |who, provider, untold| {
+        let reader = Reader::open(&place.root).unwrap();
+        reader.note_for_agent(who, provider, untold).unwrap()
+    };
+    // 書いたTurnが応答中なら、読んだものは足さない
+    assert_eq!(read(A, "claude", false).unwrap().shown, []);
+    assert!(read(A, "codex", false).is_none());
+    // 値を残せないときは、制限のあるものを返さない
+    assert!(read(A, "claude", true).is_none());
+    assert_eq!(read(B, "codex", true).unwrap().note.version, 0);
+
+    let token = place.one("SELECT tokens ->> 0 FROM turns WHERE state = 'sent'");
+    complete(&mut writer, A, Token(number(token.parse().unwrap())));
+    say(&mut writer, A, "次");
+    answering(&mut writer, A);
+    let shown = read(A, "claude", false).unwrap().shown;
+    let own = format!("acz:thread/{}#turn=1", Ulid::from_number(A.0));
+    let shown: Vec<_> = shown
+        .iter()
+        .map(|(own, ai)| (own.clone(), ai.to_string()))
+        .collect();
+    assert_eq!(shown, [(own, NO_CODEX.to_string())]);
+}

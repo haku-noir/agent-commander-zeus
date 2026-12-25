@@ -31,6 +31,7 @@ fn plain(done: Done) -> Told {
         items: done.items,
         again: done.again,
         warnings: vec![],
+        seen: None,
     }
 }
 

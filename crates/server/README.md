@@ -122,9 +122,11 @@
 | `POST /agent/v1/thread/status` | `thread`、`limit`、`after`、`untold` | ほかの会話の様子。読む口なので、`operation` はない |
 | `POST /agent/v1/ask` | `body`、`choices` | 利用者に尋ねる。すぐ返り、答えは次の入力で届く |
 | `POST /agent/v1/notify` | `body` | 利用者に知らせる。答えは来ない |
+| `POST /agent/v1/note/show` | `untold` | この会話の現在地。今のプロバイダに送れなければ、わけを言わずに断る。読む口なので、`operation` はない |
+| `POST /agent/v1/note/add`、`change`、`done`、`set` | `expect`、直す中身 | 現在地を直す。`expect` は、見ていた `seen`。返事の `seen` は、直してできた版のもの |
 
 - 返すのは、`items`、`again`、`warnings`（記号 `code`、説明 `message`）。`receiver_held` は、相手が止まっていて、まだ読まないこと。`receiver_unknown` は、それを確かめられなかったこと。
-- 本文と返事の型は、`acz-cli` の `ask.rs`、`letters.rs`、`threads.rs`、`asks.rs` にあり、`acz` とサーバーで同じものを使う。
+- 本文と返事の型は、`acz-cli` の `ask.rs`、`letters.rs`、`threads.rs`、`asks.rs`、`note.rs` にあり、`acz` とサーバーで同じものを使う。
 - 様子の答えの `shown` は、題を返した会話とその値。`acz` が、出す前に、会話の値のファイルへ書く。書けなければ、`untold` を付けて頼み直し、どこにも送れるものだけを出す。
 - `claims` は、`acz` が引数と環境変数で受け取った名乗り。**使うのは鍵の会話だけ**で、渡したものと違えば `not_permitted` で断る。操作IDの照合より先に確かめる。
 - 権限は、保存の中で、今のDBから読む。断ったら、操作IDも残さない。済ませた操作の送り直しには、後で権限が下がっていても、最初の返事を返す。

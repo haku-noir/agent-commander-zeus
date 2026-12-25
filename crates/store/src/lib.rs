@@ -68,7 +68,8 @@ pub use keep::Day;
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
 pub use once::RestoredBefore;
 pub use open::{
-    ChangeKind, MOST_REFS, More, OpenError, Opened, Reading, Since, StatusRow, Statuses, Warning,
+    ChangeKind, MOST_REFS, More, NoteShown, OpenError, Opened, Reading, Since, StatusRow, Statuses,
+    Warning,
 };
 pub use reapply::Reapplied;
 pub use redact::{

@@ -12,7 +12,9 @@ use std::sync::Arc;
 use acz_broker::Broker;
 use acz_rules::{MessageId, MessageOp, Provider, Reader as For, Stopper, ThreadId};
 use acz_runner::{Request, Runner};
-use acz_store::{Applied, Fresh, NewThread, OpenError, Operation, Reader, TurnError, Ulid, Writer};
+use acz_store::{
+    Applied, Fresh, NewThread, NoteShown, OpenError, Operation, Reader, TurnError, Ulid, Writer,
+};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use serde::Serialize;
@@ -237,6 +239,17 @@ impl Acting<'_> {
         save: impl FnOnce(&mut Writer, &Operation<'_>) -> Result<Applied, E>,
     ) -> Result<Done, Refused> {
         self.once(save)
+    }
+
+    /// このプロバイダに返せる、今の現在地。返せなければ `None`。
+    pub fn note(&self) -> Result<Option<NoteShown>, Refused> {
+        let Some(provider) = &self.provider else {
+            return Ok(None);
+        };
+        let found = self
+            .desk
+            .read_apart(|open| open.note_for_agent(self.me, provider, false))?;
+        Ok(found)
     }
 
     /// 会話の行のほかに変わったものを、画面に知らせる。

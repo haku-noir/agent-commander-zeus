@@ -13,6 +13,7 @@ mod args;
 pub mod ask;
 pub mod asks;
 pub mod letters;
+pub mod note;
 pub mod push;
 pub mod read;
 mod reply;

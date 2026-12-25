@@ -44,6 +44,7 @@ pub use freeze::RepositoryPlace;
 pub use grants::Together;
 pub use limit::Limited;
 pub use notes::{NoteBy, NoteEntry, NoteRow, NoteVersion, note_kind_name, note_kind_named};
+pub(crate) use notes::{note_answering, note_with_origin};
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
 pub(crate) use places::PASS_NAMES;
 pub use places::{

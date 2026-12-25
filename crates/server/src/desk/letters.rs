@@ -134,6 +134,7 @@ fn told(
         items: done.items,
         again: done.again,
         warnings: warning.into_iter().collect(),
+        seen: None,
     }
 }
 
