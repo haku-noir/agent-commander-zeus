@@ -107,11 +107,6 @@ fn given(writer: &mut Writer, turn: u64, how: How, ai: Option<&str>) {
     writer.record(A, TurnNo(turn), &records).unwrap();
 }
 
-/// 送ったTurnの値を、どこにも送れるものにしておく。値がなければ、どこにも送れないものとして扱われる
-fn open_turns(place: &Place) {
-    place.raw("UPDATE turns SET ai = '{\"all\":\"allow\"}' WHERE answer_order NOTNULL");
-}
-
 /// 現在地の値を、元からたどる
 fn value(place: &Place) -> String {
     let row =
@@ -249,7 +244,6 @@ fn acz_24_a_persons_edit_keeps_where_the_words_came_from() {
     record(&mut writer, A, 1, "一");
     let end = place.one("SELECT max(seq) FROM events");
     given(&mut writer, 1, How::Opened, Some(CLOSED_TO_CODEX));
-    open_turns(&place);
     drop(writer);
     edit(&place, 1, NoteBy::Agent, &next("資料の中身"));
     assert_eq!(value(&place), CLOSED_TO_CODEX);
@@ -257,7 +251,6 @@ fn acz_24_a_persons_edit_keeps_where_the_words_came_from() {
     let mut writer = place.open().unwrap();
     next_turn(&mut writer, "次");
     record(&mut writer, A, 2, "二");
-    open_turns(&place);
     drop(writer);
     edit(&place, 2, NoteBy::User, &change(1, "少し直した"));
     // 全体を置き換えても、引き継ぐ
@@ -296,7 +289,6 @@ fn acz_24_items_from_a_turn_outside_the_talk_keep_their_value() {
     send_without(&mut writer, &[1]);
     let token = sent(&mut writer);
     op(&mut writer, A, Op::Ack { token });
-    open_turns(&place);
     drop(writer);
     let opened = |turn: u64| {
         place.one(&format!(
