@@ -479,12 +479,13 @@ pub(crate) fn sent(conn: &Connection, thread: &str, turn: i64) -> Result<(), Sto
     parts.extend(context(conn, thread, order, included)?);
 
     let sql =
-        "SELECT message_id, from_thread IS NOT NULL, origin_ref IS NOT NULL, source_ai, enforced_ai
+        "SELECT message_id, kind IN ('request', 'question', 'reply', 'notice'), origin_ref IS NOT NULL,
+                      source_ai, enforced_ai
                FROM turn_inputs WHERE thread_id = ?1 AND turn = ?2 AND withdrawn_at IS NULL";
     let mut inputs = conn.prepare_cached(sql)?;
     let mut rows = inputs.query(params![thread, turn])?;
     while let Some(row) = rows.next()? {
-        // ACZの知らせ（催促など）は、本文を渡さない
+        // ACZの知らせ（催促など）と取り下げは、本文を渡さない
         if row.get(1)?
             && let Some(id) = row.get::<_, Option<String>>(0)?
         {

@@ -82,16 +82,9 @@ impl Pair {
         )
     }
 
-    /// 応答しているTurnの値。書くのはACZ-10なので、それまでは、試験が代わりに書く。
-    fn value(&self) {
-        let set = r#"UPDATE turns SET ai = '{"all":"allow"}' WHERE state = 'sent' AND ai IS NULL"#;
-        self.house.sql(set);
-    }
-
-    /// 応答が始まるまで待ち、値を書いてから、台本を先へ進める。
+    /// 応答が始まるまで待ってから、台本を先へ進める。
     fn go(&self, peer: bool, states: &str, file: &str) {
         self.house.until(&self.states(peer), states);
-        self.value();
         let place = if peer { "peer" } else { "work" };
         std::fs::write(self.house.at(place).join(file), "").unwrap();
     }
@@ -380,9 +373,9 @@ fn acz_2_a_withdrawal_that_meets_the_delivery_leaves_nothing_half_known() {
     assert_eq!((code, &out["ok"]), (0, &json!(true)), "{out}");
 }
 
-/// 送ってよいか確かめられない依頼は、相手に渡さずに止め、利用者に示す。送り手には、送れないものがあることを言わない
+/// 相手のプロバイダに送れない依頼は、相手に渡さずに止め、利用者に示す。送り手には、送れないものがあることを言わない
 #[test]
-fn acz_23_24_what_cannot_be_checked_is_not_handed_over() {
+fn acz_23_24_what_cannot_be_given_is_not_handed_over() {
     let kind = Kind::Claude;
     let mine = |peer: &str| {
         let send = |body| {
@@ -391,7 +384,7 @@ fn acz_23_24_what_cannot_be_checked_is_not_handed_over() {
             ])
         };
         let script = kind.begin(Script::new()).with(wait("1.go"));
-        let script = script.with(send("値のない依頼")).with(wait("2.go"));
+        let script = script.with(send("送れない依頼")).with(wait("2.go"));
         let script = script.with(send("二つ目")).then("complete");
         // 二つの知らせは、一つの応答にまとまることも、分かれることもある
         let script = kind.begin(script).then("complete");
@@ -400,8 +393,12 @@ fn acz_23_24_what_cannot_be_checked_is_not_handed_over() {
     let theirs = kind.begin(Script::new()).then("complete");
     let pair = Pair::new(kind, mine, &theirs);
     let _live = pair.house.start();
+    // どのプロバイダにも送れない会話から頼む
+    pair.house.sql(&format!(
+        r#"UPDATE threads SET ai = '{{"all":"deny"}}' WHERE id <> '{}'"#,
+        pair.peer
+    ));
     pair.house.say("始めて");
-    // 値を書かずに進める
     pair.house.until(&pair.states(false), "sent");
     pair.house.go("1.go");
     pair.house.until(&pair.holds(), "confirm_send");

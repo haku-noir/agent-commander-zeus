@@ -467,14 +467,14 @@ fn acz_24_a_letter_is_tied_to_what_was_read_when_it_was_saved() {
     assert_eq!(written(), "2-0-2-0");
 }
 
-/// 送れないものと、値を確かめたことのないものは、受け手のプロバイダに渡さない
+/// 送れないものと、確かめられないものは、受け手のプロバイダに渡さない
 #[test]
 fn acz_23_24_what_cannot_be_given_is_found_before_the_turn() {
     let (place, mut writer) = scene();
     let (lead, worker) = (at(1), at(2));
     let value = |text: &str| {
         place.raw(&format!(
-            "UPDATE turns SET ai = '{text}' WHERE thread_id = printf('%026d', 1)"
+            "UPDATE turns SET ai = '{text}', ai_start = '{text}' WHERE thread_id = printf('%026d', 1)"
         ));
     };
     let held = |provider: &str| {
@@ -492,7 +492,9 @@ fn acz_23_24_what_cannot_be_given_is_found_before_the_turn() {
     );
     let notice = MessageKind::Notice;
     assert_eq!(mail(&mut writer, 600, (lead, worker), notice), Ok(true));
-    assert_eq!(held("claude"), 1, "書いたTurnに、値がない");
+    assert_eq!(held("claude"), 0);
+    value(r#"{"all":"deny"}"#);
+    assert_eq!(held("claude"), 1);
     value(r#"{"all":"allow","except":{"codex":"deny"}}"#);
     assert_eq!((held("claude"), held("codex")), (0, 1));
     // 読んだものの記録が足りなければ、確かめられない。送ってよいとは扱わない
@@ -565,7 +567,8 @@ fn acz_24_a_letter_before_the_receipt_also_carries_the_answer_before_it() {
     let (place, mut writer) = scene();
     let (lead, worker) = (at(1), at(2));
     place.raw(
-        r#"UPDATE turns SET ai = '{"all":"allow","except":{"codex":"deny"}}' WHERE thread_id = printf('%026d', 1)"#,
+        r#"UPDATE threads SET ai = '{"all":"allow","except":{"codex":"deny"}}' WHERE id = printf('%026d', 1);
+           UPDATE turns SET ai = threads.ai, ai_start = threads.ai FROM threads WHERE id = thread_id AND id = printf('%026d', 1)"#,
     );
     let token = match writer.thread(lead).unwrap().unwrap().sent() {
         Some((_, Sent::Received { tokens, .. })) => tokens.as_slice()[0],
