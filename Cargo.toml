@@ -54,8 +54,6 @@ uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time"] }
 axum = { version = "0.8", features = ["ws"] }
-tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["fs"] }
 ureq = { version = "2", default-features = false, features = ["json"] }
 sha2 = "0.10"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

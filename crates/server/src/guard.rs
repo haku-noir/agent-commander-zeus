@@ -1,4 +1,4 @@
-//! 2 つの口の入口での検査。
+//! 二つの口の、入口での検査。
 //!
 //! - ローカル口: この PC の中からの要求だけを受ける。`Tailscale-*` ヘッダが付いた要求は、
 //!   Tailscale Serve の転送先を誤ってこの口に向けたものとして拒否する。
@@ -8,40 +8,20 @@
 
 use std::sync::Arc;
 
+use acz_store::Remote;
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::header::{HOST, ORIGIN, UPGRADE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
 use serde_json::json;
-
-use crate::config::RemoteConfig;
 
 const TAILSCALE_PREFIX: &str = "tailscale-";
 const TAILSCALE_LOGIN: &str = "tailscale-user-login";
 const SEC_FETCH_SITE: &str = "sec-fetch-site";
 const SEC_FETCH_MODE: &str = "sec-fetch-mode";
 const SEC_FETCH_DEST: &str = "sec-fetch-dest";
-
-/// 要求を出した相手。検査を通った要求に付く。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "via", rename_all = "snake_case")]
-pub enum Caller {
-    Local,
-    Tailscale { login: String },
-}
-
-impl Caller {
-    /// 承認の確定者などに記録する名前。
-    pub fn actor(&self) -> String {
-        match self {
-            Caller::Local => "human:local".into(),
-            Caller::Tailscale { login } => format!("human:{login}"),
-        }
-    }
-}
 
 /// 拒否した理由。応答の `error` に入る。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,14 +79,13 @@ fn is_read(method: &Method) -> bool {
 }
 
 /// ほかのアプリやタブからリンクを踏んで画面（HTML）を開く通常のトップレベル遷移か。
-/// API・制御口・WebSocket や、iframe / 画像 / fetch などの埋め込み読み取りは対象外にする。
+/// 画面やエージェントの口、WebSocket や、iframe / 画像 / fetch などの埋め込み読み取りは対象外にする。
 fn is_top_level_ui_navigation(method: &Method, path: &str, headers: &HeaderMap) -> bool {
     method == Method::GET
         && !path.starts_with("/api/")
         && path != "/api"
         && !path.starts_with("/agent/")
         && path != "/agent"
-        && path != "/ws"
         && headers.get(SEC_FETCH_MODE).map(HeaderValue::as_bytes) == Some(b"navigate")
         && headers.get(SEC_FETCH_DEST).map(HeaderValue::as_bytes) == Some(b"document")
 }
@@ -131,7 +110,7 @@ fn is_loopback_origin(origin: &str) -> bool {
         .is_some_and(|rest| !rest.contains(['/', '@']) && is_loopback_host(rest))
 }
 
-pub fn check_local(method: &Method, headers: &HeaderMap) -> Result<Caller, Rejection> {
+pub fn check_local(method: &Method, headers: &HeaderMap) -> Result<(), Rejection> {
     if headers
         .keys()
         .any(|name| name.as_str().starts_with(TAILSCALE_PREFIX))
@@ -147,7 +126,7 @@ pub fn check_local(method: &Method, headers: &HeaderMap) -> Result<Caller, Rejec
     }
     if !is_read(method) || is_websocket_upgrade(headers) {
         // ブラウザからの書き込みは、この PC の中のページからだけ受ける。
-        // 制御 CLI のようにブラウザでない呼び出しは `Origin` を付けない。
+        // 端末の `acz` のように、ブラウザでない呼び出しは `Origin` を付けない。
         if headers.contains_key(ORIGIN)
             && !single(headers, ORIGIN.as_str()).is_some_and(is_loopback_origin)
         {
@@ -159,16 +138,18 @@ pub fn check_local(method: &Method, headers: &HeaderMap) -> Result<Caller, Rejec
             return Err(Rejection::FetchMetadataMismatch);
         }
     }
-    Ok(Caller::Local)
+    Ok(())
 }
 
 pub fn check_remote(
-    config: &RemoteConfig,
+    remote: &Remote,
     method: &Method,
     path: &str,
     headers: &HeaderMap,
-) -> Result<Caller, Rejection> {
-    let authority = config.authority();
+) -> Result<(), Rejection> {
+    // 設定を読むときに、`https://` で始まることを確かめてある
+    let origin = remote.origin.as_str();
+    let authority = origin.strip_prefix("https://").unwrap_or(origin);
     let host_matches = single(headers, HOST.as_str()).is_some_and(|host| {
         host.eq_ignore_ascii_case(authority)
             // 既定のポートは、付いていても付いていなくても同じ。
@@ -186,7 +167,7 @@ pub fn check_remote(
         return Err(Rejection::LoginAmbiguous);
     }
     let login = first.to_str().map_err(|_| Rejection::LoginNotAllowed)?;
-    let matches = config
+    let matches = remote
         .allowed_logins
         .iter()
         .filter(|allowed| allowed.eq_ignore_ascii_case(login))
@@ -201,7 +182,7 @@ pub fn check_remote(
     let websocket = is_websocket_upgrade(headers);
     let site = headers.get(SEC_FETCH_SITE).map(HeaderValue::as_bytes);
     if !is_read(method) || websocket {
-        if single(headers, ORIGIN.as_str()) != Some(config.origin.as_str()) {
+        if single(headers, ORIGIN.as_str()) != Some(origin) {
             return Err(Rejection::OriginMismatch);
         }
         match site {
@@ -218,9 +199,7 @@ pub fn check_remote(
         return Err(Rejection::FetchMetadataMismatch);
     }
 
-    Ok(Caller::Tailscale {
-        login: login.to_string(),
-    })
+    Ok(())
 }
 
 /// どちらの口でも付ける応答ヘッダ。UI が外部の資源を読み込めないようにする。
@@ -242,31 +221,25 @@ fn harden(mut response: Response) -> Response {
     response
 }
 
-pub async fn local_guard(mut request: Request, next: Next) -> Response {
+pub async fn local_guard(request: Request, next: Next) -> Response {
     match check_local(request.method(), request.headers()) {
-        Ok(caller) => {
-            request.extensions_mut().insert(caller);
-            harden(next.run(request).await)
-        }
+        Ok(()) => harden(next.run(request).await),
         Err(rejection) => harden(rejection.into_response()),
     }
 }
 
 pub async fn remote_guard(
-    State(config): State<Arc<RemoteConfig>>,
-    mut request: Request,
+    State(remote): State<Arc<Remote>>,
+    request: Request,
     next: Next,
 ) -> Response {
     match check_remote(
-        &config,
+        &remote,
         request.method(),
         request.uri().path(),
         request.headers(),
     ) {
-        Ok(caller) => {
-            request.extensions_mut().insert(caller);
-            harden(next.run(request).await)
-        }
+        Ok(()) => harden(next.run(request).await),
         Err(rejection) => harden(rejection.into_response()),
     }
 }
@@ -299,8 +272,8 @@ mod tests {
         headers
     }
 
-    fn remote(method: Method, all: &[(&'static str, &str)]) -> Result<Caller, Rejection> {
-        let config = RemoteConfig {
+    fn remote(method: Method, all: &[(&'static str, &str)]) -> Result<(), Rejection> {
+        let config = Remote {
             port: 4421,
             origin: HERE.into(),
             allowed_logins: vec!["dev@example.test".into(), "second@example.test".into()],
