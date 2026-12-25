@@ -3,6 +3,7 @@
 //! 変更の口は、画面が作る操作ID（`operation`）を受ける。返事がなければ、同じ操作IDで送り直す。二度は行わない。
 
 mod checks;
+mod notes;
 mod notices;
 mod permits;
 mod places;
@@ -18,6 +19,8 @@ use acz_store::{Applied, Item, Page, Ulid};
 use axum::{Router, middleware};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub(super) use notes::refusal as note_refusal;
 
 use super::Desk;
 use super::PROVIDERS;
@@ -36,6 +39,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(places::router())
         .merge(profiles::router())
         .merge(threads::router())
+        .merge(notes::router())
         .merge(permits::router())
         .merge(pushes::router())
         .merge(repositories::router())

@@ -50,6 +50,11 @@
 | `POST …/close` | | 使っていないCLIを閉じる。裏の処理と予約は失われる（`link.kept`） |
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |
 | `POST …/resolve` | `turn`、`input`、`resend` | 届いたか分からないものを、もう一度送るか、届いたものとする |
+| `GET …/note` | `version` | 現在地。欄ごとの項目（`items`）、見ていたものとして渡す `seen`、大きさ（`bytes`）と上限（`limit`）、未記録の決定の数（`unrecorded`）、版の並び（`versions`）。`version` を書くと、前の版 |
+| `PUT …/note` | `seen`、`items`（下の欄の並び） | 全体を置き換える。前からある項目は、`id` を付けると、その番号のまま残る |
+| `POST …/note/items` | `seen`、`kind`、`text`、`about` | 1件足す |
+| `PATCH …/note/items/{項目}` | `seen`、`text`、`about` | 書いたものだけを直す。`about` の `null` は、添えたものを外す |
+| `POST …/note/items/{項目}/done` | `seen` | 終わったので外す |
 | `GET /api/v1/profiles` | `archived` | Profileの一覧と、今の中身。作った順 |
 | `GET /api/v1/profiles/{Profile}` | `version` | 中身と、版の並び（`versions`）。`version` を書くと、前の版 |
 | `POST /api/v1/profiles` | 下の欄 | 作る。`name` のほかは省ける |
@@ -88,6 +93,8 @@
 - pushの許可、断り、凍結、解除などは、前に落ちたときの片付けが済むまで待たせ、サーバーを止める準備を始めたら `unavailable` で断る。
 - **名前だけで足したホストは、二つになることがある。** 比べる形が、`https` と `ssh` で違うため。例えば `Work` は、`Work`（`ssh` の別名）と `work`（`https`）になる。消すのは一つずつ。
 - **探す語は、どの返事にも出ない。** 断るわけには、何番目かだけを書く。伏せ字はどの語でも同じなので、どの番号か分からなければ、同じ語をもう一度足すと、もうある行の番号が返る（`created` が偽）。
+- **現在地**の `kind` は、`goal`（目的。1件だけ）、`decided`（決まったこと）、`open`（未決）、`next`（次の一手）、`avoid`（触れてはいけないこと）、`see`（参照先）。`about` は、`decided` では記録先（なければ未記録）、`open` では待っているもの、`see` では開くとき。ほかの欄には書けない。中身が変わったときだけ、版が増える。
+- **現在地を断るとき**は `detail` に、直す所を入れる。秘密らしい文字列なら `places`（`id` か `nth`（渡した並びの何番目か。0から）、`about` の中か、`line`）。上限を超えたら `shrink`（縮められる項目と `bytes`。大きい順）。文は、どの返事にも出さない。
 - 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。会話を開くときに指示欄へ入れたものは、出さない。
 - 画面の口を足すときは、`screens/` に置く。鍵の確かめと入口の検査が、まとめて掛かる。`tests/desk_screens.rs` の `routes` にも足す。
 

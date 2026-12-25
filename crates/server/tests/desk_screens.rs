@@ -262,6 +262,11 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", one("close")),
         ("POST", one("release")),
         ("POST", one("resolve")),
+        ("GET", one("note")),
+        ("PUT", one("note")),
+        ("POST", one("note/items")),
+        ("PATCH", one("note/items/1")),
+        ("POST", one("note/items/1/done")),
         ("GET", "/api/v1/approvals".into()),
         ("GET", approval.into()),
         ("POST", format!("{approval}/answer")),
@@ -416,6 +421,7 @@ const WHOLE: &str = "SELECT (SELECT count(*) FROM requests)
     || (SELECT group_concat(number || state || ifnull(why, '')) FROM turns)
     || (SELECT group_concat(id || ifnull(withdrawn_at, '') || ifnull(steer_state, '')) FROM turn_inputs)
     || ifnull((SELECT group_concat(reason) FROM thread_holds), '')
+    || ifnull((SELECT group_concat(version || content) FROM notes), '')
     || ifnull((SELECT group_concat(key || value) FROM settings), '')
     || ifnull((SELECT group_concat(id || kind || word) FROM scan_words), '')";
 
@@ -478,6 +484,37 @@ fn acz_56_every_change_is_done_once() {
     twice("POST", "/api/v1/threads", new, json!({ "provider": "agy" }));
     let model = json!({ "model": "m2" });
     twice("PATCH", &house.thread(""), model, json!({ "model": null }));
+    for (method, path, mut note, other) in [
+        (
+            "PUT",
+            "note",
+            json!({ "items": [{ "kind": "next", "text": "一" }] }),
+            json!({ "items": [] }),
+        ),
+        (
+            "POST",
+            "note/items",
+            json!({ "kind": "next", "text": "二" }),
+            json!({ "text": "三" }),
+        ),
+        (
+            "PATCH",
+            "note/items/1",
+            json!({ "text": "直した" }),
+            json!({ "text": "違う" }),
+        ),
+        // 何も変えない操作も、覚える
+        (
+            "PATCH",
+            "note/items/1",
+            json!({ "text": "直した" }),
+            json!({ "about": null }),
+        ),
+        ("POST", "note/items/2/done", json!({}), Value::Null),
+    ] {
+        note["seen"] = house.get(&house.thread("note"))["seen"].clone();
+        twice(method, &house.thread(path), note, other);
+    }
 
     let mode = json!({ "approval_mode": "turbo", "auto_resume": false });
     twice(

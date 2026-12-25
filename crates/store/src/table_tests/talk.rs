@@ -929,8 +929,12 @@ fn a_note_keeps_its_versions() {
     db.refuse("agent_note_has_turn", &add(3, "{}", "agent", "NULL"));
     db.refuse("CHECK", &add(3, "[]", "agent", "1"));
     let sized = |bytes: usize| format!("{{\"x\":\"{}\"}}", "x".repeat(bytes - 8));
-    db.refuse("note_is_short", &add(3, &sized(8193), "agent", "1"));
-    db.accept(&add(3, &sized(8192), "agent", "1"));
+    db.refuse("note_is_short", &add(3, &sized(32_769), "agent", "1"));
+    db.accept(&add(3, &sized(32_768), "agent", "1"));
+    // 利用者の版も、直す前の版の、値の元を持てる。片方だけは持てない
+    db.accept(&add(4, "{}", "user", "1"));
+    let half = add(5, "{}", "user", "1").replace("1, 1, 0,", "1, NULL, 0,");
+    db.refuse("agent_note_has_turn", &half);
     db.refuse("ACZ-9", "UPDATE notes SET content = '{}'");
     db.refuse("ACZ-9", "DELETE FROM notes");
 }

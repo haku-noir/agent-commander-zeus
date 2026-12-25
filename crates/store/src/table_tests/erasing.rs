@@ -448,7 +448,7 @@ fn a_full_text_can_still_lose_its_secret() {
     let db = Db::with_request();
     let task = ", task_ref, task_version";
     let sized = |bytes: usize| format!("{}pw", "a".repeat(bytes - 2));
-    let note = format!("{{\"x\":\"{}\"}}", sized(8192 - 8));
+    let note = format!("{{\"x\":\"{}\"}}", sized(32_768 - 8));
     db.accept(&format!(
         "INSERT INTO notes VALUES ('#a', 1, '{note}', 'agent', 1, 0, 0, '@5')"
     ));

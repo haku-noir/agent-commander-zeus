@@ -1,0 +1,407 @@
+//! 現在地（docs/DETAIL.md 6章）。直すたびに版を足し、前の版は変えない。直し方は、規則（[`change_note`]）が決める。
+//!
+//! 版は、書いた人のほかに、二つを持つ。
+//!
+//! - **反映した記録の位置**：エージェントの版では、保存した時の、会話の記録の終わり。利用者の版では、直す前の版の
+//!   ものを引き継ぐ。1件直しただけで進めると、その間の会話が引き継ぎから抜ける。
+//! - **値の元**：中身がどこまで読んで書かれたか（Turnと、それまでに読んだものの数）。エージェントの版では、今の
+//!   Turnから、この保存の中で決める。利用者の版では、直す前の版のものを引き継ぐ。書き直すだけで、送れない内容が
+//!   送れるものに見えないようにする（ACZ-24）。
+
+use std::collections::BTreeMap;
+
+use acz_rules::{Note, NoteEdit, NoteItem, NoteKind, NoteLine, ThreadId, TurnNo, change_note};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+
+use super::names::id;
+use super::places::{ChangeError, item};
+use super::read::rows;
+use super::with::{self, GivenItem, How};
+use super::{Mismatch, Records, Standing, TurnError};
+use crate::db::{Reader, WriteTx, Writer};
+use crate::{Applied, Operation, StoreError, digest};
+
+/// 現在地を直す人。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteBy {
+    User,
+    /// その会話のエージェント。
+    Agent,
+}
+
+/// 保存する形と、口で返す形の1件
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteEntry {
+    pub id: u32,
+    pub text: String,
+    /// 記録先、待っているもの、開くとき。欄ごとに決まる
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+}
+
+/// 欄の名前ごとの項目。空の欄は入らない。欄の名前は、秘密を消すときに変わらない所（JSONの項目の名前）に置く
+type Entries = BTreeMap<String, Vec<NoteEntry>>;
+
+/// 現在地の、一つの版
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NoteRow {
+    /// まだ書いていなければ0
+    pub version: i64,
+    /// 直すときに、見ていたものとして渡す。秘密を消すと、版が同じでも変わる
+    pub seen: String,
+    /// `user` か `agent`
+    pub author: Option<String>,
+    pub at: Option<String>,
+    /// 反映した記録の位置。これより後の記録は、まだ反映していない
+    pub reflected: i64,
+    /// 渡すときの大きさと、その上限（バイト）
+    pub bytes: usize,
+    pub limit: usize,
+    /// 記録先のない、決まったことの数
+    pub unrecorded: usize,
+    /// 欄の名前と、項目
+    pub items: Entries,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NoteVersion {
+    pub version: i64,
+    pub author: String,
+    pub at: String,
+}
+
+const KINDS: [(&str, NoteKind); 6] = [
+    ("goal", NoteKind::Goal),
+    ("decided", NoteKind::Decided),
+    ("open", NoteKind::Open),
+    ("next", NoteKind::Next),
+    ("avoid", NoteKind::Avoid),
+    ("see", NoteKind::See),
+];
+
+/// 欄の名前。口と、保存する形で使う
+pub fn note_kind_name(kind: NoteKind) -> &'static str {
+    let mut all = KINDS.iter();
+    all.find(|one| one.1 == kind).map_or("", |one| one.0)
+}
+
+pub fn note_kind_named(name: &str) -> Option<NoteKind> {
+    KINDS.iter().find(|one| one.0 == name).map(|one| one.1)
+}
+
+/// 値の元。Turnと、それまでに読んだものの数
+type Origin = Option<(i64, i64)>;
+
+struct Stored {
+    version: i64,
+    author: Option<String>,
+    at: Option<String>,
+    origin: Origin,
+    reflected: i64,
+    /// 保存したままの中身
+    content: String,
+    note: Note,
+}
+
+impl Stored {
+    fn unwritten() -> Self {
+        Self {
+            version: 0,
+            author: None,
+            at: None,
+            origin: None,
+            reflected: 0,
+            content: String::new(),
+            note: Note::default(),
+        }
+    }
+
+    fn seen(&self) -> String {
+        let all = format!("{}:{}", self.version, self.content);
+        let mut seen = digest::hex(&digest::of(all.as_bytes()));
+        seen.truncate(16);
+        seen
+    }
+
+    fn row(self) -> NoteRow {
+        NoteRow {
+            seen: self.seen(),
+            version: self.version,
+            author: self.author,
+            at: self.at,
+            reflected: self.reflected,
+            bytes: self.note.bytes(),
+            limit: acz_rules::NOTE_LIMIT,
+            unrecorded: self.note.unrecorded().count(),
+            items: entries(&self.note),
+        }
+    }
+}
+
+fn entries(note: &Note) -> Entries {
+    let mut all = Entries::new();
+    for NoteItem { id, line } in note.items() {
+        let of_kind = all.entry(note_kind_name(line.kind).into()).or_default();
+        of_kind.push(NoteEntry {
+            id: *id,
+            text: line.text.clone(),
+            about: line.about.clone(),
+        });
+    }
+    all
+}
+
+/// `{"last": 7, "goal": [{"id": 1, "text": "…"}], …}`。`last` は、使った番号の、最も大きいもの
+fn write(note: &Note) -> Result<String, StoreError> {
+    #[derive(Serialize)]
+    struct Whole {
+        last: u32,
+        #[serde(flatten)]
+        items: Entries,
+    }
+    Ok(serde_json::to_string(&Whole {
+        last: note.last(),
+        items: entries(note),
+    })?)
+}
+
+fn read(content: &str) -> serde_json::Result<Note> {
+    let all: serde_json::Value = serde_json::from_str(content)?;
+    let last = all["last"].as_u64().and_then(|last| last.try_into().ok());
+    let mut items = vec![];
+    for (name, kind) in KINDS {
+        let Some(of_kind) = all.get(name) else {
+            continue;
+        };
+        for NoteEntry { id, text, about } in Vec::<NoteEntry>::deserialize(of_kind)? {
+            let line = NoteLine { kind, text, about };
+            items.push(NoteItem { id, line });
+        }
+    }
+    Ok(Note::new(items, last.unwrap_or_default()))
+}
+
+const COLUMNS: &str = "version, author, at, written_turn, written_reads, reflected, content";
+
+/// 今の版。巻き戻したときに、どの版を今のものとするかも、ここだけで決める
+fn current(conn: &Connection, me: &str) -> Result<Stored, TurnError> {
+    let which = "thread_id = ?1 ORDER BY version DESC LIMIT 1";
+    let found = one(conn, which, params![me])?;
+    Ok(found.unwrap_or_else(Stored::unwritten))
+}
+
+fn one(
+    conn: &Connection,
+    which: &str,
+    params: impl rusqlite::Params,
+) -> Result<Option<Stored>, TurnError> {
+    let sql = format!("SELECT {COLUMNS} FROM notes WHERE {which}");
+    let read_row = |row: &Row<'_>| {
+        let (turn, reads): (Option<i64>, Option<i64>) = (row.get(3)?, row.get(4)?);
+        Ok(Stored {
+            version: row.get(0)?,
+            author: row.get(1)?,
+            at: row.get(2)?,
+            origin: turn.zip(reads),
+            reflected: row.get(5)?,
+            content: row.get(6)?,
+            note: Note::default(),
+        })
+    };
+    let found = conn.prepare_cached(&sql)?.query_row(params, read_row);
+    let Some(mut found) = found.optional()? else {
+        return Ok(None);
+    };
+    // 中身は、誤りにも出さない
+    let wrong = |_| Mismatch::Row(format!("現在地の版 {} を読めない", found.version));
+    found.note = read(&found.content).map_err(wrong)?;
+    Ok(Some(found))
+}
+
+/// エージェントが今いるTurn
+struct Seat {
+    turn: i64,
+    received: bool,
+    /// 会話に入っている前のTurnの範囲。記録がなければ、先に応答したものすべて
+    included: Option<String>,
+}
+
+/// 今応答しているTurn。応答を終えた後の裏の処理から来たなら、最後に応答したもの
+fn seat(conn: &Connection, me: &str) -> Result<Option<Seat>, TurnError> {
+    let sql = "SELECT number, received_at IS NOT NULL, included FROM turns
+               WHERE thread_id = ?1 AND answer_order IS NOT NULL ORDER BY answer_order DESC LIMIT 1";
+    let found = conn.prepare_cached(sql)?.query_row([me], |row| {
+        Ok(Seat {
+            turn: row.get(0)?,
+            received: row.get(1)?,
+            included: row.get(2)?,
+        })
+    });
+    Ok(found.optional()?)
+}
+
+impl Seat {
+    /// このTurnの値に、`turn` の値が含まれているか
+    fn covers(&self, turn: i64) -> Result<bool, TurnError> {
+        // 受領の前のTurnは、待ちに戻って、会話の中身を付け直すことがある
+        if turn == self.turn || !self.received {
+            return Ok(turn == self.turn);
+        }
+        let Some(included) = &self.included else {
+            return Ok(true);
+        };
+        let ranges: Vec<(i64, i64)> = serde_json::from_str(included).map_err(StoreError::from)?;
+        Ok(ranges
+            .iter()
+            .any(|(first, last)| (first..=last).contains(&&turn)))
+    }
+}
+
+/// エージェントの版の、値の元。
+///
+/// 直す前の版の元が、今のTurnの会話に入っていなければ、それも今のTurnで読んだものとして残す。残さないと、
+/// 前からある項目の元をたどれなくなる。
+fn agent_origin(
+    tx: &mut WriteTx<'_>,
+    who: ThreadId,
+    before: Origin,
+) -> Result<Origin, ChangeError> {
+    let me = id(who.0);
+    let seat = seat(tx.conn(), &me)?.ok_or(ChangeError::NotAnswering)?;
+    let mut lost = vec![];
+    if let Some((turn, _)) = before
+        && !seat.covers(turn)?
+    {
+        lost.push(turn);
+    }
+    if !seat.received {
+        // 前の応答の、裏の処理かもしれない。その応答で読んだものも、書いた中身に混ざり得る
+        let sql = "SELECT number FROM turns WHERE thread_id = ?1 AND received_at IS NOT NULL
+                   ORDER BY answer_order DESC LIMIT 1";
+        let mut read = tx.conn().prepare_cached(sql)?;
+        let last = read.query_row([&me], |row| row.get(0)).optional()?;
+        lost.extend(last.filter(|turn| !lost.contains(turn)));
+    }
+    let given: Vec<GivenItem> = lost
+        .into_iter()
+        .map(|turn| GivenItem {
+            section: Some("note".into()),
+            reference: Some(format!("acz:thread/{me}#turn={turn}")),
+            ..GivenItem::new(How::Opened)
+        })
+        .collect();
+    if !given.is_empty() {
+        let records = Records {
+            given,
+            ..Records::default()
+        };
+        with::records(tx, who, TurnNo(seat.turn.cast_unsigned()), &records)?;
+    }
+    let sql =
+        "SELECT count(*) FROM given_items WHERE thread_id = ?1 AND turn = ?2 AND how <> 'omitted'";
+    let mut read = tx.conn().prepare_cached(sql)?;
+    let reads = read.query_row(params![me, seat.turn], |row| row.get(0))?;
+    Ok(Some((seat.turn, reads)))
+}
+
+impl Writer {
+    /// 現在地を直す。中身が変わったときだけ、版を足す。`seen` は、見ていたもの（[`NoteRow::seen`]）。
+    ///
+    /// `keys` は、文の中の、秘密らしい文字列のある行（1から）を返す。エージェントが書くときの、Turnと読んだ数は、
+    /// 受け取らずに、ここで決める。呼ぶ側が先に読むと、保存までの間に変わり得る。
+    pub fn change_note(
+        &mut self,
+        operation: &Operation<'_>,
+        who: ThreadId,
+        by: NoteBy,
+        seen: &str,
+        edit: &NoteEdit,
+        keys: &dyn Fn(&str) -> Vec<usize>,
+    ) -> Result<Applied, ChangeError> {
+        self.apply(operation, |tx| {
+            let me = id(who.0);
+            match with::standing(tx.conn(), &me)? {
+                Standing::Open => {}
+                Standing::Archived => return Err(ChangeError::Closed),
+                Standing::Erased => return Err(ChangeError::NotThere("会話")),
+            }
+            let was = current(tx.conn(), &me)?;
+            let new = change_note(&was.note, was.seen() == seen, edit, keys)?;
+            let mut version = was.version;
+            let created = new.is_some();
+            if let Some(new) = new {
+                version = add(tx, who, by, &was, &new)?;
+            }
+            let mut done = item("thread", &me, None, created);
+            done.version = Some(version.cast_unsigned());
+            Ok(vec![done])
+        })
+    }
+}
+
+fn add(
+    tx: &mut WriteTx<'_>,
+    who: ThreadId,
+    by: NoteBy,
+    was: &Stored,
+    new: &Note,
+) -> Result<i64, ChangeError> {
+    let me = id(who.0);
+    let (author, origin, reflected) = match by {
+        NoteBy::User => ("user", was.origin, was.reflected),
+        NoteBy::Agent => {
+            let origin = agent_origin(tx, who, was.origin)?;
+            let sql = "SELECT ifnull(max(seq), 0) FROM events WHERE thread_id = ?1";
+            let mut read = tx.conn().prepare_cached(sql)?;
+            let end: i64 = read.query_row([&me], |row| row.get(0))?;
+            ("agent", origin, end.max(was.reflected))
+        }
+    };
+    let at = tx.now();
+    // 今の版でないものが、後にあることもある
+    let sql = "INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at)
+               SELECT ?1, ifnull(max(version), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7 FROM notes WHERE thread_id = ?1
+               RETURNING version";
+    let row = params![
+        me,
+        write(new)?,
+        author,
+        origin.map(|origin| origin.0),
+        origin.map(|origin| origin.1),
+        reflected,
+        at
+    ];
+    Ok(tx.conn().query_row(sql, row, |row| row.get(0))?)
+}
+
+impl Reader {
+    /// 今の現在地。まだ書いていなければ、版は0で、項目は空。消した会話と、ない会話でも同じ
+    pub fn note(&self, who: ThreadId) -> Result<NoteRow, TurnError> {
+        Ok(current(&self.conn, &id(who.0))?.row())
+    }
+
+    /// 前の版
+    pub fn note_at(&self, who: ThreadId, version: i64) -> Result<Option<NoteRow>, TurnError> {
+        let which = "thread_id = ?1 AND version = ?2";
+        let found = one(&self.conn, which, params![id(who.0), version])?;
+        Ok(found.map(Stored::row))
+    }
+
+    /// 新しい順
+    pub fn note_versions(
+        &self,
+        who: ThreadId,
+        limit: usize,
+    ) -> Result<Vec<NoteVersion>, TurnError> {
+        let sql = "SELECT version, author, at FROM notes WHERE thread_id = ?1
+                   ORDER BY version DESC LIMIT ?2";
+        rows(&self.conn, sql, params![id(who.0), limit as i64], |row| {
+            Ok(NoteVersion {
+                version: row.get(0)?,
+                author: row.get(1)?,
+                at: row.get(2)?,
+            })
+        })
+    }
+}
