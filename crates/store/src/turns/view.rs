@@ -19,6 +19,29 @@ pub struct InputText {
     /// 依頼と返信では、メッセージの本文。ACZの知らせには、本文がない。例外は、確認したpushの結果
     pub body: Option<String>,
     pub attachments: Vec<Ulid>,
+    /// やり取りに関わる入力なら、そのやり取り
+    pub about: Option<About>,
+}
+
+/// 入力の元になった、依頼、質問、連絡
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct About {
+    /// `acz reply` に渡す番号。返信の入力でも、返した先の番号
+    pub message: Ulid,
+    /// `messages.kind` の名前
+    pub kind: String,
+    /// この会話が受けた側か。偽なら、送った側
+    pub received: bool,
+    /// 書いた会話。ACZの知らせにはない
+    pub from: Option<Ulid>,
+    /// 返信の種類
+    pub reply_as: Option<String>,
+    /// 着手の前に、理解を返してほしい
+    pub confirm: bool,
+    /// 終わったわけ
+    pub ending: Option<String>,
+    /// 途中で止まった、相手のTurn
+    pub halted: Option<u64>,
 }
 
 /// 終わっていないものがあり、誰かが受け持っているはずのThread
@@ -46,8 +69,13 @@ impl Writer {
     /// 届いた順に返す
     pub fn turn_inputs(&self, who: ThreadId, turn: TurnNo) -> Result<Vec<InputText>, TurnError> {
         let mut read = self.conn.prepare_cached(
-            "SELECT i.id, i.kind, ifnull(i.body, m.body), i.attachments, i.approval_id
+            "SELECT i.id, i.kind,
+                 iif(i.kind IN ('request', 'question', 'reply', 'notice'), m.body, i.body),
+                 i.attachments, i.approval_id, o.id, o.kind, i.from_thread, m.reply_as,
+                 o.confirm = 1 AND o.confirmed_at IS NULL, o.ending, i.about_turn,
+                 o.to_thread = i.thread_id
              FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
+             LEFT JOIN messages AS o ON o.id = ifnull(m.reply_to, m.id)
              WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL
              AND i.delivery = 'with_turn' ORDER BY i.id",
         )?;
@@ -66,7 +94,22 @@ impl Writer {
                 Some(push) => Some(pushed::words(&self.conn, &push)?),
                 None => row.get(2)?,
             };
+            let ulid = |text: String| Ok::<_, TurnError>(Ulid::from_number(number(&text)?));
+            let about = match row.get::<_, Option<String>>(5)? {
+                None => None,
+                Some(message) => Some(About {
+                    message: ulid(message)?,
+                    kind: row.get(6)?,
+                    from: row.get::<_, Option<String>>(7)?.map(ulid).transpose()?,
+                    received: row.get(12)?,
+                    reply_as: row.get(8)?,
+                    confirm: row.get(9)?,
+                    ending: row.get(10)?,
+                    halted: row.get::<_, Option<i64>>(11)?.map(i64::cast_unsigned),
+                }),
+            };
             found.push(InputText {
+                about,
                 id: InputId(number(&row.get::<_, String>(0)?)?),
                 kind: row.get(1)?,
                 body,
@@ -131,5 +174,19 @@ impl Reader {
         let held = letters.iter();
         let held = held.filter(|(_, message)| all.can_give(message, who, provider) != CanGive::Yes);
         held.map(|(input, _)| Ok(InputId(number(input)?))).collect()
+    }
+
+    /// `message` の、`me` でない方の会話。`me` のものでなければ `None`
+    pub fn other_end(&self, message: Ulid, me: ThreadId) -> Result<Option<ThreadId>, TurnError> {
+        let sql = "SELECT iif(to_thread = ?2, reply_thread, to_thread) FROM messages
+                   WHERE id = ?1 AND ?2 IN (to_thread, reply_thread)";
+        let found: Vec<String> = read::rows(
+            &self.conn,
+            sql,
+            params![message.to_string(), id(me.0)],
+            |row| row.get(0),
+        )?;
+        let found = found.first().map(|who| number(who).map(ThreadId));
+        found.transpose()
     }
 }

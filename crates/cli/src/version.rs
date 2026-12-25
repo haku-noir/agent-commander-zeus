@@ -12,7 +12,7 @@ use crate::terminal::Refused;
 /// 約束の版は、写した束が正。ここには書かない
 const BUNDLE: &str = include_str!("../../../contracts/bundle.json");
 /// 扱う領域。一つだけ
-const SPACE: &str = "main";
+pub(crate) const SPACE: &str = "main";
 const USAGE: &str = "使い方: acz version [--space main] [--json]";
 
 #[derive(Deserialize)]
@@ -20,7 +20,7 @@ struct Bundle {
     contract: String,
 }
 
-fn contract() -> String {
+pub(crate) fn contract() -> String {
     let bundle: Bundle = serde_json::from_str(BUNDLE).expect("約束の写しの、束の番号と版");
     bundle.contract
 }

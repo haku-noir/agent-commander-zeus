@@ -7,12 +7,12 @@ use std::sync::{Mutex, PoisonError};
 
 use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{ThreadId, TurnSet};
-use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare, plain_text};
+use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
 use acz_store::{CutTurn, GivenItem, Reader, SharedRow, TurnError, Ulid};
 
 use super::env::pick;
 use super::rules::{self, Now, Opened};
-use super::{Here, Keys};
+use super::{Here, Keys, letters};
 
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
 #[derive(Clone)]
@@ -147,7 +147,7 @@ impl Scene for TalkScene {
         let versions = |shared: &SharedRow| (shared.version > 0).then_some(shared.version);
         let (shared, local) = (versions(&now.shared), versions(&now.local));
         let changed = told.map(|told| rules::changed(&now, &rules, &told));
-        let mut input = plain_text(&turn.inputs);
+        let mut input = letters::text(&turn.inputs);
         let cut = cut.map(|cut| cut_words(&cut));
         let news = changed.as_deref().and_then(rules::words);
         for added in [&news, &cut].into_iter().flatten() {

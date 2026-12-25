@@ -32,7 +32,7 @@ JSON Lines。1 行に 1 つの動きを `{"do": "<名前>", …}` で書く。�
 | `tool` | `command` か `path`、`output?`、`error?` | 許可を求めずに、道具を使った結果を出す |
 | `ask` | `command` か `path` か `mcp`（Codex、`<サーバー>/<道具>`）、`even_if_hook_allows?`（Claude）、`outside?`（Codex、囲いの外で動かしたいわけ） | 許可を求める |
 | `on_allow` `on_deny` `end` | | `ask` のすぐ後に置く分岐 |
-| `run` | `argv` | コマンドを実際に実行する（渡された環境のまま、シェルなし） |
+| `run` | `argv` | コマンドを実際に実行する（渡された環境のまま、シェルなし）。`<` で始まる語は、残りの名前のファイルの中身に替える |
 | `usage` | `input_tokens`、`output_tokens`、`cached_tokens?`、`context_window?` | 使用量 |
 | `quota` | `used_percent`、`resets_at` | 利用枠の知らせ（agy にはない） |
 | `limit` | `resets_at?` | 上限に達して、応答が失敗で終わる |

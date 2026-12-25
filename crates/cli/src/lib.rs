@@ -1,8 +1,13 @@
 //! 端末とGitから呼ぶ部品。
 //!
 //! - `acz`：利用者が端末で使う（`terminal`）。版は、ほかの製品も尋ねる（`version`）。
+//! - `acz` の `send`、`reply`、`withdraw`：エージェントが、ほかの会話とやり取りする（`letters`）。サーバーに頼む
+//!   共通の部分は `ask`、引数の読み方は `args`。
 //! - `git-remote-acz`：エージェントの `git push` を受けて、サーバーへ渡す（`push`）。
 
+mod args;
+pub mod ask;
+pub mod letters;
 pub mod push;
 pub mod terminal;
 pub mod version;

@@ -294,7 +294,7 @@ pub(crate) fn check(given: &Given, program: &str, args: &[&str]) -> Vec<RuleHit>
         let (flag, attached) = arg
             .split_once('=')
             .map_or((arg, None), |(flag, value)| (flag, Some(value)));
-        let takes = "--as --for --space --data --channel --source --decided-by --expect --op --input --to \
+        let takes = "--as --for --space --data --channel --source --decided-by --expect --op --input --body --to \
                      --match --target --reason --limit --after --type --kind --state --project --goal";
         let value = match attached {
             Some(value) => value,
@@ -377,7 +377,7 @@ enum Argument<'a> {
 
 fn arguments<'a>(given: &Given, args: &[&'a str]) -> Vec<Argument<'a>> {
     // 値が、名前、番号、文章と決まっているもの。
-    const PLAIN: &str = "--as --for --space --data --channel --decided-by --op --expect --limit --after --level \
+    const PLAIN: &str = "--as --for --body --space --data --channel --decided-by --op --expect --limit --after --level \
         --kind --type --state --reason --match --wait --depth";
     let given_file = |text: &str| given.env.values().flatten().any(|value| value == text);
     let mut found = Vec::new();

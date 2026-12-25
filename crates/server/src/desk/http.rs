@@ -21,7 +21,7 @@ use tokio::time::{Instant, timeout_at};
 pub use axum::Json;
 
 use super::web::Web;
-use super::{Desk, changes, keys, open, pushes, screens};
+use super::{Desk, changes, keys, letters, open, pushes, screens};
 use crate::guard;
 
 /// 始める途中と、始め直す間に、呼び出しを待たせる上限。`git-remote-acz` が、送り先の今の番号を待つ90秒から、
@@ -74,7 +74,8 @@ impl Hub {
 
 /// このPCの中の口。画面のファイルと口、端末の口、エージェントの口を出す。
 pub fn local(hub: Hub, web: Arc<Web>) -> Router {
-    let more = pushes::router().merge(open::terminal());
+    let more = pushes::router().merge(letters::router());
+    let more = more.merge(open::terminal());
     let guard = middleware::from_fn(guard::local_guard);
     screen_router(&hub, web, more)
         .layer(guard)
@@ -406,6 +407,16 @@ fn refusal(why: &Refusal) -> Refused {
         Refusal::AlreadySent => "もう送ったので、取り下げられない",
         Refusal::NotUnknown => "届いたか分からないものではないか、もう決まっている",
         Refusal::WithdrawMessage => "依頼と質問は、送った側から取り下げる",
+        Refusal::NotAnswering => "応答していない会話からは、送れない",
+        Refusal::NotSender => "取り下げられるのは、送った側だけ",
+        Refusal::NotReceived => "まだ読んでいない。入力として届いてから返す",
+        Refusal::WrongAnswer => {
+            "その種類の返信は、今は返せない。質問には `answer` か `decline` で返す"
+        }
+        Refusal::AlreadyAccepted => "もう引き受けている",
+        Refusal::AlreadyDone => "もう終わっている",
+        Refusal::NeedsUnderstanding => "先に理解の確認が要る。`question` で返し、相手の答えを待つ",
+        Refusal::TaskIncomplete => "Taskに足りない項目がある。`question` で相談する",
         Refusal::StillAnswering => "応答している。先に止める",
         _ => "今の状態では、できない",
     })

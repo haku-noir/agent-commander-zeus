@@ -24,6 +24,15 @@ use parse::{Action, Line, Status, SteerMode};
 use record::Record;
 use session::{Open, Past, Session};
 
+/// `run` の語。`<` で始まれば、残りの名前のファイルの中身に替える。台本を書いた後で決まる番号を渡すため。
+fn from_file(word: &str) -> String {
+    let file = word.strip_prefix('<').map(std::fs::read_to_string);
+    match file {
+        Some(Ok(text)) => text.trim().into(),
+        _ => word.into(),
+    }
+}
+
 /// 1 行出して、すぐに流す。
 fn send(message: &Value) {
     let mut out = std::io::stdout().lock();
@@ -625,6 +634,7 @@ impl Engine {
                 return Ok(state);
             }
             Action::Run { argv } => {
+                let argv: Vec<String> = argv.iter().map(|word| from_file(word)).collect();
                 let (state, call) = match state.approved.take() {
                     // 直前の `ask` で、呼び出し、フック、許可を済ませている。
                     Some(call) => (state, call),

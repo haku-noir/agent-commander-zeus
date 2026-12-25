@@ -60,7 +60,7 @@ pub use screen::{
     NoticeRow, Page, PushRow, RepositoryRow, ThreadRow, ToldRules, TurnRow, WorkspaceRow,
 };
 pub use session::Session;
-pub use view::{InputText, Standing, Watched};
+pub use view::{About, InputText, Standing, Watched};
 pub use with::{
     Checked, Content, Event, GivenItem, How, Letter, NewSession, Notice, Records, Removal,
     SendWith, SessionChange, Usage, With,

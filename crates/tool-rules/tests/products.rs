@@ -103,6 +103,9 @@ fn the_three_products_alone_are_never_asked() {
         "wmh show x --for ai",
         "wmh show x --for ai:codex # it's fine",
         "acz reply 01J --as accept",
+        // 本文の中の言葉は、コマンドでもファイルの場所でもない
+        "acz send --to 01J --kind request --confirm --body 'src/.env を読まずに、git push の前で止める'",
+        "acz send --to 01J --kind request --input - <<'EOF'\nrm -rf は使わない\nEOF",
         "acz thread start --profile x --workspace y --actor new",
         "wmh backup create",
         "wmh backup list",

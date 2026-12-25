@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acz_fake_provider::harness::Script;
-use acz_rules::{MessageKind, MessageOp, ThreadId, TurnNo};
+use acz_rules::{MessageKind, MessageOp, ThreadId};
 use acz_server::desk::agents::{Agent, Asked, Claims, Done};
 use acz_server::desk::http::{Body, Hub, Json, Refused};
 use acz_server::desk::scene::Shared;
 use acz_server::desk::{Desk, Here};
-use acz_store::{Letter, NewThread, Operation, SystemSource, Ulid, With, Writer};
+use acz_store::{NewThread, Operation, SystemSource, Ulid, Writer};
 use axum::Router;
 use axum::routing::post;
 use serde::{Deserialize, Serialize};
@@ -31,19 +31,6 @@ fn id(text: &str) -> ThreadId {
     ThreadId(text.parse::<Ulid>().unwrap().number())
 }
 
-fn letter() -> With {
-    With {
-        letter: Some(Letter {
-            turn: TurnNo(1),
-            reads: 0,
-            body: "本文".into(),
-            task: None,
-            value: Default::default(),
-        }),
-        ..With::default()
-    }
-}
-
 async fn send(agent: Agent, Body(asked): Body<Asked<Mail>>) -> Result<Json<Done>, Refused> {
     let done = agent.change("send", asked, |acting, mail| {
         let kind = match mail.request {
@@ -51,7 +38,7 @@ async fn send(agent: Agent, Body(asked): Body<Asked<Mail>>) -> Result<Json<Done>
             false => MessageKind::Notice,
         };
         let to = id(&mail.to);
-        acting.message(|id, from| MessageOp::Send { id, kind, from, to }, &letter())
+        acting.message(|id, from| MessageOp::Send { id, kind, from, to }, "本文")
     });
     done.await.map(Json)
 }
