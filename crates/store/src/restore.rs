@@ -175,6 +175,11 @@ fn unpacked(root: &DataRoot) -> PathBuf {
     root.sky().join(format!("restore.{UNFINISHED}"))
 }
 
+/// 戻している途中か、途中で止まったままか
+pub(crate) fn is_going(root: &DataRoot) -> bool {
+    unpacked(root).exists()
+}
+
 /// 途中で止まって残った、広げた写しを消す。鍵を取った後に呼ぶ
 pub(crate) fn clear_unfinished(root: &DataRoot) -> Result<(), StoreError> {
     for suffix in ["", "-wal", "-shm", "-journal"] {

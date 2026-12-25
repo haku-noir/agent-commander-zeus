@@ -1,10 +1,14 @@
 //! 端末とGitから呼ぶ部品。
 //!
 //! - `acz`：利用者が端末で使う（`terminal`）。版は、ほかの製品も尋ねる（`version`）。
+//!   会話を番号で指して読む操作は、ほかの製品とエージェントも使う（`read`）。
 //! - `git-remote-acz`：エージェントの `git push` を受けて、サーバーへ渡す（`push`）。
 
 pub mod push;
+pub mod read;
+mod reply;
 pub mod terminal;
+mod value_file;
 pub mod version;
 
 /// サーバーの、このPCの中の口。

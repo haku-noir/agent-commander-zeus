@@ -2,16 +2,23 @@
 
 use std::process::ExitCode;
 
-use acz_cli::{terminal, version};
+use acz_cli::{read, terminal, version};
 
 const USAGE: &str = "使い方:
   acz open [--data <データの根元>] [--print]   画面を開く。--print なら、リンクだけを出す
-  acz version [--space main] [--json]          版を答える";
+  acz version [--space main] [--json]          版を答える
+  acz resolve <参照>...                        参照を開く
+  acz thread read <会話の参照>                 発言を読む
+  acz changes [--after <位置>]                 公開範囲、消去、削除の変化を読む
+くわしい使い方は、操作ごとの --help";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if version::is_asked(&args) {
         return version::run(&args);
+    }
+    if let Some(done) = read::run(&args) {
+        return done;
     }
     let first = args.split_first();
     match first.map(|(command, rest)| (command.as_str(), rest)) {

@@ -5,7 +5,6 @@
 
 mod asks;
 mod process;
-mod redact;
 mod rpc;
 mod signal;
 mod talk;
@@ -18,6 +17,7 @@ use std::time::Duration;
 
 pub use acz_os_platform::ProcessId;
 pub use acz_rules::Token;
+use acz_rules::{VEIL, veil};
 
 pub use asks::{Asked, Asks, Dropped, Question};
 pub use process::{Exit, Heard, Launch, LineReader, LinkProcess};
@@ -78,9 +78,9 @@ impl EnvVars {
     pub fn redact(&self, text: &str) -> String {
         let mut text = text.to_string();
         for secret in self.secrets() {
-            text = text.replace(secret, "[伏せた値]");
+            text = text.replace(secret, VEIL);
         }
-        redact::redact_secrets(&text)
+        veil(&text)
     }
 }
 

@@ -34,6 +34,7 @@ mod ledger;
 mod marks;
 mod note;
 mod once;
+mod open;
 mod reapply;
 mod redact;
 mod requests;
@@ -66,6 +67,7 @@ pub use id::{IdError, Source, SystemSource, Ulid};
 pub use keep::Day;
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
 pub use once::RestoredBefore;
+pub use open::{ChangeKind, MOST_REFS, More, OpenError, Opened, Reading, Since, Warning};
 pub use reapply::Reapplied;
 pub use redact::{
     Effect, Erased, Erasing, Guard, Left, Look, OtherAttachment, Past, Pending, Place, Prepared,
