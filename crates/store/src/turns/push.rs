@@ -10,17 +10,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::checks::{self, CheckList};
 use super::names::{id, number, unknown};
 use super::pushed::{self, ToSend};
 use super::with::{self, Notice, With};
 use super::{Ask, Standing, TurnError, step};
 use crate::db::{WriteTx, Writer};
 use crate::{StoreError, Ulid};
-
-/// 利用者が足した、知っているホスト
-const HOSTS: &str = "push_hosts";
-/// 作者欄で許したメールアドレス
-const ADDRESSES: &str = "allowed_addresses";
 
 /// 見つけたものか、調べていない部分
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,13 +116,13 @@ impl Writer {
         let words = read.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(ScanSettings {
             words: words.collect::<Result<_, _>>()?,
-            addresses: self.list(ADDRESSES)?,
+            addresses: checks::list(&self.conn, CheckList::Addresses)?,
         })
     }
 
     /// 利用者が設定で足したホスト
     pub fn push_hosts(&self) -> Result<Vec<String>, TurnError> {
-        self.list(HOSTS)
+        checks::list(&self.conn, CheckList::Hosts)
     }
 
     /// 前に許可して、届いたと分かっている送り先と、そこへ送った番号
@@ -146,19 +142,6 @@ impl Writer {
             found.push((row.get(0)?, commits.into_iter().flatten().collect()));
         }
         Ok(found)
-    }
-
-    /// 文字の一覧を持つ設定。なければ空
-    fn list(&self, key: &str) -> Result<Vec<String>, TurnError> {
-        let sql = "SELECT value FROM settings WHERE key = ?1";
-        let mut read = self.conn.prepare_cached(sql)?;
-        let value: Option<String> = read.query_row([key], |row| row.get(0)).optional()?;
-        let list = value.map(|value| serde_json::from_str::<Option<_>>(&value));
-        Ok(list
-            .transpose()
-            .map_err(StoreError::from)?
-            .flatten()
-            .unwrap_or_default())
     }
 
     /// 同じ内容で、まだ調べている確認

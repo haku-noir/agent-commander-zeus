@@ -11,6 +11,7 @@ use crate::{
     Writer,
 };
 
+mod checks;
 mod erased;
 mod freeze;
 mod grants;
