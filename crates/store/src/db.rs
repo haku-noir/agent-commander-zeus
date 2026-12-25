@@ -186,7 +186,15 @@ impl Writer {
 
 impl Reader {
     pub fn open(root: &DataRoot) -> Result<Self, StoreError> {
-        let form = examine(root)?;
+        let form = examine(root).map_err(|error| match error {
+            // 壊れたDBを移してから、写しを置くまでの間は、DBがない
+            StoreError::Missing | StoreError::Damaged | StoreError::CannotRead(_)
+                if crate::restore::is_going(root) =>
+            {
+                StoreError::Restoring
+            }
+            error => error,
+        })?;
         if (form as usize) < forms().len() {
             return Err(StoreError::OldForm);
         }

@@ -4,26 +4,13 @@
 
 use std::process::ExitCode;
 
-use serde::Deserialize;
+use acz_store::Warning;
 use serde_json::{Value, json};
 
+use crate::reply::{self, SPACE, contract};
 use crate::terminal::Refused;
 
-/// 約束の版は、写した束が正。ここには書かない
-const BUNDLE: &str = include_str!("../../../contracts/bundle.json");
-/// 扱う領域。一つだけ
-pub(crate) const SPACE: &str = "main";
 const USAGE: &str = "使い方: acz version [--space main] [--json]";
-
-#[derive(Deserialize)]
-struct Bundle {
-    contract: String,
-}
-
-pub(crate) fn contract() -> String {
-    let bundle: Bundle = serde_json::from_str(BUNDLE).expect("約束の写しの、束の番号と版");
-    bundle.contract
-}
 
 /// `acz version` の呼び出しか。指定は、操作の名前の前にも置ける
 pub fn is_asked(args: &[String]) -> bool {
@@ -52,10 +39,19 @@ pub fn run(args: &[String]) -> ExitCode {
             env!("CARGO_PKG_VERSION"),
             acz_store::data_form()
         ),
-        Err(why) if json => println!("{}", refusal(&contract, why)),
-        Err(why) => eprintln!("{}: {}", why.0, why.1),
+        Err(why) if !json => eprintln!("{}: {}", why.0, why.1),
+        Err(_) => {}
     }
-    checked.map_or_else(|why| why.exit().into(), |()| ExitCode::SUCCESS)
+    checked.map_or_else(
+        |why| {
+            let exit = why.exit();
+            if json {
+                println!("{}", refusal(why));
+            }
+            exit.into()
+        },
+        |()| ExitCode::SUCCESS,
+    )
 }
 
 /// 渡された値は、断りの文に出さない
@@ -85,26 +81,16 @@ fn check(args: &[String]) -> Result<(), Refused> {
 }
 
 fn answer(contract: &str) -> Value {
-    json!({
-        "contract": contract, "ok": true, "space": SPACE, "op": null,
-        "data": {
-            "product": env!("CARGO_PKG_VERSION"),
-            "contract": contract,
-            "schema": acz_store::data_form(),
-        },
-        "warnings": [],
-        "more": {"limited": 0, "withheld": 0, "next": null},
-    })
+    let data = json!({
+        "product": env!("CARGO_PKG_VERSION"),
+        "contract": contract,
+        "schema": acz_store::data_form(),
+    });
+    reply::done(None, &data, &Vec::<Warning>::new(), &reply::no_more())
 }
 
-fn refusal(contract: &str, why: &Refused) -> Value {
+fn refusal(why: Refused) -> Value {
     // 使えない領域を渡されたときは、領域が決まっていない
     let space = (why.0 != "unsupported").then_some(SPACE);
-    json!({
-        "contract": contract, "ok": false, "space": space, "op": null,
-        "error": {
-            "code": why.0, "message": why.1, "rule": null,
-            "refs": [], "missing": [], "next": [],
-        },
-    })
+    reply::denied(space, &why.into())
 }

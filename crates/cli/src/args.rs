@@ -3,8 +3,9 @@
 use crate::terminal::Refused;
 
 /// 値を取る指定。どの操作のものも、ここに並べる。操作の名前より前に置かれても、値と語を取り違えないため
-const VALUED: [&str; 8] = [
-    "--as", "--body", "--for", "--input", "--kind", "--op", "--space", "--to",
+const VALUED: [&str; 13] = [
+    "--after", "--as", "--body", "--data", "--for", "--input", "--kind", "--limit", "--op",
+    "--space", "--to", "--type", "--wait",
 ];
 
 /// 引数を、語と指定に分けたもの。指定は、語の前にも後にも置ける
@@ -16,10 +17,13 @@ pub(crate) struct Args<'a> {
 impl<'a> Args<'a> {
     pub(crate) fn split(args: &'a [String]) -> Self {
         let (mut words, mut options) = (vec![], vec![]);
-        let mut args = args.iter().map(String::as_str);
+        let mut args = args.iter().map(String::as_str).peekable();
         while let Some(arg) = args.next() {
-            if VALUED.contains(&arg) {
+            if arg == "--body" {
+                // 本文は、`--` で始まってもよい
                 options.push((arg, args.next()));
+            } else if VALUED.contains(&arg) {
+                options.push((arg, args.next_if(|value| !value.starts_with("--"))));
             } else if arg.starts_with('-') {
                 options.push((arg, None));
             } else {

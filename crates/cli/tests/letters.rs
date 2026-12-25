@@ -214,6 +214,16 @@ fn a_wrong_call_is_refused_before_it_is_asked() {
         );
         assert!(!said(&out).contains("op:"), "{args:?}");
     }
+    // 使えない領域では、領域が決まらない
+    for (space, shown) in [("other", Value::Null), ("main", json!("main"))] {
+        let out = acz(None, &["withdraw", TO, "--space", space, "--json"], b"");
+        assert_eq!(reply(&out)["space"], shown);
+    }
+    // 本文は、`--` で始まってもよい。ほかの値は、次の指定を取り違えない
+    let out = acz(None, &[&SEND[..], &["--body", "--- 題"]].concat(), b"");
+    assert!(said(&out).starts_with("not_permitted"), "{}", said(&out));
+    let out = acz(None, &["withdraw", TO, "--op", "--json"], b"");
+    assert_eq!(reply(&out)["error"]["code"], json!("invalid_input"));
     // 鍵がないか、鍵を外へ送ることになる
     let out = acz(None, &[&SEND[..], &body].concat(), b"");
     assert_eq!(out.status.code(), Some(1));

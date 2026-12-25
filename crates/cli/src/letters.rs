@@ -8,7 +8,8 @@ use std::process::ExitCode;
 use serde::{Deserialize, Serialize};
 
 use crate::args::Args;
-use crate::ask::{Denied, Done, Told, change, check, show};
+use crate::ask::{Done, Told, change, check, show};
+use crate::reply::Denied;
 use crate::terminal::Refused;
 
 pub const SEND_PATH: &str = "/agent/v1/send";
@@ -82,7 +83,7 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
         println!("{USAGE}");
         return Some(ExitCode::SUCCESS);
     }
-    Some(show(args.has("--json"), act(&args), words))
+    Some(show(&args, act(&args), words))
 }
 
 fn words(told: &Told) -> String {

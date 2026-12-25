@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use acz_store::{Item, Source, SystemSource, Ulid};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::args::Args;
+use crate::reply::{Denied, SPACE, denied, done, no_more};
 use crate::terminal::Refused;
-use crate::version::{SPACE, contract};
 use crate::{ENV_TOKEN, ENV_URL, is_loopback_url};
 
 /// サーバーが、始める途中の呼び出しを待たせる時間より、長く待つ。
@@ -68,19 +68,6 @@ struct Said {
     rule: Option<String>,
 }
 
-pub(crate) struct Denied {
-    why: Refused,
-    rule: Option<String>,
-    op: Option<Ulid>,
-}
-
-impl From<Refused> for Denied {
-    fn from(why: Refused) -> Self {
-        let (rule, op) = (None, None);
-        Self { why, rule, op }
-    }
-}
-
 pub(crate) struct Done {
     op: Ulid,
     pub(crate) told: Told,
@@ -112,13 +99,17 @@ fn symbol(code: &str) -> &'static str {
     }
 }
 
+fn knows_space(args: &Args<'_>) -> bool {
+    args.value("--space").is_none_or(|space| space == SPACE)
+}
+
 /// 操作の全部に共通の指定を見てから、使える指定だけがあるかを確かめる。
 pub(crate) fn check(args: &Args<'_>, more: &[&str], usage: &str) -> Result<(), Refused> {
     let unsupported = |say: &str| Err(Refused("unsupported", say.into()));
     if args.has("--dry-run") {
         return unsupported("`--dry-run` には、対応していない");
     }
-    if args.value("--space").is_some_and(|space| space != SPACE) {
+    if !knows_space(args) {
         return unsupported("領域は `main` だけを扱う");
     }
     args.check(&[&SHARED, more].concat(), usage)
@@ -166,9 +157,9 @@ pub(crate) fn change<T: Serialize>(
     eprintln!("op: {op}");
 
     let denied = |code, say, rule| Denied {
-        why: Refused(code, say),
         rule,
         op: Some(op),
+        ..Refused(code, say).into()
     };
     // 行われたか分からないか、後でなら行えるとき
     let again =
@@ -218,44 +209,30 @@ fn new_op() -> Result<Ulid, &'static str> {
 
 /// 結果を出す。`words` は、`--json` のないときに標準出力へ出す文。
 pub(crate) fn show(
-    json: bool,
+    args: &Args<'_>,
     answer: Result<Done, Denied>,
     words: impl FnOnce(&Told) -> String,
 ) -> ExitCode {
-    let contract = contract();
+    let json = args.has("--json");
     match answer {
-        Ok(Done { op, told }) => {
-            if json {
-                let answer = json!({
-                    "contract": contract, "ok": true, "space": SPACE, "op": op.to_string(),
-                    "data": { "items": told.items, "again": told.again },
-                    "warnings": told.warnings,
-                    "more": {"limited": 0, "withheld": 0, "next": null},
-                });
-                println!("{answer}");
-                return ExitCode::SUCCESS;
-            }
+        Ok(Done { op, told }) if json => {
+            let data = json!({ "items": told.items, "again": told.again });
+            println!("{}", done(Some(op), &data, &told.warnings, &no_more()));
+            ExitCode::SUCCESS
+        }
+        Ok(Done { told, .. }) => {
             println!("{}", words(&told));
             for warning in &told.warnings {
                 eprintln!("{}: {}", warning.code, warning.message);
             }
             ExitCode::SUCCESS
         }
-        Err(Denied { why, rule, op }) => {
-            if json {
-                let answer = json!({
-                    "contract": contract, "ok": false, "space": SPACE,
-                    "op": op.map_or(Value::Null, |op| op.to_string().into()),
-                    "error": {
-                        "code": why.0, "message": why.1, "rule": rule,
-                        "refs": [], "missing": [], "next": [],
-                    },
-                });
-                println!("{answer}");
-            } else {
-                eprintln!("{}: {}", why.0, why.1);
+        Err(why) => {
+            match json {
+                true => println!("{}", denied(knows_space(args).then_some(SPACE), &why)),
+                false => eprintln!("{}: {}", why.why.0, why.why.1),
             }
-            why.exit().into()
+            why.why.exit().into()
         }
     }
 }
