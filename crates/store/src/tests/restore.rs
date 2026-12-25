@@ -567,6 +567,89 @@ fn a_broken_database_is_moved_and_the_marks_are_used() {
     }
 }
 
+/// 役割の実行設定と権限。`#p` は狭めた、`#q` は広げた、`#r` は片付けた、`#s` は変えていない
+fn roles() -> (Place, BackupInfo) {
+    let place = empty();
+    let mut writer = Writer::create(&place.root, SystemSource).unwrap();
+    let version = |profile: &str, version: i64, run: &str, permissions: &str| {
+        format!(
+            "INSERT INTO profile_versions VALUES ('#{profile}', {version}, '指示{version}', '', '{run}',
+                 '{permissions}', '[]', '{{}}', '@{version}');"
+        )
+    };
+    let wide = r#"{"start":["same_workspace"],"stop":["started"],"contact":["starter"]}"#;
+    let keys = r#"{"env":["MY_KEY","OTHER"],"web_search":true}"#;
+    let mut sql =
+        String::from(r#"INSERT INTO settings VALUES ('pass_names', '["AAA","BBB"]', '@0');"#);
+    for one in ["p", "q", "r", "s"] {
+        sql += &format!(
+            "INSERT INTO profiles (id, name, created_at) VALUES ('#{one}', '{one}', '@0');"
+        );
+        let (run, permissions) = if one == "q" {
+            ("{}", "{}")
+        } else {
+            (keys, wide)
+        };
+        sql += &version(one, 1, run, permissions);
+    }
+    go(&mut writer, &sql);
+    let info = take(&mut writer);
+    let narrow = r#"{"start":["same_workspace"],"stop":["starter"],"contact":["starter"]}"#;
+    let sql = version("p", 2, keys, "{}")
+        + &version("p", 3, r#"{"env":["other","THIRD"]}"#, narrow)
+        + &version("q", 2, keys, wide)
+        + r#"UPDATE profiles SET archived_at = '@5' WHERE id = '#r';
+             UPDATE settings SET value = '["BBB","CCC"]'"#;
+    go(&mut writer, &sql);
+    (place, info)
+}
+
+const ROLES: &str = "SELECT group_concat(substr(name, 1, 1) || version || permissions || (run ->> 'env')
+                         || (run ->> 'web_search') || instructions || ifnull(archived_at, ''), ' ')
+                     FROM (SELECT * FROM profiles JOIN profile_versions AS v ON v.profile_id = id
+                           WHERE id IN ('#p', '#r', '#s') AND version = (SELECT max(version) FROM profile_versions
+                                                                WHERE profile_id = id) ORDER BY id)";
+
+/// ACZ-44：控えの後に狭めた権限と、渡さなくした環境変数は、戻した後も緩まない。広げたものは戻らない
+#[test]
+fn acz_44_narrowed_roles_stay_narrow() {
+    let (place, info) = roles();
+    let done = back(&place, &info).unwrap();
+    let left = r#"{"contact":["starter"],"start":["same_workspace"]}["OTHER"]0指示1"#;
+    let wide = r#"{"start":["same_workspace"],"stop":["started"],"contact":["starter"]}["MY_KEY","OTHER"]1指示1"#;
+    let want = |version| format!("p{version}{left} r1{wide}{} s1{wide}", fill("@5"));
+    assert_eq!(text(&place, ROLES), want(4), "今の版の次の番号を使う");
+    let opened =
+        "SELECT group_concat(version || permissions) FROM profile_versions WHERE profile_id = '#q'";
+    assert_eq!(text(&place, opened), "1{}");
+    let names = "SELECT value FROM settings WHERE key = 'pass_names'";
+    assert_eq!(text(&place, names), r#"["BBB"]"#);
+    let settings = |table: &str, count| Reapplied::Settings {
+        table: table.into(),
+        count,
+    };
+    for one in [settings("profile_versions", 2), settings("settings", 1)] {
+        assert!(done.reapplied.contains(&one), "{:?}", done.reapplied);
+    }
+    // もう一度戻しても、同じ狭さになる
+    back(&place, &info).unwrap();
+    assert_eq!(text(&place, ROLES), want(5));
+    assert_eq!(text(&place, names), r#"["BBB"]"#);
+}
+
+/// 今のDBを読めなければ、狭めたことは分からない。変わっていたことだけを示す
+#[test]
+fn a_role_that_cannot_be_compared_is_told_as_changed() {
+    let (place, info) = roles();
+    break_db(&place);
+    let done = back(&place, &info).unwrap();
+    for table in ["profile_versions", "settings"] {
+        assert!(done.changed.contains(&table.into()), "{:?}", done.changed);
+    }
+    let last = "SELECT CAST(max(version) AS TEXT) FROM profile_versions";
+    assert_eq!(text(&place, last), "1");
+}
+
 /// 読めるときも読めないときも、当て直すことは同じ
 #[test]
 fn both_ways_reapply_the_same() {

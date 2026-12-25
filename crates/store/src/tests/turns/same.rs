@@ -16,7 +16,7 @@ use serde_json::json;
 use super::super::Place;
 use super::{letter, talk};
 use crate::stop::{Cut, cut_at};
-use crate::turns::{Ask, Loaded, answers, load};
+use crate::turns::{Ask, Loaded, answers, load, unchecked};
 use crate::{
     Answer, Content, Event, GivenItem, How, IdError, Once, Operation, Records, Source as Clock,
     TurnError, Ulid, With, Writer,
@@ -330,7 +330,18 @@ impl Beside for RealDb {
                         | Op::Release { .. }
                         | Op::Stop { .. }
                 );
-                if by_user {
+                // 規則は、止める側が片付いているかを見ない。それを断るのは、権限の確かめ
+                let gone = |who: &ThreadId| before.thread(*who).thread().gone();
+                let refused = matches!(op, Op::Stop { by: Stopper::Thread(by), .. } if gone(by));
+                if refused {
+                    let told = self.writer().turn(who, |_| self::copy(op), &with);
+                    assert!(matches!(
+                        told,
+                        Err(TurnError::Refused(Rule::T12, Refusal::ThreadGone))
+                    ));
+                    self.call(base, |w| unchecked(w, who, self::copy(op), &with))
+                        .map(outcome)
+                } else if by_user {
                     self.once(base, |w, operation| {
                         w.turn_once(operation, who, |_| self::copy(op), &with)
                     })

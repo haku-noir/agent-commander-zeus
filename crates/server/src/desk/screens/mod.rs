@@ -44,11 +44,11 @@ pub fn router(hub: Hub) -> Router<Hub> {
 }
 
 /// 変わった対象。
-#[derive(Serialize)]
-struct Done {
-    items: Vec<Item>,
+#[derive(Debug, Serialize)]
+pub struct Done {
+    pub items: Vec<Item>,
     /// 前に受けた操作の送り直し。何も変えていない
-    again: bool,
+    pub again: bool,
 }
 
 impl From<Applied> for Done {

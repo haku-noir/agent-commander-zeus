@@ -1,0 +1,243 @@
+//! 会話からの操作の権限（docs/DETAIL.md 7章、ACZ-15、ACZ-16）。
+//!
+//! 会話の間の操作は、すべて [`super::step`] で保存する。その入口で [`check`] を呼ぶので、どの口から来ても、権限の
+//! ない操作は保存も配送もされない。権限と関係は、同じ保存の中で、今のDBから読む。
+//!
+//! 相手に何もできない会話には、相手がないのと同じ答えを返す。断る答えから、ほかの会話があることを知らせない。
+
+use acz_rules::{
+    Denied, MessageId, MessageKind, MessageOp, Op, Permit, Range, Reach, Refusal, Rule, StartPlace,
+    Stopper, ThreadId, needed_to_send,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::names::id;
+use super::places::{ChangeError, NewThread, make_thread, pass_names};
+use super::profiles::{self, ProfileContent};
+use super::with::{self, With};
+use super::{Answer, Ask, Fresh, Once, Standing, TurnError, save_step};
+use crate::db::{Reader, Writer};
+use crate::{Applied, Operation};
+
+struct Seat {
+    workspace: String,
+    profile: String,
+}
+
+fn seat(conn: &Connection, who: &str) -> Result<Option<Seat>, TurnError> {
+    let sql = "SELECT workspace_id, profile_id FROM threads WHERE id = ?1 AND deleted_at IS NULL";
+    let mut read = conn.prepare_cached(sql)?;
+    let found = read.query_row([who], |row| {
+        let (workspace, profile) = (row.get(0)?, row.get(1)?);
+        Ok(Seat { workspace, profile })
+    });
+    Ok(found.optional()?)
+}
+
+/// `who` を起動した会話か。担当を続けるか替えて、別の会話が続きをしていれば、その続きとみなす
+fn started(conn: &Connection, by: &str, who: &str) -> Result<bool, TurnError> {
+    let sql = "WITH RECURSIVE line (id) AS (
+                   SELECT ?2 UNION SELECT t.id FROM threads AS t JOIN line ON t.continued_by = line.id),
+               starter (id) AS (
+                   SELECT t.started_by FROM threads AS t JOIN line USING (id) WHERE t.started_by NOT NULL
+                   UNION SELECT t.continued_by FROM threads AS t JOIN starter USING (id)
+                         WHERE t.continued_by NOT NULL)
+               SELECT 1 FROM starter JOIN threads USING (id) WHERE id = ?1 AND continued_by IS NULL";
+    Ok(conn.prepare_cached(sql)?.exists([by, who])?)
+}
+
+/// `me` から見た、`to` との関係。`DerivedWorktree` は、起動する場所にだけ使うので、ここには出ない
+fn relations(
+    conn: &Connection,
+    me: (&str, &Seat),
+    to: (&str, &Seat),
+) -> Result<Vec<Range>, TurnError> {
+    let same_project =
+        "SELECT 1 FROM workspace_projects AS a JOIN workspace_projects AS b USING (project_ref)
+                        WHERE a.workspace_id = ?1 AND b.workspace_id = ?2";
+    let places = [&me.1.workspace, &to.1.workspace];
+    let all = [
+        (Range::Starter, started(conn, to.0, me.0)?),
+        (Range::Started, started(conn, me.0, to.0)?),
+        (Range::SameWorkspace, places[0] == places[1]),
+        (
+            Range::SameProject,
+            conn.prepare_cached(same_project)?.exists(places)?,
+        ),
+    ];
+    let all = all.into_iter().filter(|(_, is)| *is);
+    Ok(all.map(|(range, _)| range).collect())
+}
+
+fn content(conn: &Connection, seat: &Seat) -> Result<ProfileContent, TurnError> {
+    let found = profiles::latest(conn, &seat.profile)?;
+    let lacking = || super::Mismatch::Row("会話のProfileに、版がない".into());
+    Ok(found.ok_or_else(lacking)?.content)
+}
+
+/// 操作する会話。片付けた会話からの操作は受けない
+fn caller(conn: &Connection, me: &str, rule: Rule) -> Result<Seat, TurnError> {
+    match with::standing(conn, me)? {
+        Standing::Open => {}
+        Standing::Archived | Standing::Erased => {
+            return Err(TurnError::Refused(rule, Refusal::ThreadGone));
+        }
+    }
+    let gone = || TurnError::Refused(rule, Refusal::ThreadGone);
+    seat(conn, me)?.ok_or_else(gone)
+}
+
+/// 相手のある操作
+fn reach(
+    conn: &Connection,
+    rule: Rule,
+    me: ThreadId,
+    act: Permit,
+    to: ThreadId,
+) -> Result<(), TurnError> {
+    let (me, to) = (id(me.0), id(to.0));
+    let mine = caller(conn, &me, rule)?;
+    let unseen = || TurnError::Refused(rule, Refusal::NoSuchThread);
+    let its = seat(conn, &to)?.ok_or_else(unseen)?;
+    let relations = relations(conn, (&me, &mine), (&to, &its))?;
+    let permissions = content(conn, &mine)?.permissions;
+    if !permissions.reaches(&relations) {
+        return Err(unseen());
+    }
+    let denied = |_| TurnError::Refused(rule, Refusal::NotPermitted(act));
+    permissions.check(act, &relations).map_err(denied)
+}
+
+/// 返信と取り下げに、権限は要らない。自分の送ったものか、受けたものだけを、あるものとして扱う
+fn own(conn: &Connection, rule: Rule, me: ThreadId, message: MessageId) -> Result<(), TurnError> {
+    let me = id(me.0);
+    caller(conn, &me, rule)?;
+    let sql = "SELECT 1 FROM messages WHERE id = ?1 AND ?2 IN (reply_thread, to_thread)";
+    let mine = conn.prepare_cached(sql)?.exists([&id(message.0), &me])?;
+    let none = TurnError::Refused(rule, Refusal::NoSuchMessage);
+    mine.then_some(()).ok_or(none)
+}
+
+/// 会話からの操作なら、権限を確かめる。操作を足したら、ここにも足す
+pub(super) fn check(conn: &Connection, ask: &Ask) -> Result<(), TurnError> {
+    match ask {
+        Ask::Message(op) => match op {
+            // 自分への送信は、規則が断る
+            MessageOp::Send { from, to, .. } if from == to => Ok(()),
+            MessageOp::Send { from, to, kind, .. } => {
+                reach(conn, Rule::M1, *from, needed_to_send(*kind), *to)
+            }
+            MessageOp::Reply { id, by, .. } => own(conn, Rule::M2, *by, *id),
+            MessageOp::Withdraw { id, by } => own(conn, Rule::M6, *by, *id),
+            // 利用者と、ACZの操作
+            MessageOp::Remove { .. }
+            | MessageOp::Withhold { .. }
+            | MessageOp::TaskProgress { .. } => Ok(()),
+        },
+        Ask::Op(
+            to,
+            Op::Stop {
+                by: Stopper::Thread(me),
+                ..
+            },
+        ) => reach(conn, Rule::T12, *me, Permit::Stop, *to),
+        Ask::Op(..) | Ask::FollowUp(_) | Ask::Cycles => Ok(()),
+    }
+}
+
+/// 起動しようとしている場所。自分と同じ所か、自分の所から作ったworktreeのほかは、ないのと同じ答えにする
+fn start_place(
+    conn: &Connection,
+    mine: &Seat,
+    own: &ProfileContent,
+    to: &str,
+) -> Result<StartPlace, ChangeError> {
+    let mut acts = own.permissions.iter();
+    if !acts.any(|(act, _)| act == Permit::Start) {
+        return Err(ChangeError::NotPermitted);
+    }
+    if to == mine.workspace {
+        return Ok(StartPlace::SameWorkspace);
+    }
+    let derived = "SELECT 1 FROM workspaces WHERE id = ?1 AND made_from = ?2";
+    let derived = conn
+        .prepare_cached(derived)?
+        .exists([to, &mine.workspace])?;
+    let place = derived.then_some(StartPlace::DerivedWorktree);
+    place.ok_or(ChangeError::NotThere("作業場所"))
+}
+
+/// 起動する側に収まるProfileか（ACZ-16）
+fn may_start(
+    conn: &Connection,
+    place: StartPlace,
+    own: &ProfileContent,
+    role: &ProfileContent,
+) -> Result<(), ChangeError> {
+    let shared = pass_names(conn)?;
+    let whole = |of: &ProfileContent| {
+        let env = shared.iter().chain(&of.run.env).map(String::as_str);
+        Reach::new(of.permissions.clone(), env, of.run.web_search)
+    };
+    let can = whole(own).check_start(place, &whole(role));
+    can.map_err(|why| match why {
+        Denied::NotAllowed(_) => ChangeError::NotPermitted,
+        Denied::Exceeds(..) | Denied::Wider => ChangeError::Wider,
+    })
+}
+
+impl Writer {
+    /// 会話が、別の会話を起動し、最初の依頼を送る。起動の権限だけで足りる。会話、依頼、操作IDを、一度に保存する。
+    ///
+    /// `request` には、依頼の中身（[`With::letter`]）を入れる
+    pub fn start_thread(
+        &mut self,
+        operation: &Operation<'_>,
+        me: ThreadId,
+        new: &NewThread,
+        confirm: bool,
+        request: &With,
+    ) -> Result<Once, ChangeError> {
+        let mut answer = None;
+        let applied = self.apply(operation, |tx| {
+            // 作業場所とProfileの有無を答える前に、起動してよい場所かを決める
+            let mine = caller(tx.conn(), &id(me.0), Rule::M1)?;
+            let own = content(tx.conn(), &mine)?;
+            let place = start_place(tx.conn(), &mine, &own, &new.workspace.to_string())?;
+            let check =
+                |conn: &Connection, role: &ProfileContent| may_start(conn, place, &own, role);
+            let (to, mut items) = make_thread(tx, new, Some(me), check)?;
+            let mut fresh = Fresh::new(tx);
+            let send = MessageOp::Send {
+                id: fresh.message(),
+                kind: MessageKind::Request { confirm },
+                from: me,
+                to,
+            };
+            fresh.done()?;
+            // 起動の権限に含まれるので、依頼の権限は聞かない
+            let sent = save_step(tx, Ask::Message(send), request)?;
+            if let Answer::Changed { items: sent, .. } = &sent {
+                items.extend(sent.iter().cloned());
+            }
+            answer = Some(sent);
+            Ok::<_, ChangeError>(items)
+        })?;
+        Ok(match (applied, answer) {
+            (Applied::First(items), Some(Answer::Changed { then, .. })) => {
+                Once::First(Answer::Changed { items, then })
+            }
+            (Applied::First(items) | Applied::Again(items), _) => Once::Again(items),
+        })
+    }
+}
+
+impl Reader {
+    /// 会話の、今の担当
+    pub fn thread_actor(&self, who: ThreadId) -> Result<Option<String>, TurnError> {
+        let sql = "SELECT actor FROM thread_actors WHERE thread_id = ?1 AND detached_at IS NULL";
+        let mut read = self.conn.prepare_cached(sql)?;
+        let found = read.query_row(params![id(who.0)], |row| row.get(0));
+        Ok(found.optional()?)
+    }
+}

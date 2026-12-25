@@ -233,6 +233,25 @@ fn acz_16_only_weaker_or_equal_profiles_are_started() {
     );
 }
 
+/// 権限が収まっていても、起動する側に渡していない環境変数か、使えない検索を、相手が使えるなら起動できない
+#[test]
+fn acz_16_a_started_role_gets_no_key_that_the_starter_lacks() {
+    let of = |env: &[&str], search| Reach::new(lead(), env.iter().copied(), search);
+    let start = |by: &Reach, who: &Reach| by.check_start(StartPlace::SameWorkspace, who);
+    let me = of(&["MY_KEY", "OTHER"], false);
+    for (who, can) in [
+        (of(&[], false), Ok(())),
+        (of(&["my_key"], false), Ok(())),
+        (of(&["MY_KEY", "THIRD"], false), Err(Denied::Wider)),
+        (of(&[], true), Err(Denied::Wider)),
+    ] {
+        assert_eq!(start(&me, &who), can, "{who:?}");
+    }
+    assert_eq!(start(&of(&[], true), &of(&[], true)), Ok(()));
+    let weak = Reach::new(worker(), ["MY_KEY"], true);
+    assert_eq!(start(&weak, &weak), Err(Denied::NotAllowed(Start)));
+}
+
 fn any_permissions() -> impl Strategy<Value = Permissions> {
     let acts = prop::sample::select(vec![Start, Instruct, Stop, Contact, Merge]);
     let ranges = vec![

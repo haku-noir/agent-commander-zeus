@@ -2,12 +2,13 @@
 
 use acz_os_platform::workspace_path_key;
 use acz_rules::{Audience, PushPolicy, RepositoryRule, ThreadId};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::checks::MOST_WORDS;
 use super::freeze::fit_holds;
-use super::names::id;
+use super::names::{id, number};
+use super::profiles::ProfileContent;
 use super::push::{KnownRepository, PushFrom, known_repositories, repository};
 use super::with::{self, Notice};
 use super::{Standing, TurnError, limit, profiles};
@@ -16,7 +17,7 @@ use crate::db::{WriteTx, Writer};
 use crate::{Applied, Item, Operation, StoreError, Ulid};
 
 pub(super) const APPROVAL_MODE: &str = "approval_mode";
-pub(super) const PASS_NAMES: &str = "pass_names";
+pub(crate) const PASS_NAMES: &str = "pass_names";
 
 /// 変えられなかったわけ。何も変えていない
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +35,11 @@ pub enum ChangeError {
     NotInEffect,
     #[error("「このPCだけ」のリポジトリでは、pushの方針は「禁止」だけ")]
     LocalOnly,
+    #[error("この操作をする権限がない")]
+    NotPermitted,
+    /// どこが広いかは、言わない
+    #[error("自分より広いProfileは、起動できない")]
+    Wider,
     #[error("プロバイダを決める。Profileにも書いていない")]
     NoProvider,
     #[error("同じ名前のProfileが、もうある")]
@@ -250,50 +256,14 @@ impl Writer {
         })
     }
 
-    /// 会話を作る。値は、どのプロバイダにも送れるもので始める（9章）
+    /// 利用者が、会話を作る。値は、どのプロバイダにも送れるもので始める（9章）
     pub fn add_thread(
         &mut self,
         operation: &Operation<'_>,
         new: &NewThread,
     ) -> Result<Applied, ChangeError> {
         self.apply(operation, |tx| {
-            let sql = "SELECT 1 FROM workspaces WHERE id = ?1 AND archived_at IS NULL";
-            if !tx.conn().prepare(sql)?.exists([new.workspace.to_string()])? {
-                return Err(ChangeError::NotThere("作業場所"));
-            }
-            let profile = match new.profile {
-                Some(profile) => Some(profile),
-                None => profiles::oldest(tx.conn())?,
-            };
-            let profile = profile.map(|profile| profiles::latest(tx.conn(), &profile.to_string()));
-            let profile = profile.transpose()?.flatten();
-            let profile = profile.filter(|profile| !profile.archived);
-            let profile = profile.ok_or(ChangeError::NotThere("Profile"))?;
-            let provider = new.provider.clone().or(profile.content.run.provider);
-            let provider = provider.ok_or(ChangeError::NoProvider)?;
-            let sql = "SELECT 1 FROM workspaces AS w JOIN repositories AS r ON r.id = w.repository_id
-                       WHERE w.id = ?1 AND r.frozen_at IS NOT NULL";
-            if tx.conn().prepare(sql)?.exists([new.workspace.to_string()])? {
-                return Err(ChangeError::Frozen);
-            }
-            let (me, at) = (tx.new_id().map_err(StoreError::from)?.to_string(), tx.now());
-            tx.conn().execute(
-                "INSERT INTO threads (id, title, workspace_id, profile_id, provider, model, effort, ai,
-                     created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    me,
-                    new.title,
-                    new.workspace.to_string(),
-                    profile.id,
-                    provider,
-                    new.model,
-                    new.effort,
-                    AiValue::open(),
-                    at
-                ],
-            )?;
-            Ok(vec![item("thread", &me, Some(1), true)])
+            make_thread(tx, new, None, |_, _| Ok(())).map(|(_, items)| items)
         })
     }
 
@@ -396,6 +366,71 @@ impl Writer {
             )?)
         })
     }
+}
+
+/// 会話の行を作る。`by` は、起動した会話。`check` は、使うProfileを見て、作ってよいかを決める
+pub(super) fn make_thread(
+    tx: &mut WriteTx<'_>,
+    new: &NewThread,
+    by: Option<ThreadId>,
+    check: impl FnOnce(&Connection, &ProfileContent) -> Result<(), ChangeError>,
+) -> Result<(ThreadId, Vec<Item>), ChangeError> {
+    let sql = "SELECT 1 FROM workspaces WHERE id = ?1 AND archived_at IS NULL";
+    if !tx
+        .conn()
+        .prepare(sql)?
+        .exists([new.workspace.to_string()])?
+    {
+        return Err(ChangeError::NotThere("作業場所"));
+    }
+    let profile = match new.profile {
+        Some(profile) => Some(profile),
+        None => profiles::oldest(tx.conn())?,
+    };
+    let profile = profile.map(|profile| profiles::latest(tx.conn(), &profile.to_string()));
+    let profile = profile.transpose()?.flatten();
+    let profile = profile.filter(|profile| !profile.archived);
+    let profile = profile.ok_or(ChangeError::NotThere("Profile"))?;
+    check(tx.conn(), &profile.content)?;
+    let provider = new.provider.clone().or(profile.content.run.provider);
+    let provider = provider.ok_or(ChangeError::NoProvider)?;
+    let sql = "SELECT 1 FROM workspaces AS w JOIN repositories AS r ON r.id = w.repository_id
+               WHERE w.id = ?1 AND r.frozen_at IS NOT NULL";
+    if tx
+        .conn()
+        .prepare(sql)?
+        .exists([new.workspace.to_string()])?
+    {
+        return Err(ChangeError::Frozen);
+    }
+    let (me, at) = (tx.new_id().map_err(StoreError::from)?.to_string(), tx.now());
+    tx.conn().execute(
+        "INSERT INTO threads (id, title, workspace_id, profile_id, provider, model, effort, ai,
+             created_at, started_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            me,
+            new.title,
+            new.workspace.to_string(),
+            profile.id,
+            provider,
+            new.model,
+            new.effort,
+            AiValue::open(),
+            at,
+            by.map(|by| id(by.0))
+        ],
+    )?;
+    let who = ThreadId(number(&me)?);
+    Ok((who, vec![item("thread", &me, Some(1), true)]))
+}
+
+/// 利用者が足した、エージェントに渡す環境変数の名前
+pub(super) fn pass_names(conn: &Connection) -> Result<Vec<String>, TurnError> {
+    let value = super::screen::setting(conn, PASS_NAMES)?;
+    let names = value.map(|value| serde_json::from_str(&value));
+    let names = names.transpose().map_err(StoreError::from)?;
+    Ok(names.unwrap_or_default())
 }
 
 pub(super) fn item(kind: &str, me: &str, rev: Option<i64>, created: bool) -> Item {

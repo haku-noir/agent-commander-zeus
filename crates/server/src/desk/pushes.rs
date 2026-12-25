@@ -13,8 +13,9 @@ use axum::routing::post;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
+use super::agents::Agent;
 use super::changes::Change;
-use super::http::{Agent, Body, Hub, Json, Refused, blocking};
+use super::http::{Body, Hub, Json, Refused, blocking};
 use super::talks::Talks;
 
 /// 仲介役のDBの口。実行係と同じ、ただ一つの書く口を使う。
@@ -122,7 +123,7 @@ pub fn router() -> Router<Hub> {
 }
 
 async fn list(agent: Agent, Body(ask): Body<PushList>) -> Result<Json<PushListed>, Refused> {
-    Ok(Json(match agent.desk.pushes.taken(agent.until).await {
+    Ok(Json(match agent.broker().await {
         Ok(broker) => blocking(move || broker.list(&ask)).await?,
         Err(why) => PushListed {
             refused: Some(why),
@@ -133,7 +134,7 @@ async fn list(agent: Agent, Body(ask): Body<PushList>) -> Result<Json<PushListed
 
 async fn offer(agent: Agent, Body(offer): Body<PushOffer>) -> Result<Json<PushAnswer>, Refused> {
     let who = agent.who;
-    Ok(Json(match agent.desk.pushes.taken(agent.until).await {
+    Ok(Json(match agent.broker().await {
         Ok(broker) => blocking(move || broker.offer(who, &offer)).await?,
         Err(why) => PushAnswer {
             results: offer

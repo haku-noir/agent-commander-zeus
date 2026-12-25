@@ -4,6 +4,7 @@
 //! 読むのも書くのも、書く権利を取った [`WriteTx`] の中で行う。先に読むと、古い状態で判断し得る。
 //! 確定した後に行うこと（`Act`）は、確定した後にだけ、呼ぶ側へ渡す。サーバーが使う口は [`port`] にある。
 
+mod agents;
 mod checks;
 mod freeze;
 mod grants;
@@ -39,6 +40,7 @@ pub use freeze::RepositoryPlace;
 pub use grants::Together;
 pub use limit::Limited;
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
+pub(crate) use places::PASS_NAMES;
 pub use places::{
     ChangeError, GitPlace, NewThread, NewWorkspace, RepositoryChange, SettingChange, ThreadChange,
 };
@@ -47,6 +49,7 @@ pub use profiles::{
     ContextPolicy, NewProfile, ProfileChange, ProfileContent, ProfileRow, RunAs, RunChoice,
     SharedRow, VersionRow, permissions_named,
 };
+pub(crate) use profiles::{common_names, narrowed};
 pub use push::{Asked, Found, KnownRepository, NewPush, PushFrom, ScanSettings, Unscanned};
 pub use pushed::{
     Allowing, SendEnd, StoredRef, ToSend, UnsettledPush, push_step_name, send_why_words,
@@ -250,8 +253,14 @@ enum Past {
     Answered,
 }
 
-/// 読んで、聞いて、保存する。確定は呼ぶ側が行い、`Answer` は、確定した後に使う
+/// 権限を確かめ、読んで、聞いて、保存する。確定は呼ぶ側が行い、`Answer` は、確定した後に使う
 fn step(tx: &mut WriteTx<'_>, ask: Ask, with: &With) -> Result<Answer, TurnError> {
+    agents::check(tx.conn(), &ask)?;
+    save_step(tx, ask, with)
+}
+
+/// 権限を確かめ終えたものだけに使う
+fn save_step(tx: &mut WriteTx<'_>, ask: Ask, with: &With) -> Result<Answer, TurnError> {
     let now = time::read(&tx.now())?;
     let want = ask.want();
     let (board, _) = read::board(tx.conn(), &want, read::Depth::Needed)?;
@@ -314,6 +323,16 @@ mod for_tests {
     use crate::Writer;
 
     pub(crate) use super::read::Parts as Loaded;
+
+    /// 権限を確かめずに保存する。規則だけを比べるときに使う
+    pub(crate) fn unchecked(
+        writer: &mut Writer,
+        who: ThreadId,
+        op: Op,
+        with: &With,
+    ) -> Result<Answer, TurnError> {
+        writer.change(|tx| save_step(tx, Ask::Op(who, op), with))
+    }
 
     /// DBの全部
     pub(crate) fn load(writer: &Writer) -> Loaded {

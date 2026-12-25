@@ -11,6 +11,7 @@ use crate::{
     Ulid, Usage, With, Writer,
 };
 
+mod agents;
 mod checks;
 mod erased;
 mod freeze;
@@ -37,7 +38,8 @@ fn talk() -> Place {
              VALUES (printf('%026d', 1), '写真', 'folder', '<場所>', '<場所>', 'x');
          INSERT INTO profiles (id, name, created_at) VALUES (printf('%026d', 1), 'リード', 'x');
          INSERT INTO profile_versions
-             VALUES (printf('%026d', 1), 1, '', '', '{}', '{}', '[]', '{}', 'x');
+             VALUES (printf('%026d', 1), 1, '', '', '{}', '{\"instruct\":[\"same_workspace\"],
+                 \"contact\":[\"same_workspace\"],\"stop\":[\"same_workspace\"]}', '[]', '{}', 'x');
          INSERT INTO threads (id, workspace_id, profile_id, ai, created_at)
              SELECT printf('%026d', value), printf('%026d', 1), printf('%026d', 1),
                     '{\"all\":\"allow\"}', 'x' FROM json_each('[1,2,3]');",

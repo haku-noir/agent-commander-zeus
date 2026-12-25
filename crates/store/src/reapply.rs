@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::ai::AiValue;
 use crate::id::{Ids, ms_of, rfc3339};
 use crate::marks::{ERASED, Guarded, Mark, Redaction, VALUES, with_origins};
+use crate::turns::{PASS_NAMES, common_names, narrowed};
 use crate::{StoreError, Ulid};
 
 /// 消した文の代わりに置く文字
@@ -813,6 +814,9 @@ impl Fix<'_> {
                 self.fixed.changed.insert(table.clone());
             }
         }
+        if self.seen {
+            self.roles()?;
+        }
         if !self.now {
             return self.widened(marks);
         }
@@ -877,6 +881,82 @@ impl Fix<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Profileの権限、渡す環境変数、検索を、控えと今のDBの両方で許しているものだけにした、新しい版を足す。今の
+    /// DBで片付けたProfileは、片付ける。後で許したものも、控えになければ戻らない
+    fn roles(&mut self) -> Result<(), StoreError> {
+        let latest = |db: &str| {
+            format!(
+                "SELECT profile_id, version, run, permissions FROM {db}.profile_versions AS v
+                 WHERE version = (SELECT max(version) FROM {db}.profile_versions
+                                  WHERE profile_id = v.profile_id)"
+            )
+        };
+        let sql = format!(
+            "SELECT profile_id, max(c.version, n.version), c.version, c.run, c.permissions, n.run,
+                 n.permissions FROM ({}) AS c JOIN ({}) AS n USING (profile_id)",
+            latest("main"),
+            latest("now")
+        );
+        let mut read = self.copy.prepare(&sql)?;
+        type Both = (String, i64, i64, [String; 4]);
+        let both = read.query_map([], |row| -> rusqlite::Result<Both> {
+            let texts = [row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?];
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, texts))
+        })?;
+        let mut count = 0;
+        for one in both.collect::<Result<Vec<_>, _>>()? {
+            let (profile, last, version, [run, permissions, now_run, now_permissions]) = one;
+            let left = narrowed((&run, &permissions), (&now_run, &now_permissions));
+            let Some((run, permissions)) = left else {
+                continue;
+            };
+            count += self.copy.execute(
+                "INSERT INTO main.profile_versions (profile_id, version, instructions, with_kbp, run,
+                     permissions, skills, context, at)
+                 SELECT profile_id, ?3, instructions, with_kbp, ?4, ?5, skills, context, ?6
+                 FROM main.profile_versions WHERE profile_id = ?1 AND version = ?2",
+                params![profile, version, last + 1, run, permissions, self.at],
+            )?;
+        }
+        count += self.copy.execute(
+            "UPDATE main.profiles AS c SET archived_at = n.archived_at FROM now.profiles AS n
+             WHERE n.id = c.id AND c.archived_at IS NULL AND n.archived_at IS NOT NULL",
+            [],
+        )?;
+        self.narrowed("profile_versions", count);
+
+        // 全部の会話に渡す名前
+        let names = |db: &str| -> Result<Option<Vec<String>>, StoreError> {
+            let sql = format!("SELECT value FROM {db}.settings WHERE key = ?1");
+            let mut read = self.copy.prepare(&sql)?;
+            let value = read.query_row([PASS_NAMES], |row| row.get::<_, String>(0));
+            // 読めなければ、何も足していないものとする
+            Ok(value
+                .optional()?
+                .map(|value| serde_json::from_str(&value).unwrap_or_default()))
+        };
+        if let Some(was) = names("main")? {
+            let left = common_names(&was, &names("now")?.unwrap_or_default());
+            if left != was {
+                let sql = "UPDATE main.settings SET value = ?2, updated_at = ?3 WHERE key = ?1";
+                let value = serde_json::to_string(&left)?;
+                let count = self
+                    .copy
+                    .execute(sql, params![PASS_NAMES, value, self.at])?;
+                self.narrowed("settings", count);
+            }
+        }
+        Ok(())
+    }
+
+    fn narrowed(&mut self, table: &str, count: usize) {
+        if count > 0 {
+            let (table, count) = (table.to_owned(), count as u64);
+            let done = Reapplied::Settings { table, count };
+            self.fixed.reapplied.insert(done);
+        }
     }
 
     /// 秘密を消すときに広げた「送らない場所」。元の規則は、消した印で消してある。今のDBが読めれば、そこから
