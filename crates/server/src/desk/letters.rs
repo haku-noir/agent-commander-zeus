@@ -273,7 +273,7 @@ fn words(input: &InputText) -> String {
             format!("{what} に、相手がまだ返していない。催促しても、返事がなかった。{or}")
         }
         "halted" => format!(
-            "{what} について、相手の応答{}が、途中で止まった。続くまで、返事は来ない。",
+            "{what} について、相手の応答{}が、途中で止まった。返事は遅れるか、来ないことがある。",
             about
                 .halted
                 .map(|turn| format!("（Turn {turn}）"))
