@@ -4,9 +4,8 @@ import { useState } from "react";
 import { change, settle } from "./api.ts";
 import { useView } from "./live.ts";
 import { Pick, useAct } from "./parts.tsx";
-import { nameOf } from "./Talk.tsx";
 import type { Repository, Unreached } from "./types.ts";
-import { audienceWords, policyWords, time, workStepWords, workWords } from "./words.ts";
+import { audienceWords, nameOf, policyWords, time, workStepWords, workWords } from "./words.ts";
 
 export function Places() {
   const { places, repositories } = useView();
@@ -21,11 +20,11 @@ export function Places() {
         <button disabled={busy || !to.path.trim()}>作業場所を登録する</button>
         {said}
       </form>
-      {places.filter((one) => !one.repository).map((one) => <div className="card" key={one.id}><b>{one.name}</b><p className="note">{one.path}</p></div>)}
+      {places.filter((one) => !one.repository).map((one) => <div className="card" key={one.id}><b>{one.name}</b><p className="muted">{one.path}</p></div>)}
       {repositories.map((one) => (
         <div className="card" key={one.id} role="group" aria-label="リポジトリ">
-          {places.filter((place) => place.repository === one.id).map((place) => <div key={place.id}><b>{place.name}</b><p className="note">{place.path}</p></div>)}
-          <p className="note">リポジトリ {one.id.slice(0, 10)}</p>
+          {places.filter((place) => place.repository === one.id).map((place) => <div key={place.id}><b>{place.name}</b><p className="muted">{place.path}</p></div>)}
+          <p className="muted">リポジトリ {one.id.slice(0, 10)}</p>
           <Audience repository={one} />
           <Policy key={one.push_policy} repository={one} />
           <Freeze repository={one} />
@@ -95,15 +94,15 @@ function Freeze({ repository }: { repository: Repository }) {
 /** 長くかかる仕事の様子と結果。 */
 export function Works({ of }: { of: string }) {
   const { works, talks } = useView();
-  const missed = (words: string, all?: Unreached[]) => all?.map((one) => <p className="ask" key={one.path}>{words}：{one.path}（{one.why}）</p>);
+  const missed = (words: string, all?: Unreached[]) => all?.map((one) => <p className="warn" key={one.path}>{words}：{one.path}（{one.why}）</p>);
   return works.filter((one) => one.of === of).map(({ kind, state, step, why, result }) => (
     <div className="work" key={kind}>
       <p>{workWords(kind)}：{state === "running" ? (step ? workStepWords(step) : "行っている") : state === "failed" ? `できなかった。${why}` : result?.done === false ? "後の操作に替わったので、やめた" : "終わった"}</p>
-      {Array.isArray(result?.places) && result.places.map((one) => <p className="note" key={one.path}>{one.path}　保存していない変更：{one.unsaved === null ? "調べられない" : `${one.unsaved}件`}</p>)}
+      {Array.isArray(result?.places) && result.places.map((one) => <p className="muted" key={one.path}>{one.path}　保存していない変更：{one.unsaved === null ? "調べられない" : `${one.unsaved}件`}</p>)}
       {missed("見つからない場所", result?.gone)}
       {missed("できなかった場所", result?.unreached)}
-      {!!result?.more && <p className="ask">できなかった場所が、ほかに{result.more}件</p>}
-      {result?.still_running?.map((id) => <p className="ask" key={id}>まだ終わっていない会話：{nameOf(talks.find((one) => one.id === id))}</p>)}
+      {!!result?.more && <p className="warn">できなかった場所が、ほかに{result.more}件</p>}
+      {result?.still_running?.map((id) => <p className="warn" key={id}>まだ終わっていない会話：{nameOf(talks.find((one) => one.id === id))}</p>)}
     </div>
   ));
 }

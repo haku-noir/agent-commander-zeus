@@ -92,17 +92,12 @@ function asked(mine: Approval[], count: number): string {
   return `答え待ち${Math.max(mine.length, count)}件`;
 }
 
-/** 一覧の形。「あなたの番」を上にまとめるか、入力した順の1本にするか。 */
-export type ListShape = "yours_on_top" | "single";
-export const LIST_SHAPE: ListShape = "yours_on_top";
-
 export interface Group { heading: string | null; talks: Talk[] }
 
-/** 片付けた会話は出さない。`narrow` は、題で絞る文字。組の中は、最後に入力した順。 */
-export function arrange(talks: Talk[], narrow: string, yours: (talk: Talk) => boolean, shape: ListShape = LIST_SHAPE): Group[] {
+/** 「あなたの番」を上にまとめる。片付けた会話は出さない。`narrow` は、題で絞る文字。組の中は、最後に入力した順。 */
+export function arrange(talks: Talk[], narrow: string, yours: (talk: Talk) => boolean): Group[] {
   const word = narrow.trim().toLocaleLowerCase();
   const shown = byLast(talks.filter((talk) => !talk.archived_at && (!word || (talk.title ?? "").toLocaleLowerCase().includes(word))));
-  if (shape === "single") return shown.length ? [{ heading: null, talks: shown }] : [];
   const top = shown.filter(yours);
   const rest = shown.filter((talk) => !yours(talk));
   return [
@@ -114,14 +109,18 @@ export function arrange(talks: Talk[], narrow: string, yours: (talk: Talk) => bo
 /** 止めている理由の帯で押せるもの。 */
 export type Action =
   | { do: "release"; label: string; reason: string; peer: string | null }
-  | { do: "switch"; label: string }
+  /** `same` は、今のプロバイダのままで、送る範囲を選び直す。 */
+  | { do: "switch"; label: string; to: "same" | "other" }
   | { do: "workspaces"; label: string }
   | { do: "actor"; label: string };
 
 export interface Banner { tone: "you" | "stop"; title: string; detail: string; actions: Action[] }
 
-/** 止めている理由の一つと、次にできること。 */
-export function banner(talk: Talk, hold: Hold, clock: (at: string) => string): Banner {
+/** 送ってよいか確かめられないのが、ある番から後の内容。 */
+const FROM_TURN = /Turn (\d+) から後/;
+
+/** 止めている理由の一つと、次にできること。`told` は、止めたときの知らせの本文（サーバーが書いたまま）。 */
+export function banner(talk: Talk, hold: Hold, clock: (at: string) => string, told?: unknown): Banner {
   const release = (label: string): Action => ({ do: "release", label, reason: hold.reason, peer: hold.peer });
   const made = (detail: string, ...actions: Action[]): Banner => ({
     tone: YOURS.includes(hold.reason) || refused(talk, hold) ? "you" : "stop",
@@ -134,18 +133,25 @@ export function banner(talk: Talk, hold: Hold, clock: (at: string) => string): B
       return made("入力を送っても、再開する。", release("再開する"));
     case "usage_limit": {
       const next = hold.until ? `${clock(hold.until)}に解けたら、続きを送る。` : "戻る時刻が分からないので、自動では続けない。";
-      return made(next, { do: "switch", label: "プロバイダを替える" }, release("今すぐ試す"));
+      return made(next, { do: "switch", label: "プロバイダを替える", to: "other" }, release("今すぐ試す"));
     }
     case "recovery":
       return made("何が届いたかを確かめてから、続ける。", release("確かめた。続ける"));
-    case "confirm_send":
-      return made("送ってよいか確かめられないものがある。届けないものを決めてから、確かめ直す。", release("確かめ直す"));
+    case "confirm_send": {
+      const range: Action = { do: "switch", label: "送る範囲を選び直す", to: "same" };
+      const other: Action = { do: "switch", label: "ほかのプロバイダに替える", to: "other" };
+      const { why } = (told ?? {}) as { why?: unknown };
+      const from = FROM_TURN.exec(typeof why === "string" ? why : "")?.[1];
+      // 知らせが取れないこともあるので、番号が分からなくても、どれも押せる
+      if (!from) return made("送ってよいか確かめられないものがある。", range, other, release("確かめ直す"));
+      return { ...made(`${from}番から後に、今のプロバイダに送ってよいか確かめられない内容がある。`, range, other), title: "今のプロバイダに送れなくなった" };
+    }
     case "cannot_start":
       return made("CLIが入っていて、ログインしているかを確かめる。", release("もう一度始める"));
     case "round_trip":
       return made("会話の間のやり取りが、上限に達した。", release("続ける"));
     case "too_large":
-      return made("現在地か指示を縮めるか、モデルかプロバイダを替えると、もう一度試す。", { do: "switch", label: "プロバイダを替える" });
+      return made("現在地か指示を縮めるか、モデルかプロバイダを替えると、もう一度試す。", { do: "switch", label: "プロバイダを替える", to: "other" });
     case "materials":
       return made("間を空けて、自動で試し直している。");
     case "frozen":

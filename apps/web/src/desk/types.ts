@@ -24,11 +24,12 @@ export interface TurnDetail {
   usage: { provider: string; model: string | null; input: number | null; cached: number | null; output: number | null }[];
 }
 
-export interface Input { id: string; kind: string; body: string | null; from_thread: string | null; steer: string | null; withdrawn: boolean }
+export interface Input { id: string; kind: string; body: string | null; from_thread: string | null; steer: string | null; withdrawn: boolean; at: string }
 
 export interface Turn {
   number: number; state: string; why: string | null; preparing: boolean; undone: boolean; end_note: string | null;
   order: number | null; line: number | null; actual_model: string | null; inputs: Input[]; added: string[];
+  created_at: string; sent_at: string | null;
 }
 
 export interface Event {
@@ -76,3 +77,11 @@ export interface Server {
 }
 
 export interface Done { items: { ref: string }[]; again: boolean }
+
+export interface Actor { ref: string; name: string | null }
+
+/** 替える前に確かめた結果。番号はTurnの番号。 */
+export interface SwitchView {
+  first_blocked: number | null; blocked: number[]; until: number | null; leave_out: [number, number][]; thread_denied: boolean;
+  sources: { turn: number; title: string; kind?: string }[]; files: string[]; outside: boolean; check: string;
+}

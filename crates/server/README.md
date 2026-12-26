@@ -227,7 +227,11 @@
 |---|---|
 | `api.ts` | 口を呼ぶ。鍵、操作ID、返事がないときの送り直し |
 | `live.ts` | 読んだものと、変化の知らせ。変わったものだけを読み直す |
-| `Talk.tsx`、`Permits.tsx`、`Places.tsx`、`App.tsx` | 会話、許可とpush、作業場所と凍結、知らせと設定 |
+| `App.tsx` | 画面の枠（上の帯、あなたの番、知らせ、設定） |
+| `TalkList.tsx`、`TalkView.tsx`、`Turn.tsx` | 会話の一覧と、開いた会話 |
+| `Holds.tsx`、`Composer.tsx` | 止めている理由と次にできること、待っている入力と入力欄 |
+| `Dialogs.tsx`、`NewTalk.tsx` | CLIを閉じる前とプロバイダの切替の窓、会話を作る窓と担当を選び直す窓 |
+| `Permits.tsx`、`Places.tsx` | 許可とpush、作業場所と凍結 |
 | `words.ts` | 記号を、画面の言葉にする |
 | `state.ts`、`given.ts` | 会話の様子（言葉、あなたの番、読んでいない返事、一覧の組分け、止めている理由の次の手）と、渡したものの言葉。画面の部品から離してあり、単独で試験する |
 

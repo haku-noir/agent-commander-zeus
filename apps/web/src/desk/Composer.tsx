@@ -1,0 +1,79 @@
+// 待っている入力と、入力欄。
+import { useEffect, useRef, useState } from "react";
+
+import { change } from "./api.ts";
+import { answered } from "./merge.ts";
+import { atDesk, useAct } from "./parts.tsx";
+import type { Input, Talk, Turn } from "./types.ts";
+import { ABOUT_A_LETTER, inputWords } from "./words.ts";
+
+/** 待っている入力の一つ。知らせの本文は、前に届いた依頼のものなので、本文としては出さない。 */
+function words({ kind, body }: Input): string {
+  if (ABOUT_A_LETTER.includes(kind)) return inputWords(kind);
+  return kind === "user" ? (body ?? "") : `${inputWords(kind)}：${body ?? ""}`;
+}
+
+export function Waiting({ talk, turns }: { talk: Talk; turns: Turn[] }) {
+  const { busy, act, said } = useAct();
+  const all = answered(turns)
+    .filter((turn) => turn.state === "waiting")
+    .flatMap((turn) => turn.inputs.filter((input) => !input.withdrawn).map((input) => ({ turn, input })));
+  if (!all.length) return said;
+  const post = (input: Input, what: string) => () => act(() => change("POST", `/api/v1/threads/${talk.id}/inputs/${input.id}/${what}`, {}));
+  const when = talk.holds.length ? "止まっている理由が解けたら、この順で送る" : talk.sent !== null ? "この応答の後に送る" : "この順で送る";
+  const unsure = talk.holds.some((hold) => hold.reason === "confirm_send");
+  return (
+    <section className="queue" aria-label="待っている入力">
+      <p className="muted">待っている入力　{all.length}件（{when}）</p>
+      <ol>
+        {all.map(({ turn, input }, n) => (
+          <li key={input.id}>
+            <b>{n + 1}</b>
+            <details>
+              <summary>{turn.preparing && "準備中　"}{words(input)}</summary>
+              <pre>{words(input)}</pre>
+            </details>
+            <button className="link" disabled={busy} onClick={post(input, "withdraw")}>取り下げる</button>
+            {unsure && input.from_thread && <button disabled={busy} onClick={post(input, "withhold")}>送らずに、届けられなかったと知らせる</button>}
+          </li>
+        ))}
+      </ol>
+      {said}
+    </section>
+  );
+}
+
+export function Write({ talk, turns }: { talk: Talk; turns: Turn[] }) {
+  const [text, setText] = useState("");
+  const { busy, act, said } = useAct();
+  const box = useRef<HTMLTextAreaElement>(null);
+  // 一覧で会話を選んだら、そのまま書ける。ボタンを押した後も、欄に戻る
+  const back = () => atDesk() && box.current?.focus();
+  useEffect(() => void back(), []);
+  const at = `/api/v1/threads/${talk.id}`;
+  const answering = talk.sent !== null || turns.some((one) => one.state === "sent");
+  const send = (now: boolean) => {
+    back();
+    return act(async () => {
+      const done = await change<{ steer: string | null; why: string | null }>("POST", `${at}/inputs`, { text, now });
+      setText("");
+      if (done.steer === "waiting") return `差し込まず、次の応答で読む：${done.why}`;
+      if (done.steer === "unsure") return "差し込んだが、渡ったか分からない";
+    });
+  };
+  if (talk.archived_at) return <p className="empty">片付けた会話です。</p>;
+  const ready = !busy && !!text.trim();
+  return (
+    <footer className="compose">
+      <textarea ref={box} aria-label="入力" placeholder="入力（Ctrl+Enterで送る）" rows={3} value={text} readOnly={busy} onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && e.ctrlKey && ready && void send(false)} />
+      <div className="act">
+        <button className="main" disabled={!ready} onClick={() => send(false)}>{answering ? "次に送る" : "送る"}</button>
+        {answering && <button disabled={!ready} onClick={() => send(true)}>今の応答に差し込む</button>}
+        {talk.holds.some((hold) => hold.reason !== "stopped") && <span className="muted">止まっている理由が解けるまで待つ</span>}
+        <button className={answering ? "end danger" : "end"} disabled={busy} onClick={() => (back(), act(() => change("POST", `${at}/stop`, {})))}>停止</button>
+      </div>
+      {said}
+    </footer>
+  );
+}
