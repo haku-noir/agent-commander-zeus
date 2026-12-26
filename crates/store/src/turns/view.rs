@@ -1,7 +1,7 @@
 //! 実行係が、準備と見張りのために読む口。
 
 use acz_rules::{InputId, ThreadId, TurnNo};
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use super::names::{id, number};
 use super::with::{self, Notice};
@@ -82,66 +82,7 @@ impl Writer {
 
     /// 届いた順に返す
     pub fn turn_inputs(&self, who: ThreadId, turn: TurnNo) -> Result<Vec<InputText>, TurnError> {
-        let mut read = self.conn.prepare_cached(
-            "SELECT i.id, i.kind,
-                 iif(i.kind IN ('request', 'question', 'reply', 'notice'), m.body, i.body),
-                 i.attachments, iif(i.kind = 'push', i.approval_id, NULL), o.id, o.kind, i.from_thread,
-                 m.reply_as, o.confirm = 1 AND o.confirmed_at IS NULL, o.ending, i.about_turn,
-                 o.to_thread = i.thread_id, q.subject ->> '$.question', o.task_ref, o.task_version,
-                 iif(m.reply_to IS NULL, NULL, m.task_version)
-             FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
-             LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
-             LEFT JOIN messages AS o ON o.id = ifnull(m.reply_to, m.id)
-             WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL
-             AND i.delivery = 'with_turn' ORDER BY i.id",
-        )?;
-        let mut rows = read.query(params![id(who.0), turn.0.cast_signed()])?;
-        let mut found = vec![];
-        while let Some(row) = rows.next()? {
-            let attachments: String = row.get(3)?;
-            let attachments: Vec<String> =
-                serde_json::from_str(&attachments).map_err(StoreError::from)?;
-            let attachments = attachments
-                .iter()
-                .map(|a| Ok(Ulid::from_number(number(a)?)));
-            // pushの結果の文は、渡すときの状態から作る
-            let push: Option<String> = row.get(4)?;
-            let body = match push {
-                Some(push) => Some(pushed::words(&self.conn, &push)?),
-                None => row.get(2)?,
-            };
-            let ulid = |text: String| Ok::<_, TurnError>(Ulid::from_number(number(&text)?));
-            let about = match row.get::<_, Option<String>>(5)? {
-                None => None,
-                Some(message) => Some(About {
-                    message: ulid(message)?,
-                    kind: row.get(6)?,
-                    from: row.get::<_, Option<String>>(7)?.map(ulid).transpose()?,
-                    received: row.get(12)?,
-                    reply_as: row.get(8)?,
-                    confirm: row.get(9)?,
-                    ending: row.get(10)?,
-                    halted: row.get::<_, Option<i64>>(11)?.map(i64::cast_unsigned),
-                    task: match row.get::<_, Option<String>>(14)? {
-                        Some(reference) => Some(AboutTask {
-                            reference,
-                            asked: row.get(15)?,
-                            now: row.get(16)?,
-                        }),
-                        None => None,
-                    },
-                }),
-            };
-            found.push(InputText {
-                about,
-                question: row.get(13)?,
-                id: InputId(number(&row.get::<_, String>(0)?)?),
-                kind: row.get(1)?,
-                body,
-                attachments: attachments.collect::<Result<_, TurnError>>()?,
-            });
-        }
-        Ok(found)
+        inputs(&self.conn, who, turn, false)
     }
 
     /// 準備中か送信済みのTurnか、プロセスが待っている許可のあるThread
@@ -171,7 +112,86 @@ impl Writer {
     }
 }
 
+/// `steered` なら、応答の途中で差し込んで、読まれたか、読まれる見込みのものも含める
+fn inputs(
+    conn: &Connection,
+    who: ThreadId,
+    turn: TurnNo,
+    steered: bool,
+) -> Result<Vec<InputText>, TurnError> {
+    let mut read = conn.prepare_cached(
+        "SELECT i.id, i.kind,
+             iif(i.kind IN ('request', 'question', 'reply', 'notice'), m.body, i.body),
+             i.attachments, iif(i.kind = 'push', i.approval_id, NULL), o.id, o.kind, i.from_thread,
+             m.reply_as, o.confirm = 1 AND o.confirmed_at IS NULL, o.ending, i.about_turn,
+             o.to_thread = i.thread_id, q.subject ->> '$.question', o.task_ref, o.task_version,
+             iif(m.reply_to IS NULL, NULL, m.task_version)
+         FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
+         LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
+         LEFT JOIN messages AS o ON o.id = ifnull(m.reply_to, m.id)
+         WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL
+         AND (i.delivery = 'with_turn' OR ?3 AND i.steer_state IN ('saving', 'read'))
+         ORDER BY i.id",
+    )?;
+    let mut rows = read.query(params![id(who.0), turn.0.cast_signed(), steered])?;
+    let mut found = vec![];
+    while let Some(row) = rows.next()? {
+        let attachments: String = row.get(3)?;
+        let attachments: Vec<String> =
+            serde_json::from_str(&attachments).map_err(StoreError::from)?;
+        let attachments = attachments
+            .iter()
+            .map(|a| Ok(Ulid::from_number(number(a)?)));
+        // pushの結果の文は、渡すときの状態から作る
+        let push: Option<String> = row.get(4)?;
+        let body = match push {
+            Some(push) => Some(pushed::words(conn, &push)?),
+            None => row.get(2)?,
+        };
+        let ulid = |text: String| Ok::<_, TurnError>(Ulid::from_number(number(&text)?));
+        let about = match row.get::<_, Option<String>>(5)? {
+            None => None,
+            Some(message) => Some(About {
+                message: ulid(message)?,
+                kind: row.get(6)?,
+                from: row.get::<_, Option<String>>(7)?.map(ulid).transpose()?,
+                received: row.get(12)?,
+                reply_as: row.get(8)?,
+                confirm: row.get(9)?,
+                ending: row.get(10)?,
+                halted: row.get::<_, Option<i64>>(11)?.map(i64::cast_unsigned),
+                task: match row.get::<_, Option<String>>(14)? {
+                    Some(reference) => Some(AboutTask {
+                        reference,
+                        asked: row.get(15)?,
+                        now: row.get(16)?,
+                    }),
+                    None => None,
+                },
+            }),
+        };
+        found.push(InputText {
+            about,
+            question: row.get(13)?,
+            id: InputId(number(&row.get::<_, String>(0)?)?),
+            kind: row.get(1)?,
+            body,
+            attachments: attachments.collect::<Result<_, TurnError>>()?,
+        });
+    }
+    Ok(found)
+}
+
 impl Reader {
+    /// 今の応答の依頼。途中で差し込んで読まれたものも含む（圧縮の後の渡し直し）
+    pub fn current_request(
+        &self,
+        who: ThreadId,
+        turn: TurnNo,
+    ) -> Result<Vec<InputText>, TurnError> {
+        inputs(&self.conn, who, turn, true)
+    }
+
     /// `message` の、`me` でない方の会話。`me` のものでなければ `None`
     pub fn other_end(&self, message: Ulid, me: ThreadId) -> Result<Option<ThreadId>, TurnError> {
         let sql = "SELECT iif(to_thread = ?2, reply_thread, to_thread) FROM messages
