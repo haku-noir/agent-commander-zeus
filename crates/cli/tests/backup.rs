@@ -42,6 +42,18 @@ impl Said {
     }
 }
 
+/// 断りが、足りないか直すと言った項目。名前と説明の組であること。
+#[track_caller]
+fn lacks(said: &Said) -> Vec<String> {
+    let missing = said.json()["error"]["missing"].clone();
+    let each = missing.as_array().unwrap().iter().map(|one| {
+        let message = one["message"].as_str().unwrap_or_default();
+        assert!(!message.is_empty(), "{missing}");
+        one["field"].as_str().unwrap().to_owned()
+    });
+    each.collect()
+}
+
 fn run(world: &World, env: &[(&str, &str)], args: &[&str]) -> Said {
     let mut command = Command::new(env!("CARGO_BIN_EXE_acz"));
     command.args(args).current_dir(world.path());
@@ -225,7 +237,7 @@ fn an_export_goes_to_a_new_folder_and_is_answered_again() {
 
     let again = acz(&world, &["export", "--to", "out", "--as", USER]);
     assert_eq!(again.error(), ("invalid_input".into(), 2));
-    assert_eq!(again.json()["error"]["missing"], json!(["to"]));
+    assert_eq!(lacks(&again), ["to"]);
     let inside = world.root.path().join("out").to_string_lossy().into_owned();
     let inside = acz(&world, &["export", "--to", &inside, "--as", USER]);
     assert_eq!(inside.error(), ("invalid_input".into(), 2));
@@ -255,8 +267,21 @@ fn who_may_ask_and_when() {
         let got = acz(&world, &[args, &["--dry-run"]].concat());
         assert_eq!(got.error(), ("unsupported".into(), 2), "{args:?}");
     }
-    let nameless = acz(&world, &["backup", "create"]);
-    assert_eq!(nameless.error(), ("invalid_input".into(), 2));
+    // 足りない項目は、名前を挙げる
+    let short: [(&[&str], &str); 7] = [
+        (&["backup", "create"], "as"),
+        (&["backup", "restore", &number], "as"),
+        (&["export", "--to", "out"], "as"),
+        (&["export", "--as", USER], "to"),
+        (&["backup", "verify"], "backup"),
+        (&["backup", "restore", "--as", USER], "backup"),
+        (&["backup", "restore"], "backup"),
+    ];
+    for (args, field) in short {
+        let got = acz(&world, args);
+        assert_eq!(got.error(), ("invalid_input".into(), 2), "{args:?}");
+        assert_eq!(lacks(&got), [field], "{args:?}");
+    }
 
     let held = Writer::open(&world.root, SystemSource).unwrap();
     for args in [all[0], all[2], all[3], all[4]] {

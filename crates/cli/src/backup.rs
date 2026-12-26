@@ -74,11 +74,36 @@ pub enum Reply {
     Refused {
         code: String,
         message: String,
-        /// 足りないか、直す項目の名前。
-        missing: Vec<String>,
+        /// 足りないか、直す項目。
+        missing: Vec<Missing>,
         /// 続けて行うとよい操作。
         next: Vec<String>,
     },
+}
+
+/// 足りないか、直す項目の名前と説明（共通の約束の1章）。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Missing {
+    pub field: String,
+    pub message: String,
+}
+
+/// 項目が足りないときの断り。
+fn lacking(field: &str, message: &str) -> Reply {
+    Reply::Refused {
+        code: "invalid_input".into(),
+        message: format!("{message}\n{USAGE}"),
+        missing: vec![Missing {
+            field: field.into(),
+            message: message.into(),
+        }],
+        next: vec![],
+    }
+}
+
+/// `--as` がない。
+fn no_actor() -> Reply {
+    lacking("as", "`--as` で、操作する人の担当を書く")
 }
 
 fn refused(code: &str, message: impl Into<String>) -> Reply {
@@ -231,7 +256,10 @@ fn export(
         error => Why::Say(Reply::Refused {
             code: error.code().into(),
             message: error.to_string(),
-            missing: vec!["to".into()],
+            missing: vec![Missing {
+                field: "to".into(),
+                message: error.to_string(),
+            }],
             next: vec![],
         }),
     };
@@ -392,10 +420,6 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
     }
     let input = input(args)?;
     let data = args.value("--data").map(PathBuf::from);
-    let by = || {
-        args.value("--as")
-            .ok_or_else(|| invalid("`--as` で、操作する人の担当を書く"))
-    };
     let mut change = || -> Result<Ulid, Refused> {
         let found = match given {
             Some(found) => found,
@@ -412,24 +436,30 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
             Ok(told(listed))
         }
         "verify" => {
-            let backup = args.words.get(2);
-            let backup = backup.ok_or_else(|| invalid("控えの番号を書く"))?;
+            let Some(backup) = args.words.get(2) else {
+                return Ok(lacking("backup", "控えの番号を書く"));
+            };
             let ask = Ask::Verify {
                 backup: (*backup).into(),
             };
             carry(data, ask)
         }
         "create" => {
-            let by = by()?.into();
+            let Some(by) = args.value("--as").map(str::to_owned) else {
+                return Ok(no_actor());
+            };
             let operation = change()?.to_string();
             carry(data, Ask::Create { operation, by })
         }
         "export" => {
-            let to = args.value("--to").map(str::to_owned).or(input.to);
-            let to = to.ok_or_else(|| invalid("`--to` で、書き出し先を書く"))?;
+            let Some(to) = args.value("--to").map(str::to_owned).or(input.to) else {
+                return Ok(lacking("to", "`--to` で、書き出し先を書く"));
+            };
             // 頼む先は、別のフォルダで動いている
             let to = std::path::absolute(to).map_err(|_| invalid("`--to` を読めない"))?;
-            let by = by()?.into();
+            let Some(by) = args.value("--as").map(str::to_owned) else {
+                return Ok(no_actor());
+            };
             let operation = change()?.to_string();
             carry(data, Ask::Export { operation, by, to })
         }
@@ -444,8 +474,13 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
                 .get(2)
                 .map(|id| (*id).to_owned())
                 .or(input.backup);
+            if number.is_none() && place.is_none() {
+                return Ok(lacking("backup", "控えの番号か `--place` を書く"));
+            }
             let from = from(number, place)?;
-            let by = by()?;
+            let Some(by) = args.value("--as") else {
+                return Ok(no_actor());
+            };
             let dry = args.has("--dry-run");
             let loss = args.has("--accept-loss") || input.accept_loss;
             let op = if dry {
