@@ -105,7 +105,7 @@ CREATE TRIGGER thread_actors_no_delete BEFORE DELETE ON thread_actors
 BEGIN SELECT RAISE(ABORT, 'ACZ-37: 担当の記録は消せない'); END;
 
 -- 1行が、プロバイダ側の会話一本。再開しても同じ行を使い、プロセスだけを書き換える。
--- *_version は、指示欄に入れた版。pid_started は、OSが返す開始時刻をそのまま持つ
+-- *_version は、指示欄に入れた版。instructed_from は、作業場所の指示が、どこのものか（元の作業場所のことがある）。pid_started は、OSが返す開始時刻をそのまま持つ
 CREATE TABLE sessions (
     id                  TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
     thread_id           TEXT NOT NULL REFERENCES threads (id),
@@ -116,6 +116,7 @@ CREATE TABLE sessions (
     profile_version     INTEGER,
     shared_version      INTEGER,
     workspace_version   INTEGER,
+    instructed_from     TEXT REFERENCES workspaces (id),
     pid                 INTEGER,
     pid_started         INTEGER,
     needs_context       INTEGER NOT NULL DEFAULT 1 CHECK (needs_context IN (0, 1)),
@@ -124,6 +125,7 @@ CREATE TABLE sessions (
     end_reason          TEXT,
     UNIQUE (provider, provider_session_id),
     FOREIGN KEY (profile_id, profile_version) REFERENCES profile_versions (profile_id, version),
+    CONSTRAINT instructions_have_a_place CHECK ((workspace_version IS NULL) = (instructed_from IS NULL)),
     CONSTRAINT process_is_whole CHECK ((pid IS NULL) = (pid_started IS NULL)),
     CONSTRAINT end_has_reason CHECK ((ended_at IS NULL) = (end_reason IS NULL)),
     CONSTRAINT ended_has_no_process CHECK (ended_at IS NULL OR pid IS NULL)
@@ -149,9 +151,9 @@ BEGIN SELECT RAISE(ABORT, 'sessions: 同じ会話か、プロセスのあるSess
 CREATE TRIGGER sessions_stay_ended BEFORE UPDATE ON sessions
 WHEN OLD.ended_at IS NOT NULL AND (NOT EXISTS (SELECT 1 FROM erase_gate)
      OR (NEW.id, NEW.thread_id, NEW.provider, NEW.provider_session_id, NEW.workspace_id, NEW.profile_id, NEW.profile_version,
-         NEW.shared_version, NEW.workspace_version, NEW.pid, NEW.pid_started, NEW.needs_context, NEW.created_at, NEW.ended_at)
+         NEW.shared_version, NEW.workspace_version, NEW.instructed_from, NEW.pid, NEW.pid_started, NEW.needs_context, NEW.created_at, NEW.ended_at)
      IS NOT (OLD.id, OLD.thread_id, OLD.provider, OLD.provider_session_id, OLD.workspace_id, OLD.profile_id, OLD.profile_version,
-         OLD.shared_version, OLD.workspace_version, OLD.pid, OLD.pid_started, OLD.needs_context, OLD.created_at, OLD.ended_at))
+         OLD.shared_version, OLD.workspace_version, OLD.instructed_from, OLD.pid, OLD.pid_started, OLD.needs_context, OLD.created_at, OLD.ended_at))
 BEGIN SELECT RAISE(ABORT, 'ACZ-43: 終わったSessionは続けられない'); END;
 
 CREATE TRIGGER sessions_no_delete BEFORE DELETE ON sessions

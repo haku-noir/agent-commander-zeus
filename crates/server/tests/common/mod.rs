@@ -146,6 +146,12 @@ impl Desk {
         ThreadId(made(self.writer.add_thread(&operation, &new).unwrap()).number())
     }
 
+    /// 会話の作業場所だけを替える。CLIは開き直さない。
+    pub fn move_to(&mut self, name: &str) {
+        let to = self.place(name, None);
+        self.sql(&format!("UPDATE threads SET workspace_id = '{to}'"));
+    }
+
     /// 作業フォルダを、Gitのリポジトリとして登録し直す。
     pub fn make_git(&mut self) {
         let git = GitPlace {
@@ -203,7 +209,7 @@ impl Desk {
         let given = self.here.given(self.who, "claude", facts.actor.as_deref());
         let open = &OpenAs {
             env: EnvVars::new(given),
-            cwd: self.work.clone(),
+            cwd: facts.place.into(),
             provider: "claude".into(),
             model: None,
             effort: None,

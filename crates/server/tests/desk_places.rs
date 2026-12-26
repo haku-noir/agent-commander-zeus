@@ -6,13 +6,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
-use acz_fake_provider::harness::Script;
+use acz_fake_provider::SCRIPT_FILE;
+use acz_fake_provider::harness::{Records, Script};
 use acz_rules::ThreadId;
 use acz_server::desk::http::{Hub, local};
 use acz_server::desk::scene::Shared;
 use acz_server::desk::{Desk, Here};
 use acz_store::{
-    GitPlace, NewThread, NewWorkspace, NewWorktree, Operation, SystemSource, Ulid, Writer,
+    GitPlace, Making, NewThread, NewWorkspace, NewWorktree, Operation, SystemSource, Ulid, Writer,
 };
 use acz_workspace_git::Reading;
 use serde_json::{Value, json};
@@ -163,7 +164,7 @@ impl Stage {
 /// 作ると、番号、場所、ブランチ、いつもの `git` と違うところを返す。仕掛けたプログラムは動かない。送り直しても、
 /// 二つはできない（ACZ-56）
 #[test]
-fn acz_56_a_worktree_is_made_once_and_runs_nothing() {
+fn acz_56_57_a_worktree_is_made_once_and_runs_nothing() {
     let stage = stage(|_| None);
     let work = stage.house.at("work");
     let mark = stage.house.at("mark").to_string_lossy().replace('\\', "/");
@@ -220,6 +221,19 @@ fn acz_56_a_worktree_is_made_once_and_runs_nothing() {
     named["claims"] = json!({ "actor": "wmh:actor/1" });
     assert_eq!(stage.call(0, &named).status, 403);
     assert_eq!(stage.call(1, &first).body["error"], "op_mismatch");
+    // コミットに入っていない規則は、付いて行かない。入れれば、付いて行く
+    std::fs::create_dir(work.join(".acz")).unwrap();
+    std::fs::write(work.join(".acz/rules.toml"), "").unwrap();
+    let codes = |told: &Told| -> Vec<String> {
+        let all = told.body["warnings"].as_array().unwrap().iter();
+        all.map(|one| one["code"].as_str().unwrap().into())
+            .collect()
+    };
+    let bare = codes(&stage.made("bare"));
+    assert_eq!(bare, ["filters_not_applied", "rules_not_carried"]);
+    git(&work, &["-c", "core.fsmonitor=false", "add", ".acz"]);
+    git(&work, &["commit", "-q", "-m", "規則"]);
+    assert_eq!(codes(&stage.made("whole")), ["filters_not_applied"]);
     // 作った場所を片付けた後でも、送り直しの返事は同じ
     std::fs::remove_dir_all(&path).unwrap();
     assert_eq!(stage.call(0, &first).body["items"], told.body["items"]);
@@ -358,20 +372,8 @@ fn a_crash_before_the_last_save_is_told_to_the_user() {
     let input = json!({ "name": "half" });
     let caller = format!("acz:thread/{}", Ulid::from_number(house.who.0));
     for (number, name) in [(601, "half"), (602, "none")] {
-        let new = NewWorktree {
-            from: house
-                .one("SELECT id FROM workspaces WHERE kind = 'git'")
-                .parse()
-                .unwrap(),
-            name: name.into(),
-            path: folder.join(name).to_string_lossy().into_owned(),
-            there: false,
-            git: GitPlace {
-                worktree: false,
-                roots: vec![root_of(&house)],
-                cut: false,
-            },
-        };
+        let from = house.one("SELECT id FROM workspaces WHERE kind = 'git'");
+        let new = new_tree(&house, from.parse().unwrap(), folder.join(name), name);
         let operation = Operation {
             id: Ulid::from_number(number),
             name: "workspace_create",
@@ -512,4 +514,115 @@ fn the_command_answers_with_the_place() {
     assert_eq!(codes[..2], [&json!(0), &json!(0)]);
     assert_ne!(codes[3], &json!(0));
     house.check();
+}
+
+/// 途中で移ると、今の応答は前の場所で終わり、待っていた入力から、新しい場所の新しいSessionで続く。引き継ぎも、元の
+/// 作業場所の指示も渡る。戻っても、離れていた間のことが渡る
+#[test]
+fn a_talk_moves_with_what_was_said_and_what_is_waiting() {
+    each(|kind| {
+        let house = House::new(kind, &Script::new());
+        let mut writer = registered(&house);
+        let from: Ulid = house.one("SELECT id FROM workspaces").parse().unwrap();
+        let rule = "この場所では、架空の決まりを守る";
+        let unwritten = acz_store::SharedRow::unwritten().seen;
+        writer
+            .change_instructions(&operation(601), Some(from), &unwritten, rule)
+            .unwrap();
+        let (to, place) = tree_of(&house, &mut writer, from, "a");
+        drop(writer);
+        let moves = |to: Ulid| {
+            let to = format!("acz:workspace/{to}");
+            json!({ "do": "run", "argv": ["acz", "workspace", "use", to, "--json"] })
+        };
+        let script = kind.begin(Script::new()).with(moves(to));
+        let script = script
+            .with(json!({ "do": "wait", "file": "go" }))
+            .with(text("一番の返答"))
+            .then("complete");
+        let script = kind.begin(script.with(launch(2)));
+        house.set_script(&script.with(text("三番の返答")).then("complete"));
+        let script = kind.begin(Script::new()).with(text("二番の返答"));
+        let script = script.with(moves(from)).then("complete");
+        std::fs::write(place.join(SCRIPT_FILE), script.to_string()).unwrap();
+        let theirs = Records::new(place.join(format!("{SCRIPT_FILE}.records")));
+
+        let _live = house.start();
+        house.say("一番の依頼");
+        house.until(&format!("SELECT workspace_id = '{to}' FROM threads"), "1");
+        // 移った後、まだ応答しているうちに届く
+        house.say("二番の依頼");
+        assert!(theirs.of("start").is_empty());
+        house.go("go");
+        house.until(STATES, "completed completed");
+        let input: String = theirs.of("stdin").iter().map(Value::to_string).collect();
+        for words in [
+            "一番の依頼",
+            "一番の返答",
+            "二番の依頼",
+            "作業場所を移った。",
+        ] {
+            assert!(input.contains(words), "{kind:?} {words}\n{input}");
+        }
+        assert_eq!(house.arrivals("二番の依頼"), 0, "{kind:?}");
+        let field = theirs.of("turn")[0]["instructions"].to_string();
+        assert!(field.contains(rule), "{kind:?} {field}");
+        let session = format!(
+            "SELECT workspace_version || (instructed_from = '{from}') FROM sessions WHERE workspace_id = '{to}'"
+        );
+        assert_eq!(house.one(&session), "11");
+        let given = "SELECT group_concat(DISTINCT range) FROM given_items WHERE section = 'rules:workspace'";
+        assert_eq!(house.one(given), format!("v1@acz:workspace/{from}"));
+
+        house.say("三番の依頼");
+        house.until(STATES, "completed completed completed");
+        let all = house.records.of("stdin");
+        let all: String = all.iter().map(Value::to_string).collect();
+        for words in ["二番の依頼", "二番の返答", "三番の依頼"] {
+            assert!(all.contains(words), "{kind:?} {words}\n{all}");
+        }
+        let why = "SELECT group_concat(turn, ' ') FROM events
+                   WHERE kind = 'new_session' AND text LIKE '%作業場所を移った'";
+        assert_eq!(house.one(why), "2 3", "{}", house.picture());
+        for one in house
+            .records
+            .of("command")
+            .iter()
+            .chain(&theirs.of("command"))
+        {
+            let out: Value = serde_json::from_str(one["stdout"].as_str().unwrap()).unwrap();
+            assert_eq!(out["ok"], json!(true), "{one}");
+            let at = &out["data"]["place"];
+            assert!(at["path"].is_string() && at["branch"].is_null(), "{out}");
+        }
+    });
+}
+
+/// 作り終えた作業場所と、そのフォルダ
+fn tree_of(house: &House, writer: &mut Writer, from: Ulid, name: &str) -> (Ulid, PathBuf) {
+    let work = acz_os_platform::real_place(&house.at("work")).unwrap();
+    let reading = Reading::open(&house.root.sky().join("push"), &work).unwrap();
+    let folder = reading.worktrees_folder(None).unwrap();
+    let new = new_tree(house, from, folder.join(name), name);
+    let operation = operation(700);
+    let Making::Now(made) = writer.begin_worktree(&operation, house.who, &new).unwrap() else {
+        panic!("前に作っている")
+    };
+    reading.add_worktree(&folder, name).unwrap();
+    writer.finish_worktree(&operation, made).unwrap();
+    (made, folder.join(name))
+}
+
+fn new_tree(house: &House, from: Ulid, path: PathBuf, name: &str) -> NewWorktree {
+    NewWorktree {
+        from,
+        name: name.into(),
+        path: path.to_string_lossy().into_owned(),
+        there: false,
+        git: GitPlace {
+            worktree: false,
+            roots: vec![root_of(house)],
+            cut: false,
+        },
+    }
 }

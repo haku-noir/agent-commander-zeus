@@ -14,7 +14,7 @@ use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Ask, ToolAct};
 use acz_rules::{OriginRefusal, ThreadId, TurnNo, proxy_origin};
 use acz_runner::{Gate, Heard, OpenAs, Ruling};
-use acz_store::{ApprovalKind, GateFacts, Reader, Ulid};
+use acz_store::{ApprovalKind, GateFacts, Reader, TurnError, Ulid};
 use acz_tool_rules::{
     ApprovalMode, AskKind, Cwds, EvalContext, Facts, Given, Judged, McpClass, NoPushList, Origin,
     RuleOverrides, ToolRuleEngine, Verdict, judge_ask,
@@ -78,7 +78,7 @@ impl Gate for RuleGate {
             Heard::Opened { resumed, open } => {
                 drop(shells);
                 locked(&self.0.opened).insert(who, open.clone());
-                let facts = locked(&self.0.reader).gate_facts(who);
+                let facts = self.0.facts(who);
                 // 読めなければ追わない。現在地の分からないコマンドとして判断する
                 if let Ok(Some(facts)) = facts {
                     let ctx = self.0.context(who, &facts);
@@ -109,6 +109,20 @@ impl Gate for RuleGate {
 }
 
 impl Inner {
+    /// 今の設定。作業フォルダだけは、動いているCLIのもの。応答の途中で作業場所を移っても、動いているCLIは、閉じる
+    /// まで前の場所にいる。相対の場所を、新しい場所から読まないため
+    fn facts(&self, who: ThreadId) -> Result<Option<GateFacts>, TurnError> {
+        let opened = locked(&self.opened).get(&who).map(|open| open.cwd.clone());
+        let facts = locked(&self.reader).gate_facts(who)?;
+        Ok(facts.map(|facts| match opened {
+            Some(cwd) => GateFacts {
+                place: cwd.to_string_lossy().into_owned(),
+                ..facts
+            },
+            None => facts,
+        }))
+    }
+
     /// 追っている現在地。プロバイダが場所を伝えたか、コマンドでなければ `None`。
     fn origin(&self, who: ThreadId, ask: &Ask) -> Option<Cwds> {
         let ToolAct::Shell { command, cwd, .. } = &ask.act else {
@@ -152,7 +166,7 @@ impl Inner {
     }
 
     fn rule(&self, who: ThreadId, ask: &Ask, cwd: Option<&Cwds>) -> Ruling {
-        let facts = match locked(&self.reader).gate_facts(who) {
+        let facts = match self.facts(who) {
             Ok(Some(facts)) => facts,
             Ok(None) => {
                 let reason = "この会話は、もうない".into();

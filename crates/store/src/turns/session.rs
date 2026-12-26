@@ -21,7 +21,7 @@ pub struct Session {
     /// 指示欄に入れた版：Profile、全体の指示、Workspaceの指示
     pub profile: Option<(Ulid, i64)>,
     pub shared: Option<i64>,
-    pub local: Option<i64>,
+    pub local: Option<(Ulid, i64)>,
     /// 動いているプロセスの番号と、OSの返す開始時刻
     pub process: Option<(u32, i64)>,
     pub needs_context: bool,
@@ -58,7 +58,7 @@ impl Writer {
         let sql = format!(
             "SELECT id, thread_id, provider, provider_session_id, workspace_id, profile_id,
                     profile_version, shared_version, workspace_version, pid, pid_started,
-                    needs_context
+                    needs_context, instructed_from
              FROM sessions WHERE ended_at IS NULL AND {wanted} ORDER BY id"
         );
         let mut read = self.conn.prepare_cached(&sql)?;
@@ -76,6 +76,7 @@ fn session(row: &Row<'_>) -> Result<Session, TurnError> {
     let profile: Option<String> = row.get(5)?;
     let version: Option<i64> = row.get(6)?;
     let pid: Option<u32> = row.get(9)?;
+    let local: Option<String> = row.get(12)?;
     Ok(Session {
         id: ulid(row.get(0)?)?,
         thread: ThreadId(number(&row.get::<_, String>(1)?)?),
@@ -84,7 +85,7 @@ fn session(row: &Row<'_>) -> Result<Session, TurnError> {
         workspace: ulid(row.get(4)?)?,
         profile: profile.map(ulid).transpose()?.zip(version),
         shared: row.get(7)?,
-        local: row.get(8)?,
+        local: local.map(ulid).transpose()?.zip(row.get(8)?),
         process: pid.zip(row.get(10)?),
         needs_context: row.get(11)?,
     })

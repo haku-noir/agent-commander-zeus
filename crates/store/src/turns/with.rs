@@ -164,12 +164,12 @@ impl GivenItem {
         }
     }
 
-    /// 「守ること」の一つの部分。`version` は、元の版。`changed` が偽なら指示欄に入れ、真なら入力に添えた
-    pub fn rule(part: &str, text: String, version: Option<i64>, changed: bool) -> Self {
+    /// 「守ること」の一つの部分。`version` は、元の版（作業場所の指示なら、どこのものかも）。`changed` が偽なら指示欄に入れ、真なら入力に添えた
+    pub fn rule(part: &str, text: String, version: Option<String>, changed: bool) -> Self {
         let reason = if changed { ON_CHANGE } else { IN_FIELD };
         Self {
             section: Some(format!("{RULES}{part}")),
-            range: version.map(|version| format!("v{version}")),
+            range: version,
             reason: Some(reason.into()),
             ..Self::from_acz(text)
         }
@@ -207,7 +207,7 @@ pub struct NewSession {
     /// 指示欄に入れた版：Profile、全体の指示、Workspaceの指示
     pub profile: Option<(Ulid, i64)>,
     pub shared: Option<i64>,
-    pub local: Option<i64>,
+    pub local: Option<(Ulid, i64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -460,8 +460,8 @@ pub(super) fn start_session(tx: &mut WriteTx<'_>, new: &NewSession) -> Result<Ul
         tx,
         "新しいSession",
         "INSERT INTO sessions (id, thread_id, provider, provider_session_id, workspace_id, profile_id,
-             profile_version, shared_version, workspace_version, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             profile_version, shared_version, workspace_version, instructed_from, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             made.to_string(),
             id(new.thread.0),
@@ -471,7 +471,8 @@ pub(super) fn start_session(tx: &mut WriteTx<'_>, new: &NewSession) -> Result<Ul
             new.profile.map(|p| p.0.to_string()),
             new.profile.map(|p| p.1),
             new.shared,
-            new.local,
+            new.local.map(|local| local.1),
+            new.local.map(|local| local.0.to_string()),
             at
         ],
     )?;

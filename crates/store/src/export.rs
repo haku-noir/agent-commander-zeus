@@ -171,7 +171,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "session",
         Belongs::Thread("thread_id"),
         "id thread_id provider provider_session_id workspace_id profile_id profile_version \
-         shared_version workspace_version created_at ended_at end_reason",
+         shared_version workspace_version instructed_from created_at ended_at end_reason",
         "id",
     ),
     kind(

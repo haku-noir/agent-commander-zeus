@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::{
     Applied, ChangeError, GitPlace, Making, NewProfile, NewThread, NewWorkspace, NewWorktree,
-    Operation, ProfileContent, UNFIT,
+    Operation, ProfileContent, Reader, UNFIT,
 };
 
 const ROOT: &str = "1111111111111111111111111111111111111111";
@@ -305,4 +305,187 @@ fn acz_23_unsendable_places_follow_into_the_new_one() {
     let made = s.begun(3, "a");
     s.writer.finish_worktree(&op_id(3), made).unwrap();
     assert_eq!(s.rules(), wanted);
+}
+
+impl Scene {
+    fn finished(&mut self, op: u128, name: &str) -> Ulid {
+        let made = self.begun(op, name);
+        self.writer.finish_worktree(&op_id(op), made).unwrap();
+        made
+    }
+
+    fn talk(&mut self, op: u128, workspace: Ulid) -> ThreadId {
+        let new = NewThread {
+            title: None,
+            workspace,
+            profile: None,
+            provider: Some("claude".into()),
+            model: None,
+            effort: None,
+        };
+        ThreadId(made(self.writer.add_thread(&op_id(op), &new).unwrap()).number())
+    }
+
+    fn opened(&mut self, who: ThreadId, workspace: Ulid) {
+        let new = NewSession {
+            thread: who,
+            provider: "claude".into(),
+            name: None,
+            workspace,
+            profile: None,
+            shared: None,
+            local: None,
+        };
+        self.writer.start_session(&new).unwrap();
+    }
+
+    fn go(&mut self, op: u128, who: ThreadId, to: Ulid) -> Result<Applied, ChangeError> {
+        self.writer.use_workspace(&op_id(op), who, to, true)
+    }
+
+    fn seat(&self, who: ThreadId) -> String {
+        let me = Ulid::from_number(who.0);
+        self.place.one(&format!(
+            "SELECT workspace_id FROM threads WHERE id = '{me}'"
+        ))
+    }
+}
+
+/// 移れるのは、自分の場所から作った所と、前にいた所だけ。ほかは、ないのと同じ答え（ACZ-15）。送り直しでは、後の
+/// 移動を戻さない（ACZ-56）
+#[test]
+fn acz_15_56_a_talk_moves_only_where_it_may() {
+    let mut s = scene();
+    let (home, who) = (s.from, s.who);
+    let a = s.finished(1, "a");
+    let child = s.talk(2, a);
+    let other = s.register(3, "Z:/Work/other", None);
+    s.opened(who, home);
+    let missing = |done: Result<Applied, ChangeError>| {
+        assert!(
+            matches!(done, Err(ChangeError::NotThere("作業場所"))),
+            "{done:?}"
+        );
+    };
+    // 起動されただけの会話は、元の場所へ行けない
+    missing(s.go(10, child, home));
+    for to in [other, Ulid::from_number(9)] {
+        missing(s.go(10, who, to));
+    }
+    let first = s.go(10, who, a).unwrap();
+    assert!(matches!(first, Applied::First(_)));
+    assert_eq!(s.seat(who), a.to_string());
+    s.opened(who, a);
+    s.from = a;
+    let b = s.finished(11, "b");
+    missing(s.go(12, child, home));
+    s.go(12, child, b).unwrap();
+    s.go(13, who, home).unwrap();
+    // 前にいた所から作った所へは、直に行ける
+    s.go(14, who, b).unwrap();
+    s.go(15, who, home).unwrap();
+    assert!(matches!(s.go(10, who, a), Ok(Applied::Again(_))));
+    assert_eq!(s.seat(who), home.to_string());
+    // 今いる所へは、何も変えずに、操作IDだけを残す
+    let rev = "SELECT group_concat(rev) FROM threads";
+    let before = s.place.one(rev);
+    assert!(matches!(s.go(16, who, home), Ok(Applied::First(_))));
+    assert!(matches!(s.go(16, who, home), Ok(Applied::Again(_))));
+    assert_eq!(s.place.one(rev), before);
+
+    s.place.raw(&format!(
+        "UPDATE workspaces SET archived_at = 'x' WHERE id = '{a}'"
+    ));
+    missing(s.go(17, who, a));
+    let blocked = |done: Result<Applied, ChangeError>| match done {
+        Err(ChangeError::Blocked(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    // フォルダがないときと、送れない場所のときは、同じ文
+    let gone = blocked(s.writer.use_workspace(&op_id(18), who, b, false));
+    s.place.raw(&format!(
+        "INSERT INTO path_rules SELECT path_key, path, '{{\"all\":\"deny\"}}', 'x' FROM workspaces WHERE id = '{b}'"
+    ));
+    assert_eq!(blocked(s.go(18, who, b)), gone);
+    s.place.raw("DELETE FROM path_rules");
+    s.writer.freeze_repository(&op_id(19), ROOT).unwrap();
+    assert!(blocked(s.go(20, who, b)).contains("凍結"));
+    // 凍結していない所へ移れば、「凍結」の理由は外れる
+    let plain = s.register(21, "Z:/Work/plain", None);
+    s.opened(who, plain);
+    let holds = "SELECT count(*) FROM thread_holds WHERE reason = 'frozen'";
+    assert_eq!(s.place.one(holds), "2");
+    s.go(22, who, plain).unwrap();
+    assert_eq!(s.place.one(holds), "1");
+}
+
+/// 自分の指示がなければ、元の作業場所のものを使い、元を直せば、それも替わる。どこのものかも分かる
+#[test]
+fn instructions_come_from_where_the_place_was_made() {
+    let mut s = scene();
+    let home = s.from;
+    let a = s.finished(1, "a");
+    s.place
+        .raw(&format!("UPDATE threads SET workspace_id = '{a}'"));
+    s.from = a;
+    let b = s.finished(2, "b");
+    let reader = Reader::open(&s.place.root).unwrap();
+    let told = |place: Ulid| {
+        let row = reader.instructions(Some(place)).unwrap();
+        (row.origin(), row.text)
+    };
+    let of =
+        |place: Ulid, version, text: &str| (Some((place.to_string(), version)), text.to_string());
+    assert_eq!(told(b), (None, String::new()));
+    let none = crate::SharedRow::unwritten().seen;
+    let mut put = |op, place, seen: &str, text| {
+        let done = s
+            .writer
+            .change_instructions(&op_id(op), Some(place), seen, text);
+        done.unwrap();
+    };
+    put(3, home, &none, "元の決まり");
+    assert_eq!(told(b), of(home, 1, "元の決まり"));
+    let seen = reader.instructions(Some(home)).unwrap().seen;
+    s.place.raw(
+        "INSERT INTO thread_holds (thread_id, reason, at) SELECT id, 'too_large', 'x' FROM threads",
+    );
+    put(4, home, &seen, "直した決まり");
+    assert_eq!(told(b), of(home, 2, "直した決まり"));
+    // 元の指示を使う会話も、「上限に収まらない」を試し直す
+    assert_eq!(s.place.one("SELECT count(*) FROM thread_holds"), "0");
+    put(5, a, &none, "間の決まり");
+    assert_eq!(told(b), of(a, 1, "間の決まり"));
+    put(6, b, &none, "自分の決まり");
+    let seen = reader.instructions(Some(b)).unwrap().seen;
+    put(7, b, &seen, "");
+    assert_eq!(told(b), of(b, 2, ""), "空にしたら、元のものも使わない");
+}
+
+/// WMHのProjectとの対応も、自分の行がなければ、元の作業場所のものを使う
+#[test]
+fn projects_come_from_where_the_place_was_made() {
+    let mut s = scene();
+    let home = s.from;
+    let a = s.finished(1, "a");
+    let there = s.talk(2, a);
+    let far = s.register(3, "Z:/Work/far", None);
+    let far_talk = s.talk(4, far);
+    let related = |s: &Scene| {
+        let name = |who: ThreadId| Ulid::from_number(who.0).to_string();
+        crate::turns::related(&s.writer.conn, &name(there), &name(far_talk)).unwrap()
+    };
+    let project = |place: Ulid, number: u32| {
+        format!("INSERT INTO workspace_projects VALUES ('{place}', 'wmh:project/{number}')")
+    };
+    s.place.raw(&project(far, 1));
+    assert_eq!(related(&s), Vec::<&str>::new());
+    s.place.raw(&project(home, 1));
+    assert_eq!(related(&s), ["same_project"]);
+    s.place.raw(&project(a, 2));
+    assert_eq!(
+        related(&s),
+        Vec::<&str>::new(),
+        "自分の行があれば、元は見ない"
+    );
 }

@@ -4,18 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::{ReadError, Reading};
+use crate::outgoing::text_of;
+use crate::{Oid, ReadError, Reading};
 
 /// 一度に返すファイルの数の上限
 const MOST: usize = 1000;
 
-/// 索引を書き直させず、設定に書いた監視のプログラムも動かさない
-const QUIET: [&str; 3] = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
-
 /// ある時点の、今いるコミットと、保存していない変更のあるファイル
 #[derive(Debug, Clone)]
 pub struct Snapshot {
-    head: Option<String>,
+    head: Option<Oid>,
     unsaved: BTreeMap<String, Mark>,
 }
 
@@ -27,28 +25,23 @@ struct Mark {
 }
 
 impl Reading {
-    fn quietly(&self, args: &[&str], name: &'static str) -> Result<String, ReadError> {
-        self.ask(&[&QUIET[..], args].concat(), name)
+    /// コミットの中身だけを、元のリポジトリの設定を読まずに見る。
+    fn inspect(&self, args: &[&str], name: &'static str) -> Result<String, ReadError> {
+        text_of(self.command(args), name)
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, ReadError> {
         let top = self.top.as_deref().ok_or(ReadError::Failed("status"))?;
-        // まだコミットがなければ、読めない
-        let head = self.quietly(&["rev-parse", "--verify", "--quiet", "HEAD"], "rev-parse");
-        let status = [
-            "status",
-            "--porcelain",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-        ];
-        let told = self.quietly(&status, "status")?;
+        // 控えた後も使い回すので、前に読んだ番号は使わない
+        let head = self.head_now()?;
+        let status = ["-z", "--no-renames", "--untracked-files=all"];
+        let told = self.status(head.as_ref(), &status)?;
         let unsaved = told.split('\0').filter_map(|entry| {
             let (code, path) = entry.split_at_checked(3)?;
             Some((path.to_owned(), Mark::of(code, &top.join(path))))
         });
         Ok(Snapshot {
-            head: head.ok(),
+            head,
             unsaved: unsaved.collect(),
         })
     }
@@ -61,20 +54,20 @@ impl Reading {
             .filter(|path| before.unsaved.get(*path) != now.unsaved.get(*path))
             .cloned()
             .collect();
-        if let Some(new) = now.head.as_deref()
+        if let Some(new) = now.head.as_ref().map(Oid::as_str)
             && before.head != now.head
         {
-            let told = match before.head.as_deref() {
+            let told = match before.head.as_ref().map(Oid::as_str) {
                 Some(old) => {
-                    let diff = ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"];
-                    self.quietly(&[&diff[..], &[old, new]].concat(), "diff")?
+                    let diff = ["diff-tree", "-r", "--name-only", "-z", "--no-renames"];
+                    self.inspect(&[&diff[..], &[old, new]].concat(), "diff-tree")?
                 }
-                None => self.quietly(&["ls-tree", "-r", "--name-only", "-z", new], "ls-tree")?,
+                None => self.inspect(&["ls-tree", "-r", "--name-only", "-z", new], "ls-tree")?,
             };
             let named = told.split('\0').filter(|path| !path.is_empty());
             changed.extend(named.map(str::to_owned));
         }
-        let prefix = self.quietly(&["rev-parse", "--show-prefix"], "rev-parse")?;
+        let prefix = self.ask(&["rev-parse", "--show-prefix"], "rev-parse")?;
         let under = |path: String| match path.strip_prefix(&prefix) {
             Some(rest) => rest.to_owned(),
             None => format!("../{path}"),

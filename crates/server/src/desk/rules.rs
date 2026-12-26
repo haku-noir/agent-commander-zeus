@@ -50,6 +50,8 @@ pub struct Part {
     pub title: &'static str,
     /// 元の版。案内にはない。
     pub version: Option<i64>,
+    /// 作業場所の指示が、どこのものか。元の作業場所のことがある。
+    pub from: Option<String>,
     /// 見出しを含む、渡す文。
     pub text: String,
 }
@@ -80,6 +82,7 @@ pub fn parts(now: &Now, opened: Opened<'_>) -> Vec<Part> {
         name,
         title,
         version,
+        from: now.local.workspace.clone().filter(|_| name == "workspace"),
         text: headed(title, body.trim()),
     })
     .collect()
@@ -171,6 +174,10 @@ fn dealings(permissions: &Permissions, wmh: bool) -> Vec<String> {
         ),
         (
             true,
+            "`acz workspace use`：作った作業場所に移るか、前の場所へ戻るとき。次の応答から替わる。".into(),
+        ),
+        (
+            true,
             format!("`acz ask`：進めるのに、利用者の判断が要るとき。{decision}"),
         ),
         (
@@ -201,11 +208,11 @@ pub fn changed(now: &Now, parts: &[Part], told: &ToldRules) -> Vec<Part> {
     // 会話を開いただけで、まだ何も送っていない。開いたときの版が同じなら、伝わっている
     if told.parts.is_empty() {
         let version = |row: &SharedRow| (row.version > 0).then_some(row.version);
-        let opened = (&told.profile, told.shared, told.local);
+        let opened = (&told.profile, told.shared, told.local.clone());
         let same = (
             &Some((now.profile.id.clone(), now.profile.version)),
             version(&now.shared),
-            version(&now.local),
+            now.local.origin(),
         );
         return if opened == same { vec![] } else { parts.into() };
     }
@@ -215,6 +222,7 @@ pub fn changed(now: &Now, parts: &[Part], told: &ToldRules) -> Vec<Part> {
             name,
             title,
             version: None,
+            from: None,
             text: headed(
                 title,
                 "（なくなった。前に渡したものは、もう守らなくてよい）",
@@ -238,7 +246,13 @@ pub fn words(changed: &[Part]) -> Option<String> {
 
 /// 渡したものの一覧に残す行。
 pub fn given(parts: Vec<Part>, changed: bool) -> impl Iterator<Item = GivenItem> {
-    let one = move |part: Part| GivenItem::rule(part.name, part.text, part.version, changed);
+    let one = move |part: Part| {
+        let version = part.version.map(|version| match part.from {
+            Some(from) => format!("v{version}@acz:workspace/{from}"),
+            None => format!("v{version}"),
+        });
+        GivenItem::rule(part.name, part.text, version, changed)
+    };
     parts.into_iter().map(one)
 }
 
@@ -398,6 +412,7 @@ mod tests {
             "`acz thread status`",
             "`acz reply`",
             "`acz workspace create`",
+            "`acz workspace use`",
             "`acz ask`",
             "`acz notify`",
             "`acz note`",

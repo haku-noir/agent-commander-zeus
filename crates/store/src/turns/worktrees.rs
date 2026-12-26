@@ -1,4 +1,4 @@
-//! 会話が作る作業場所（worktree）の登録（docs/DETAIL.md 10章「作業場所を作る」）。
+//! 会話が作る作業場所（worktree）の登録と、移ること（docs/DETAIL.md 10章「作業場所を作る」）。
 //!
 //! Gitを動かす前に、行を「作っている」（`making` が `now`）で入れ、終わったら使えるようにする。同じ場所を同時に
 //! 作っても、行を入れられるのは一つだけ。作っている間も、禁止、凍結、送れない場所の規則が効く。途中で落ちた分は、
@@ -8,15 +8,16 @@ use std::collections::BTreeMap;
 
 use acz_os_platform::workspace_path_key;
 use acz_rules::ThreadId;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
+use super::freeze::{self, Resized, fit_holds};
 use super::names::id;
 use super::places::{item, repository_of};
 use super::push::known_repositories;
 use super::read::rows;
 use super::with::{self, Notice};
-use super::{ChangeError, GitPlace, Standing};
+use super::{ChangeError, GitPlace, Standing, TurnError};
 use crate::ai::{Access, AiValue};
 use crate::db::{WriteTx, Writer};
 use crate::redact::within;
@@ -108,6 +109,58 @@ impl Writer {
         })
     }
 
+    /// 会話の作業場所を替える。次に送るTurnから効く。今応答しているCLIは、前の場所のまま。`there` は、フォルダを
+    /// 今も開けるか。
+    ///
+    /// 移れるのは、今の場所と、この会話が前にいた場所、そのどれかから作った作業場所だけ。ほかは、ないのと同じ答えに
+    /// する。起動されただけの場所の、元の場所へは行けない
+    pub fn use_workspace(
+        &mut self,
+        operation: &Operation<'_>,
+        me: ThreadId,
+        to: Ulid,
+        there: bool,
+    ) -> Result<Applied, ChangeError> {
+        self.apply(operation, |tx| {
+            let (me, to) = (id(me.0), to.to_string());
+            if with::standing(tx.conn(), &me)? != Standing::Open {
+                return Err(ChangeError::Closed);
+            }
+            let sql = "WITH been (id) AS (SELECT workspace_id FROM threads WHERE id = ?1
+                           UNION SELECT workspace_id FROM sessions WHERE thread_id = ?1)
+                       SELECT w.path_key, t.provider, EXISTS (SELECT 1 FROM repositories
+                           WHERE id = w.repository_id AND frozen_at NOTNULL)
+                       FROM workspaces AS w JOIN threads AS t ON t.id = ?1
+                       WHERE w.id = ?2 AND w.archived_at IS NULL
+                           AND (w.id IN (SELECT id FROM been) OR w.made_from IN (SELECT id FROM been))";
+            let found = tx.conn().query_row(sql, [&me, &to], |row| {
+                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+            });
+            let found: Option<(_, Option<String>, bool)> = found.optional()?;
+            let (key, provider, frozen) = found.ok_or(ChangeError::NotThere("作業場所"))?;
+            if frozen {
+                let say = "凍結したリポジトリの作業場所には、移れない";
+                return Err(ChangeError::Blocked(say));
+            }
+            let sql = "SELECT path_key, ai FROM path_rules";
+            let rules: Vec<(String, AiValue)> =
+                rows(tx.conn(), sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let mut over = rules.iter().filter(|(rule, _)| within(&key, rule));
+            if !there || over.any(|(_, ai)| denied(ai, provider.as_deref())) {
+                return Err(ChangeError::Blocked(CLOSED));
+            }
+            let sql = "UPDATE threads SET workspace_id = ?2, rev = rev + 1
+                       WHERE id = ?1 AND workspace_id <> ?2";
+            if tx.conn().execute(sql, [&me, &to])? > 0 {
+                fit_holds(tx)?;
+                freeze::try_again(tx, &Resized::Thread(&me))?;
+            }
+            let sql = "SELECT rev FROM threads WHERE id = ?1";
+            let rev = tx.conn().query_row(sql, [&me], |row| row.get(0))?;
+            Ok(vec![item("thread", &me, Some(rev), false)])
+        })
+    }
+
     /// 作れなかった。`left` なら、作りかけが残っている
     pub fn drop_worktree(&mut self, made: Ulid, left: bool) -> Result<(), ChangeError> {
         self.change(|tx| end(tx, &made.to_string(), left))
@@ -125,6 +178,31 @@ impl Writer {
         }
         Ok(())
     }
+}
+
+/// `workspace` の行が `table` になければ、元の作業場所をたどり、いちばん近い、行のある所。どこにもなければ `None`
+pub(super) fn holder(
+    conn: &Connection,
+    workspace: &str,
+    table: &str,
+) -> Result<Option<String>, TurnError> {
+    let sql = format!(
+        "WITH RECURSIVE line (id, far) AS (
+             SELECT ?1, 0 UNION SELECT w.made_from, far + 1 FROM workspaces AS w JOIN line USING (id)
+             WHERE w.made_from NOTNULL AND far < 100)
+         SELECT id FROM line WHERE EXISTS (SELECT 1 FROM {table} WHERE workspace_id = line.id)
+         ORDER BY far LIMIT 1"
+    );
+    let mut read = conn.prepare_cached(&sql)?;
+    Ok(read.query_row([workspace], |row| row.get(0)).optional()?)
+}
+
+/// 移れない場所を断る文。フォルダがないときと、送れない場所で、分けない
+const CLOSED: &str = "その作業場所へは移れない。フォルダがないか、この会話では使えない";
+
+/// 会話のプロバイダに、送れないか
+fn denied(ai: &AiValue, provider: Option<&str>) -> bool {
+    provider.is_none_or(|provider| ai.of(provider) == Access::Deny)
 }
 
 const FROZEN: &str = "凍結したリポジトリには、作業場所を作れない";
@@ -214,7 +292,7 @@ fn guard(
     provider: Option<&str>,
     at: &str,
 ) -> Result<(), ChangeError> {
-    let denied = |ai: &AiValue| provider.is_none_or(|provider| ai.of(provider) == Access::Deny);
+    let denied = |ai: &AiValue| denied(ai, provider);
     let sql = "SELECT path_key, path, ai FROM path_rules";
     let rules: Vec<(String, String, AiValue)> = rows(tx.conn(), sql, [], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?))

@@ -21,6 +21,7 @@ const USAGE: &str = "使い方:
   acz thread stop <会話>                                  ほかの会話を止める
   acz thread status [<会話>]                              ほかの会話の様子を見る
   acz workspace create <名前>                             今のリポジトリから、worktreeを作る
+  acz workspace use <作業場所>                            この会話の作業場所を替える
   acz ask --body <文> [--choice <答え>]…                  利用者に尋ねる
   acz notify --body <文>                                  利用者に知らせる
   acz note show・add・change・done・set …               この会話の現在地を読み、直す
