@@ -108,8 +108,8 @@ fn work(
     let mut shown = Vec::new();
     let mut version = None;
     if let Some(note) = &before.note {
-        let own = format!("acz:thread/{}", Ulid::from_number(me.0));
-        shown.extend(note.value.as_ref().map(|value| (own, value.to_string())));
+        let value = note.value.as_ref();
+        shown.extend(value.map(|value| (note.source(me), value.to_string())));
         given.push(note.given(me));
         version = Some(note.version);
     }

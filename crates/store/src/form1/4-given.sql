@@ -67,6 +67,8 @@ CREATE TABLE given_items (
 
 CREATE INDEX given_items_ref ON given_items (ref) WHERE ref IS NOT NULL;
 CREATE INDEX given_items_text ON given_items (text_id) WHERE text_id IS NOT NULL;
+-- 準備のたびに、開いた送らない場所の値を、今の規則と比べる
+CREATE INDEX given_items_place ON given_items (text_id, enforced_ai) WHERE section = 'place';
 
 CREATE TRIGGER given_items_no_replace BEFORE INSERT ON given_items
 WHEN EXISTS (SELECT 1 FROM given_items

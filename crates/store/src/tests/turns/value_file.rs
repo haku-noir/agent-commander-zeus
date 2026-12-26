@@ -419,7 +419,15 @@ fn acz_24_reading_its_own_talk_does_not_keep_what_a_person_loosens() {
         assert_eq!(stored(&place, A, 2), left, "{reference} {told}");
         follow::set(&mut writer, A, OPEN);
         assert_eq!(follow::now(&place, A, 2), left, "{reference} {told}");
-        assert_eq!(place.one(OPENED), format!("1wmh:report/1 2{reference}"));
+        // 番号のない参照は、「送れない」の元になったTurnの行も残す
+        let from = match (reference == own(""), left) {
+            (true, NO_CODEX) => format!("2{} ", own("#turn=1")),
+            _ => String::new(),
+        };
+        assert_eq!(
+            place.one(OPENED),
+            format!("1wmh:report/1 {from}2{reference}")
+        );
     }
 }
 

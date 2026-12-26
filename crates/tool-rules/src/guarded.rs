@@ -82,7 +82,7 @@ impl<R: PathResolver> Locator<'_, R> {
     }
 
     /// 値を推測できる変数と `~` を、場所に置き換える。
-    fn expand(&self, text: &str) -> String {
+    pub fn expand(&self, text: &str) -> String {
         let mut out = text.to_string();
         let mut put = |name: &str, dir: &Path| {
             for form in forms(name) {

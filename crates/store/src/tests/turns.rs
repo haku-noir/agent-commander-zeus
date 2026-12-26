@@ -23,6 +23,7 @@ mod feed;
 mod follow;
 mod freeze;
 mod grants;
+mod guarded;
 mod handover;
 mod notes;
 mod places;

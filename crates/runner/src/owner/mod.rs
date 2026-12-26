@@ -17,15 +17,17 @@ use std::time::Instant;
 
 use acz_os_platform::stop_same_process;
 use acz_provider_traits::ProviderError;
-use acz_provider_traits::link::{AskId, EnvVars, Leftover, Link, Signal, Token, Verdict, Wrote};
+use acz_provider_traits::link::{
+    AskId, EnvVars, Leftover, Link, Signal, Token, ToolAct, Verdict, Wrote,
+};
 use acz_rules::{
     Act, Cause, Hold, InputId, Op, Refusal, Sent, SteerFate, Stopper, ThreadId, TurnNo, TurnSet,
 };
 use acz_store::{
-    Answer, Applied, Event, Fresh, Handed, Notice, Records, SessionChange, Standing, TurnError,
-    Ulid, With,
+    Answer, Applied, Event, Fresh, Handed, Notice, Opens, Records, SessionChange, Standing,
+    TurnError, Ulid, With,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::db::{End, Fault};
 use crate::limits::not_resumed;
@@ -47,6 +49,9 @@ const TURNS_KEPT: usize = 256;
 
 /// DBの側で先に取り下げられた許可に、接続へ返すわけ。
 const WITHDRAWN: &str = "もう答えを待っていないので、取り下げました";
+
+/// 許されたが、読むものを記録に残せないときに、接続へ返すわけ。
+const NOT_KEPT: &str = "ACZが記録を残せないので、動かせません";
 
 pub(crate) type Opened = (Arc<dyn Link>, Receiver<Signal>);
 
@@ -189,6 +194,16 @@ impl Now {
 struct Asked {
     approval: Ulid,
     turn: TurnNo,
+    /// 許したときに中を読む、送らない場所。
+    opens: Opens,
+}
+
+/// 結果を待っている道具の呼び出し。
+enum Call {
+    /// 問い合わせが来た。読む場所は、答えるときに残す。
+    Asked,
+    /// まだ来ていない。来ないまま動くこともある。
+    Seen(ToolAct, Value),
 }
 
 /// 規則の答え。
@@ -233,6 +248,7 @@ pub(crate) struct Owner {
     last: Option<TurnNo>,
     turns: VecDeque<(Token, TurnNo)>,
     asks: HashMap<AskId, Asked>,
+    calls: HashMap<String, Call>,
     pending: Pending,
     /// 最後に開いた接続に渡した環境変数。鍵を伏せるために使う。
     env: EnvVars,
@@ -261,6 +277,7 @@ impl Owner {
             last: None,
             turns: VecDeque::new(),
             asks: HashMap::new(),
+            calls: HashMap::new(),
             pending: Pending::default(),
             env: EnvVars::default(),
             letting_go: false,
@@ -614,6 +631,15 @@ impl Owner {
         self.shared.db.with(|writer| writer.take_in(self.who, last))
     }
 
+    /// 道具が中を読む、送らない場所を残す。**許すと答える前に呼ぶ。** 結果を待つと、読んだものを同じコマンドで送った
+    /// ときに、送ったものの値が緩いままになる。残せなければ偽で、許してはならない（9章）。
+    fn keep_opens(&self, opens: &Opens) -> Result<bool, End> {
+        if *opens == Opens::default() {
+            return Ok(true);
+        }
+        self.shared.db.with(|w| w.open_places(self.who, opens))
+    }
+
     /// 会話の値のファイルを、今の最後のTurnのものに作り直す。準備を通らずにTurnが替わったときに使う。
     ///
     /// 作れなくても続ける。前のファイルは残るので、読んだものは失われない。
@@ -806,6 +832,7 @@ impl Owner {
 
     /// プロセスが終わった。送信済みのTurnが残っていれば、その行き先を決める。
     fn on_gone(&mut self, gone: Gone) -> Result<(), End> {
+        self.settle_calls()?;
         self.flush(true)?;
         self.take_in(true)?;
         if let Some(live) = self.live.as_ref().filter(|live| live.stopping.is_some()) {
@@ -976,10 +1003,18 @@ impl Owner {
             self.deny(&id, WITHDRAWN);
             return Ok(Answered::NotWaiting);
         }
-        self.asks.remove(&id);
-        let verdict = match allow {
-            true => Verdict::Allow,
-            false => Verdict::Deny {
+        let asked = self.asks.remove(&id);
+        // 中を読んだことを残せなければ、許されていても動かさない
+        let kept = match asked.filter(|_| allow) {
+            Some(asked) => self.keep_opens(&asked.opens)?,
+            None => true,
+        };
+        let verdict = match (allow, kept) {
+            (true, true) => Verdict::Allow,
+            (true, false) => Verdict::Deny {
+                reason: NOT_KEPT.into(),
+            },
+            (false, _) => Verdict::Deny {
                 reason: text.unwrap_or_else(|| "利用者が断りました".into()),
             },
         };

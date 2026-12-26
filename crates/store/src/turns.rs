@@ -13,6 +13,7 @@ mod detail;
 mod feed;
 mod freeze;
 mod grants;
+mod guarded;
 mod handover;
 mod limit;
 mod names;
@@ -84,6 +85,7 @@ pub use feed::{
 };
 pub use freeze::RepositoryPlace;
 pub use grants::Together;
+pub use guarded::{GuardedPlace, Opens};
 pub use handover::{Again, Before, NoteToGive};
 pub use limit::Limited;
 pub(crate) use notes::LIVE as LIVE_NOTE;

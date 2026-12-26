@@ -412,20 +412,26 @@ fn given(
         });
         let own = kept(row, 3)?;
         let reference: Option<String> = row.get(2)?;
-        let inside = reference
+        let mut inside = reference
             .as_deref()
             .and_then(|one| inside(one, messages, own.enforced()));
+        // 読んでいるTurn自身は、もう読んだものだけでできている。元に数えると、自分のために送れなくなる
+        let itself = |one: &Read| matches!(one, Read::Written { at: from, .. } if *from == at);
+        let turns = reference.as_deref().and_then(|one| turns_of(one, at.0));
+        let turns = turns.map(|turns| turns.minus(&TurnSet::from_ranges([(at.1, at.1)])));
+        if turns.is_some() {
+            inside = inside.map(|all| all.into_iter().filter(|one| !itself(one)).collect());
+        }
         let mut of = vec![];
         match (&reference, &inside) {
             // ACZの中のものは、元のTurnから分かる。確かめた値もあれば、両方を使う
             (_, Some(_)) | (None, _) if own.enforced().is_none() => {}
+            _ if turns.as_ref().is_some_and(TurnSet::is_empty) => {}
             // 確かめたことのない参照は、どこにも送れない
-            _ => of.push(
-                match reference.as_deref().and_then(|one| turns_of(one, at.0)) {
-                    Some(turns) if own.enforced().is_some() => Read::Carried(own.usable(), turns),
-                    _ => Read::Source(own),
-                },
-            ),
+            _ => of.push(match turns {
+                Some(turns) if own.enforced().is_some() => Read::Carried(own.usable(), turns),
+                _ => Read::Source(own),
+            }),
         }
         of.extend(inside.into_iter().flatten());
         let position = u128::from(row.get::<_, i64>(5)?.cast_unsigned());

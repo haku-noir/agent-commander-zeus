@@ -296,3 +296,53 @@ pub fn decide_once(place: &Place, runner: &Runner, resend: &mut dyn FnMut() -> b
     }
     !left.is_empty()
 }
+
+/// 道具が、Codexに送れない場所の中を読むとする判断。番号が `yes` で始まれば許し、`no` で始まれば断り、ほかは利用者に
+/// 尋ねる。問い合わせのない道具も、その場所を読む。
+pub struct Guarding;
+
+/// 開いた、送らない場所
+pub const GUARDED: &str =
+    "SELECT count(*) FROM given_items WHERE section = 'place' AND how = 'opened'";
+/// Turn 1の値が、Codexに送れないか
+pub const NOT_TO_CODEX: &str =
+    "SELECT ifnull(max(ai ->> '$.except.codex'), 'allow') FROM turns WHERE number = 1";
+
+fn guarded_place() -> acz_store::Opens {
+    acz_store::Opens::Places(vec![acz_store::GuardedPlace {
+        path: "C:/fictional/closed".into(),
+        ai: r#"{"all":"allow","except":{"codex":"deny"}}"#.parse().unwrap(),
+    }])
+}
+
+impl acz_runner::Gate for Guarding {
+    fn rule(&self, _: ThreadId, ask: &acz_provider_traits::link::Ask) -> acz_runner::Ruling {
+        match ask.id.0.as_str() {
+            id if id.starts_with("yes") => acz_runner::Ruling::Allow,
+            id if id.starts_with("no") => acz_runner::Ruling::Deny {
+                reason: "決まり".into(),
+            },
+            _ => acz_runner::Ruling::AskPerson {
+                kind: acz_store::ApprovalKind::Run,
+                reasons: vec!["読む".into()],
+            },
+        }
+    }
+
+    fn judge(
+        &self,
+        who: ThreadId,
+        ask: &acz_provider_traits::link::Ask,
+    ) -> (acz_runner::Ruling, acz_store::Opens) {
+        (self.rule(who, ask), guarded_place())
+    }
+
+    fn unasked(
+        &self,
+        _: ThreadId,
+        _: &acz_provider_traits::link::ToolAct,
+        _: &serde_json::Value,
+    ) -> acz_store::Opens {
+        guarded_place()
+    }
+}

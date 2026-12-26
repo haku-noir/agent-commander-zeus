@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -14,11 +14,12 @@ use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Ask, ToolAct};
 use acz_rules::{OriginRefusal, ThreadId, TurnNo, proxy_origin};
 use acz_runner::{Gate, Heard, OpenAs, Ruling};
-use acz_store::{ApprovalKind, GateFacts, Reader, TurnError, Ulid};
+use acz_store::{ApprovalKind, GateFacts, Opens, Reader, TurnError, Ulid};
 use acz_tool_rules::{
     ApprovalMode, AskKind, Cwds, EvalContext, Facts, Given, Judged, McpClass, NoPushList, Origin,
-    RuleOverrides, ToolRuleEngine, Verdict, judge_ask,
+    RuleOverrides, ToolRuleEngine, Verdict, judge_ask, touched,
 };
+use serde_json::Value;
 
 use super::Here;
 use super::shell::ShellLocation;
@@ -48,6 +49,15 @@ fn ask_person(kind: ApprovalKind, reason: &str) -> Ruling {
     }
 }
 
+/// 別のスレッドで行い、[`JUDGING`] まで待つ
+fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tell, told) = channel();
+    let run = move || drop(tell.send(work()));
+    let made = std::thread::Builder::new().name("acz-judge".into());
+    let made = made.spawn(run);
+    made.ok().and_then(|_| told.recv_timeout(JUDGING).ok())
+}
+
 impl RuleGate {
     pub fn new(here: Here, reader: Reader) -> Self {
         Self(Arc::new(Inner {
@@ -61,15 +71,27 @@ impl RuleGate {
 
 impl Gate for RuleGate {
     fn rule(&self, who: ThreadId, ask: &Ask) -> Ruling {
+        self.judge(who, ask).0
+    }
+
+    fn judge(&self, who: ThreadId, ask: &Ask) -> (Ruling, Opens) {
         let cwd = self.0.origin(who, ask);
         let (inner, ask) = (self.0.clone(), ask.clone());
-        let (tell, told) = channel();
-        let judging = move || drop(tell.send(inner.rule(who, &ask, cwd.as_ref())));
-        let made = std::thread::Builder::new()
-            .name("acz-judge".into())
-            .spawn(judging);
-        let ruling = made.ok().and_then(|_| told.recv_timeout(JUDGING).ok());
-        ruling.unwrap_or_else(|| ask_person(ApprovalKind::Run, "規則で判断できなかった"))
+        let judged = in_time(move || inner.rule(who, &ask, cwd.as_ref()));
+        judged.unwrap_or_else(|| {
+            let why = "規則で判断できなかった";
+            (ask_person(ApprovalKind::Run, why), Opens::Unclear)
+        })
+    }
+
+    fn unasked(&self, who: ThreadId, act: &ToolAct, input: &Value) -> Opens {
+        let (inner, act, raw) = (self.0.clone(), act.clone(), input.to_string());
+        in_time(move || match inner.facts(who) {
+            Ok(Some(facts)) => inner.opens(who, &facts, None, &act, &raw),
+            Ok(None) => Opens::default(),
+            Err(_) => Opens::Unclear,
+        })
+        .unwrap_or(Opens::Unclear)
     }
 
     fn hear(&self, who: ThreadId, heard: Heard<'_>) {
@@ -164,20 +186,60 @@ impl Inner {
         ctx.with_frozen(facts.frozen.iter().map(Into::into))
     }
 
-    fn rule(&self, who: ThreadId, ask: &Ask, cwd: Option<&Cwds>) -> Ruling {
+    /// 答えと、許したときに中を読む、送らない場所
+    fn rule(&self, who: ThreadId, ask: &Ask, cwd: Option<&Cwds>) -> (Ruling, Opens) {
         let facts = match self.facts(who) {
             Ok(Some(facts)) => facts,
             Ok(None) => {
                 let reason = "この会話は、もうない".into();
-                return Ruling::Deny { reason };
+                return (Ruling::Deny { reason }, Opens::default());
             }
-            Err(_) => return ask_person(ApprovalKind::Run, "許可の設定を読めない"),
+            Err(_) => {
+                let why = "許可の設定を読めない";
+                return (ask_person(ApprovalKind::Run, why), Opens::Unclear);
+            }
         };
+        let mut ruling = self.rule_by(who, ask, cwd, &facts);
+        if matches!(ruling, Ruling::Deny { .. }) {
+            return (ruling, Opens::default());
+        }
+        let opens = self.opens(who, &facts, cwd, &ask.act, &ask.raw.to_string());
+        if let (Ruling::AskPerson { reasons, .. }, Opens::Places(places)) = (&mut ruling, &opens)
+            && let Some(provider) = &facts.provider
+            && places.iter().any(|place| !place.ai.allows(provider))
+        {
+            reasons.push(format!(
+                "許すと、{provider} に送らない場所の中を読んだものとして、次の応答の前に、送ってよいかの確認で止まる"
+            ));
+        }
+        (ruling, opens)
+    }
+
+    /// 道具が中を読む、送らない場所。許可の判断と、同じ規則で見る
+    fn opens(
+        &self,
+        who: ThreadId,
+        facts: &GateFacts,
+        cwd: Option<&Cwds>,
+        act: &ToolAct,
+        raw: &str,
+    ) -> Opens {
+        if facts.places.is_empty() {
+            return Opens::default();
+        }
+        let ctx = self.context(who, facts);
+        let paths = facts.places.iter().map(|place| place.path.clone().into());
+        let paths: Vec<PathBuf> = paths.collect();
+        let found = touched(&ctx, cwd, act, raw, &paths).into_iter();
+        Opens::Places(found.map(|at| facts.places[at].clone()).collect())
+    }
+
+    fn rule_by(&self, who: ThreadId, ask: &Ask, cwd: Option<&Cwds>, facts: &GateFacts) -> Ruling {
         let (overrides, unread) = match overrides(Path::new(&facts.place)) {
             Some(overrides) => (overrides, false),
             None => (RuleOverrides::default(), true),
         };
-        let ctx = self.context(who, &facts);
+        let ctx = self.context(who, facts);
         // 中身の分からない道具でも、守っている場所が引数に書いてあれば拒否する
         if holds_unknown(&ask.act) {
             let engine = ToolRuleEngine::default().with_overrides(overrides.clone());

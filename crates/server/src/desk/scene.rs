@@ -11,8 +11,8 @@ use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{Provider, Reader as For, ThreadId, TurnNo, wanted};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Remind, Reminder, Scene, ToPrepare};
 use acz_store::{
-    Again, CutTurn, Notice, Programs, Reader, SentLetter, Session, SharedRow, Switching, TurnError,
-    Ulid, Writer,
+    Again, CutTurn, GivenItem, Notice, Programs, Reader, SentLetter, Session, SharedRow, Switching,
+    TurnError, Ulid, Writer,
 };
 use acz_workspace_git::{Reading, Snapshot};
 use serde_json::json;
@@ -20,7 +20,7 @@ use serde_json::json;
 use super::daily::Daily;
 use super::env::pick;
 use super::handover::{self, Dropped, Work};
-use super::reopen::Reopener;
+use super::reopen::{Reopened, Reopener};
 use super::rules::{self, Now, Opened};
 use super::sources::{Ask, LIMIT};
 use super::{Here, Keys, asks, letters, succeed};
@@ -215,6 +215,17 @@ impl TalkScene {
             let inputs = before.unsendable;
             return Err(PrepareError::ConfirmSend { why, inputs });
         }
+        // CLIは、道具を使わなくても、作業フォルダの中を読む
+        let guarded = self.read(|reader| reader.places_around(who));
+        let guarded = guarded.map_err(PrepareError::Materials)?;
+        if guarded.iter().any(|place| !place.ai.allows(&provider)) {
+            return Err(PrepareError::ConfirmSend {
+                why: format!(
+                    "作業フォルダが、{provider} に送らない場所の中にある。作業場所を移るか、ほかのプロバイダに替える"
+                ),
+                inputs: vec![],
+            });
+        }
         let cwd = PathBuf::from(place);
         if !cwd.is_dir() {
             return Err(cannot("作業フォルダがないか、開けない"));
@@ -309,7 +320,20 @@ impl TalkScene {
                 let until = ask.until.checked_sub(MARGIN).unwrap_or(ask.until);
                 self.reopener.reopen(&self.here.data, who, until)
             };
-            let reopen = (!is_second && self.reopener.is_on()).then(|| scope.spawn(reopen));
+            // どの製品もつないでいなければ、開き直すのは、開いてある送らない場所だけ
+            let places = || {
+                let tightened = self
+                    .reopener
+                    .follow_places(&Reader::open(&self.here.data)?)?;
+                Ok(Reopened {
+                    tightened,
+                    ..Reopened::default()
+                })
+            };
+            let reopen = (!is_second).then(|| match self.reopener.is_on() {
+                true => scope.spawn(reopen),
+                false => scope.spawn(places),
+            });
             let both = self.here.sources.read(&ask, knows);
             (both, reopen.map(|reopen| reopen.join()))
         });
@@ -367,6 +391,7 @@ impl TalkScene {
             Some(changed) => given.extend(rules::given(changed, true)),
             None => given.extend(rules::given(rules, false)),
         }
+        given.extend(guarded.iter().map(GivenItem::place));
         self.look(who, turn.turn, &cwd);
         Ok(Some(Ready {
             open: OpenAs {
