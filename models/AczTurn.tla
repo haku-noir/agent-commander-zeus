@@ -1,7 +1,7 @@
 ------------------------------ MODULE AczTurn ------------------------------
 (***************************************************************************)
 (* ACZ の Turn と配送のモデル。docs/DETAIL.md の 4 章（T1〜T15）と、         *)
-(* 5 章のうち依頼と返信（M1、M2）を写す。                                   *)
+(* 5 章のうち依頼と返信（M1、M2）を写す。巻き戻し（T16）も写す。            *)
 (* スレッド A が依頼する側、B が受ける側。A は u1 の応答中に依頼 req を送り、*)
 (* B は req の応答中に返信 rep を返す。                                     *)
 (***************************************************************************)
@@ -18,6 +18,7 @@ CONSTANTS
   MaxCarry,    \* 差し込みが読まれずに応答が終わることがあるか（0 か 1）
   MaxFail,     \* 書けなかったか、書けたか分からない回数の上限
   MaxLimit,    \* 利用上限で応答が終わる回数の上限（0 か 1）
+  MaxRewind,   \* 利用者が巻き戻す回数の上限（0 か 1）
   Bug          \* わざと誤らせる箇所。"none" なら設計のとおり
 
 VARIABLES
@@ -28,7 +29,7 @@ VARIABLES
   used,        \* 回数の記録
   pend,        \* 保存したが、まだ相手の待ちに入れていないメッセージ（誤らせた版だけで使う）
   wake,        \* 実行係を起こす合図（誤らせた版だけで使う）
-  got, again,  \* 確かめるための値。プロバイダに届いた回数と、利用者が送り直した回数
+  got, again,  \* 確かめるための値。プロバイダに届いた回数と、送り直したか、もう一度届けると決めた回数
   read         \* 確かめるための値。プロバイダが「始めた」と知らせた入力
 
 vars == <<turns, holds, up, steer, used, pend, wake, got, again, read>>
@@ -40,9 +41,11 @@ First   == Inputs \ {"req"}      \* 次に送る Turn に入れるもの。依�
 
 \* prep は、組み立てた文章に入っている入力。空なら準備していない。
 \* sep は、入力ごとに番号が違うこと（読まれなかった差し込みを引き継いだ Turn）
-\* re は、利用者が送り直した入力（T11）。空でない Turn は、ほかの待ちより先に送る。その入力を後で取り下げても変わらない
+\* re は、利用者が送り直した入力（T11）と、巻き戻しでもう一度届ける入力（T16）。空でない Turn は、ほかの待ちより先に
+\* 送る。その入力を後で取り下げても変わらない
+\* un は、巻き戻しで取り消した印
 New(ins)  == [st |-> "waiting", ins |-> ins, prep |-> {}, ack |-> FALSE,
-              wrote |-> FALSE, retried |-> FALSE, sep |-> FALSE, re |-> {}]
+              wrote |-> FALSE, retried |-> FALSE, sep |-> FALSE, re |-> {}, un |-> FALSE]
 Again(ins) == [New(ins) EXCEPT !.re = ins]
 Ended     == {"completed", "interrupted"}
 Has(t, s) == \E n \in DOMAIN turns[t] : turns[t][n].st = s
@@ -71,7 +74,8 @@ Init ==
   /\ up = TRUE
   /\ steer = [x \in Extra |-> [st |-> "none", at |-> 0]]
   /\ used = [crash |-> 0, stop |-> 0, self |-> 0, resend |-> 0, drop |-> 0,
-              fail |-> 0, limit |-> 0, owed |-> {}, arrived |-> {}, gone |-> {}]
+              fail |-> 0, limit |-> 0, owed |-> {}, arrived |-> {}, gone |-> {},
+              rewind |-> 0, from |-> 0, rew |-> {}]  \* from は依頼を書いた A の Turn、rew は巻き戻しで会話から外れた入力
   /\ pend = {}
   /\ wake = [t \in Threads |-> FALSE]
   /\ got = [i \in Inputs |-> 0]
@@ -397,13 +401,42 @@ Drop(t, n, i) ==
   /\ Signal(t)
   /\ UNCHANGED <<holds, up, steer, pend, got, again, read>>
 
+\* T16 巻き戻し。応答した順は持たないので、番号の順で代える：戻る先より後の、終わった Turn を全部取り消す。
+\* 取り消した Turn に届いた入力のうち、前から待っていたもの（終わっていない依頼と、残る Turn から出した依頼への返信）は、
+\* もう一度届ける。ほかは会話から外れる。上限の続きとは組み合わせない
+Rewind(t) ==
+  /\ up /\ used.rewind < MaxRewind
+  /\ Sent(t) = {} /\ ~Has(t, "unknown")
+  /\ t = "A" => \A x \in Extra : steer[x].st # "unknown"
+  /\ LET done == {n \in DOMAIN turns[t] : turns[t][n].st \in Ended /\ ~turns[t][n].un} IN
+     \E m \in done :
+       LET S == {n \in done : n > m}
+           aside == {x \in Extra : t = "A" /\ steer[x].st = "accepted" /\ steer[x].at \in S}
+           read_there == UNION {turns[t][n].ins : n \in S} \cup aside
+           owed == {i \in read_there : \/ i = "req" /\ "rep" \notin used.arrived
+                                       \/ i = "rep" /\ used.from \notin S}
+           given == IF Bug = "rewind_drops" THEN {} ELSE owed     \* 誤らせた版：もう一度届けない
+           marked == NoPrep([n \in DOMAIN turns[t] |->
+                              IF n \in S THEN [turns[t][n] EXCEPT !.un = TRUE] ELSE turns[t][n]])
+           after == IF given = {} THEN marked ELSE Append(marked, Again(given))
+       IN /\ S # {}
+          /\ turns' = [turns EXCEPT ![t] = after]
+          /\ holds' = IF \E n \in DOMAIN after : after[n].st = "waiting"
+                      THEN [holds EXCEPT ![t] = @ \cup {"stopped"}] ELSE holds
+          /\ steer' = [x \in Extra |-> IF x \in aside THEN [steer[x] EXCEPT !.st = "undone"] ELSE steer[x]]
+          /\ used' = [used EXCEPT !.rewind = @ + 1, !.owed = @ \ {t}, !.rew = @ \cup (read_there \ owed)]
+          /\ again' = [i \in Inputs |-> IF i \in given THEN again[i] + 1 ELSE again[i]]
+  /\ Signal(t)
+  /\ UNCHANGED <<up, pend, got, read>>
+
 --------------------------------------------------------------------------
 Working(t, i) == \E n \in Sent(t) : turns[t][n].ack /\ i \in turns[t][n].ins
 
 \* M1・M2 メッセージの保存と、相手の待ちに入ることを、一度に行う
 Send(from, i, cause, to) ==
   /\ up /\ Working(from, cause) /\ i \notin used.arrived
-  /\ used' = [used EXCEPT !.arrived = @ \cup {i}]
+  /\ used' = [used EXCEPT !.arrived = @ \cup {i},
+                          !.from = IF i = "req" /\ MaxRewind > 0 THEN Min(Sent(from)) ELSE @]
   /\ CASE Bug = "split_delivery" -> pend' = pend \cup {[i |-> i, to |-> to]} /\ UNCHANGED <<turns, wake>>
        [] Bug = "drop_when_busy" /\ Sent(to) # {} -> UNCHANGED <<turns, wake, pend>>
        [] OTHER -> turns' = [turns EXCEPT ![to] = Place(@, i)] /\ Signal(to) /\ UNCHANGED pend
@@ -429,6 +462,7 @@ Next ==
                         \/ \E why \in {"stopped", "recovery"} : Release(t, why)
                         \/ \E n \in DOMAIN turns[t] : \E r \in BOOLEAN : Decide(t, n, r)
                         \/ \E n \in DOMAIN turns[t] : \E i \in turns[t][n].ins : Drop(t, n, i)
+                        \/ Rewind(t)
   \/ Crash \/ Restart
   \/ \E x \in Extra : \/ SteerSave(x) \/ SteerWrite(x) \/ SteerAccepted(x) \/ SteerRejected(x) \/ SteerLost(x)
                       \/ SteerFails(x)
@@ -438,11 +472,13 @@ Next ==
 --------------------------------------------------------------------------
 \* 安全の性質
 Places(i) == {<<t, n>> \in Threads \X (1..12) : n \in DOMAIN turns[t] /\ i \in turns[t][n].ins}
+Live(i)   == {p \in Places(i) : ~turns[p[1]][p[2]].un}
 Aside(i)  == IF i \in Extra /\ steer[i].st \in {"saving", "written", "accepted", "unknown"} THEN 1 ELSE 0
 
 ACZ1 == \A t \in Threads : \A n \in DOMAIN turns[t] : turns[t][n].wrote => turns[t][n].st # "waiting"
 ACZ2 == \A i \in Inputs : got[i] <= 1 + again[i]
-ACZ3 == \A i \in used.arrived \ used.gone : Cardinality(Places(i)) + Aside(i) >= 1
+\* 巻き戻しで会話から外れたもののほかは、取り消していない所にある
+ACZ3 == \A i \in used.arrived \ (used.gone \cup used.rew) : Cardinality(Live(i)) + Aside(i) >= 1
 ACZ4 == \A t \in Threads : Cardinality(Sent(t)) <= 1
 Done == \A t \in Threads : \A n \in DOMAIN turns[t] : turns[t][n].st = "completed" => turns[t][n].ack
 
@@ -490,5 +526,5 @@ SpecUser == Spec /\ People
 NoWait(t) == \A n \in DOMAIN turns[t] : turns[t][n].st # "waiting"
 ACZ5  == \A t \in Threads : <>[](up /\ holds[t] = {}) => <>[]NoWait(t)
 Over(i) == \A p \in Places(i) : turns[p[1]][p[2]].st \in Ended
-ACZ12 == ("rep" \in used.arrived) ~> ((Places("rep") # {} /\ Over("rep")) \/ "rep" \in used.gone)
+ACZ12 == ("rep" \in used.arrived) ~> ((Live("rep") # {} /\ Over("rep")) \/ "rep" \in used.gone \cup used.rew)
 =============================================================================

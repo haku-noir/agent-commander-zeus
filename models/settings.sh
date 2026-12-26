@@ -16,6 +16,7 @@ CONSTANTS
   MaxCarry = ${12:-0}
   MaxFail = ${13:-0}
   MaxLimit = ${14:-0}
+  MaxRewind = ${15:-0}
   Bug = "$8"
 INVARIANTS ACZ1 ACZ2 ACZ3 ACZ4 Done ReadOnly
 PROPERTIES ACZ6 ACZ7 ACZ8 NoSteerHeld Dropped NoResumeHeld ResentFirst ${10}
@@ -70,6 +71,10 @@ cfg b16_unsure_requeue 0 0 0 0 0 '{"u1"}'       unsure_requeue Spec "" 0 0 1
 cfg b17_resume_twice   0 0 0 0 0 '{"u1"}'       resume_twice Spec "" 0 0 0 1
 cfg b18_resume_when_held 0 1 0 0 0 '{"u1"}'     resume_when_held Spec "" 0 0 0 1
 
+#   巻き戻しを入れたもの                                                    最後が、巻き戻しの回数
+cfg r1_rewind_steer    1 1 1 0 1 '{"u1"}'       none Spec     "" 0 0 0 0 1
+cfg r2_rewind_live     1 1 0 0 1 '{"u1"}'       none SpecUser "ACZ5 ACZ12" 0 0 0 0 1
+cfg b21_rewind_drops   0 0 0 0 0 '{"u1"}'       rewind_drops Spec "" 0 0 0 0 1
 #   わざと決まりを外したもの
 cfg b1_write_first         1 0 0 0 0 '{"u1"}' write_first Spec ""
 cfg b2_requeue             1 0 0 0 0 '{"u1"}' requeue_on_restart Spec ""
