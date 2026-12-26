@@ -160,6 +160,8 @@ CREATE TRIGGER approvals_no_delete BEFORE DELETE ON approvals
 WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
 BEGIN SELECT RAISE(ABORT, 'ACZ-31: 許可の記録は消せない'); END;
 
+-- 値の見直しで、問いの答えの届いた先を探す
+CREATE INDEX approvals_asked ON approvals (thread_id, turn) WHERE kind = 'ask';
 -- 答えを待つ許可を、判断のたびに探す
 CREATE INDEX approvals_waiting ON approvals (thread_id, turn) WHERE state = 'waiting';
 

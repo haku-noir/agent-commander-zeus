@@ -15,6 +15,7 @@ use super::notes;
 use super::read::rows;
 use super::{GivenItem, How, TurnError};
 use crate::db::Reader;
+use crate::follow::Known;
 use crate::values::{Computed, ranges};
 use crate::{AiValue, Ulid};
 
@@ -115,24 +116,18 @@ impl Reader {
         was_read(&self.conn, &id(who.0), Some(session.to_string()))
     }
 
-    /// 保存してある、会話の今の値。会話の値と、最後に応答したTurnの値
+    /// 会話の今の値。会話の値と、最後に応答したTurnの値
     pub fn value_now(&self, who: ThreadId) -> Result<AiValue, TurnError> {
-        let sql = "SELECT ai, (SELECT ai FROM turns WHERE thread_id = threads.id AND answer_order IS NOT NULL
-                       ORDER BY answer_order DESC LIMIT 1),
-                   EXISTS (SELECT 1 FROM turns WHERE thread_id = threads.id AND answer_order IS NOT NULL)
-                   FROM threads WHERE id = ?1";
-        let read = |text: Option<String>| text.and_then(|text| text.parse().ok());
-        let mut find = self.conn.prepare_cached(sql)?;
-        Ok(find.query_row([id(who.0)], |row| {
-            let own: Option<AiValue> = read(row.get(0)?);
-            let own = own.unwrap_or_else(AiValue::closed);
-            let last: Option<AiValue> = read(row.get(1)?);
-            Ok(match (last, row.get(2)?) {
-                (Some(last), _) => own.strictest(&last),
-                (None, true) => AiValue::closed(),
-                (None, false) => own,
-            })
-        })?)
+        let me = &id(who.0);
+        let tx = self.conn.unchecked_transaction()?;
+        let sql = "SELECT number FROM turns WHERE thread_id = ?1 AND answer_order IS NOT NULL
+                   ORDER BY answer_order DESC LIMIT 1";
+        let last: Option<i64> = tx.query_row(sql, [me], |row| row.get(0)).optional()?;
+        let sql = "SELECT ai FROM threads WHERE id = ?1";
+        Ok(match last {
+            Some(last) => Known::read(&tx)?.turn(me, last)?,
+            None => tx.query_row(sql, [me], |row| row.get(0))?,
+        })
     }
 
     /// 現在地に反映していない会話の量（バイト）。前に更新を頼んだ後の分だけを数え、たまるまでは、また頼まない

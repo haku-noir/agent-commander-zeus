@@ -13,8 +13,8 @@ use super::{
 use crate::StoreError;
 use crate::ai::AiValue;
 use crate::db::Reader;
+use crate::follow::Known;
 use crate::turns::ADDED;
-use crate::values::Computed;
 
 /// 一度に返す `turns` の大きさ。一つのTurnだけでこれを超えるときは、そのTurnだけを返す
 const MOST_BYTES: usize = 256 * 1024;
@@ -119,7 +119,7 @@ impl Reader {
         let shot = self.conn.unchecked_transaction()?;
         let shot = Shot {
             conn: &shot,
-            values: Computed::read(&shot)?,
+            values: Known::read(&shot)?,
             reading,
         };
         let talk = shot.talk(&id)?.ok_or(OpenError::NotFound)?;
@@ -203,7 +203,7 @@ impl Shot<'_> {
                 no,
                 state: row.get(1)?,
                 undone: row.get(2)?,
-                ai: self.values.turn(id, no),
+                ai: AiValue::closed(),
                 at,
                 created_at: created,
                 sent_at: sent,
@@ -212,7 +212,10 @@ impl Shot<'_> {
                 model: row.get(8)?,
             })
         })?;
-        let turns = turns.collect::<Result<Vec<_>, _>>()?;
+        let mut turns = turns.collect::<Result<Vec<Head>, _>>()?;
+        for turn in &mut turns {
+            turn.ai = self.values.turn(id, turn.no)?;
+        }
         if range.is_none() {
             // 失われた番号は、範囲で尋ねられたときだけ示す。戻すと、とても大きく飛ぶことがある
             let (lost, beyond) = (vec![], false);
@@ -439,7 +442,7 @@ impl Shot<'_> {
             "kind": "thread", "name": veil(&name), "actor": self.actor_of(&thread)?,
             "message": format!("acz:message/{message}"),
         });
-        let from = self.values.turn(&thread, turn);
+        let from = self.values.turn(&thread, turn)?;
         let seen = to_rules(&from).readable(&self.reading.reader);
         let hidden =
             self.reading.reader != acz_rules::Reader::Human && !(seen && covers(own, &from));
@@ -461,7 +464,7 @@ impl Shot<'_> {
 }
 
 /// 利用者の、WMHの担当。まだ結んでいなければ `None`
-fn person(conn: &Connection) -> Result<Option<String>, OpenError> {
+pub(crate) fn person(conn: &Connection) -> Result<Option<String>, OpenError> {
     let sql = "SELECT value FROM settings WHERE key = 'user_actor'";
     let mut read = conn.prepare_cached(sql)?;
     let found: Option<String> = read.query_row([], |row| row.get(0)).optional()?;

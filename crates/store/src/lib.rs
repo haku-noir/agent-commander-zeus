@@ -28,6 +28,7 @@ mod db;
 mod digest;
 mod error;
 mod export;
+mod follow;
 mod id;
 mod journal;
 mod keep;
@@ -95,8 +96,8 @@ pub use turns::{
     NewProfile, NewThread, NewWord, NewWorkspace, NoteBy, NoteEntry, NoteRow, NoteVersion,
     NoticeRow, Page, ProfileChange, ProfileContent, ProfileRow, PushRow, Replied, RepositoryChange,
     RepositoryPlace, RepositoryRow, RunAs, RunChoice, SendEnd, SentLetter, SettingChange,
-    SharedRow, StoredRef, ThreadChange, ThreadRow, ToSend, Together, ToldRules, TurnRow,
-    UnsettledPush, VersionRow, WordRow, WorkspaceRow, note_kind_name, note_kind_named,
+    SharedRow, StoredRef, ThreadChange, ThreadRow, ThreadValue, ToSend, Together, ToldRules,
+    TurnRow, UnsettledPush, VersionRow, WordRow, WorkspaceRow, note_kind_name, note_kind_named,
     permissions_named, push_step_name, send_why_words,
 };
 pub use turns::{

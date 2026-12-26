@@ -339,7 +339,7 @@ fn known(conn: &Connection, me: &str, turn: i64) -> Result<BTreeMap<String, AiVa
     let mut rows = find.query(params![me, turn])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
-        let ai = from_rules(&values::letter(conn, &id)?);
+        let ai = from_rules(&values::letter(conn, &id, me)?);
         add(&mut all, format!("acz:message/{id}"), ai);
     }
     Ok(all)

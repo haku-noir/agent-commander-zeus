@@ -263,6 +263,8 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", one("close")),
         ("POST", one("release")),
         ("POST", one("resolve")),
+        ("GET", one("value")),
+        ("PUT", one("value")),
         ("GET", "/api/v1/actors".into()),
         ("POST", one("actor")),
         ("POST", one("continue")),
@@ -491,6 +493,13 @@ fn acz_56_every_change_is_done_once() {
     twice("POST", "/api/v1/threads", new, json!({ "provider": "agy" }));
     let model = json!({ "model": "m2" });
     twice("PATCH", &house.thread(""), model, json!({ "model": null }));
+    let value = json!({ "ai": { "all": "allow", "except": { "agy": "deny" } } });
+    twice(
+        "PUT",
+        &house.thread("value"),
+        value,
+        json!({ "ai": { "all": "deny" } }),
+    );
     for (method, path, mut note, other) in [
         (
             "PUT",

@@ -7,7 +7,7 @@ use super::{More, OpenError, Opened, Reading, Shot, actor};
 use crate::Ulid;
 use crate::backup::position;
 use crate::db::{Reader, generation};
-use crate::values::Computed;
+use crate::follow::Known;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
@@ -96,7 +96,7 @@ impl Reader {
                 if shot.is_none() {
                     shot = Some(Shot {
                         conn: &conn,
-                        values: Computed::read(&conn)?,
+                        values: Known::read(&conn)?,
                         reading,
                     });
                 }
@@ -136,6 +136,9 @@ impl Shot<'_> {
             .conn
             .prepare_cached(erased)
             .and_then(|mut read| read.exists([thread]));
-        erased.is_ok_and(|erased| !erased) && self.allows(&self.values.thread(thread))
+        erased.is_ok_and(|erased| !erased) && {
+            let whole = self.values.thread(thread);
+            whole.is_ok_and(|whole| self.allows(&whole))
+        }
     }
 }
