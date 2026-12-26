@@ -138,6 +138,7 @@
 - **続ける、替える**：残るものと失われるものがあれば、会話を止める前に `blocked` で断り、`needs` に `accept`、`detail` に `inputs`（前の会話に残る利用者の入力の数）、`unrecorded`（替えるときの、未記録の決定の数）、`background`（裏の処理が失われるか）を入れる。`accept` を真にして、同じ操作IDで行える。答えの `items` の初めが新しい会話で、`inputs_left` が残した入力の数。
 - CLIが終わるのが間に合わなければ `unavailable`。前の会話は止まっていて、担当は移っていない。同じ操作IDで、続きから行える。
 - 利用者の担当を結んでいなければ `needs` に `user_actor`。知らせの種類は、`actor_refused`（断られた。`code`）と `actor_free`（待つのをやめた後に登録できた。`actor`）。
+- WMHとKBPで決まったことに関わる知らせは、`ruling_without_talk`（届ける会話がない。`ref`、`title`）と `awaited_hidden`（会話が答えを待っているものを、どのプロバイダにも送れない。`ref` は、どれか分からなければ `null`）。会話には見せない。
 
 ### 会話からの操作
 

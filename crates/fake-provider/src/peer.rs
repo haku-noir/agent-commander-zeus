@@ -1,7 +1,10 @@
 //! 試験用の偽の `wmh` と `kbp`。設定のフォルダ（`WMH_CONFIG`、`KBP_CONFIG`）にある台本のとおりに答える。
 //!
 //! 台本は `fake-wmh.json`、`fake-kbp.json`。操作の名前ごとに、答えか、呼ばれた順の答えの並び（足りなければ、最後のもの）を
-//! 書く。書いていない `version` と `actor add` は、約束どおりに答える。
+//! 書く。`<操作> <参照>`、`<操作> <参照> <読む相手>` と書けば、その参照と相手のときだけの答えになる。
+//!
+//! 書いていない `version`、`actor add`、`changes`、`links` は、約束どおりに
+//! 答える。後の二つは、何もないと答える。
 //!
 //! | 項目 | 動き |
 //! |---|---|
@@ -45,6 +48,22 @@ fn operation(argv: &[String]) -> String {
     let words = argv.iter().take_while(|word| !word.starts_with("--"));
     let words = words.filter(|word| !word.contains(':'));
     words.cloned().collect::<Vec<_>>().join(" ")
+}
+
+/// 台本の、どの項目で答えるか。`<操作> <参照> <読む相手>`、`<操作> <参照>`、`<操作>` の順に探す。参照は、操作の後の初めの語。
+fn named(script: &Value, operation: &str, argv: &[String]) -> String {
+    let mut words = argv.iter().take_while(|word| !word.starts_with("--"));
+    let reference = words.find(|word| word.contains(':'));
+    let at = argv.iter().position(|word| word == "--for");
+    let reader = at.and_then(|at| argv.get(at + 1));
+    let one = reference.map(|reference| format!("{operation} {reference}"));
+    let both = one
+        .as_ref()
+        .zip(reader)
+        .map(|(one, reader)| format!("{one} {reader}"));
+    let all = [both, one].into_iter().flatten();
+    let mut all = all.filter(|key| !script[key].is_null());
+    all.next().unwrap_or_else(|| operation.into())
 }
 
 fn hang() -> ! {
@@ -92,9 +111,10 @@ pub fn run(name: &str) {
 
     let script = std::fs::read(config.join(format!("fake-{name}.json"))).unwrap_or_default();
     let script: Value = serde_json::from_slice(&script).unwrap_or(Value::Null);
-    let say = match &script[&operation] {
+    let key = named(&script, &operation, &argv);
+    let say = match &script[&key] {
         Value::Array(all) => all[count.min(all.len() - 1)].clone(),
-        Value::Null => usual(&operation, &argv),
+        Value::Null => usual(name, &operation, &argv),
         one => one.clone(),
     };
     if let Some(wait) = say["wait_ms"].as_u64() {
@@ -143,7 +163,7 @@ pub fn run(name: &str) {
     std::process::exit(say["exit"].as_i64().unwrap_or(usual) as i32);
 }
 
-fn usual(operation: &str, argv: &[String]) -> Value {
+fn usual(name: &str, operation: &str, argv: &[String]) -> Value {
     let data = match operation {
         "version" => json!({ "product": "0.1.0", "contract": "0.9", "schema": 1 }),
         // 同じ操作IDなら、同じ担当
@@ -151,6 +171,11 @@ fn usual(operation: &str, argv: &[String]) -> Value {
             let at = argv.iter().position(|word| word == "--op").unwrap();
             json!({ "items": [{ "ref": format!("wmh:actor/{}", argv[at + 1]), "state": "active", "made": true }] })
         }
+        "changes" => json!({ "position": "試験:1", "items": [] }),
+        "links" => match argv.iter().any(|word| word.starts_with("acz:thread/")) && name == "kbp" {
+            true => json!({ "results": [{ "items": [] }] }),
+            false => json!({ "items": [] }),
+        },
         _ => return json!({ "error": ["unsupported", "台本にない"], "exit": 2 }),
     };
     json!({ "data": data })

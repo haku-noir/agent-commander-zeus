@@ -421,7 +421,11 @@ fn matched(reply: &Reply, known: &[String]) -> Result<Found, String> {
                 gist: text("summary"),
                 closes: vec![],
             },
-            value: value(&one["ai"]),
+            value: match warned("stale_source") {
+                // KBPが、元の値を確かめ直せなかった。今、確かめたことにはしない
+                true => super::feed::value(&one["ai"], true),
+                false => value(&one["ai"]),
+            },
         });
     }
     Ok(found)

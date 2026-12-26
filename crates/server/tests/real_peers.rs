@@ -397,6 +397,93 @@ fn a_task_and_knowledge_reach_the_receiver_and_its_records_say_where() {
     eprintln!("Taskと知識を読む時間：{}", times(took));
 }
 
+/// 会話が本物のWMHに問いを出し、利用者が端末で答えると、その会話に、中身が一度だけ届く。質問返しと確定も、それぞれ届く
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn acz_30_what_the_user_decides_in_wmh_reaches_the_talk_that_asked() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let rest = std::fs::read_to_string(house.at("conf/rest.toml")).unwrap();
+    assert!(rest.contains("[intervals]\n"));
+    let quick = "[intervals]\nchanges_viewing_seconds = 0.2\nchanges_waiting_seconds = 0.2\n";
+    let quick = rest.replace("[intervals]\n", quick);
+    std::fs::write(house.at("conf/rest.toml"), quick).unwrap();
+    let ask = ["wmh", "question", "ask", "--input", "ask.json", "--json"];
+    let script = Kind::Claude.begin(Script::new());
+    let script = script
+        .with(json!({ "do": "run", "argv": ask }))
+        .then("complete");
+    let script = (0..4).fold(script, |script, _| {
+        Kind::Claude.begin(script).then("complete")
+    });
+    house.set_script(&script);
+    let live = house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let new = json!({ "workspace": house.one("SELECT id FROM workspaces"), "actor": "new",
+        "actor_name": "担当1", "provider": "claude" });
+    let made = real.post("/api/v1/threads", new);
+    let thread = made["items"][0]["ref"].as_str().unwrap();
+    let thread = thread.rsplit('/').next().unwrap();
+    house.until("SELECT count(*) FROM thread_actors", "1");
+    let question = json!({ "kind": "decide", "to": admin, "title": "架空の問い", "text": "どちらにするか",
+        "options": [{ "label": "甲" }, { "label": "乙" }],
+        "ai": serde_json::from_str::<Value>(NO_CODEX).unwrap() });
+    std::fs::write(house.at("work/ask.json"), question.to_string()).unwrap();
+    real.post(
+        &format!("/api/v1/threads/{thread}/inputs"),
+        json!({ "text": "尋ねて" }),
+    );
+    let asked = "SELECT count(*) FROM awaited WHERE ended_at IS NULL";
+    house.until(asked, "1");
+    let target = house.one("SELECT target_ref FROM awaited");
+    let shared = ["--as", &admin, "--for", "human"];
+    let rev = || {
+        let shown = real.run(
+            "wmh",
+            &[&["show", &target], &shared[..]].concat(),
+            Value::Null,
+        );
+        shown["items"][0]["rev"].to_string()
+    };
+    let decide = |operation: &str, input: Value| {
+        let rev = rev();
+        let args = ["question", operation, &target, "--expect", &rev];
+        real.run("wmh", &[&args, &shared[..]].concat(), input);
+    };
+    let state =
+        |number: u32| format!("SELECT group_concat(state) FROM turns WHERE number = {number}");
+    decide("answer", json!({ "kind": "counter", "text": "急ぎますか" }));
+    house.until(&state(2), "completed");
+    assert_eq!(house.one(asked), "1", "質問返しでは、まだ待っている");
+    let began = Instant::now();
+    decide("conclude", json!({ "choice": 1, "text": "甲で進める" }));
+    house.until(&state(3), "completed");
+    eprintln!("確定から、会話が応答を終えるまで：{:?}", began.elapsed());
+    house.until(asked, "0");
+
+    let got = house.records.of("stdin");
+    let got: Vec<String> = got.iter().map(Value::to_string).collect();
+    let having = |words: &str| got.iter().filter(|one| one.contains(words)).count();
+    assert_eq!(
+        (having("質問：急ぎますか"), having("選んだもの：甲")),
+        (1, 1),
+        "{got:?}"
+    );
+    assert_eq!(
+        house.one(
+            "SELECT count(*) || group_concat(DISTINCT kind) FROM turn_inputs WHERE kind <> 'user'"
+        ),
+        "2wmh"
+    );
+    let value = "SELECT ai FROM turns WHERE number = 3";
+    assert_eq!(house.one(value), NO_CODEX);
+    let position = house.one("SELECT position FROM feed_positions WHERE product = 'wmh'");
+    let now = real.run("wmh", &[&["changes"], &shared[..]].concat(), Value::Null);
+    assert_eq!(now["position"], position.as_str());
+    drop(live);
+}
+
 /// つないでから、担当のある会話を作り、エージェントが本物の `wmh` と `kbp` で制限のあるものを読む。読んだ値が、Turnに
 /// 残る
 #[test]

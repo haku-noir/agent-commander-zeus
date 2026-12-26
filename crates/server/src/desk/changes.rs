@@ -128,6 +128,11 @@ impl Changes {
         });
     }
 
+    /// つながっている画面があるか。
+    pub fn is_watched(&self) -> bool {
+        self.told.receiver_count() > 0
+    }
+
     /// 実行係からの知らせ。
     pub fn hear(&self, news: &News) {
         match news {

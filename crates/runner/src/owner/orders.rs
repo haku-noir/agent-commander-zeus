@@ -282,6 +282,14 @@ impl Owner {
             }
             Err(why) => return Ok(Err(why)),
         };
+        if matches!(source, Source::Wmh | Source::Kbp) {
+            // 渡すものの値を、書く前に、会話の値のファイルにも足す
+            let who = self.who;
+            self.shared.db.with(|writer| {
+                let _ = writer.tell_given(who)?;
+                Ok(())
+            })?;
+        }
         let permit = acts.into_iter().find_map(|act| match act {
             Act::Write(permit) => Some(permit),
             Act::Prepare { .. } | Act::DropPrep(_) | Act::StopProvider { .. } => None,

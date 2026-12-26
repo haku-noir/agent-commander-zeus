@@ -294,6 +294,7 @@ fn save(
     let linked = linked.iter().any(|name| name == product.name());
     peers(desk)?.link(product, linked);
     desk.actors.wake();
+    desk.feeds.wake();
     desk.changes.tell(Change::Settings);
     Ok(Json(done.into()))
 }
