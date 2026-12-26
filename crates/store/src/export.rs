@@ -350,7 +350,7 @@ pub(crate) const LEFT_OUT: &[(&str, &str, &str)] = &[
     (
         "ほかの製品の変化を、どこまで読んだか",
         "feed_positions",
-        "product purpose position updated_at",
+        "product purpose position updated_at generation",
     ),
     (
         "届けた知らせの控え",

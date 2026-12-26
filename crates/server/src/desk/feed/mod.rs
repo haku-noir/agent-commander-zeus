@@ -30,14 +30,17 @@ use serde_json::{Value, json};
 
 use super::changes::{Change, thread};
 use super::peers::{Call, Failed, Mark, Peers, Product, Reply};
+use super::reopen::Reopener;
+use super::reread::{PAGE, is_refused, pages};
 use super::talks::Talks;
 use record::{Looked, Record, look};
 
 /// 尋ね直すまでの間。2倍ずつ延ばす。
 const FIRST: Duration = Duration::from_secs(1);
 const LONGEST: Duration = Duration::from_secs(60);
+/// 控えから戻した後に、読み終えられなかったとき、次に読むまで。会話が止まっているので、短くする。
+const AGAIN: Duration = Duration::from_secs(5);
 /// 一回の呼び出しで返させる件数と、続けて読むページの上限。
-const PAGE: &str = "200";
 const PAGES: usize = 1000;
 /// `show` に一度に渡せる参照の数。
 const AT_ONCE: usize = 50;
@@ -83,6 +86,7 @@ impl Waking {
         self,
         peers: Option<&Peers>,
         talks: &Talks,
+        reopener: &Reopener,
         rhythm: Rhythm,
         read: impl Fn() -> Result<Reader, String>,
     ) -> Result<(), String> {
@@ -90,7 +94,13 @@ impl Waking {
             return Ok(());
         };
         for (product, waking) in Product::ALL.into_iter().zip(self.0) {
-            let mut feed = Feed::new(product, peers.clone(), talks.clone(), read()?);
+            let mut feed = Feed::new(
+                product,
+                peers.clone(),
+                talks.clone(),
+                reopener.clone(),
+                read()?,
+            );
             std::thread::Builder::new()
                 .name(format!("acz-feed-{}", product.name()))
                 .spawn(move || feed.run(rhythm, &waking))
@@ -118,10 +128,11 @@ pub struct Feed {
     product: Product,
     peers: Peers,
     talks: Talks,
+    reopener: Reopener,
     reader: Reader,
     /// 尋ねた回数と、次に尋ねる時刻
     tries: HashMap<(ThreadId, TurnNo), (u32, Instant)>,
-    /// この実行ファイルは、`changes` か `links` を扱えない。入れ替わるまで呼ばない
+    /// この実行ファイルは、`links` を扱えない。入れ替わるまで呼ばない。`changes` の分は、値の読み直しと一緒に覚える
     unable: BTreeMap<&'static str, Option<Mark>>,
 }
 
@@ -178,11 +189,18 @@ fn hidden_notice(target: Option<Target>, who: ThreadId) -> Notice {
 }
 
 impl Feed {
-    pub fn new(product: Product, peers: Peers, talks: Talks, reader: Reader) -> Self {
+    pub fn new(
+        product: Product,
+        peers: Peers,
+        talks: Talks,
+        reopener: Reopener,
+        reader: Reader,
+    ) -> Self {
         Self {
             product,
             peers,
             talks,
+            reopener,
             reader,
             tries: HashMap::new(),
             unable: BTreeMap::new(),
@@ -197,8 +215,9 @@ impl Feed {
             }
             let every = self.every(rhythm);
             let due = every.is_some_and(|every| last.is_none_or(|last| last.elapsed() >= every));
-            if due || self.has_no_position() {
-                if self.read() == Round::Over {
+            let unread = self.is_unread();
+            if due || unread || self.has_no_position() {
+                if self.read() == Round::Over || self.values() == Round::Over {
                     return;
                 }
                 last = Some(Instant::now());
@@ -206,6 +225,9 @@ impl Feed {
             // 画面が開いたことの合図はない。開いた画面には、この間隔までに気付く
             let mut wait = rhythm.viewing.min(rhythm.waiting);
             let next = self.tries.values().map(|(_, at)| *at).min();
+            if unread {
+                wait = wait.min(AGAIN);
+            }
             if let Some(next) = next {
                 wait = wait.min(next.saturating_duration_since(Instant::now()));
             }
@@ -234,6 +256,13 @@ impl Feed {
     // ── 呼び出し ──
 
     fn is_on(&self, operation: &'static str) -> bool {
+        if operation == "changes"
+            && !self
+                .reopener
+                .can_hear(self.product, &self.peers.mark(self.product))
+        {
+            return false;
+        }
         let unable = self.unable.get(operation);
         self.peers.connected().is_linked(self.product.name())
             && unable.is_none_or(|mark| *mark != self.peers.mark(self.product))
@@ -255,8 +284,12 @@ impl Feed {
 
     /// 扱えないと断られたら、実行ファイルが入れ替わるまで呼ばない
     fn note(&mut self, operation: &'static str, failed: &Failed) {
-        if matches!(failed, Failed::Refused { code, .. } if code == "unsupported") {
-            self.unable.insert(operation, self.peers.mark(self.product));
+        if is_refused(failed, "unsupported") {
+            let mark = self.peers.mark(self.product);
+            match operation {
+                "changes" => self.reopener.cannot_hear(self.product, mark),
+                _ => drop(self.unable.insert(operation, mark)),
+            }
         }
     }
 
@@ -492,31 +525,28 @@ impl Feed {
         by: &str,
         after: Option<&str>,
     ) -> Result<(Vec<Changed>, String), Option<Failed>> {
-        let mut all = vec![];
-        let mut at = after.map(str::to_owned);
-        for _ in 0..PAGES {
-            let mut words = vec!["changes"];
-            if let Some(at) = &at {
-                words.extend(["--after", at, "--limit", PAGE]);
-            }
-            let reply = self.call(&words, Some(by), INDEX).map_err(Some)?;
-            let position = reply.data["position"].as_str().ok_or(None)?.to_owned();
-            if at.is_none() {
-                return Ok((vec![], position));
-            }
-            for item in reply.data["items"].as_array().ok_or(None)? {
-                all.extend(self.changed(item));
-            }
-            let is_last = reply.more["limited"].as_u64().ok_or(None)? == 0;
-            if is_last {
-                return Ok((all, position));
-            }
-            if at.as_ref() == Some(&position) {
-                break;
-            }
-            at = Some(position);
+        let call = |words: &[&str]| self.call(words, Some(by), INDEX);
+        let (all, position) = pages(&call, after)?;
+        Ok((
+            all.iter().filter_map(|one| self.changed(one)).collect(),
+            position,
+        ))
+    }
+
+    /// 値を読み直す。控えから戻した後は、だれも待っていなくても、終わるまで続ける
+    fn values(&self) -> Round {
+        let until = Instant::now() + LONGEST;
+        match self.reopener.catch_up(&self.reader, self.product, until) {
+            Ok(caught) if caught.done => Round::Done,
+            Ok(_) => Round::Again,
+            Err(_) if self.talks.ask(|_| ()).is_none() => Round::Over,
+            Err(_) => Round::Again,
         }
-        Err(None)
+    }
+
+    fn is_unread(&self) -> bool {
+        let unread = self.reopener.unread(&self.reader);
+        unread.is_ok_and(|unread| unread.contains(&self.product))
     }
 
     fn changed(&self, item: &Value) -> Option<Changed> {

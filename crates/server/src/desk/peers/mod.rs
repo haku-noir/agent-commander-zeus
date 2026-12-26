@@ -48,7 +48,7 @@ impl Product {
         Self::ALL.into_iter().find(|one| one.name() == name)
     }
 
-    fn shown(self) -> &'static str {
+    pub fn shown(self) -> &'static str {
         match self {
             Self::Wmh => "WMH",
             Self::Kbp => "KBP",

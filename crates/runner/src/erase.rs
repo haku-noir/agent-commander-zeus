@@ -106,6 +106,12 @@ impl Runner {
         }))
     }
 
+    /// 消す前に読んだ準備を、作り直させる。WMHとKBPで消された対象の写しを、消した後に呼ぶ。
+    /// **会話の持ち主のスレッドから呼ばない。**
+    pub fn forget_prepared(&self) -> Result<Memory, Stopped> {
+        self.pour(true)
+    }
+
     /// すべての会話の持ち主に、メモリの分を書き出させる。
     fn pour(&self, erased: bool) -> Result<Memory, Stopped> {
         if self.shared.is_over() {

@@ -35,6 +35,7 @@ mod places;
 pub mod pushes;
 mod redact;
 pub mod reopen;
+pub mod reread;
 mod rewind;
 pub mod rules;
 pub mod run;
@@ -265,7 +266,7 @@ impl Desk {
             viewing: settings.intervals.changes_viewing,
             waiting: settings.intervals.changes_waiting,
         };
-        waking.start(here.peers.as_ref(), &talks, rhythm, read)?;
+        waking.start(here.peers.as_ref(), &talks, &reopener, rhythm, read)?;
         let broker = Broker::new(acz_broker::Parts {
             books: talks.clone(),
             data: here.data.clone(),

@@ -25,6 +25,7 @@ mod profiles;
 mod push;
 mod pushed;
 mod read;
+mod reread;
 mod restart;
 mod resume;
 mod rewind;
@@ -107,6 +108,7 @@ pub use push::{Asked, Found, KnownRepository, NewPush, PushFrom, ScanSettings, U
 pub use pushed::{
     Allowing, SendEnd, StoredRef, ToSend, UnsettledPush, push_step_name, send_why_words,
 };
+pub use reread::{Rereading, base_of};
 pub use restart::Started;
 pub use resume::Resumable;
 pub use rewind::{Moved, RewindRehearsal, RewindSeen};

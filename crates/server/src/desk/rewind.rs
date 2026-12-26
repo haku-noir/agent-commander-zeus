@@ -22,7 +22,7 @@ impl Desk {
     ) -> Result<Done, Refused> {
         let looked = self.save(|writer| writer.rehearse_rewind(operation, who, to, seen))?;
         if let RewindRehearsal::Again(items) = looked {
-            return Ok(Done { items, again: true });
+            return Ok(acz_store::Applied::Again(items).into());
         }
         let unfinished = "会話を止めたが、CLIがまだ終わっていない。まだ巻き戻していない";
         let (applied, peers) =

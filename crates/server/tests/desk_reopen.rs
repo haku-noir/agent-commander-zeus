@@ -384,3 +384,92 @@ fn acz_22_a_new_session_leaves_out_what_became_unsendable() {
     assert!(got.contains("一番の返答"), "{got}");
     assert!(!got.contains("秘密を引いた返答"), "{got}");
 }
+
+const HELD: &str = "SELECT ifnull(group_concat(reason), '') FROM thread_holds";
+
+/// 2回読んで引いた会話を、控えから戻した後の様子で始める。`kbp` は答えない
+fn restored(more: &[&str]) -> (House, Live) {
+    let (house, live) = quoted(more);
+    live.kill();
+    let busy = json!({ "resolve": refuse("busy") });
+    script(&house.at("conf"), "kbp", &busy);
+    house.sql(
+        "UPDATE meta SET crashed_at = NULL; DELETE FROM feed_positions WHERE purpose = 'visibility';
+         INSERT INTO feed_positions SELECT column1, 'visibility', '試験:1', 'x', NULL FROM (VALUES ('wmh'), ('kbp'))",
+    );
+    let live = house.start();
+    (house, live)
+}
+
+fn sent(house: &House, words: &str) -> bool {
+    arrived(house).contains(words)
+}
+
+/// 控えから戻した後は、つないだ製品の値を全部読み直すまで、どの会話も送らない。読み終えて、送れないと分かれば、確かめで
+/// 止まる。その間も、利用者が厳しくした値は、すぐに効く
+#[test]
+fn acz_24_nothing_is_sent_after_a_restore_until_every_value_is_read() {
+    let (house, live) = restored(&[]);
+    house.say("三番の依頼");
+    house.until(HELD, "materials");
+    house.until(
+        "SELECT count(*) || (body ->> 'product') FROM notifications WHERE kind = 'restored_unread'",
+        "1kbp",
+    );
+    // 落ちて始め直しても、読み終えたことにはならない
+    live.kill();
+    house.sql("UPDATE meta SET crashed_at = NULL; UPDATE thread_holds SET until = '2020-01-01T00:00:00.000Z'");
+    let _live = house.start();
+    house.until("SELECT max(tries) FROM thread_holds", "2");
+    assert!(!sent(&house, "三番の依頼"));
+
+    let deny = json!({ "all": "allow", "except": { "codex": "deny" } });
+    let body = json!({ "operation": new_operation(), "ai": deny });
+    let told = house.change("PUT", &house.thread("value"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    assert_eq!(check(&house, "")["thread_denied"], json!(true));
+
+    // 控えの後に、今のプロバイダに送れなくなっていた
+    set(
+        &house,
+        &now(&[item(DOC, no("claude")), item(KNOWN, open())]),
+    );
+    house.sql(
+        "UPDATE thread_holds SET until = '2020-01-01T00:00:00.000Z' WHERE reason = 'materials'",
+    );
+    house.until(
+        "SELECT count(*) FROM thread_holds WHERE reason = 'confirm_send'",
+        "1",
+    );
+    assert!(!sent(&house, "三番の依頼"));
+    let unread = "SELECT count(*) FROM feed_positions WHERE purpose = 'visibility'
+                  AND generation IS NOT (SELECT generation FROM meta)";
+    assert_eq!(house.one(unread), "0");
+}
+
+/// 読み終えないまま続ける道は、製品を外すことだけ。外すときに、おそれを知らせる。つなぎ直せば、また止まる
+#[test]
+fn acz_24_only_unlinking_the_product_lets_the_talks_go_on() {
+    let (house, _live) = restored(&[]);
+    house.say("三番の依頼");
+    house.until(HELD, "materials");
+    let change = |what: &str| {
+        let body = json!({ "operation": new_operation() });
+        let told = house.change("POST", &format!("/api/v1/products/kbp/{what}"), &body);
+        assert_eq!(told.status, 200, "{told:?}");
+        told.body
+    };
+    let told = change("unlink");
+    assert_eq!(
+        told["warnings"][0]["code"],
+        json!("restored_unread"),
+        "{told}"
+    );
+    let again = change("unlink");
+    assert_eq!(again["warnings"], Value::Null, "もう外してある");
+    house.sql(
+        "UPDATE thread_holds SET until = '2020-01-01T00:00:00.000Z' WHERE reason = 'materials'",
+    );
+    let sent_now = "SELECT count(*) > 0 FROM turns WHERE number = 3 AND sent_at NOTNULL";
+    house.until(sent_now, "1");
+}

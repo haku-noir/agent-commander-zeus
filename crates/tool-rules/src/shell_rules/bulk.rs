@@ -26,72 +26,200 @@ const READERS: &str = "cat bat head tail less more type gc get-content select-st
 /// 初めの引数が、場所ではなく、探す文字か式。
 const TAKES_PATTERN: &str = "grep egrep fgrep rg ag ack sed awk jq select-string sls fd fdfind";
 /// 次の引数が、場所ではない。
-const TAKES_VALUE: &str = "-g --glob --iglob --type --max-count --context --include --exclude --exclude-dir -name -iname -path -ipath -filter \
+const TAKES_VALUE: &str = "-g --glob --iglob --type --max-count --context --include --exclude --exclude-dir -filter \
     -include -exclude -e --regexp";
 
-/// 検索から除いたもの。
+/// 検索から除いたもの。道具ごとの、本当に除ける書き方だけを数える。除いたつもりで除けていない書き方（大文字と小文字の
+/// 違い、`find` の起点を付けない道、PowerShellの `-Recurse` と一緒の `-Exclude`）は、除いていないとみなす。
 #[derive(Default)]
 struct Excluded {
     /// どの深さでも、この名前のもの。
-    names: Vec<String>,
-    /// 検索の起点からの道。
-    paths: Vec<String>,
+    names: Vec<Typed>,
+    /// ここから下。初めが、絶対の場所。
+    paths: Vec<(PathBuf, Typed)>,
+}
+
+/// 書かれたままの名前か道。`fold` なら、大文字と小文字を区別しない。
+struct Typed {
+    text: String,
+    fold: bool,
+}
+
+impl Typed {
+    fn is(&self, text: &str, other: &str) -> bool {
+        match self.fold {
+            true => text.to_lowercase() == other.to_lowercase(),
+            false => text == other,
+        }
+    }
+
+    fn parts(&self) -> Vec<&str> {
+        let parts = self.text.split('/');
+        parts
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect()
+    }
+}
+
+/// 名前の型を、除く名前か道にする。`base` は、道の起点。形が分からなければ、除いていないとみなす。
+fn typed(text: &str, fold: bool) -> Option<Typed> {
+    let plain =
+        !text.is_empty() && !text.contains(['*', '?', '[', '{', '\\']) && !text.contains("..");
+    plain.then(|| Typed {
+        text: text.into(),
+        fold,
+    })
+}
+
+fn names(path: &Path) -> Vec<String> {
+    let parts = path.components();
+    let shown = parts.map(|part| part.as_os_str().to_string_lossy().into_owned());
+    // 実体の場所に付く、拡張の接頭辞
+    shown.map(|part| part.replace(r"\\?\", "")).collect()
 }
 
 impl Excluded {
-    /// `rg -g '!x'`、`grep --exclude-dir=x`、`find -not -path './x/*'`、`-Exclude x`
-    fn read(texts: &[&str]) -> Self {
+    /// `here` は、コマンドの現在地。決まらなければ `None`。
+    fn read(program: &str, texts: &[&str], here: Option<&Path>) -> Self {
+        match program {
+            "rg" | "ag" | "ack" => Self::of_rg(texts, here),
+            "grep" | "egrep" | "fgrep" => Self::of_grep(texts),
+            _ => Self::default(),
+        }
+    }
+
+    /// `rg -g '!x'`。後の指定が勝つので、後に足す指定があれば、除いたことにしない。
+    fn of_rg(texts: &[&str], here: Option<&Path>) -> Self {
         let mut all = Self::default();
+        let fold = texts.contains(&"--glob-case-insensitive");
         for (at, text) in texts.iter().enumerate() {
             let before = at.checked_sub(1).map_or("", |at| texts[at]);
-            let found = text
-                .strip_prefix('!')
-                .filter(|name| !name.is_empty())
-                .or(text.split_once("=!").map(|(_, name)| name))
-                .or(text.strip_prefix("--exclude-dir="))
-                .or_else(|| {
-                    let ps = ps_flag(&before.to_ascii_lowercase(), "-exclude", 3);
-                    (found_out(texts, at) || ps || before == "--exclude-dir").then_some(*text)
-                });
-            let Some(found) = found.map(|name| name.replace('\\', "/")) else {
+            let glob = match before {
+                "--glob" => Some((*text, fold)),
+                // `-ig` のように、まとめて書いたものも
+                _ if before.starts_with('-')
+                    && !before.starts_with("--")
+                    && before.ends_with('g') =>
+                {
+                    Some((*text, fold))
+                }
+                "--iglob" => Some((*text, true)),
+                _ => {
+                    let given = text.strip_prefix("--glob=").or(text.strip_prefix("-g"));
+                    let given = given
+                        .filter(|glob| !glob.is_empty())
+                        .map(|glob| (glob, fold));
+                    given.or(text.strip_prefix("--iglob=").map(|glob| (glob, true)))
+                }
+            };
+            let Some((glob, fold)) = glob else { continue };
+            let Some(out) = glob.strip_prefix('!') else {
+                all = Self::default();
                 continue;
             };
-            let anchored = found.starts_with('/') || found.starts_with("./");
-            let name = found.trim_start_matches("./").trim_matches(['/', '*']);
-            match anchored || name.contains('/') {
-                true => all.paths.push(name.to_ascii_lowercase()),
-                false => all.names.push(name.to_ascii_lowercase()),
+            let folder = out.strip_suffix("/**").or(out.strip_suffix("/*"));
+            let deep = out.strip_prefix("**/");
+            let name = deep.map(|deep| deep.strip_suffix("/**").unwrap_or(deep));
+            let name = name.or(folder.is_none().then_some(out));
+            let name = name.map(|name| name.strip_suffix('/').unwrap_or(name));
+            match name.filter(|name| !name.contains('/')) {
+                Some(name) => all.names.extend(typed(name, fold)),
+                // `./` は効かない
+                None if out.starts_with("./") => {}
+                None => {
+                    let path = folder.unwrap_or(out).trim_end_matches('/');
+                    let path = typed(path.trim_start_matches('/'), fold);
+                    all.paths
+                        .extend(here.zip(path).map(|(here, path)| (here.to_owned(), path)));
+                }
             }
+        }
+        all
+    }
+
+    /// `grep --exclude-dir=x`。フォルダの名前だけを比べる。
+    fn of_grep(texts: &[&str]) -> Self {
+        let mut all = Self::default();
+        for (at, text) in texts.iter().enumerate() {
+            let given = text.strip_prefix("--exclude-dir=");
+            let given = given.or((at > 0 && texts[at - 1] == "--exclude-dir").then_some(*text));
+            let name = given.map(|name| name.strip_suffix('/').unwrap_or(name));
+            let name = name.filter(|name| !name.contains('/'));
+            all.names.extend(name.and_then(|name| typed(name, false)));
+        }
+        all
+    }
+
+    /// `find` の `-name x -prune`、`-path ./x -prune`、`-not -path './x/*'`。道は、起点（`start`）から始まるものだけが
+    /// 当たる。`-not -name x` は、その名前のフォルダの中身を除かない。
+    fn of_find(texts: &[&str], start: &str, place: &Path) -> Self {
+        let mut all = Self::default();
+        for (at, text) in texts.iter().enumerate().skip(1) {
+            let fold = texts[at - 1].starts_with("-i");
+            let (pruned, negated) = (found_out(texts, at, true), found_out(texts, at, false));
+            if texts[at - 1].ends_with("name") {
+                all.names.extend(typed(text, fold).filter(|_| pruned));
+                continue;
+            }
+            let below = text.strip_suffix("/*").filter(|_| negated || pruned);
+            let Some(path) = below.or(pruned.then_some(*text)) else {
+                continue;
+            };
+            if let Some(name) = path.strip_prefix("*/") {
+                let name = Some(name).filter(|name| !name.contains('/'));
+                all.names.extend(name.and_then(|name| typed(name, fold)));
+                continue;
+            }
+            let path = path.strip_prefix(start.trim_end_matches('/'));
+            let path = path.and_then(|path| path.strip_prefix('/'));
+            let path = path.and_then(|path| typed(path, fold));
+            all.paths.extend(path.map(|path| (place.to_owned(), path)));
         }
         all
     }
 
     /// `place` から下を読むとき、`root` は除かれるか。
     fn covers(&self, place: &Path, root: &Path) -> bool {
-        let below = root.strip_prefix(place).unwrap_or(root).to_string_lossy();
-        let below = below.replace('\\', "/").to_ascii_lowercase();
-        let under = |path: &String| {
-            let rest = below.strip_prefix(path.as_str());
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        };
-        self.paths.iter().any(under)
-            || below
-                .split('/')
-                .any(|part| self.names.iter().any(|n| n == part))
+        let all = names(root);
+        let below = &all[place.components().count().min(all.len())..];
+        let named = |name: &Typed| below.iter().any(|part| name.is(part, &name.text));
+        self.names.iter().any(named)
+            || self
+                .paths
+                .iter()
+                .any(|(base, path)| is_spelled(&base.join(&path.text), path, root))
     }
 }
 
-/// `find` の `at` 番目が、除くものの名前か道か。`-not -path x` か、`-path x -prune`。
-fn found_out(texts: &[&str], at: usize) -> bool {
+/// `root` が `out` か、その中にあり、書かれた所の大文字と小文字も合っているか。
+fn is_spelled(out: &Path, typed: &Typed, root: &Path) -> bool {
+    let (out, all, parts) = (names(&normalize(out)), names(root), typed.parts());
+    let Some(start) = out.len().checked_sub(parts.len()) else {
+        return false;
+    };
+    let same = |(a, b): (&String, &String)| is_within(Path::new(a), Path::new(b));
+    out.len() <= all.len()
+        && out.iter().zip(&all).all(same)
+        && all[start..].iter().zip(&parts).all(|(a, b)| typed.is(a, b))
+}
+
+/// `find` の `at` 番目が、除くものの名前か道か。`pruned` なら `-path x -prune`、でなければ `-not -path x`。
+fn found_out(texts: &[&str], at: usize, pruned: bool) -> bool {
     let before = |n: usize| at.checked_sub(n).map_or("", |at| texts[at]);
     let named = matches!(
         before(1),
-        "-path" | "-ipath" | "-name" | "-iname" | "-wholename"
+        "-path" | "-ipath" | "-name" | "-iname" | "-wholename" | "-iwholename"
     );
+    let negated = matches!(before(2), "-not" | "!");
     let goes_on =
         |t: &&&str| !(matches!(**t, "-o" | "-or" | "," | "!" | "-not") || t.starts_with("-exec"));
     let mut after = texts[at + 1..].iter().take_while(goes_on);
-    named && (matches!(before(2), "-not" | "!") || after.any(|t| *t == "-prune"))
+    named
+        && if pruned {
+            !negated && after.any(|t| *t == "-prune")
+        } else {
+            negated
+        }
 }
 
 /// 場所を書いていても、読むのではなく、除くための語か。
@@ -105,7 +233,7 @@ pub(super) fn left_out(words: &[&Word], at: usize) -> bool {
     if let Some(magic) = text.strip_prefix(":(").and_then(|t| t.split_once(')')) {
         return magic.0.contains("exclude") && runs("git");
     }
-    runs("find") && found_out(&texts, at)
+    runs("find") && (found_out(&texts, at, true) || found_out(&texts, at, false))
 }
 
 /// `*`、`?`、`[…]` のある一つの名前の型。`[…]` は、どの一文字とも合うとみなす。
@@ -199,7 +327,7 @@ const BULK_GIT: &str = "守っている場所を中に含む、Gitでのまと�
 fn takes_value(flag: &str, searches: bool) -> bool {
     let short = flag.starts_with('-') && !flag.starts_with("--");
     let values = ['A', 'B', 'C', 'm', 't', 'T', 'g', 'e', 'f', 'M', 'j'];
-    listed(TAKES_VALUE, flag) || searches && short && flag.ends_with(values)
+    listed(TAKES_VALUE, &flag.to_ascii_lowercase()) || searches && short && flag.ends_with(values)
 }
 
 /// 指定と、その値を除いた語。
@@ -294,7 +422,10 @@ impl<R: PathResolver> Scope<'_, R> {
             })
         };
         let recurses = || lower.iter().any(|t| ps_flag(t, "-recurse", 2));
-        let excluded = Excluded::read(&texts);
+        let mut known = self.cwd.known();
+        let only = known.next().filter(|_| known.next().is_none());
+        let excluded = Excluded::read(program, &texts, only);
+        drop(known);
         let was_listed = self.listed.take().filter(|_| feed.piped);
 
         let finds = matches!(program, "find" | "fd" | "fdfind");
@@ -340,7 +471,20 @@ impl<R: PathResolver> Scope<'_, R> {
         if from.is_empty() {
             places = self.here();
         }
-        let over = self.over(&places, &excluded);
+        let over = match program {
+            // 除く道は、起点の書き方で決まる
+            "find" => {
+                let starts = if from.is_empty() { vec!["."] } else { from };
+                starts.iter().any(|start| {
+                    let places = self.cwd.locate(self.locator, start, false);
+                    places.iter().any(|place| {
+                        let at = place.lexical.as_deref().unwrap_or(Path::new(""));
+                        self.over([place], &Excluded::of_find(&texts, start, at))
+                    })
+                })
+            }
+            _ => self.over(&places, &excluded),
+        };
 
         let executes = finds && texts.iter().any(|t| executing(t));
         let takes_names = !listed(NAMES_ONLY, program)
@@ -490,7 +634,7 @@ impl<R: PathResolver> Scope<'_, R> {
             .map(|cwd| self.locator.repository(cwd))
             .collect();
         let whole_tree = !matches!(sub, "grep" | "ls-files" | "ls-tree" | "archive");
-        let mut out: Vec<PathBuf> = vec![];
+        let mut out: Vec<(PathBuf, Typed)> = vec![];
         let mut only: Vec<PathBuf> = vec![];
         for word in words {
             let (magic, path) = match word.strip_prefix(':') {
@@ -526,7 +670,14 @@ impl<R: PathResolver> Scope<'_, R> {
                 .flat_map(|base| self.locator.locate_from(Some(base), kept));
             let found = found.filter_map(|place| place.lexical);
             match excludes {
-                true => out.extend(found),
+                true => out.extend(found.filter_map(|path| {
+                    let kept = if kept == "." { "" } else { kept };
+                    let kept = Typed {
+                        text: kept.into(),
+                        fold: magic.contains("icase"),
+                    };
+                    (!kept.text.contains("..")).then_some((path, kept))
+                })),
                 false => only.extend(found),
             }
         }
@@ -546,10 +697,10 @@ impl<R: PathResolver> Scope<'_, R> {
             );
         }
         let over = only.iter().any(|path| {
-            self.locator
-                .data_roots
-                .iter()
-                .any(|root| is_within(path, root) && !out.iter().any(|out| is_within(out, root)))
+            self.locator.data_roots.iter().any(|root| {
+                is_within(path, root)
+                    && !out.iter().any(|(out, typed)| is_spelled(out, typed, root))
+            })
         });
         self.listed = Some(over);
         if reads && over {

@@ -30,6 +30,7 @@ mod places;
 mod profiles;
 mod pushed;
 mod reopen;
+mod reread;
 mod restored;
 mod restored_actors;
 mod rewind;

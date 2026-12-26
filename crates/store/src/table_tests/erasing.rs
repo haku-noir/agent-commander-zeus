@@ -110,6 +110,7 @@ const NO_SECRET: &[(&str, &[&str])] = &[
         "ACZか、操作した側が作る番号（ULID）",
         &[
             "meta.generation",
+            "feed_positions.generation",
             "meta.mark_series",
             "workspaces.id",
             "profiles.id",

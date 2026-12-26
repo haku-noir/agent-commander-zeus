@@ -17,6 +17,7 @@
 //!
 //! 返すものにも、誤りの文にも、文字列と、その前後の文は入れない。
 
+mod copies;
 mod files;
 mod needle;
 mod pending;
