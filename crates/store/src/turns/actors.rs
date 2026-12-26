@@ -213,7 +213,7 @@ fn known(conn: &Connection) -> Result<Vec<Known>, TurnError> {
 
 /// 規則に渡す、会話と担当の結び付き。`by` が会話なら、起動したかを、続きもたどって求める。`of` は、選ぼうとしている
 /// 担当、`from` は、続けるか替える前の会話で、起動したかは、それに関わる会話についてだけ見る
-fn seats(
+pub(super) fn seats(
     conn: &Connection,
     by: Chooser,
     of: Option<ActorId>,

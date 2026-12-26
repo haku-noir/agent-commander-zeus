@@ -466,6 +466,10 @@ fn acz_23_24_what_cannot_be_given_is_not_handed_over() {
         ours.contains("利用者が取り下げた") && !ours.contains("送ってよいか"),
         "{ours}"
     );
+    assert!(
+        ours.contains("断られた扱い") && !ours.contains("返すこともできない"),
+        "{ours}"
+    );
 }
 
 /// 送れない依頼を、送り手が取り下げたら、受け手は、利用者を待たずに動ける
@@ -724,4 +728,55 @@ fn what_a_cut_answer_had_sent_is_told_with_the_next_input() {
         "{told}"
     );
     assert!(!told.contains("本文は添えない"));
+}
+
+/// 送れない元が、届いた依頼や返信なら、切り替えの確かめは、書いた会話の題と種類を示す（9章）
+#[test]
+fn the_switch_check_names_the_talk_a_letter_came_from() {
+    let kind = Kind::Claude;
+    let mine = |peer: &str| {
+        let send = ["send", "--to", peer, "--kind", "request", "--body", "頼む"];
+        let script = kind.begin(Script::new()).with(acz_run(&send));
+        idle(kind, script.then("complete"))
+    };
+    let result = ["reply", "<id.txt", "--as", "result", "--body", "できた"];
+    let theirs = kind.begin(Script::new()).with(wait("1.go"));
+    let theirs = theirs.with(acz_run(&result)).then("complete");
+    let pair = Pair::new(kind, mine, &idle(kind, theirs));
+    let _live = pair.house.start();
+    pair.house.say("始めて");
+    pair.house.until(&pair.states(true), "sent");
+    pair.theirs.wait_do("wait");
+    let id = asked(&pair.theirs);
+    std::fs::write(pair.house.at("peer").join("id.txt"), id).unwrap();
+    pair.go(true, "sent", "1.go");
+    pair.house.until(&pair.states(false), "completed completed");
+    pair.house.until(&pair.states(true), "completed");
+
+    let mine = pair.house.one(&format!(
+        "SELECT id FROM threads WHERE id <> '{}'",
+        pair.peer
+    ));
+    let sources = |thread: &str| {
+        let path = format!("/api/v1/threads/{thread}/switch?provider=codex");
+        pair.house.get(&path)["sources"].take()
+    };
+    // 応答が別のわけで送れなくても、送れる返信は、元に挙げない
+    let deny = r#"{"all":"allow","except":{"codex":"deny"}}"#;
+    pair.house.sql(&format!(
+        "UPDATE threads SET title = 'こちらの題' WHERE id = '{mine}';
+         INSERT INTO given_items (thread_id, turn, position, how, ref, enforced_ai)
+         SELECT '{mine}', 2, ifnull(max(position), 0) + 1, 'opened', 'wmh:task/1', '{deny}'
+         FROM given_items WHERE thread_id = '{mine}' AND turn = 2"
+    ));
+    assert_eq!(sources(&mine), json!([]));
+
+    // こちらの最初の応答が、codexに送れないものを読んでいた
+    pair.house.sql(&format!(
+        "UPDATE turns SET ai_start = '{deny}', ai = '{deny}' WHERE number = 1 AND thread_id = '{mine}'"
+    ));
+    let request = json!([{ "turn": 1, "title": "こちらの題", "kind": "request" }]);
+    assert_eq!(sources(&pair.peer), request);
+    let reply = json!([{ "turn": 2, "title": "相手の題", "kind": "reply" }]);
+    assert_eq!(sources(&mine), reply);
 }

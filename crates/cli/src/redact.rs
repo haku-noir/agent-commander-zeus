@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::ENV_TOKEN;
 use crate::args::Args;
 use crate::ask::{Warning, given_op, knows_space, symbol};
+use crate::backup::Missing;
 use crate::reply::{Denied, SPACE, denied, done, no_more};
 use crate::terminal::{Refused, Unanswered, places, post};
 
@@ -33,9 +34,10 @@ const LONGEST: usize = 64 * 1024;
 const LISTED: usize = 20;
 
 const USAGE: &str = "使い方:
-  acz redact --match - --as <担当の参照> [--reason <わけ>] [--dry-run] [--count <件数>] [--op <操作ID>]
+  acz redact --match - [--as <担当の参照>] [--reason <わけ>] [--dry-run] [--count <件数>] [--op <操作ID>]
              [--accept-unreachable] [--continues <操作ID>] [--space main] [--data <データの根元>] [--json]
 消す文字列は、標準入力で渡す。引数に書くと、端末の履歴と、プロセスの一覧に残る。
+`--as` を省けるのは、利用者の担当が決まっていないACZ（WMHにつないでいない）だけ。
   --dry-run             消さずに、ある所と件数を見る
   --count               短い文字列で要る。--dry-run で見た件数の合計
   --accept-unreachable  使えない控えと、壊れて移したDBに残ることを承知で続ける
@@ -76,7 +78,7 @@ fn wipe(mut bytes: Vec<u8>) {
 pub struct Ask {
     pub operation: String,
     pub word: Word,
-    pub by: String,
+    pub by: Option<String>,
     /// わけにも、消す文字列が書かれていることがある。
     pub reason: Option<Word>,
     pub dry_run: bool,
@@ -134,6 +136,8 @@ pub enum Reply {
         rule: Option<String>,
         /// 先に、件数を見る。
         look_first: bool,
+        /// 足りないか、直す項目。
+        missing: Vec<Missing>,
     },
 }
 
@@ -143,10 +147,27 @@ fn refused(code: &str, message: impl Into<String>, rule: Option<&str>) -> Reply 
         message: message.into(),
         rule: rule.map(Into::into),
         look_first: false,
+        missing: vec![],
     }
 }
 
-/// 頼まれたことを行う。`user` は、設定に結んである利用者の担当。
+/// `--as` がないので断る。
+fn no_actor(message: &str) -> Reply {
+    Reply::Refused {
+        code: "invalid_input".into(),
+        message: message.into(),
+        rule: None,
+        look_first: false,
+        missing: vec![Missing {
+            field: "as".into(),
+            message: message.into(),
+        }],
+    }
+}
+
+const NO_ACTOR: &str = "`--as` で、消す人の担当を書く";
+
+/// 頼まれたことを行う。`user` は、設定に結んである利用者の担当。決まっていないときだけ、`Ask::by` を省ける。
 pub fn carry_out(ask: Ask, user: Option<&str>, eraser: &mut dyn Eraser) -> Reply {
     let invalid = |say: &str| refused("invalid_input", say, None);
     let number = |text: &str| text.parse::<Ulid>().ok();
@@ -157,13 +178,16 @@ pub fn carry_out(ask: Ask, user: Option<&str>, eraser: &mut dyn Eraser) -> Reply
     if continues == Some(None) {
         return invalid("`--continues` は、26文字のULIDで書く");
     }
-    let actor = ask.by.strip_prefix("wmh:actor/").and_then(number);
-    if actor.is_none() {
-        return invalid("`--as` は、`wmh:actor/<26文字のULID>` の形で書く");
-    }
-    if user.is_some_and(|user| user != ask.by) {
-        let say = "消せるのは、設定に結んである利用者だけ。`--as` に、その担当を書く";
-        return refused("not_permitted", say, None);
+    if let Some(by) = ask.by.as_deref() {
+        if by.strip_prefix("wmh:actor/").and_then(number).is_none() {
+            return invalid("`--as` は、`wmh:actor/<26文字のULID>` の形で書く");
+        }
+        if user.is_some_and(|user| user != by) {
+            let say = "消せるのは、設定に結んである利用者だけ。`--as` に、その担当を書く";
+            return refused("not_permitted", say, None);
+        }
+    } else if user.is_some() {
+        return no_actor(NO_ACTOR);
     }
     let secrets = match Secrets::new([ask.word.take()]) {
         Ok(secrets) => secrets,
@@ -209,6 +233,7 @@ fn refusal(why: &RedactError, counted: bool) -> Reply {
                 message: say,
                 rule: Some("ACZ-9".into()),
                 look_first: true,
+                missing: vec![],
             }
         }
         RedactError::SentAgain { ended: true } => {
@@ -455,6 +480,7 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
         message: why.1,
         rule: None,
         look_first: false,
+        missing: vec![],
     });
     Some(show(&args, op, answer))
 }
@@ -492,7 +518,18 @@ fn asked(args: &Args<'_>, op: &mut Option<Ulid>) -> Result<Reply, Refused> {
         return Err(invalid(say));
     }
     let by = args.value("--as");
-    let by = by.ok_or_else(|| invalid("`--as` で、消す人の担当を書く"))?;
+    let data = args.value("--data").map(PathBuf::from);
+    // 消す文字列を打ち込んでもらう前に、省けるかを確かめる
+    if by.is_none() {
+        match user(&places(data.clone())?.data.at) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Ok(no_actor(NO_ACTOR)),
+            Err(_) => {
+                let say = "DBを読めず、利用者の担当が決まっているかを確かめられないので、`--as` を省けない";
+                return Ok(no_actor(say));
+            }
+        }
+    }
     let count = args.value("--count").map(str::parse).transpose();
     let count = count.map_err(|_| invalid("`--count` は、数字で書く"))?;
     let word = read_word()?;
@@ -504,14 +541,14 @@ fn asked(args: &Args<'_>, op: &mut Option<Ulid>) -> Result<Reply, Refused> {
     let ask = Ask {
         operation: op.to_string(),
         word,
-        by: by.into(),
+        by: by.map(Into::into),
         reason: args.value("--reason").map(|reason| Word(reason.into())),
         dry_run: args.has("--dry-run"),
         count,
         accept_unreachable: args.has("--accept-unreachable"),
         continues: args.value("--continues").map(Into::into),
     };
-    carry(args.value("--data").map(PathBuf::from), ask)
+    carry(data, ask)
 }
 
 /// 標準入力の全部。
@@ -604,6 +641,7 @@ fn show(args: &Args<'_>, op: Option<Ulid>, reply: Reply) -> ExitCode {
             message,
             rule,
             look_first,
+            missing,
         } => {
             let next: &[_] = match look_first {
                 true => &["redact --dry-run"],
@@ -616,7 +654,11 @@ fn show(args: &Args<'_>, op: Option<Ulid>, reply: Reply) -> ExitCode {
                 next,
             };
             match json {
-                true => println!("{}", denied(knows_space(args).then_some(SPACE), &why)),
+                true => {
+                    let mut all = denied(knows_space(args).then_some(SPACE), &why);
+                    all["error"]["missing"] = json!(missing);
+                    println!("{all}");
+                }
                 false => eprintln!("{}: {}", why.why.0, why.why.1),
             }
             why.why.exit().into()

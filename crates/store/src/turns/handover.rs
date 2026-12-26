@@ -16,7 +16,7 @@ use super::read::rows;
 use super::{GivenItem, How, TurnError};
 use crate::db::Reader;
 use crate::follow::Known;
-use crate::values::{Computed, ranges};
+use crate::values::{self, Computed, ranges};
 use crate::{AiValue, Ulid};
 
 /// 会話に渡し直すもの。
@@ -33,7 +33,7 @@ pub enum Again {
 /// 送る前に分かったこと。
 #[derive(Debug, Clone, Default)]
 pub struct Before {
-    /// このTurnの依頼、質問、返信、連絡と、問いへの答えのうち、このプロバイダに渡してはいけないもの。送れないものと、
+    /// このTurnの依頼、質問、返信、連絡、WMHとKBPからの知らせと、問いへの答えのうち、このプロバイダに渡してはいけないもの。送れないものと、
     /// 確かめられないものの両方（ACZ-23、ACZ-24）
     pub unsendable: Vec<InputId>,
     /// この会話は、このプロバイダに送れない設定になっている。続けるSessionでは、送れないTurnがあるときも
@@ -225,6 +225,9 @@ impl Reader {
             answered.is_empty() && !inputs && again == Again::Changed && !back && edited.is_none();
         // 会話の値は、計算しなくても分かる。応答したTurnがない会話も、送れない設定なら始めない
         before.denied = !own(&tx, me)?.allows(provider);
+        for input in values::outside_denied(&tx, me, turn.0.cast_signed(), provider)? {
+            before.unsendable.push(InputId(number(&input)?));
+        }
         let all = match nothing {
             true => None,
             false => Some(Computed::read(&tx)?),

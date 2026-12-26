@@ -1,0 +1,386 @@
+//! 会話の中身の元を、WMHとKBPで開き直す（9章「プロバイダを替えるとき」の1）。本物のサーバーと、偽のCLI、`wmh`、`kbp` で動かす。
+
+mod common;
+
+use acz_fake_provider::binary;
+use acz_fake_provider::harness::Script;
+use acz_fake_provider::peer::{calls, script};
+use serde_json::{Value, json};
+
+use common::live::*;
+use common::wmh::{LEAD, USER};
+
+const AUTOMATION: &str = "wmh:actor/00000000000000000000000009";
+const DOC: &str = "wmh:doc/00000000000000000000000071@2";
+const OTHER: &str = "wmh:doc/00000000000000000000000072@1";
+const KNOWN: &str = "kbp:knowledge/00000000000000000000000073@1";
+/// 上限の後の、解除までが遠い時刻（秒）
+const FAR: i64 = 4_000_000_000;
+
+fn open() -> Value {
+    json!({ "all": "allow", "except": {} })
+}
+
+fn no(provider: &str) -> Value {
+    json!({ "all": "allow", "except": { provider: "deny" } })
+}
+
+fn data(data: Value) -> Value {
+    json!({ "data": data })
+}
+
+fn refuse(code: &str) -> Value {
+    json!({ "error": [code, "架空のわけ"] })
+}
+
+fn item(reference: &str, ai: Value) -> Value {
+    json!({ "ref": reference, "status": "ok", "title": "架空の資料", "ai": ai })
+}
+
+/// 読むと、値のファイルに残る。今の値は `now`
+fn says(now: Value) -> Value {
+    let read =
+        |reference: &str| json!({ "data": {}, "reads": [{ "ref": reference, "ai": open() }] });
+    json!({ "resolve": now, format!("show {DOC}"): read(DOC), format!("show {OTHER}"): read(OTHER), "open": read(KNOWN) })
+}
+
+fn now(items: &[Value]) -> Value {
+    says(data(json!({ "items": items })))
+}
+
+/// エージェントが呼ぶ。偽物は、`wmh` という名前では置いていない
+fn run(argv: &[&str]) -> Value {
+    let program = binary(&format!("fake-{}", argv[0]));
+    let argv: Vec<&str> = [program.as_str()]
+        .iter()
+        .chain(&argv[1..])
+        .copied()
+        .collect();
+    json!({ "do": "run", "argv": argv })
+}
+
+/// 開くCLIの順に、返答を足す。`reads` は、2番目の返答の前に読むもの
+fn answers(reads: &[&[&str]], opens: &[(Kind, &[&str])]) -> Script {
+    let mut script = Script::new();
+    let mut turn = 0;
+    for (n, (kind, all)) in (1..).zip(opens) {
+        script = script.with(launch(n));
+        for words in *all {
+            turn += 1;
+            script = kind.begin(script);
+            if turn == 2 {
+                script = reads
+                    .iter()
+                    .fold(script, |script, argv| script.with(run(argv)));
+            }
+            script = script.with(text(words)).then("complete");
+        }
+    }
+    script
+}
+
+/// WMHとKBPをつないであり、担当の付いた会話がある
+fn house(script_: &Script) -> House {
+    let house = House::new(Kind::Claude, script_);
+    let rest = std::fs::read_to_string(house.at("conf/rest.toml")).unwrap();
+    let programs = ["wmh", "kbp"].map(|name| {
+        let program = binary(&format!("fake-{name}"));
+        format!("{name} = '{program}'\n")
+    });
+    let rest = rest.replace(
+        "[programs]\n",
+        &format!("[programs]\n{}", programs.concat()),
+    );
+    // 混んだPCでも、準備の間に読み終えられるように
+    let rest = rest.replace("[intervals]\n", "[intervals]\nprepare_wait_seconds = 30\n");
+    std::fs::write(house.at("conf/rest.toml"), rest).unwrap();
+    house.sql(&format!(
+        r#"INSERT INTO settings VALUES ('user_actor', '"{USER}"', 'x'), ('automation_actor', '"{AUTOMATION}"', 'x'),
+            ('linked_products', '["kbp","wmh"]', 'x');
+        INSERT INTO thread_actors (thread_id, actor, attached_at) SELECT id, '{LEAD}', 'x' FROM threads"#
+    ));
+    house
+}
+
+/// `wmh` と `kbp` に、同じ台本を置く
+fn set(house: &House, says: &Value) {
+    for name in ["wmh", "kbp"] {
+        script(&house.at("conf"), name, says);
+    }
+}
+
+#[track_caller]
+fn done(house: &House, turns: usize) {
+    house.until(STATES, &vec!["completed"; turns].join(" "));
+}
+
+fn check(house: &House, more: &str) -> Value {
+    house.get(&format!("{}?provider=codex{more}", house.thread("switch")))
+}
+
+fn switch(house: &House, seen: &Value, answer: &str, allow: &[u64]) -> Told {
+    let body = json!({ "operation": new_operation(), "provider": "codex", "check": seen["check"],
+                       "answer": answer, "allow": allow });
+    house.change("POST", &house.thread("switch"), &body)
+}
+
+fn arrived(house: &House) -> String {
+    let all = house.records.of("stdin");
+    all.iter().map(Value::to_string).collect()
+}
+
+/// Claudeが2番目の応答で、文書と知識を読んで引いた会話
+fn quoted(more: &[&str]) -> (House, Live) {
+    let opens: &[(Kind, &[&str])] = &[
+        (Kind::Claude, &["一番の返答", "秘密を引いた返答"]),
+        (Kind::Codex, more),
+    ];
+    let reads: &[&[&str]] = &[&["wmh", "show", DOC], &["kbp", "open", KNOWN]];
+    let house = house(&answers(reads, opens));
+    set(&house, &now(&[item(DOC, open()), item(KNOWN, open())]));
+    let live = house.start();
+    house.say("一番の依頼");
+    done(&house, 1);
+    house.say("二番の依頼");
+    done(&house, 2);
+    let opened = "SELECT group_concat(ref) FROM (SELECT * FROM given_items WHERE how = 'opened' ORDER BY position)";
+    assert_eq!(house.one(opened), format!("{DOC},{KNOWN}"));
+    // 変わったファイルは、応答の後に記録される。確かめに入るので、終わるのを待つ
+    house.until("SELECT count(*) > 0 FROM turn_files WHERE turn = 2", "1");
+    (house, live)
+}
+
+/// 読んだ後に送れなくした文書か知識が、替える前に見つかる。そのままは替えられず、抜けば中身は渡らない
+#[test]
+fn acz_22_what_became_unsendable_is_found_before_switching() {
+    for secret in [DOC, KNOWN] {
+        let (house, _live) = quoted(&["三番の返答"]);
+        let fine = check(&house, "");
+        assert_eq!(
+            (&fine["blocked"], &fine["unconfirmed"]),
+            (&json!([]), &json!([])),
+            "{fine}"
+        );
+        let ai = |one: &str| if one == secret { no("codex") } else { open() };
+        set(&house, &now(&[item(DOC, ai(DOC)), item(KNOWN, ai(KNOWN))]));
+
+        // 見せた後に厳しくなった。前に見た確かめでは、替えられない
+        let told = switch(&house, &fine, "go", &[]);
+        assert_eq!(told.status, 409, "{told:?}");
+        assert_eq!(house.one("SELECT provider FROM threads"), "claude");
+
+        let seen = check(&house, "");
+        assert_eq!(
+            (&seen["blocked"], &seen["until"]),
+            (&json!([2]), &json!(1)),
+            "{seen}"
+        );
+        assert_eq!(switch(&house, &seen, "go", &[]).status, 409);
+        let told = switch(&house, &seen, "cut", &[]);
+        assert_eq!(told.status, 200, "{told:?}\n{seen}\n{}", check(&house, ""));
+        let before = arrived(&house).len();
+        house.say("三番の依頼");
+        done(&house, 3);
+        let got = arrived(&house).split_off(before);
+        assert!(
+            got.contains("一番の返答") && !got.contains("秘密を引いた返答"),
+            "{got}"
+        );
+        // 値の変化は、ほかの製品にも知らせる
+        assert_eq!(
+            house.one(
+                "SELECT count(*) > 0 FROM changes WHERE type = 'visibility' AND first_turn = 2"
+            ),
+            "1"
+        );
+    }
+}
+
+/// どこにも送れなくなったものも、送れない。開き直す相手には、自動処理の担当として尋ねる
+#[test]
+fn what_is_withheld_from_everyone_is_unsendable() {
+    let (house, _live) = quoted(&[]);
+    let withheld = json!({ "ref": DOC, "status": "withheld" });
+    set(&house, &now(&[withheld, item(KNOWN, open())]));
+    assert_eq!(check(&house, "")["blocked"], json!([2]));
+    let all = calls(&house.at("conf"), "wmh");
+    let asked = all
+        .iter()
+        .rfind(|call| call["operation"] == "resolve")
+        .unwrap();
+    let argv = asked["argv"].to_string();
+    assert!(
+        argv.contains(AUTOMATION) && argv.contains("index"),
+        "{argv}"
+    );
+}
+
+/// 確かめ直せないものは、最後に確かめた値を使い、数と時刻を示す。利用者は、それを見て替えられる
+#[test]
+fn acz_22_what_cannot_be_reopened_is_shown_with_its_last_check() {
+    let (house, _live) = quoted(&[]);
+    assert_eq!(check(&house, "")["unconfirmed"], json!([]));
+    let at = "SELECT min(source_checked_at) FROM given_items WHERE ref = '{}'";
+    let at = |reference: &str| house.one(&at.replace("{}", reference));
+    let known = item(KNOWN, open());
+    let gone = |status: &str| now(&[json!({ "ref": DOC, "status": status }), known.clone()]);
+    let mut stale = now(&[item(DOC, open()), known.clone()]);
+    stale["resolve"]["warnings"] = json!([{ "code": "stale_source", "message": "x", "ref": DOC }]);
+    for (say, products) in [
+        (says(refuse("busy")), 2),
+        (says(json!({ "raw": "壊れた答え" })), 2),
+        (says(json!({ "contract": "0.10", "data": {} })), 2),
+        (gone("not_found"), 1),
+        (gone("lost"), 1),
+        (gone("unavailable"), 1),
+        // 一部だけ答えない
+        (now(std::slice::from_ref(&known)), 1),
+        (stale, 1),
+    ] {
+        let before = at(DOC);
+        set(&house, &say);
+        let seen = check(&house, "");
+        assert_eq!(seen["blocked"], json!([]), "{say}");
+        let all = seen["unconfirmed"].as_array().unwrap();
+        assert_eq!(all.len(), products, "{say} {seen}");
+        let wmh = all.iter().find(|one| one["product"] == "wmh").unwrap();
+        assert_eq!(
+            wmh,
+            &json!({ "product": "wmh", "count": 1, "oldest": before }),
+            "{say}"
+        );
+        assert_eq!(at(DOC), before, "確かめ直せていないので、時刻は進めない");
+        // また答えるようになれば、確かめ直せる
+        set(&house, &now(&[item(DOC, open()), known.clone()]));
+        assert_eq!(check(&house, "")["unconfirmed"], json!([]));
+    }
+    set(&house, &says(refuse("busy")));
+    let seen = check(&house, "");
+    assert_eq!(switch(&house, &seen, "go", &[]).status, 200);
+}
+
+/// 許して替えた後に、別の資料が送れなくなったら、次のTurnの前に止まる
+#[test]
+fn acz_22_another_paper_closing_after_a_permission_stops_the_talk() {
+    let opens: &[(Kind, &[&str])] = &[
+        (Kind::Claude, &["一番の返答", "秘密を引いた返答"]),
+        (Kind::Codex, &["三番の返答"]),
+    ];
+    let reads: &[&[&str]] = &[&["wmh", "show", DOC], &["wmh", "show", OTHER]];
+    let house = house(&answers(reads, opens));
+    set(&house, &now(&[item(DOC, no("codex")), item(OTHER, open())]));
+    let _live = house.start();
+    house.say("一番の依頼");
+    done(&house, 1);
+    house.say("二番の依頼");
+    done(&house, 2);
+    let seen = check(&house, "&allow=2");
+    assert_eq!(
+        (&seen["blocked"], &seen["allow"]),
+        (&json!([]), &json!([2])),
+        "{seen}"
+    );
+    let told = switch(&house, &seen, "go", &[2]);
+    assert_eq!(told.status, 200, "{told:?}");
+    house.say("三番の依頼");
+    done(&house, 3);
+    assert!(arrived(&house).contains("秘密を引いた返答"));
+
+    set(
+        &house,
+        &now(&[item(DOC, no("codex")), item(OTHER, no("codex"))]),
+    );
+    house.say("四番の依頼");
+    house.until(
+        "SELECT group_concat(reason) FROM thread_holds",
+        "confirm_send",
+    );
+    assert!(!arrived(&house).contains("四番の依頼"));
+}
+
+/// 利用上限の自動の切替でも開き直す。送れなくなったか、確かめ直せなければ、替えずに、わけを知らせる
+#[test]
+fn acz_22_an_unasked_switch_needs_every_value_confirmed() {
+    for (say, why) in [
+        (now(&[item(DOC, open()), item(KNOWN, open())]), None),
+        (
+            now(&[item(DOC, no("codex")), item(KNOWN, open())]),
+            Some("unsendable"),
+        ),
+        (says(refuse("busy")), Some("unconfirmed")),
+    ] {
+        let reads: &[&[&str]] = &[&["wmh", "show", DOC], &["kbp", "open", KNOWN]];
+        let first = answers(
+            reads,
+            &[(Kind::Claude, &["一番の返答", "秘密を引いた返答"])],
+        );
+        let first = Kind::Claude
+            .begin(first)
+            .with(json!({ "do": "wait", "file": "go" }));
+        let first = first.with(json!({ "do": "limit", "resets_at": FAR }));
+        let first = Kind::Codex.begin(first.with(launch(2)));
+        let house = house(&first.with(text("続きの返答")).then("complete"));
+        house.sql(
+            r#"INSERT INTO profile_versions SELECT profile_id, version + 1, instructions, with_kbp,
+                json_set(run, '$.others', json('[{"provider":"codex"}]')), permissions, skills, context, at
+                FROM profile_versions"#,
+        );
+        set(&house, &now(&[item(DOC, open()), item(KNOWN, open())]));
+        let _live = house.start();
+        house.say("一番の依頼");
+        done(&house, 1);
+        house.say("二番の依頼");
+        done(&house, 2);
+        house.say("三番の依頼");
+        house.until(STATES, "completed completed sent");
+        house.records.wait_do("wait");
+        // 準備の後で変わった
+        set(&house, &say);
+        house.go("go");
+        let told = "SELECT group_concat(kind || ':' || (body ->> 'why')) FROM notifications WHERE kind LIKE 'provider%'";
+        let want = match why {
+            None => "provider_switched:usage_limit".into(),
+            Some(why) => format!("provider_not_switched:{why}"),
+        };
+        house.until(told, &want);
+        let provider = if why.is_some() { "claude" } else { "codex" };
+        assert_eq!(
+            house.one("SELECT provider FROM threads"),
+            provider,
+            "{want}"
+        );
+    }
+}
+
+/// 同じプロバイダで新しいSessionを始めるときも、開き直して、送れなくなったTurnから後を抜く
+#[test]
+fn acz_22_a_new_session_leaves_out_what_became_unsendable() {
+    let opens: &[(Kind, &[&str])] = &[
+        (Kind::Claude, &["一番の返答", "秘密を引いた返答"]),
+        (Kind::Claude, &["三番の返答"]),
+    ];
+    let reads: &[&[&str]] = &[&["wmh", "show", DOC], &["kbp", "open", KNOWN]];
+    let house = house(&answers(reads, opens));
+    set(&house, &now(&[item(DOC, open()), item(KNOWN, open())]));
+    let live = house.start();
+    house.say("一番の依頼");
+    done(&house, 1);
+    house.say("二番の依頼");
+    done(&house, 2);
+    live.kill();
+    house.sql(
+        "UPDATE meta SET crashed_at = NULL;
+         UPDATE sessions SET pid = NULL, pid_started = NULL, ended_at = 'x', end_reason = 'x'",
+    );
+    set(
+        &house,
+        &now(&[item(DOC, no("claude")), item(KNOWN, open())]),
+    );
+    let _live = house.start();
+    let before = arrived(&house).len();
+    house.say("三番の依頼");
+    done(&house, 3);
+    let got = arrived(&house).split_off(before);
+    assert!(got.contains("一番の返答"), "{got}");
+    assert!(!got.contains("秘密を引いた返答"), "{got}");
+}

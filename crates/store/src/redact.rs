@@ -110,7 +110,8 @@ pub struct Wish {
     pub secrets: Secrets,
     pub reason: Option<String>,
     /// 消した人の参照
-    pub by: String,
+    /// 消す人の担当。利用者の担当が決まっていなければ、`None` にできる
+    pub by: Option<String>,
     /// 途中で止まった、前の操作の続きなら、その番号。続きにしないと、前の途中の印は残る
     pub continues: Option<Ulid>,
     /// 使えない控えと、壊れて移したDBに残ることを承知した
@@ -753,7 +754,8 @@ fn with_operation<T>(wish: &Wish, run: impl FnOnce(&Operation<'_>, Option<&str>)
     let operation = Operation {
         id: wish.op,
         name: "redact",
-        caller: &wish.by,
+        // 担当のある人と、ない人の送り直しは、内容が違う
+        caller: wish.by.as_deref().unwrap_or_default(),
         input: &input,
     };
     run(&operation, reason.as_deref())
@@ -784,12 +786,12 @@ fn past(conn: &Connection, wish: &Wish) -> Result<Option<(Past, Ended)>, StoreEr
     if row.get::<_, String>(0)? != "redact" || digest.is_some_and(|digest| digest != wanted) {
         return Err(StoreError::OpMismatch);
     }
-    // 後の消去で照合値がなくなっても、人の違いは分かる。控えから戻したものは、空のことがある
+    let places: Option<String> = row.get(4)?;
+    // 後の消去で照合値がなくなっても、人の違いは分かる。消した記録がなければ、人は残っていない
     let actor: Option<String> = row.get(6)?;
-    if actor.is_some_and(|actor| !actor.is_empty() && actor != wish.by) {
+    if places.is_some() && actor != wish.by {
         return Err(StoreError::OpMismatch);
     }
-    let places: Option<String> = row.get(4)?;
     let ended = match (&places, row.get::<_, Option<String>>(5)?) {
         (None, _) => Ended::Nothing,
         (Some(_), None) => Ended::No,

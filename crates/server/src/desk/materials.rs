@@ -59,7 +59,8 @@ fn value(ai: &Value) -> Checked {
     }
 }
 
-/// 送れない相手に、Taskの中身と、送れないことのほかを言わない。
+/// 送れない相手に、Taskの中身と、送れないことのほかを言わない。どのプロバイダに送れるかは分からないので、どこにも送れない
+/// ものとする
 fn withheld(task: &OpenTask) -> Read<Task> {
     Read {
         what: Task {
@@ -68,7 +69,10 @@ fn withheld(task: &OpenTask) -> Read<Task> {
             parts: vec![],
             unchecked: None,
         },
-        value: Checked::default(),
+        value: Checked {
+            source: None,
+            enforced: json!({ "all": "deny" }).to_string().parse().ok(),
+        },
     }
 }
 
@@ -421,7 +425,11 @@ fn matched(reply: &Reply, known: &[String]) -> Result<Found, String> {
                 gist: text("summary"),
                 closes: vec![],
             },
-            value: value(&one["ai"]),
+            value: match warned("stale_source") {
+                // KBPが、元の値を確かめ直せなかった。今、確かめたことにはしない
+                true => super::feed::value(&one["ai"], true),
+                false => value(&one["ai"]),
+            },
         });
     }
     Ok(found)

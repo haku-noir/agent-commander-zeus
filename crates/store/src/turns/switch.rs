@@ -3,7 +3,9 @@
 //! 確かめる計算は全部の会話を読むので、保存の外で行う（[`Reader::switch_check`]）。替える保存の中では、計算した時と
 //! 会話が同じことと、利用者の見た確かめが今のものであることだけを見る。
 
-use acz_rules::{Hold, Op, ReleasedBy, SwitchCheck, ThreadId, TurnNo, TurnSet, may_switch};
+use acz_rules::{
+    CanGive, Hold, Op, ReleasedBy, SwitchCheck, ThreadId, TurnNo, TurnSet, may_switch,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::json;
@@ -20,18 +22,33 @@ use super::save::ranges_text;
 use super::with::OUTSIDE;
 use super::{Ask, ChangeError, Fresh, Notice, Standing, TurnError, With, with};
 use crate::db::{Reader, WriteTx, Writer};
-use crate::values::Computed;
+use crate::open::UNNAMED;
+use crate::values::{self, Computed, OutsideOrigin, Reread};
 use crate::{AiValue, Applied, Operation, StoreError, clearances, digest};
 
 /// 見せる、送れない元と、変わったファイルの数の上限
 const SOURCES: usize = 10;
 const FILES: usize = 100;
 
-/// 送れない元になった、渡したもの
+/// 送れない元になった、渡したものか、ほかの会話から届いたもの
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SwitchSource {
     pub turn: u64,
+    /// 渡したものの題。届いたものなら、書いた会話の題
     pub title: String,
+    /// 届いたものの種類（`request`、`question`、`reply`、`notice`）。渡したものにはない
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// 値を開き直せず、最後に確かめた値を使ったもの
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unconfirmed {
+    /// `wmh` か `kbp`
+    pub product: String,
+    pub count: usize,
+    /// 最後に確かめた時刻のうち、いちばん古いもの。どれも覚えていなければ `None`
+    pub oldest: Option<String>,
 }
 
 /// 替える前に、利用者に示すもの。番号はTurnの番号
@@ -57,6 +74,8 @@ pub struct SwitchView {
     pub files: Vec<String>,
     /// 抜くTurnの間に、作業場所の外のファイルも変わった
     pub outside: bool,
+    /// WMHとKBPに、今の値を確かめ直せなかったもの
+    pub unconfirmed: Vec<Unconfirmed>,
     /// この確かめの印。替えるときに返す
     pub check: String,
 }
@@ -75,9 +94,19 @@ pub struct Switching {
 }
 
 impl Switching {
-    /// 利用者に尋ねずに替えてよいか。送れないものが一つもないときだけ
+    /// 利用者に尋ねずに替えてよいか。送れないものも、確かめ直せないものも、一つもないときだけ
     pub fn goes(&self) -> bool {
-        self.view.blocked.is_empty() && !self.view.thread_denied && !self.waiting
+        self.view.blocked.is_empty()
+            && !self.view.thread_denied
+            && !self.waiting
+            && self.view.unconfirmed.is_empty()
+    }
+}
+
+impl Switching {
+    /// 今の値を確かめ直せれば、尋ねずに替えられるか
+    pub fn is_only_unconfirmed(&self) -> bool {
+        !self.goes() && self.view.blocked.is_empty() && !self.view.thread_denied && !self.waiting
     }
 }
 
@@ -96,12 +125,13 @@ impl Reader {
     /// この会話を `to` に替えられるかを確かめる。開いている会話がなければ `None`。
     ///
     /// `allow` は、利用者が見て渡してよいと選んだTurn。そのうち、今は送れなくて、記録の足りているものを、
-    /// 許したとして確かめる。
+    /// 許したとして確かめる。`unconfirmed` は、呼ぶ前に開き直して、確かめられなかったもの（[`Writer::reopened`]）。
     pub fn switch_check(
         &self,
         who: ThreadId,
         to: &str,
         allow: &[u64],
+        unconfirmed: Vec<Unconfirmed>,
     ) -> Result<Option<Switching>, TurnError> {
         let me = &id(who.0);
         let tx = self.conn.unchecked_transaction()?;
@@ -153,7 +183,7 @@ impl Reader {
             None => answered.iter().copied().collect(),
         };
         let until = check.as_ref().and_then(SwitchCheck::sendable_until);
-        let sources = sources(&tx, me, to, &blocked)?;
+        let sources = sources(&tx, &all, who, to, &blocked)?;
         let (files, outside) = files(&tx, me, &leave_out)?;
         let view = SwitchView {
             from,
@@ -169,6 +199,7 @@ impl Reader {
             thread_denied: check.as_ref().is_none_or(SwitchCheck::thread_denied),
             files,
             outside,
+            unconfirmed,
             sources,
             blocked,
             check: String::new(),
@@ -191,8 +222,13 @@ impl Reader {
 
 impl Reader {
     /// 利用者に尋ねずに替える（利用上限）前の確かめ。何も選ばずに確かめ、待っている入力も渡せるかを見る
-    pub fn switch_unasked(&self, who: ThreadId, to: &str) -> Result<Option<Switching>, TurnError> {
-        let Some(mut found) = self.switch_check(who, to, &[])? else {
+    pub fn switch_unasked(
+        &self,
+        who: ThreadId,
+        to: &str,
+        unconfirmed: Vec<Unconfirmed>,
+    ) -> Result<Option<Switching>, TurnError> {
+        let Some(mut found) = self.switch_check(who, to, &[], unconfirmed)? else {
             return Ok(None);
         };
         let sql = "SELECT number FROM turns WHERE thread_id = ?1 AND state = 'waiting'
@@ -207,6 +243,30 @@ impl Reader {
             found.waiting = before.denied || !before.unsendable.is_empty();
         }
         Ok(Some(found))
+    }
+}
+
+// ── 元の値を開き直す ──
+
+impl Reader {
+    /// この会話の中身の、WMHとKBPにある元。ほかの会話から届いたものも、元までたどる
+    pub fn origins(&self, who: ThreadId) -> Result<Vec<OutsideOrigin>, TurnError> {
+        let tx = self.conn.unchecked_transaction()?;
+        Ok(values::origins(&tx, who)?)
+    }
+}
+
+impl Writer {
+    /// 開き直した値を反映する。使う値は、厳しくなる向きにしか変えない。厳しくなったものがあれば真
+    pub fn reopened(&mut self, all: &[(String, Reread)]) -> Result<bool, TurnError> {
+        self.change(|tx| {
+            let now = tx.now();
+            let mut tightened = false;
+            for (reference, read) in all {
+                tightened |= values::reopened(tx.conn(), reference, read, &now)?;
+            }
+            Ok(tightened)
+        })
     }
 }
 
@@ -319,13 +379,45 @@ fn last(conn: &Connection, me: &str) -> Result<(i64, i64), TurnError> {
     Ok(conn.query_row(sql, [me], |row| Ok((row.get(0)?, row.get(1)?)))?)
 }
 
-/// 送れないTurnで渡したもののうち、題があって、`to` に送れないもの
+/// 送れないTurnで読んだもののうち、`to` に送れないもの。届いた依頼と返信は、書いた会話の題と種類で示し、
+/// 渡したものは、題のあるものを示す
 fn sources(
     conn: &Connection,
-    me: &str,
+    all: &Computed,
+    who: ThreadId,
     to: &str,
     blocked: &[u64],
 ) -> Result<Vec<SwitchSource>, TurnError> {
+    let me = &id(who.0);
+    let sql = "SELECT i.turn, i.kind, i.message_id, t.title, t.deleted_at IS NOT NULL
+               FROM turn_inputs AS i
+               JOIN messages AS m ON m.id = i.message_id
+               JOIN threads AS t ON t.id = m.from_thread
+               WHERE i.thread_id = ?1 AND i.withdrawn_at IS NULL
+               AND i.kind IN ('request', 'question', 'reply', 'notice') ORDER BY i.turn, i.id";
+    let letters = rows(conn, sql, [me], |row| {
+        Ok((
+            row.get::<_, i64>(0)?.cast_unsigned(),
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, bool>(4)?,
+        ))
+    })?;
+    let letters = letters.into_iter().filter(|(turn, _, message, ..)| {
+        blocked.contains(turn) && all.can_give(message, who, to) != CanGive::Yes
+    });
+    let letters = letters.map(|(turn, kind, _, title, gone)| {
+        let unnamed = match gone {
+            true => "（消した会話）",
+            false => UNNAMED,
+        };
+        SwitchSource {
+            turn,
+            title: title.unwrap_or_else(|| unnamed.into()),
+            kind: Some(kind),
+        }
+    });
     let sql = "SELECT turn, title, enforced_ai FROM given_items
                WHERE thread_id = ?1 AND how <> 'omitted' AND title IS NOT NULL
                AND enforced_ai IS NOT NULL ORDER BY turn, position";
@@ -340,8 +432,15 @@ fn sources(
     let found = found
         .into_iter()
         .filter(|(turn, _, value)| blocked.contains(turn) && denied(value))
-        .map(|(turn, title, _)| SwitchSource { turn, title });
-    Ok(found.take(SOURCES).collect())
+        .map(|(turn, title, _)| SwitchSource {
+            turn,
+            title,
+            kind: None,
+        });
+    let mut found: Vec<_> = letters.chain(found).collect();
+    found.sort_by_key(|one| one.turn);
+    found.truncate(SOURCES);
+    Ok(found)
 }
 
 fn files(conn: &Connection, me: &str, turns: &TurnSet) -> Result<(Vec<String>, bool), TurnError> {

@@ -362,6 +362,11 @@ pub(crate) const LEFT_OUT: &[(&str, &str, &str)] = &[
         "id thread_id target_ref asked_at ended_at",
     ),
     (
+        "ほかの製品に出したものを、尋ねたかの印",
+        "turns",
+        "wmh_links kbp_links",
+    ),
+    (
         "ほかの製品への知らせ。世代が変わると、意味を持たない",
         "changes",
         "seq type thread_id first_turn source actor op_id at",
@@ -452,6 +457,9 @@ pub struct ExportPlace {
     /// 頼んだ操作ID
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
+    /// 頼んだ人の担当。担当がなければ `None`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     /// 書いたもの。同じ操作IDの送り直しに返す
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written: Option<Written>,
@@ -462,7 +470,7 @@ fn finished(
     root: &DataRoot,
     lock: &MarksLock,
     (place, at): (&str, &str),
-    op: Option<String>,
+    (op, by): (Option<String>, Option<String>),
     written: &Written,
 ) -> Result<(), StoreError> {
     let _one = locked(lock);
@@ -471,6 +479,7 @@ fn finished(
         if one.place == place && one.at == at {
             one.done = true;
             one.op.clone_from(&op);
+            one.by.clone_from(&by);
             one.written = Some(written.clone());
         }
     }
@@ -572,12 +581,18 @@ pub struct Exporting {
     to: PathBuf,
     at: String,
     op: Option<String>,
+    by: Option<String>,
     _working: Working,
 }
 
 impl Writer {
-    /// 同じ操作IDで、`to` へ書き終えていれば、そのときの結果。別の場所へ書いた番号なら断る
-    pub fn exported_before(&self, op: Ulid, to: &Path) -> Result<Option<Exported>, ExportError> {
+    /// 同じ操作IDで、`to` へ書き終えていれば、そのときの結果。別の場所へ書いた番号か、別の人の番号なら断る
+    pub fn exported_before(
+        &self,
+        op: Ulid,
+        to: &Path,
+        by: Option<&str>,
+    ) -> Result<Option<Exported>, ExportError> {
         self.unused_by_requests(op)?;
         let store = self.result_store();
         let op = op.to_string();
@@ -585,7 +600,7 @@ impl Writer {
         let Some(known) = known.find(|one| one.op.as_ref() == Some(&op)) else {
             return Ok(None);
         };
-        if known.place != to.to_string_lossy() {
+        if known.place != to.to_string_lossy() || known.by.as_deref() != by {
             return Err(StoreError::OpMismatch.into());
         }
         let written = known.written.filter(|_| known.done);
@@ -640,6 +655,7 @@ impl Writer {
                 at: at.clone(),
                 done: false,
                 op: None,
+                by: None,
                 written: None,
             });
             sealed::write(&root.exports(), &known)?;
@@ -653,6 +669,7 @@ impl Writer {
             to,
             at,
             op: None,
+            by: None,
             _working: working,
         })
     }
@@ -747,8 +764,9 @@ impl Lines {
 
 impl Exporting {
     /// この操作IDで頼まれた書き出し。送り直しに、同じ結果を返せる
-    pub fn for_op(mut self, op: Ulid) -> Self {
+    pub fn for_op(mut self, op: Ulid, by: Option<&str>) -> Self {
         self.op = Some(op.to_string());
+        self.by = by.map(str::to_owned);
         self
     }
 
@@ -890,7 +908,13 @@ impl Exporting {
         let root = self.store.root();
         let shown = self.to.to_string_lossy();
         let which = (&*shown, &*self.at);
-        finished(root, self.store.marks_lock(), which, self.op, &written)?;
+        finished(
+            root,
+            self.store.marks_lock(),
+            which,
+            (self.op, self.by),
+            &written,
+        )?;
         Ok(Exported::new(self.to, self.at, written))
     }
 }

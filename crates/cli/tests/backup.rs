@@ -42,6 +42,18 @@ impl Said {
     }
 }
 
+/// 断りが、足りないか直すと言った項目。名前と説明の組であること。
+#[track_caller]
+fn lacks(said: &Said) -> Vec<String> {
+    let missing = said.json()["error"]["missing"].clone();
+    let each = missing.as_array().unwrap().iter().map(|one| {
+        let message = one["message"].as_str().unwrap_or_default();
+        assert!(!message.is_empty(), "{missing}");
+        one["field"].as_str().unwrap().to_owned()
+    });
+    each.collect()
+}
+
 fn run(world: &World, env: &[(&str, &str)], args: &[&str]) -> Said {
     let mut command = Command::new(env!("CARGO_BIN_EXE_acz"));
     command.args(args).current_dir(world.path());
@@ -183,6 +195,52 @@ fn a_restore_is_tried_first_and_done_once() {
     assert_eq!(only.error(), ("unsupported".into(), 2));
 }
 
+/// 利用者の担当が決まっていなければ、`--as` を省け、`by` は `null`。名乗った送り直しとは、取り違えない。
+/// DBが読めなければ、決まっていないとは言えないので、省けない
+#[test]
+fn the_actor_may_be_left_out_only_while_none_is_set() {
+    let world = World::new();
+    world.run("DELETE FROM settings WHERE key = 'user_actor'");
+    let plain = ["backup", "create", "--op", OP];
+    let made = acz(&world, &plain).data()["backup"].clone();
+    assert_eq!(made["by"], Value::Null);
+    assert_eq!(acz(&world, &plain).data()["backup"], made);
+    let named = acz(&world, &[&plain[..], &["--as", USER]].concat());
+    assert_eq!(named.error().0, "op_mismatch");
+    let wrong = acz(&world, &["backup", "create", "--as", "acz:thread/1"]);
+    assert_eq!(wrong.error(), ("invalid_input".into(), 2));
+
+    let out = [
+        "export",
+        "--to",
+        "out",
+        "--op",
+        "01QAP8QZ00M6V3H9Q2E7J5S0YE",
+    ];
+    let done = acz(&world, &out).data();
+    assert_eq!(acz(&world, &out).data(), done);
+    let named = acz(&world, &[&out[..], &["--as", USER]].concat());
+    assert_eq!(named.error().0, "op_mismatch");
+
+    let number = made["id"].as_str().unwrap();
+    let back = ["backup", "restore", number, "--op", BACK];
+    acz(&world, &[&back[..], &["--dry-run"]].concat()).data();
+    let done = acz(&world, &back).data();
+    assert_eq!(done["backup"]["by"], Value::Null);
+    assert_eq!(acz(&world, &back).data(), done);
+    let named = acz(&world, &[&back[..], &["--as", USER]].concat());
+    assert_eq!(named.error().0, "op_mismatch");
+
+    // 壊れたDBは、名乗れば戻せる
+    fs::write(world.root.sky().join("acz.sqlite3"), "壊れた").unwrap();
+    let short = acz(&world, &["backup", "restore", number]);
+    assert_eq!(short.error(), ("invalid_input".into(), 2), "{}", short.out);
+    assert_eq!(lacks(&short), ["as"]);
+    assert!(short.out.contains("読めず"), "{}", short.out);
+    let tried = ["backup", "restore", number, "--as", USER, "--dry-run"];
+    assert_eq!(acz(&world, &tried).data()["database"], "broken");
+}
+
 /// ほかの場所へ写した控えからも戻せる。`--input` でも渡せる
 #[test]
 fn a_backup_copied_elsewhere_can_be_given() {
@@ -225,7 +283,7 @@ fn an_export_goes_to_a_new_folder_and_is_answered_again() {
 
     let again = acz(&world, &["export", "--to", "out", "--as", USER]);
     assert_eq!(again.error(), ("invalid_input".into(), 2));
-    assert_eq!(again.json()["error"]["missing"], json!(["to"]));
+    assert_eq!(lacks(&again), ["to"]);
     let inside = world.root.path().join("out").to_string_lossy().into_owned();
     let inside = acz(&world, &["export", "--to", &inside, "--as", USER]);
     assert_eq!(inside.error(), ("invalid_input".into(), 2));
@@ -255,8 +313,21 @@ fn who_may_ask_and_when() {
         let got = acz(&world, &[args, &["--dry-run"]].concat());
         assert_eq!(got.error(), ("unsupported".into(), 2), "{args:?}");
     }
-    let nameless = acz(&world, &["backup", "create"]);
-    assert_eq!(nameless.error(), ("invalid_input".into(), 2));
+    // 足りない項目は、名前を挙げる
+    let short: [(&[&str], &str); 7] = [
+        (&["backup", "create"], "as"),
+        (&["backup", "restore", &number], "as"),
+        (&["export", "--to", "out"], "as"),
+        (&["export", "--as", USER], "to"),
+        (&["backup", "verify"], "backup"),
+        (&["backup", "restore", "--as", USER], "backup"),
+        (&["backup", "restore"], "backup"),
+    ];
+    for (args, field) in short {
+        let got = acz(&world, args);
+        assert_eq!(got.error(), ("invalid_input".into(), 2), "{args:?}");
+        assert_eq!(lacks(&got), [field], "{args:?}");
+    }
 
     let held = Writer::open(&world.root, SystemSource).unwrap();
     for args in [all[0], all[2], all[3], all[4]] {

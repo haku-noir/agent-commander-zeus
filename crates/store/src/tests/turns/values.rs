@@ -41,10 +41,14 @@ pub(super) fn add(writer: &mut Writer, who: ThreadId, turn: u64, given: Vec<Give
 
 /// WMHから届いた入力
 pub(super) fn arrive(writer: &mut Writer, who: ThreadId, ai: Option<&str>) {
+    arrive_as(writer, who, "wmh:task/1", ai);
+}
+
+pub(super) fn arrive_as(writer: &mut Writer, who: ThreadId, reference: &str, ai: Option<&str>) {
     let input = Input::new(InputId(new_id(writer)), Source::Wmh);
     let with = With {
         input: Some(Content {
-            origin: Some("wmh:task/1".into()),
+            origin: Some(reference.into()),
             value: crate::Checked {
                 source: None,
                 enforced: ai.map(|ai| ai.parse().unwrap()),
@@ -425,78 +429,152 @@ fn steps() -> impl Strategy<Value = Vec<(usize, Step)>> {
     prop::collection::vec((0..3_usize, step), 1..30)
 }
 
+/// 三つの会話が、`steps` のとおりに進んだところ。開いたものと届いたものには、別々の参照が付く。`own` は会話の値
+fn walked(steps: Vec<(usize, Step)>, own: Vec<usize>) -> Place {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let conn = place.direct();
+    let count = |sql: String| {
+        conn.query_row(&sql, [], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .cast_unsigned()
+    };
+    let all = [A, B, ThreadId(3)];
+    let values = [OPEN, OPEN, NO_CODEX, NO_AGY, CLOSED];
+    for (who, own) in all.iter().zip(own) {
+        place.raw(&format!(
+            "UPDATE threads SET ai = '{}' WHERE id = '{}'",
+            values[own],
+            thread(*who)
+        ));
+    }
+    let mut messages: Vec<String> = vec![];
+    let mut senders: Vec<ThreadId> = vec![];
+    let mut questions: Vec<Ulid> = vec![];
+    for (at, (who, step)) in steps.into_iter().enumerate() {
+        let me = all[who];
+        let sent = writer
+            .thread(me)
+            .unwrap()
+            .unwrap()
+            .sent()
+            .map(|(no, sent)| (no.0, sent.tokens().as_slice()[0]));
+        match (step, sent) {
+            (Step::Say, _) => say(&mut writer, me, "x"),
+            (Step::Arrive(ai), _) => arrive_as(
+                &mut writer,
+                me,
+                &format!("wmh:question/{at}"),
+                Some(values[ai]),
+            ),
+            (Step::Next, None) => {
+                if writer
+                    .startable()
+                    .unwrap()
+                    .ready
+                    .iter()
+                    .any(|(ready, _)| *ready == me)
+                {
+                    answering(&mut writer, me);
+                }
+            }
+            (Step::Next, Some((_, token))) => complete(&mut writer, me, token),
+            // 知らせは届くが、本文は渡さないので、値は変わらない。もう終わった依頼では断られる
+            (Step::Withdraw(n), _) => {
+                if let Some(id) = messages.get(n) {
+                    let id = MessageId(id.parse::<Ulid>().unwrap().number());
+                    let withdraw = MessageOp::Withdraw { id, by: senders[n] };
+                    let _ = run(&mut writer, Ask::Message(withdraw), &With::default());
+                }
+            }
+            // 答えは、尋ねた所の値を受け継いで、次の入力になる
+            (Step::Reply(n), _) => {
+                if let Some(id) = questions.get(n) {
+                    writer.reply_question(*id, Some("甲")).unwrap();
+                }
+            }
+            (_, None) => continue,
+            (Step::Question, Some(_)) => {
+                let input = serde_json::json!({ "at": at });
+                let id = Ulid::from_number(at as u128 + 1);
+                let operation = crate::Operation {
+                    id,
+                    name: "ask",
+                    caller: "試験",
+                    input: &input,
+                };
+                // 待っている問いが多すぎれば、断られる
+                if writer
+                    .ask_question(&operation, me, "どれにする", &[])
+                    .is_ok()
+                {
+                    let last = "SELECT max(id) FROM approvals WHERE kind = 'ask'";
+                    questions.push(
+                        conn.query_row(last, [], |row| row.get::<_, String>(0))
+                            .unwrap()
+                            .parse()
+                            .unwrap(),
+                    );
+                }
+            }
+            (Step::Open(ai), Some((no, _))) => add(
+                &mut writer,
+                me,
+                no,
+                vec![opened(&format!("wmh:doc/{at}@1"), Some(values[ai]))],
+            ),
+            (Step::OpenTurn(of, turn), Some((no, _))) => {
+                let reference = format!("acz:thread/{}#turn={turn}", thread(all[of]));
+                // 応答中のTurnは、この後に読むものの分だけ、たどった値の方が厳しくなる
+                let done = format!(
+                    "SELECT count(*) FROM turns WHERE state = 'completed' AND thread_id = '{}' AND number = {turn}",
+                    thread(all[of])
+                );
+                if count(done) == 1 {
+                    add(&mut writer, me, no, vec![opened(&reference, None)]);
+                }
+            }
+            (Step::OpenMessage(n), Some((no, _))) => {
+                if let Some(id) = messages.get(n) {
+                    add(
+                        &mut writer,
+                        me,
+                        no,
+                        vec![opened(&format!("acz:message/{id}"), None)],
+                    );
+                }
+            }
+            (Step::Ask(to, whole), Some((no, _))) => {
+                if to != who {
+                    let reads = count(format!(
+                        "SELECT count(*) FROM given_items WHERE thread_id = '{}' AND turn = {no}",
+                        thread(me)
+                    ));
+                    messages.push(ask(
+                        &mut writer,
+                        me,
+                        no,
+                        if whole { reads } else { reads / 2 },
+                        all[to],
+                    ));
+                    senders.push(me);
+                }
+            }
+        }
+    }
+    drop(writer);
+    drop(conn);
+    place
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 24, failure_persistence: None, ..ProptestConfig::default() })]
 
     /// 直接つながるものだけから決めた値は、保存した値を使わずに、全部の会話をたどった値と同じ
     #[test]
     fn the_stored_value_is_what_the_whole_record_says(steps in steps(), own in prop::collection::vec(0..5_usize, 3)) {
-        let place = talk();
-        let mut writer = place.open().unwrap();
+        let place = walked(steps, own);
         let conn = place.direct();
-        let count = |sql: String| conn.query_row(&sql, [], |row| row.get::<_, i64>(0)).unwrap().cast_unsigned();
-        let all = [A, B, ThreadId(3)];
-        let values = [OPEN, OPEN, NO_CODEX, NO_AGY, CLOSED];
-        for (who, own) in all.iter().zip(own) {
-            place.raw(&format!("UPDATE threads SET ai = '{}' WHERE id = '{}'", values[own], thread(*who)));
-        }
-        let mut messages: Vec<String> = vec![];
-        let mut senders: Vec<ThreadId> = vec![];
-        let mut questions: Vec<Ulid> = vec![];
-        for (at, (who, step)) in steps.into_iter().enumerate() {
-            let me = all[who];
-            let sent = writer.thread(me).unwrap().unwrap().sent().map(|(no, sent)| {
-                (no.0, sent.tokens().as_slice()[0])
-            });
-            match (step, sent) {
-                (Step::Say, _) => say(&mut writer, me, "x"),
-                (Step::Arrive(ai), _) => arrive(&mut writer, me, Some(values[ai])),
-                (Step::Next, None) => {
-                    if writer.startable().unwrap().ready.iter().any(|(ready, _)| *ready == me) {
-                        answering(&mut writer, me);
-                    }
-                }
-                (Step::Next, Some((_, token))) => complete(&mut writer, me, token),
-                // 知らせは届くが、本文は渡さないので、値は変わらない。もう終わった依頼では断られる
-                (Step::Withdraw(n), _) => if let Some(id) = messages.get(n) {
-                    let id = MessageId(id.parse::<Ulid>().unwrap().number());
-                    let withdraw = MessageOp::Withdraw { id, by: senders[n] };
-                    let _ = run(&mut writer, Ask::Message(withdraw), &With::default());
-                },
-                // 答えは、尋ねた所の値を受け継いで、次の入力になる
-                (Step::Reply(n), _) => if let Some(id) = questions.get(n) {
-                    writer.reply_question(*id, Some("甲")).unwrap();
-                },
-                (_, None) => continue,
-                (Step::Question, Some(_)) => {
-                    let input = serde_json::json!({ "at": at });
-                    let id = Ulid::from_number(at as u128 + 1);
-                    let operation = crate::Operation { id, name: "ask", caller: "試験", input: &input };
-                    // 待っている問いが多すぎれば、断られる
-                    if writer.ask_question(&operation, me, "どれにする", &[]).is_ok() {
-                        let last = "SELECT max(id) FROM approvals WHERE kind = 'ask'";
-                        questions.push(conn.query_row(last, [], |row| row.get::<_, String>(0)).unwrap().parse().unwrap());
-                    }
-                }
-                (Step::Open(ai), Some((no, _))) => add(&mut writer, me, no, vec![opened("wmh:task/1", Some(values[ai]))]),
-                (Step::OpenTurn(of, turn), Some((no, _))) => {
-                    let reference = format!("acz:thread/{}#turn={turn}", thread(all[of]));
-                    // 応答中のTurnは、この後に読むものの分だけ、たどった値の方が厳しくなる
-                    let done = format!("SELECT count(*) FROM turns WHERE state = 'completed' AND thread_id = '{}' AND number = {turn}", thread(all[of]));
-                    if count(done) == 1 {
-                        add(&mut writer, me, no, vec![opened(&reference, None)]);
-                    }
-                }
-                (Step::OpenMessage(n), Some((no, _))) => if let Some(id) = messages.get(n) {
-                    add(&mut writer, me, no, vec![opened(&format!("acz:message/{id}"), None)]);
-                },
-                (Step::Ask(to, whole), Some((no, _))) => if to != who {
-                    let reads = count(format!("SELECT count(*) FROM given_items WHERE thread_id = '{}' AND turn = {no}", thread(me)));
-                    messages.push(ask(&mut writer, me, no, if whole { reads } else { reads / 2 }, all[to]));
-                    senders.push(me);
-                },
-            }
-        }
         // 保存した値を抜いて、元からたどる
         conn.execute_batch("BEGIN").unwrap();
         let mut read = conn.prepare("SELECT thread_id, number, ai FROM turns WHERE answer_order NOTNULL").unwrap();
@@ -514,6 +592,32 @@ proptest! {
             let [ai, bare, with] = [ai, bare.turn(&thread, turn), with.turn(&thread, turn)].map(|ai| to_rules(&ai));
             prop_assert_eq!(&ai, &bare, "{} {}", &thread, turn);
             prop_assert_eq!(&ai, &with, "{} {}", &thread, turn);
+        }
+    }
+
+    /// 開き直す元の範囲は、値の計算がたどる範囲と、過不足なく同じ
+    #[test]
+    fn acz_22_the_origins_are_what_the_values_come_from(steps in steps()) {
+        let place = walked(steps, vec![0; 3]);
+        let conn = place.direct();
+        let sql = "SELECT ref FROM given_items WHERE ref NOT LIKE 'acz:%'
+                   UNION SELECT origin_ref FROM turn_inputs WHERE origin_ref NOT NULL";
+        let all: Vec<String> = conn.prepare(sql).unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        let open = format!("UPDATE turns SET ai = iif(ai IS NULL, NULL, '{OPEN}'), ai_start = iif(ai_start IS NULL, NULL, '{OPEN}');
+            UPDATE given_items SET enforced_ai = iif(enforced_ai IS NULL, NULL, '{OPEN}');
+            UPDATE turn_inputs SET enforced_ai = iif(enforced_ai IS NULL, NULL, '{OPEN}')");
+        let found = [A, B, ThreadId(3)].map(|who| (who, crate::values::origins(&conn, who).unwrap()));
+        for reference in all {
+            conn.execute_batch(&format!("BEGIN; {open};
+                UPDATE given_items SET enforced_ai = '{CLOSED}' WHERE ref = '{reference}';
+                UPDATE turn_inputs SET enforced_ai = '{CLOSED}' WHERE origin_ref = '{reference}'")).unwrap();
+            let values = Computed::read(&conn).unwrap();
+            conn.execute_batch("ROLLBACK").unwrap();
+            for (who, found) in &found {
+                let is_origin = found.iter().any(|one| one.reference == reference);
+                let closes = values.thread(&thread(*who)).to_string() == CLOSED;
+                prop_assert_eq!(is_origin, closes, "{:?} {}", who, reference);
+            }
         }
     }
 }

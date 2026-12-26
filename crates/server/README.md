@@ -70,6 +70,8 @@
 | `POST …/inputs` | `text`、`now` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む |
 | `POST …/inputs/{入力}/withdraw` | | まだ送っていない入力を取り下げる |
 | `POST …/inputs/{入力}/withhold` | | 送ってよいか確かめられない依頼か返信（`holds` が `confirm_send`）を、届けないと決める。確認待ちも外れ、送り手には、断りか、届けられなかったことだけが届く |
+| `GET …/switch` | `provider`、`allow`（応答の番号を `,` で区切る） | プロバイダを替えられるかを確かめる。会話の中身の元を、WMHとKBPで開き直してから答えるので、10秒までかかる。送れない応答（`blocked`、`first_blocked`、`sources`）、そのうち見ても渡せないもの（`unverified`）、「ここまで」の番号（`until`）と抜く範囲（`leave_out`）、その間に変わったファイル（`files`、`outside`）、会話の値そのものが送れないか（`thread_denied`）、確かめの印（`check`）を返す。`unconfirmed` は、今の値を確かめ直せず、最後に確かめた値を使ったもの。製品（`product`）ごとの件数（`count`）と、いちばん古い確かめの時刻（`oldest`。覚えていなければ `null`） |
+| `POST …/switch` | `provider`、`check`、`answer`（`go`、`cut`、`stay`）、`allow`（番号の並び） | 替える。もう一度開き直し、見せたものと違えば `conflict`。`cut` は、送れるところまでで続ける |
 | `POST …/stop` | | 応答をやめさせ、次を始めない |
 | `POST …/close` | | 使っていないCLIを閉じる。裏の処理と予約は失われる（`link.kept`） |
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |
@@ -143,6 +145,7 @@
 - **続ける、替える**：残るものと失われるものがあれば、会話を止める前に `blocked` で断り、`needs` に `accept`、`detail` に `inputs`（前の会話に残る利用者の入力の数）、`unrecorded`（替えるときの、未記録の決定の数）、`background`（裏の処理が失われるか）を入れる。`accept` を真にして、同じ操作IDで行える。答えの `items` の初めが新しい会話で、`inputs_left` が残した入力の数。
 - CLIが終わるのが間に合わなければ `unavailable`。前の会話は止まっていて、担当は移っていない。同じ操作IDで、続きから行える。
 - 利用者の担当を結んでいなければ `needs` に `user_actor`。知らせの種類は、`actor_refused`（断られた。`code`）と `actor_free`（待つのをやめた後に登録できた。`actor`）。
+- WMHとKBPで決まったことに関わる知らせは、`ruling_without_talk`（届ける会話がない。`ref`、`title`）と `awaited_hidden`（会話が答えを待っているものを、どのプロバイダにも送れない。`ref` は、どれか分からなければ `null`）。会話には見せない。
 
 ### 会話からの操作
 

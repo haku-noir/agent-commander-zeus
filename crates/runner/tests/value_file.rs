@@ -173,6 +173,47 @@ fn a_steer_belongs_to_the_turn_that_reads_it() {
     }
 }
 
+/// WMHの知らせを、応答の途中に差し込んだら、渡したものの値を、書く前に、Turnと値のファイルの両方に足す
+#[test]
+fn acz_40_a_notice_steered_in_is_told_like_what_was_given() {
+    let play = play();
+    let (stage, first) = play.answering();
+    assert_eq!(play.place.one(CODEX), "1allow");
+    let content = Content {
+        body: Some("知らせ".into()),
+        origin: Some("wmh:question/1".into()),
+        value: Checked {
+            source: None,
+            enforced: Some(NO_CODEX.parse::<AiValue>().unwrap()),
+        },
+        ..Content::default()
+    };
+    let request = Request {
+        id: Ulid::from_number(1 << 100),
+        name: "x".into(),
+        caller: "wmh:actor/1".into(),
+        input: serde_json::json!({}),
+    };
+    let input = TurnInput::text("知らせ");
+    let steered = play.runner.steer(A, Source::Wmh, content, input, request);
+    assert!(matches!(steered, Ok(Ok(Steered::Written(_)))));
+    let more = stage.steered("知らせ");
+    assert_eq!(play.place.one(CODEX), "1deny");
+    let told = std::fs::read_to_string(file(&play.place, A)).unwrap();
+    let line: serde_json::Value = serde_json::from_str(told.lines().last().unwrap()).unwrap();
+    let ai: serde_json::Value = serde_json::from_str(NO_CODEX).unwrap();
+    assert_eq!(
+        line,
+        serde_json::json!({ "ref": "wmh:question/1", "ai": ai })
+    );
+    stage.began(more);
+    stage.completed_with(vec![first, more], None);
+    play.until_states("completed");
+    // 渡したものなので、開いたものとしては残さない
+    assert_eq!(play.place.one(OPENED), "");
+    play.finish();
+}
+
 /// 送れずに待ちに戻したTurnの中身を、前のTurnで読んだことにしない
 #[test]
 fn what_was_not_sent_is_not_put_on_the_turn_before() {

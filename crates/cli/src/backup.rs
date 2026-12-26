@@ -33,12 +33,13 @@ const LIMIT: Duration = Duration::from_secs(60 * 60);
 const LONGEST: u64 = 64 * 1024;
 
 const USAGE: &str = "使い方:
-  acz backup create --as <担当の参照> [--op <操作ID>]
+  acz backup create [--as <担当の参照>] [--op <操作ID>]
   acz backup list
   acz backup verify <控えの番号>
-  acz backup restore <控えの番号> --as <担当の参照> [--dry-run] [--accept-loss] [--op <操作ID>] [--only acz]
-  acz backup restore --place <控えの本体のファイル> --as <担当の参照> …   ほかの場所へ写した控えから戻す
-  acz export --to <まだないフォルダ> --as <担当の参照> [--op <操作ID>]
+  acz backup restore <控えの番号> [--as <担当の参照>] [--dry-run] [--accept-loss] [--op <操作ID>] [--only acz]
+  acz backup restore --place <控えの本体のファイル> …   ほかの場所へ写した控えから戻す
+  acz export --to <まだないフォルダ> [--as <担当の参照>] [--op <操作ID>]
+`--as` を省けるのは、利用者の担当が決まっていないACZ（WMHにつないでいない）だけ。
 どれにも [--space main] [--data <データの根元>] [--json] を付けられる。
 `--input <ファイル>` か `--input -` で、`to`、`backup`、`place`、`accept_loss` をJSONで渡すこともできる。
   --dry-run       戻さずに、何が起きるかを見る
@@ -51,14 +52,14 @@ const USAGE: &str = "使い方:
 pub enum Ask {
     Create {
         operation: String,
-        by: String,
+        by: Option<String>,
     },
     Verify {
         backup: String,
     },
     Export {
         operation: String,
-        by: String,
+        by: Option<String>,
         to: PathBuf,
     },
 }
@@ -74,11 +75,36 @@ pub enum Reply {
     Refused {
         code: String,
         message: String,
-        /// 足りないか、直す項目の名前。
-        missing: Vec<String>,
+        /// 足りないか、直す項目。
+        missing: Vec<Missing>,
         /// 続けて行うとよい操作。
         next: Vec<String>,
     },
+}
+
+/// 足りないか、直す項目の名前と説明（共通の約束の1章）。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Missing {
+    pub field: String,
+    pub message: String,
+}
+
+/// 項目が足りないときの断り。
+fn lacking(field: &str, message: &str) -> Reply {
+    Reply::Refused {
+        code: "invalid_input".into(),
+        message: format!("{message}\n{USAGE}"),
+        missing: vec![Missing {
+            field: field.into(),
+            message: message.into(),
+        }],
+        next: vec![],
+    }
+}
+
+/// `--as` がない。
+fn no_actor() -> Reply {
+    lacking("as", "`--as` で、操作する人の担当を書く")
 }
 
 fn refused(code: &str, message: impl Into<String>) -> Reply {
@@ -118,9 +144,9 @@ pub fn carry_out(
     fault: &dyn Fn(&StoreError),
 ) -> Reply {
     let done = match ask {
-        Ask::Create { operation, by } => create(&operation, &by, user, holder),
+        Ask::Create { operation, by } => create(&operation, by.as_deref(), user, holder),
         Ask::Verify { backup } => verify(&backup, holder),
-        Ask::Export { operation, by, to } => export(&operation, &by, &to, user, holder),
+        Ask::Export { operation, by, to } => export(&operation, by.as_deref(), &to, user, holder),
     };
     answered(done, fault)
 }
@@ -149,35 +175,42 @@ impl From<StoreError> for Why {
 }
 
 /// 操作IDと、操作する人。
-fn who(operation: &str, by: &str, user: Option<&str>) -> Result<Ulid, Why> {
+fn who(operation: &str, by: Option<&str>, user: Option<&str>) -> Result<Ulid, Why> {
     let op = operation
         .parse()
         .map_err(|_| Why::Say(refused("invalid_input", "`--op` は、26文字のULIDで書く")))?;
-    actor(by, user).map_err(|why| Why::Say(refused(why.0, why.1)))?;
+    actor(by, user).map_err(Why::Say)?;
     Ok(op)
 }
 
-fn actor(by: &str, user: Option<&str>) -> Result<(), Refused> {
+/// `user` は、設定に結んである利用者の担当。決まっていないときだけ、`by` を省ける。
+fn actor(by: Option<&str>, user: Option<&str>) -> Result<(), Reply> {
+    let Some(by) = by else {
+        return match user {
+            Some(_) => Err(no_actor()),
+            None => Ok(()),
+        };
+    };
     let named = by.strip_prefix("wmh:actor/");
     if named.and_then(|id| id.parse::<Ulid>().ok()).is_none() {
         let say = "`--as` は、`wmh:actor/<26文字のULID>` の形で書く";
-        return Err(Refused("invalid_input", say.into()));
+        return Err(refused("invalid_input", say));
     }
     if user.is_some_and(|user| user != by) {
         let say = "行えるのは、設定に結んである利用者だけ。`--as` に、その担当を書く";
-        return Err(Refused("not_permitted", say.into()));
+        return Err(refused("not_permitted", say));
     }
     Ok(())
 }
 
 fn create(
     operation: &str,
-    by: &str,
+    by: Option<&str>,
     user: Option<&str>,
     holder: &mut impl Holder,
 ) -> Result<Reply, Why> {
     let op = who(operation, by, user)?;
-    let asked = holder.writer(|writer| writer.backup_asked(op, Some(by)));
+    let asked = holder.writer(|writer| writer.backup_asked(op, by));
     let info = match asked.ok_or(Why::Stopping)?? {
         BackupAsked::New(backup) => backup.finish()?,
         BackupAsked::Before(info) => *info,
@@ -220,7 +253,7 @@ fn check(id: &str, checker: &Backups) -> Result<Reply, Why> {
 
 fn export(
     operation: &str,
-    by: &str,
+    by: Option<&str>,
     to: &Path,
     user: Option<&str>,
     holder: &mut impl Holder,
@@ -231,18 +264,21 @@ fn export(
         error => Why::Say(Reply::Refused {
             code: error.code().into(),
             message: error.to_string(),
-            missing: vec!["to".into()],
+            missing: vec![Missing {
+                field: "to".into(),
+                message: error.to_string(),
+            }],
             next: vec![],
         }),
     };
     let started = holder.writer(|writer| {
-        if let Some(before) = writer.exported_before(op, to)? {
+        if let Some(before) = writer.exported_before(op, to, by)? {
             return Ok(Err(before));
         }
         writer.start_export(to).map(Ok)
     });
     let done = match started.ok_or(Why::Stopping)?.map_err(refuse)? {
-        Ok(exporting) => exporting.for_op(op).finish().map_err(refuse)?,
+        Ok(exporting) => exporting.for_op(op, by).finish().map_err(refuse)?,
         Err(before) => before,
     };
     Ok(told(written(&done)))
@@ -392,10 +428,6 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
     }
     let input = input(args)?;
     let data = args.value("--data").map(PathBuf::from);
-    let by = || {
-        args.value("--as")
-            .ok_or_else(|| invalid("`--as` で、操作する人の担当を書く"))
-    };
     let mut change = || -> Result<Ulid, Refused> {
         let found = match given {
             Some(found) => found,
@@ -412,24 +444,26 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
             Ok(told(listed))
         }
         "verify" => {
-            let backup = args.words.get(2);
-            let backup = backup.ok_or_else(|| invalid("控えの番号を書く"))?;
+            let Some(backup) = args.words.get(2) else {
+                return Ok(lacking("backup", "控えの番号を書く"));
+            };
             let ask = Ask::Verify {
                 backup: (*backup).into(),
             };
             carry(data, ask)
         }
         "create" => {
-            let by = by()?.into();
+            let by = args.value("--as").map(str::to_owned);
             let operation = change()?.to_string();
             carry(data, Ask::Create { operation, by })
         }
         "export" => {
-            let to = args.value("--to").map(str::to_owned).or(input.to);
-            let to = to.ok_or_else(|| invalid("`--to` で、書き出し先を書く"))?;
+            let Some(to) = args.value("--to").map(str::to_owned).or(input.to) else {
+                return Ok(lacking("to", "`--to` で、書き出し先を書く"));
+            };
             // 頼む先は、別のフォルダで動いている
             let to = std::path::absolute(to).map_err(|_| invalid("`--to` を読めない"))?;
-            let by = by()?.into();
+            let by = args.value("--as").map(str::to_owned);
             let operation = change()?.to_string();
             carry(data, Ask::Export { operation, by, to })
         }
@@ -444,8 +478,11 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
                 .get(2)
                 .map(|id| (*id).to_owned())
                 .or(input.backup);
+            if number.is_none() && place.is_none() {
+                return Ok(lacking("backup", "控えの番号か `--place` を書く"));
+            }
             let from = from(number, place)?;
-            let by = by()?;
+            let by = args.value("--as");
             let dry = args.has("--dry-run");
             let loss = args.has("--accept-loss") || input.accept_loss;
             let op = if dry {
@@ -459,7 +496,7 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
             let wish = Restoring {
                 op,
                 from: &from,
-                by: Some(by),
+                by,
                 accept_loss: loss,
             };
             restore(data, &wish, dry, args.has("--json"))
@@ -569,9 +606,19 @@ fn restore(
     json: bool,
 ) -> Result<Reply, Refused> {
     let root = places(data)?.data.at;
-    // DBが壊れていても戻せるように、読めないときは確かめない
-    let user = user(&root).ok().flatten();
-    actor(wish.by.unwrap_or_default(), user.as_deref())?;
+    // DBが壊れていても戻せるように、`--as` があれば、読めないときは確かめない。省けるのは、決まっていないと
+    // 読めたときだけ
+    let checked = match user(&root) {
+        Ok(user) => actor(wish.by, user.as_deref()),
+        Err(_) if wish.by.is_some() => actor(wish.by, None),
+        Err(_) => Err(lacking(
+            "as",
+            "DBを読めず、利用者の担当が決まっているかを確かめられないので、`--as` を省けない",
+        )),
+    };
+    if let Err(reply) = checked {
+        return Ok(reply);
+    }
     let rehearse = || acz_store::rehearse_restore(&root, SystemSource, wish);
     let refuse = |error: StoreError| match error {
         StoreError::Busy => refused(

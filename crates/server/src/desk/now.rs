@@ -36,6 +36,14 @@ pub(super) fn may(value: &AiValue, provider: &str, narrow: bool) -> bool {
     value.allows(provider) && (!narrow || value.is_open())
 }
 
+/// `before_sending` の返した現在地を、エージェントに返してよいか。
+///
+/// このプロバイダに渡せるかは、引き継ぎと同じ答えを使う。版の値は、利用者の許しを数えないので、重ねて確かめると、
+/// 許したTurnの内容が、その会話の中で読めない（9章）。`narrow` なら、版の値も見る。
+pub(super) fn note_may(note: &NoteToGive, narrow: bool) -> bool {
+    !narrow || note.value.as_ref().is_some_and(AiValue::is_open)
+}
+
 /// どのプロバイダにも送れるものだけを求めている。
 pub(super) fn is_narrow(claims: &Claims) -> bool {
     claims.reader.as_deref() == Some("ai")
@@ -59,8 +67,11 @@ fn work(
     });
     let (profile, mut before, own) = found?;
     let context = profile.ok_or_else(Refused::unknown_caller)?.content.context;
-    let fine = |note: &NoteToGive| note.value.as_ref().is_some_and(may);
-    if before.note.as_ref().is_some_and(|note| !fine(note)) {
+    if before
+        .note
+        .as_ref()
+        .is_some_and(|note| !note_may(note, narrow))
+    {
         (before.note, before.note_withheld) = (None, true);
     }
     let ask = Ask {

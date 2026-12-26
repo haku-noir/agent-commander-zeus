@@ -246,7 +246,7 @@ fn acz_46_a_name_with_the_word_is_told_without_it() {
     assert_eq!(again.found, told.found);
     // 後の消去で、内容の照合値はなくなっている。それでも、ほかの人の頼みには返さない
     let other = Wish {
-        by: "wmh:actor/2".into(),
+        by: Some("wmh:actor/2".into()),
         ..same(&first)
     };
     assert_eq!(writer.redact(other).unwrap_err().code(), "op_mismatch");

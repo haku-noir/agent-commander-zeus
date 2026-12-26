@@ -270,6 +270,30 @@ fn large_and_binary_files_are_marked_and_cut() {
 }
 
 #[test]
+fn the_middle_of_a_long_line_is_not_read_as_the_next_file() {
+    let place = Place::new();
+    place.repository("repo");
+    place.put("repo", "a.txt", "一\n");
+    place.commit("repo");
+    // 差分の行は `+` で始まる。64 KBで分けた2つめの塊が、見出しの形で始まるようにする
+    let head = "x".repeat((64 << 10) - 1);
+    let fake = "diff --git a/b.txt b/b.txt";
+    place.put("repo", "a.txt", format!("{head}{fake}\n+にせ\n"));
+    place.put("repo", "b.txt", "まだ\n");
+    let limits = DiffLimits {
+        each: 1 << 20,
+        ..DiffLimits::default()
+    };
+    let diff = place.reading("repo").diff(limits).unwrap();
+    let long = of(&diff, "a.txt").patch.as_deref().unwrap();
+    assert!(
+        long.contains(fake) && long.ends_with("++にせ\n"),
+        "続きがない"
+    );
+    assert_eq!(of(&diff, "b.txt").patch, None);
+}
+
+#[test]
 fn a_repository_without_a_commit_is_compared_with_nothing() {
     let place = Place::new();
     place.repository("repo");

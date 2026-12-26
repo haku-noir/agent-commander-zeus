@@ -98,6 +98,8 @@ impl Pair {
             "[programs]\n",
             &format!("[programs]\n{}", programs.concat()),
         );
+        // 混んだPCでも、準備の間に読み終えられるように
+        let rest = rest.replace("[intervals]\n", "[intervals]\nprepare_wait_seconds = 30\n");
         std::fs::write(house.at("conf/rest.toml"), rest).unwrap();
         script(&house.at("conf"), "kbp", &kbp());
         let place = house.at("peer");

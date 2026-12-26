@@ -13,7 +13,7 @@ use acz_store::{Again, GivenItem, TurnError, Ulid};
 use super::super::handover::{self, Work};
 use super::super::letters;
 use super::super::rules::{self, Now, Opened};
-use super::super::sources::{Ask, LIMIT};
+use super::super::sources::Ask;
 use super::TalkScene;
 
 const SAY: &str = "会話が圧縮されたので、今の仕事を渡し直す。新しい依頼ではない。";
@@ -89,7 +89,7 @@ impl TalkScene {
             provider,
             wants: wanted(Scene::Compacted).work,
             session: Some(session),
-            until: Instant::now() + LIMIT,
+            until: Instant::now() + self.wait,
             task: None,
         };
         let knows = context.knowledge != Some(false);

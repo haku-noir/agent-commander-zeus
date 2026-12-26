@@ -109,8 +109,13 @@ pub use turns::{
 };
 pub use turns::{AboutTask, GivenTask, LetterTask, OpenTask, source_file, value_file};
 pub use turns::{ArchiveError, Leaving, OpenLetter, Seen};
+pub use turns::{
+    Arrival, Fed, FeedSave, Listening, Wait, Waiting, WaitsFound, known_actors, target_of,
+    target_ref,
+};
 pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
 pub use turns::{GivenRow, TurnDetail, UsedRow};
 pub use turns::{Moved, RewindPreview, RewindRehearsal, RewindSeen, SentPush};
-pub use turns::{SwitchChoice, SwitchSource, SwitchView, Switching};
+pub use turns::{SwitchChoice, SwitchSource, SwitchView, Switching, Unconfirmed};
 pub use turns::{Total, Totals};
+pub use values::{OutsideOrigin, Reread};

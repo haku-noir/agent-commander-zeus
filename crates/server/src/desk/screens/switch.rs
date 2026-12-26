@@ -2,8 +2,10 @@
 //!
 //! 最初の入力を送った会話のプロバイダは、この口でだけ替えられる。
 
+use std::time::{Duration, Instant};
+
 use acz_rules::ThreadId;
-use acz_store::{ChangeError, Operation, SwitchChoice, SwitchView};
+use acz_store::{ChangeError, Operation, SwitchChoice, SwitchView, Switching};
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::get;
@@ -11,6 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{Done, number, provider};
+use crate::desk::Desk;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::talks::settled;
 
@@ -49,7 +52,17 @@ fn allowed(text: Option<&str>) -> Result<Vec<u64>, Refused> {
     }
 }
 
-/// 替えられるかを確かめる。何も変えない
+/// 元の値を開き直すのを待つ上限。
+const WAIT: Duration = Duration::from_millis(9500);
+
+/// 元の値を開き直してから、替えられるかを確かめる。会話は変えない。元が厳しくなっていれば、その値だけを保存する
+fn look(desk: &Desk, who: ThreadId, to: &str, allow: &[u64]) -> Result<Option<Switching>, Refused> {
+    let until = Instant::now() + WAIT;
+    let reopened = desk.reopener.reopen(&desk.here.data, who, until)?;
+    Ok(desk.read_apart(|reader| reader.switch_check(who, to, allow, reopened.unconfirmed))?)
+}
+
+/// 替えられるかを確かめる
 async fn check(
     screen: Screen,
     Path(thread): Path<String>,
@@ -58,9 +71,7 @@ async fn check(
     let allow = allowed(to.allow.as_deref())?;
     let (who, to) = (talk(&thread)?, provider(to.provider)?);
     let work = move || {
-        let found = screen
-            .desk
-            .read(|reader| reader.switch_check(who, &to, &allow))?;
+        let found = look(&screen.desk, who, &to, &allow)?;
         let found = found.ok_or_else(|| Refused::not_found("その会話はない"))?;
         Ok(Json(found.view))
     };
@@ -105,9 +116,8 @@ async fn switch(
         // 計算は、保存の外で行う。会話がなくなっていても、送り直しには前の結果を返すので、ここでは断らない
         let found = match choice {
             SwitchChoice::Stay => None,
-            _ => screen
-                .desk
-                .read(|reader| reader.switch_check(who, &to, &allow))?,
+            // 見せた後に、厳しくなっているかもしれない
+            _ => look(&screen.desk, who, &to, &allow)?,
         };
         let check = ask.check.clone();
         let save = move |writer: &mut acz_store::Writer| {

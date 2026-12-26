@@ -1,0 +1,772 @@
+//! WMHとKBPで決まったことを、待っている会話に届ける（11章「変化を入力にする」）。偽の `wmh` と `kbp` を、本当に起動する。
+
+mod common;
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use acz_fake_provider::binary;
+use acz_fake_provider::harness::Folder;
+use acz_fake_provider::peer::{calls, script};
+use acz_os_platform::end_children_with_me;
+use acz_provider_traits::link::Aside;
+use acz_rules::ThreadId;
+use acz_runner::{AskAlways, Parts, PrepareError, Ready, Runner, Scene, ToPrepare, Waits};
+use acz_server::desk::changes::Changes;
+use acz_server::desk::feed::{Feed, Feeds, Rhythm, Round};
+use acz_server::desk::peers::{Peers, Product, Setup};
+use acz_server::desk::talks::Talks;
+use acz_store::{DataRoot, Programs, Reader, Ulid};
+use serde_json::{Value, json};
+
+use common::Desk;
+
+const LIMIT: Duration = Duration::from_secs(60);
+const USER: &str = "wmh:actor/00000000000000000000000001";
+const AUTOMATION: &str = "wmh:actor/00000000000000000000000009";
+const ME: &str = "wmh:actor/0000000000000000000000000A";
+const OTHER: &str = "wmh:actor/0000000000000000000000000B";
+const Q: &str = "wmh:question/00000000000000000000000071";
+const Q2: &str = "wmh:question/00000000000000000000000072";
+const R: &str = "wmh:report/00000000000000000000000073";
+const P: &str = "kbp:proposal/00000000000000000000000074";
+const TASK: &str = "wmh:task/00000000000000000000000075";
+const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
+
+const POSITION: &str = "SELECT ifnull(group_concat(product || position, ' '), '-')
+    FROM (SELECT * FROM feed_positions ORDER BY product)";
+
+/// 会話を動かさない。入力が届くまでだけを見る
+struct Still;
+
+impl Scene for Still {
+    fn prepare(&self, _: &ToPrepare) -> Result<Ready, PrepareError> {
+        Err(PrepareError::CannotStart("試験では送らない".into()))
+    }
+
+    fn aside(&self, _: &str) -> Option<Aside> {
+        None
+    }
+}
+
+fn op(number: u128) -> String {
+    Ulid::from_number(number).to_string()
+}
+
+fn data(data: Value) -> Value {
+    json!({ "data": data })
+}
+
+fn refuse(code: &str) -> Value {
+    json!({ "error": [code, "架空のわけ"] })
+}
+
+/// `changes` の一件
+fn change(reference: &str, kind: &str, number: u128, source: Value) -> Value {
+    json!({ "ref": format!("{reference}@1"), "type": kind, "source": source, "actor": USER, "op": op(number), "at": "x" })
+}
+
+fn page(position: &str, items: &[Value], limited: u64) -> Value {
+    json!({ "data": { "position": position, "items": items }, "more": { "limited": limited, "withheld": 0, "next": position } })
+}
+
+/// 履歴の一件
+fn event(kind: &str, number: u128, from: Value, to: Value, reason: Value) -> Value {
+    json!({ "type": kind, "op": op(number), "actor": USER, "from": from, "to": to, "reason": reason })
+}
+
+fn state(from: &str, to: &str, number: u128) -> Value {
+    event("state", number, json!(from), json!(to), Value::Null)
+}
+
+fn history(events: &[Value]) -> Value {
+    data(json!({ "events": events }))
+}
+
+/// 問いの `show`。`end` は、確定した操作
+fn question(reference: &str, state: &str, by: &str, source: Value, end: Option<u128>) -> Value {
+    let end = end.map(|end| json!({ "op": op(end), "choice": 1, "text": "甲で進める" }));
+    data(
+        json!({ "items": [{ "ref": reference, "status": "ok", "title": "架空の題", "state": state,
+        "ai": serde_json::from_str::<Value>(NO_CODEX).unwrap(),
+        "detail": { "created_by": by, "source": source, "options": [{ "no": 1, "label": "甲" }],
+            "answers": [{ "op": op(1), "kind": "counter", "text": "どちらの意味か" }], "conclusion": end } }] }),
+    )
+}
+
+struct World {
+    root: DataRoot,
+    peers: Peers,
+    talks: Talks,
+    who: [ThreadId; 3],
+    // DBを開いているものより、後に捨てる
+    folder: Folder,
+}
+
+impl World {
+    /// 会話が三つある。初めの会話だけに、担当が付いている
+    fn new(wmh: &Value, kbp: &Value) -> Self {
+        Self::at(wmh, kbp, |_| binary("fake-kbp").into())
+    }
+
+    fn at(wmh: &Value, kbp: &Value, program: impl FnOnce(&std::path::Path) -> PathBuf) -> Self {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| end_children_with_me().unwrap());
+        let mut desk = Desk::new();
+        let who = [desk.who, desk.another_talk("b"), desk.another_talk("c")];
+        let root = desk.here().data.clone();
+        desk.sql(&format!(
+            r#"INSERT INTO settings VALUES ('user_actor', '"{USER}"', 'x'), ('automation_actor', '"{AUTOMATION}"', 'x'),
+                ('linked_products', '["kbp","wmh"]', 'x');
+            INSERT INTO thread_actors (thread_id, actor, attached_at) VALUES ('{}', '{ME}', 'x')"#,
+            ulid(who[0]),
+        ));
+        let Desk {
+            dir: folder,
+            writer,
+            ..
+        } = desk;
+        let conf = folder.path().join("config");
+        std::fs::create_dir_all(&conf).unwrap();
+        script(&conf, "wmh", wmh);
+        script(&conf, "kbp", kbp);
+        let setup = Setup {
+            data: root.clone(),
+            config: conf,
+            programs: Programs {
+                wmh: Some(binary("fake-wmh").into()),
+                kbp: Some(program(folder.path())),
+                ..Programs::default()
+            },
+            path: OsString::new(),
+            limit: Duration::from_secs(10),
+        };
+        let peers = Peers::start(setup, &Product::ALL).unwrap();
+        let parts = Parts {
+            connectors: HashMap::new(),
+            scene: Arc::new(Still),
+            gate: Arc::new(AskAlways),
+            news: Box::new(|_| {}),
+            waits: Waits::default(),
+        };
+        let (runner, _) = Runner::start(writer, parts).unwrap();
+        let world = Self {
+            folder,
+            root,
+            peers,
+            talks: Talks::new(runner, Changes::default()),
+            who,
+        };
+        world.sql("INSERT INTO thread_holds (thread_id, reason, at) SELECT id, 'stopped', 'x' FROM threads");
+        world
+    }
+
+    fn feed(&self, product: Product) -> Feed {
+        let reader = Reader::open(&self.root).unwrap();
+        Feed::new(product, self.peers.clone(), self.talks.clone(), reader)
+    }
+
+    fn wmh(&self, says: &Value) {
+        script(&self.folder.path().join("config"), "wmh", says);
+    }
+
+    fn called(&self, name: &str, operation: &str) -> usize {
+        let all = calls(&self.folder.path().join("config"), name);
+        all.iter()
+            .filter(|call| call["operation"] == operation)
+            .count()
+    }
+
+    fn db(&self) -> rusqlite::Connection {
+        let db = rusqlite::Connection::open(self.root.path().join("main/sky/acz.sqlite3")).unwrap();
+        db.busy_timeout(LIMIT).unwrap();
+        db
+    }
+
+    fn sql(&self, sql: &str) {
+        self.db().execute_batch(sql).unwrap();
+    }
+
+    fn one(&self, sql: &str) -> String {
+        let sql = format!("SELECT ifnull(CAST(({sql}) AS TEXT), '')");
+        self.db().query_row(&sql, [], |row| row.get(0)).unwrap()
+    }
+
+    fn until(&self, sql: &str, want: &str) {
+        let end = Instant::now() + LIMIT;
+        while self.one(sql) != want {
+            assert!(Instant::now() < end, "{sql}\n{} / {want}", self.one(sql));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// もう読み始めている
+    fn read_from(&self, product: &str) {
+        self.sql(&format!(
+            "INSERT INTO feed_positions VALUES ('{product}', 'inputs', 'g:0', 'x')"
+        ));
+    }
+
+    /// 会話が、対象を待っている
+    fn waits(&self, who: usize, target: &str) {
+        self.sql(&format!(
+            "INSERT INTO awaited (id, thread_id, target_ref, asked_at)
+             SELECT printf('%026d', count(*)), '{}', '{target}', 'x' FROM awaited",
+            ulid(self.who[who])
+        ));
+    }
+
+    /// 会話ごとの、届いた知らせの数
+    fn arrived(&self) -> [String; 3] {
+        self.who.map(|who| {
+            self.one(&format!(
+                "SELECT count(*) FROM turn_inputs WHERE kind IN ('wmh', 'kbp') AND thread_id = '{}'",
+                ulid(who)
+            ))
+        })
+    }
+
+    /// 初めの会話の、待ちのTurnにあって、`provider` に送れない入力の数
+    fn unsendable(&self, provider: &str) -> usize {
+        let reader = Reader::open(&self.root).unwrap();
+        let (again, turn) = (acz_store::Again::All, acz_rules::TurnNo(1));
+        let before = reader.before_sending(self.who[0], turn, provider, again, None);
+        before.unwrap().unsendable.len()
+    }
+
+    fn source(&self, who: usize) -> Value {
+        json!(format!("acz:thread/{}#turn=1", ulid(self.who[who])))
+    }
+
+    /// 応答を終えたTurnが一つある。まだ尋ねていない
+    fn ended(&self, who: usize) {
+        self.sql(&format!(
+            "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, tokens, answer_order, included)
+             VALUES ('{0}', 1, 'sent', 'x', 'x', 'x', '[\"1\"]', 1, '[]');
+             UPDATE turns SET state = 'completed', ended_at = 'x' WHERE thread_id = '{0}'",
+            ulid(self.who[who])
+        ));
+    }
+}
+
+fn ulid(who: ThreadId) -> Ulid {
+    Ulid::from_number(who.0)
+}
+
+/// 問いが確定した。`by` が作った
+fn concluded(by: &str, source: Value) -> Value {
+    json!({
+        "changes": page("g:9", &[change(Q, "state", 5, source.clone())], 0),
+        "show": question(Q, "resolved", by, source, Some(5)),
+        "history": history(&[event("created", 4, Value::Null, json!("open"), Value::Null), state("open", "resolved", 5)]),
+    })
+}
+
+/// 届け先のプロバイダと担当で読んだ中身が、値と一緒に届く。何度読んでも、一度だけ
+#[test]
+fn acz_30_a_ruling_reaches_the_waiting_talk_once() {
+    let world = World::new(&concluded(ME, Value::Null), &json!({}));
+    world.read_from("wmh");
+    world.waits(0, Q);
+    let mut feed = world.feed(Product::Wmh);
+    for _ in 0..2 {
+        assert_eq!(feed.read(), Round::Done);
+        assert_eq!(world.arrived(), ["1", "0", "0"]);
+        assert_eq!(world.one(POSITION), "wmhg:9");
+    }
+    let body = world.one("SELECT body FROM turn_inputs");
+    for words in [
+        "確定した",
+        Q,
+        "架空の題",
+        "選んだもの：甲",
+        "答え：甲で進める",
+    ] {
+        assert!(body.contains(words), "{words} がない\n{body}");
+    }
+    let value = "SELECT source_ai || enforced_ai || (source_checked_at NOTNULL) FROM turn_inputs";
+    assert_eq!(world.one(value), format!("{NO_CODEX}{NO_CODEX}1"));
+    assert_eq!(world.one("SELECT count(ended_at) FROM awaited"), "1");
+    let config = world.folder.path().join("config");
+    let argv = calls(&config, "wmh").into_iter();
+    let mut argv = argv.map(|call| call["argv"].to_string());
+    assert!(
+        argv.any(|argv| argv.contains("show") && argv.contains(ME) && argv.contains("ai:claude"))
+    );
+    // 送れるプロバイダには、そのまま送れる
+    assert_eq!(world.unsendable("claude"), 0);
+    assert_eq!(world.unsendable("codex"), 1);
+}
+
+/// 記録がなくても、発端の会話に届く。自分で行ったことは、届けない
+#[test]
+fn a_ruling_goes_to_the_talk_it_came_from() {
+    let world = World::new(&json!({}), &json!({}));
+    world.wmh(&concluded(USER, world.source(1)));
+    world.read_from("wmh");
+    assert_eq!(world.feed(Product::Wmh).read(), Round::Done);
+    assert_eq!(world.arrived(), ["0", "1", "0"]);
+    assert_eq!(
+        world.one("SELECT count(*) || count(ended_at) FROM awaited"),
+        "11"
+    );
+
+    let world = World::new(&json!({}), &json!({}));
+    let mut own = concluded(ME, world.source(0));
+    own["history"]["data"]["events"][1]["actor"] = json!(ME);
+    world.wmh(&own);
+    world.read_from("wmh");
+    assert_eq!(world.feed(Product::Wmh).read(), Round::Done);
+    assert_eq!(world.arrived(), ["0", "0", "0"]);
+    assert_eq!(world.one(POSITION), "wmhg:9");
+}
+
+/// 届け先。空いた担当を別の仕事に使っていても、続きをしている会話か、待っていた会話に届く。どこにもなければ、利用者にだけ示す
+#[test]
+fn acz_30_the_receiver_is_not_mistaken() {
+    let id = |world: &World, who: usize| ulid(world.who[who]).to_string();
+    // 担当を外し、その担当が、今は別の会話で働いている
+    let reused = |world: &World| {
+        world.sql(&format!(
+            "UPDATE thread_actors SET detached_at = 'x';
+             INSERT INTO thread_actors (thread_id, actor, attached_at) VALUES ('{}', '{ME}', 'x')",
+            id(world, 2)
+        ));
+    };
+    let continued = |world: &World| {
+        world.sql(&format!(
+            "UPDATE threads SET continued_by = '{}' WHERE id = '{}'",
+            id(world, 1),
+            id(world, 0)
+        ));
+    };
+    let archived = |world: &World, who| {
+        world.sql(&format!(
+            "UPDATE threads SET archived_at = 'x' WHERE id = '{}'",
+            id(world, who)
+        ));
+    };
+    type Change<'a> = &'a dyn Fn(&World);
+    let cases: [(&str, bool, Change, [&str; 3], &str); 7] = [
+        ("そのまま", true, &|_| {}, ["1", "0", "0"], "0"),
+        ("担当を使い回した", true, &reused, ["1", "0", "0"], "0"),
+        ("続けた", true, &continued, ["0", "1", "0"], "0"),
+        (
+            "続けた後、担当を使い回した",
+            true,
+            &|world| {
+                continued(world);
+                reused(world);
+            },
+            ["0", "1", "0"],
+            "0",
+        ),
+        (
+            "片付けた",
+            true,
+            &|world| archived(world, 0),
+            ["0", "0", "0"],
+            "1",
+        ),
+        (
+            "続きも片付けた",
+            true,
+            &|world| {
+                continued(world);
+                archived(world, 1);
+            },
+            ["0", "0", "0"],
+            "1",
+        ),
+        // 記録も発端もなければ、担当の今の会話
+        ("記録がない", false, &reused, ["0", "0", "1"], "0"),
+    ];
+    for (name, waits, change, want, notices) in cases {
+        let world = World::new(&concluded(ME, Value::Null), &json!({}));
+        world.read_from("wmh");
+        if waits {
+            world.waits(0, Q);
+        }
+        change(&world);
+        for _ in 0..2 {
+            assert_eq!(world.feed(Product::Wmh).read(), Round::Done, "{name}");
+            assert_eq!(world.arrived(), want, "{name}");
+            let told = "SELECT count(*) FROM notifications WHERE kind = 'ruling_without_talk'";
+            assert_eq!(world.one(told), notices, "{name}");
+        }
+    }
+    // ACZの会話と関わりのない判断は、だれにも示さない
+    let world = World::new(&concluded(OTHER, Value::Null), &json!({}));
+    world.read_from("wmh");
+    assert_eq!(world.feed(Product::Wmh).read(), Round::Done);
+    assert_eq!(world.one("SELECT count(*) FROM notifications"), "0");
+}
+
+/// 変化は、省いた分がなくなるまで読んでから届ける。途中で取れなければ、何も届けず、位置も進めない
+#[test]
+fn acz_30_all_pages_are_read_before_anything_is_delivered() {
+    let world = World::new(&json!({}), &json!({}));
+    world.read_from("wmh");
+    world.waits(0, Q);
+    let first = page("g:5", &[change(Q, "answer", 1, Value::Null)], 1);
+    let second = page("g:9", &[change(Q, "state", 5, Value::Null)], 0);
+    let mut says = concluded(ME, Value::Null);
+    says["history"] = history(&[
+        event("answer", 1, Value::Null, Value::Null, Value::Null),
+        state("open", "resolved", 5),
+    ]);
+    says["changes"] = json!([first, refuse("busy"), first, second]);
+    world.wmh(&says);
+    let mut feed = world.feed(Product::Wmh);
+    assert_eq!(feed.read(), Round::Again);
+    assert_eq!(
+        (&*world.arrived()[0], &*world.one(POSITION)),
+        ("0", "wmhg:0")
+    );
+    assert_eq!(feed.read(), Round::Done);
+    assert_eq!(
+        (&*world.arrived()[0], &*world.one(POSITION)),
+        ("2", "wmhg:9")
+    );
+    let bodies = "SELECT group_concat(substr(body, 1, instr(body, char(10)) - 1), '/') FROM
+        (SELECT * FROM turn_inputs ORDER BY id)";
+    let bodies = world.one(bodies);
+    let (back, end) = bodies.split_once('/').unwrap();
+    assert!(
+        back.contains("質問が返ってきた") && end.contains("確定した"),
+        "{bodies}"
+    );
+}
+
+/// 履歴か、届け先の中身を取れなければ、位置を進めない。ほかの対象は届け、取れるようになったら、残りだけを届ける
+#[test]
+fn acz_30_what_cannot_be_read_is_not_skipped() {
+    let both = page(
+        "g:9",
+        &[
+            change(Q, "state", 5, Value::Null),
+            change(Q2, "state", 6, Value::Null),
+        ],
+        0,
+    );
+    let show = |reference: &str, end| question(reference, "resolved", ME, Value::Null, Some(end));
+    let good = json!({
+        "changes": both,
+        format!("show {Q}"): show(Q, 5), format!("show {Q2}"): show(Q2, 6),
+        format!("history {Q}"): history(&[state("open", "resolved", 5)]),
+        format!("history {Q2}"): history(&[state("open", "resolved", 6)]),
+    });
+    let cut =
+        json!({ "data": { "events": [] }, "more": { "limited": 3, "withheld": 0, "next": null } });
+    for (key, say) in [
+        (format!("history {Q}"), refuse("busy")),
+        (format!("history {Q}"), json!({ "raw": "壊れた答え" })),
+        // 途中で切れた履歴と、変化に出た操作のない履歴
+        (format!("history {Q}"), cut),
+        (
+            format!("history {Q}"),
+            history(&[state("open", "resolved", 7)]),
+        ),
+        (format!("show {Q}"), refuse("unavailable")),
+        // 判断は分かったが、届け先として読めない
+        (format!("show {Q} ai:claude"), refuse("busy")),
+    ] {
+        let mut bad = good.clone();
+        bad[&key] = say.clone();
+        let world = World::new(&bad, &json!({}));
+        world.read_from("wmh");
+        world.waits(0, Q);
+        world.waits(1, Q2);
+        let mut feed = world.feed(Product::Wmh);
+        assert_eq!(feed.read(), Round::Again, "{key} {say}");
+        assert_eq!(world.arrived(), ["0", "1", "0"], "{key} {say}");
+        assert_eq!(world.one(POSITION), "wmhg:0", "{key} {say}");
+        let open = "SELECT count(*) FROM awaited WHERE ended_at IS NULL";
+        assert_eq!(world.one(open), "1", "{key} {say}");
+        world.wmh(&good);
+        assert_eq!(feed.read(), Round::Done, "{key} {say}");
+        assert_eq!(world.arrived(), ["1", "1", "0"], "{key} {say}");
+        assert_eq!(world.one(POSITION), "wmhg:9", "{key} {say}");
+    }
+}
+
+/// 版が合わない間は、読まずに待つ。位置は進めない
+#[test]
+fn acz_49_changes_are_not_read_from_another_version() {
+    let mut says = concluded(ME, Value::Null);
+    says["version"] = data(json!({ "product": "0.2.0", "contract": "0.10", "schema": 1 }));
+    let world = World::new(&says, &json!({}));
+    world.read_from("wmh");
+    world.waits(0, Q);
+    world.ended(1);
+    let mut feed = world.feed(Product::Wmh);
+    assert_eq!(
+        (feed.ask_links(), feed.read()),
+        (Round::Again, Round::Again)
+    );
+    assert_eq!(world.arrived()[0], "0");
+    assert_eq!(world.one(POSITION), "wmhg:0");
+    assert_eq!(world.one("SELECT wmh_links FROM turns"), "wanted");
+    assert_eq!(
+        world.called("wmh", "changes") + world.called("wmh", "links"),
+        0
+    );
+}
+
+/// 相手の対象がなくなっていれば、進む
+#[test]
+fn a_target_that_is_gone_does_not_stop_the_rest() {
+    let mut says = concluded(ME, Value::Null);
+    says["show"] = data(json!({ "items": [{ "ref": Q, "status": "not_found" }] }));
+    let world = World::new(&says, &json!({}));
+    world.read_from("wmh");
+    world.waits(0, Q);
+    assert_eq!(world.feed(Product::Wmh).read(), Round::Done);
+    assert_eq!(
+        (&*world.arrived()[0], &*world.one(POSITION)),
+        ("0", "wmhg:9")
+    );
+}
+
+/// どこにも送れなくなった対象は、利用者にだけ一度示し、記録を残して先へ進む。また送れるようになったら、届けていない判断を届ける
+#[test]
+fn a_target_nobody_may_read_is_kept_until_it_can_be_read() {
+    let mut says = json!({
+        "changes": page("g:5", &[change(Q, "visibility", 3, Value::Null)], 0),
+        "show": data(json!({ "items": [{ "ref": Q, "status": "withheld" }] })),
+        "history": refuse("withheld"),
+    });
+    let world = World::new(&says, &json!({}));
+    world.read_from("wmh");
+    world.waits(0, Q);
+    let mut feed = world.feed(Product::Wmh);
+    for _ in 0..2 {
+        assert_eq!(feed.read(), Round::Done);
+        assert_eq!(
+            (&*world.arrived()[0], &*world.one(POSITION)),
+            ("0", "wmhg:5")
+        );
+        let told =
+            "SELECT group_concat(kind || thread_id || (body ->> '$.ref')) FROM notifications";
+        let want = format!("awaited_hidden{}{Q}", ulid(world.who[0]));
+        assert_eq!(world.one(told), want);
+        let open = "SELECT count(*) FROM awaited WHERE ended_at IS NULL";
+        assert_eq!(world.one(open), "1");
+    }
+    // その間に確定していて、公開範囲が戻った。確定の件は、変化には出ない
+    says = concluded(ME, Value::Null);
+    says["changes"] = page("g:9", &[change(Q, "visibility", 8, Value::Null)], 0);
+    world.wmh(&says);
+    for _ in 0..2 {
+        assert_eq!(feed.read(), Round::Done);
+        assert_eq!(world.arrived()[0], "1");
+    }
+}
+
+/// 届け先のプロバイダに送れないものは、中身も値も付けずに届ける。準備で、送ってよいかの確認待ちになる
+#[test]
+fn what_the_receiver_may_not_read_arrives_bare() {
+    let mut says = concluded(ME, Value::Null);
+    says[format!("show {Q} ai:claude")] =
+        data(json!({ "items": [{ "ref": Q, "status": "withheld" }] }));
+    let world = World::new(&says, &json!({}));
+    world.read_from("wmh");
+    world.waits(0, Q);
+    assert_eq!(world.feed(Product::Wmh).read(), Round::Done);
+    let body = world.one("SELECT body FROM turn_inputs");
+    assert_eq!(body, format!("{Q} について、動きがあった。"));
+    assert_eq!(
+        world.one("SELECT source_ai IS NULL AND enforced_ai IS NULL FROM turn_inputs"),
+        "1"
+    );
+    assert_eq!(world.unsendable("claude"), 1);
+}
+
+/// 報告の判断は、報告した会話と、頼んだ会話の両方に届く。代理の取り消しは、代わりに記録した担当にも
+#[test]
+fn a_judged_report_reaches_both_sides() {
+    let world = World::new(&json!({}), &json!({}));
+    let returned = |proxy: &str, number| {
+        let mut one = event(
+            "acceptance",
+            number,
+            json!("pending"),
+            json!("accepted"),
+            Value::Null,
+        );
+        one["proxy"] = json!(proxy);
+        one["actor"] = json!(ME);
+        one
+    };
+    let undone = event(
+        "acceptance",
+        6,
+        json!("accepted"),
+        json!("returned"),
+        json!("まだ見ていない"),
+    );
+    world.wmh(&json!({
+        "changes": page("g:9", &[change(R, "acceptance", 6, world.source(1))], 0),
+        "show": data(json!({ "items": [{ "ref": R, "status": "ok", "title": "報告", "state": "returned", "ai": { "all": "allow" },
+            "detail": { "executor": OTHER, "requester": USER, "source": world.source(1), "task": format!("{TASK}@2") } }] })),
+        "history": history(&[returned("rejected", 5), undone]),
+    }));
+    world.read_from("wmh");
+    world.ended(2);
+    world.sql(&format!(
+        "INSERT INTO messages (id, kind, from_thread, from_turn, reply_thread, to_thread, body, task_ref, task_version, stage,
+                 ending, written_reads, created_at, closed_at)
+             VALUES (printf('%026d', 1), 'request', '{1}', 1, '{1}', '{0}', '依頼', '{TASK}', 2, 'closed',
+                 'result', 0, 'x', 'x')",
+        ulid(world.who[1]), ulid(world.who[2])
+    ));
+    assert_eq!(world.feed(Product::Wmh).read(), Round::Done);
+    // 初めの会話は、代わりに記録した担当
+    assert_eq!(world.arrived(), ["1", "1", "1"]);
+    let body = world.one("SELECT body FROM turn_inputs LIMIT 1");
+    assert!(
+        body.contains("取り消した") && body.contains("わけ：まだ見ていない"),
+        "{body}"
+    );
+}
+
+/// 変更案の判断。取り下げと、直した版は、届けずに進む
+#[test]
+fn a_proposal_reaches_its_author() {
+    let decision = |result: &str, number| json!({ "result": result, "op": op(number), "recorded_by": USER, "reason": "例が足りない" });
+    let show = |decisions: Value| {
+        data(
+            json!({ "ref": format!("{P}@1"), "state": "returned", "version": 1, "title": "架空の案",
+            "authors": [ME], "decisions": decisions, "ai": { "all": "allow" } }),
+        )
+    };
+    let says = json!({
+        "changes": page("k:9", &[change(P, "state", 5, Value::Null), change(P, "state", 6, Value::Null)], 0),
+        "proposal show": show(json!([decision("returned", 5)])),
+    });
+    let world = World::new(&json!({}), &says);
+    world.read_from("kbp");
+    world.waits(0, P);
+    for _ in 0..2 {
+        assert_eq!(world.feed(Product::Kbp).read(), Round::Done);
+        assert_eq!(world.arrived(), ["1", "0", "0"]);
+        assert_eq!(world.one(POSITION), "kbpk:9");
+    }
+    let body = world.one("SELECT kind || body FROM turn_inputs");
+    assert!(
+        body.starts_with("kbp変更案が差し戻された") && body.contains("わけ：例が足りない"),
+        "{body}"
+    );
+    // 差し戻しは、直した版の判断を待つ
+    assert_eq!(
+        world.one("SELECT count(*) FROM awaited WHERE ended_at IS NULL"),
+        "1"
+    );
+}
+
+/// 終わったTurnが出したもののうち、自分が答えを待つものだけを残す
+#[test]
+fn acz_50_what_a_turn_asked_is_recorded() {
+    let world = World::new(&json!({}), &json!({}));
+    let link = |reference: &str| json!({ "ref": format!("{reference}@1"), "role": "source", "state": "open" });
+    let mine = question(Q, "open", ME, world.source(0), None)["data"]["items"][0].clone();
+    // ほかの会話の問いに答えただけ
+    let theirs = question(Q2, "open", OTHER, world.source(1), None)["data"]["items"][0].clone();
+    let says = |withheld: u64| {
+        json!({
+            "links": { "data": { "items": [link(Q), link(Q2), link(TASK)] },
+                "more": { "limited": 0, "withheld": withheld, "next": null } },
+            "show": data(json!({ "items": [mine, theirs] })),
+        })
+    };
+    world.wmh(&json!({ "links": refuse("busy") }));
+    world.ended(0);
+    let asked = "SELECT wmh_links FROM turns";
+    let mut feed = world.feed(Product::Wmh);
+    assert_eq!(feed.ask_links(), Round::Again);
+    assert_eq!(world.one(asked), "wanted", "取れない間は、分からないまま");
+    world.wmh(&says(0));
+    assert_eq!(world.feed(Product::Wmh).ask_links(), Round::Done);
+    assert_eq!(world.one(asked), "seen");
+    let waits = "SELECT group_concat(thread_id || target_ref) FROM awaited";
+    assert_eq!(world.one(waits), format!("{}{Q}", ulid(world.who[0])));
+    assert_eq!(world.one("SELECT count(*) FROM notifications"), "0");
+
+    world.sql("UPDATE turns SET wmh_links = 'wanted'");
+    world.wmh(&says(1));
+    assert_eq!(world.feed(Product::Wmh).ask_links(), Round::Done);
+    assert_eq!(world.one(asked), "hidden");
+    let told = "SELECT count(*) || kind FROM notifications";
+    assert_eq!(world.one(told), "1awaited_hidden");
+}
+
+/// KBPが `changes` を扱えなくても、WMHの分は届く。扱えない間は試し続けず、実行ファイルが入れ替わったら読む
+#[test]
+#[cfg(windows)]
+fn acz_49_a_product_that_cannot_tell_changes_stops_nothing_else() {
+    let wrapper = |note: &str| format!("@rem {note}\r\n@\"{}\" %*\r\n", binary("fake-kbp"));
+    let kbp = json!({ "changes": refuse("unsupported") });
+    let world = World::at(&concluded(ME, Value::Null), &kbp, |folder| {
+        let at = folder.join("kbp.cmd");
+        std::fs::write(&at, wrapper("古い")).unwrap();
+        at
+    });
+    world.read_from("wmh");
+    world.waits(0, Q);
+    // 答えの来ない問い。読み続ける
+    world.waits(1, Q2);
+    world.waits(0, P);
+    let read = || Ok(Reader::open(&world.root).unwrap());
+    let rhythm = Rhythm {
+        viewing: Duration::from_millis(50),
+        waiting: Duration::from_millis(50),
+    };
+    let (feeds, waking) = Feeds::new();
+    waking
+        .start(Some(&world.peers), &world.talks, rhythm, read)
+        .unwrap();
+    world.until(POSITION, "wmhg:9");
+    assert_eq!(world.arrived()[0], "1");
+    let end = Instant::now() + LIMIT;
+    while world.called("wmh", "changes") < 5 {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(world.called("kbp", "changes"), 1);
+    script(&world.folder.path().join("config"), "kbp", &json!({}));
+    std::fs::write(world.folder.path().join("kbp.cmd"), wrapper("新しい版")).unwrap();
+    world.until(POSITION, "kbp試験:1 wmhg:9");
+    drop(feeds);
+}
+
+/// だれも待っていなければ、初めの位置を取るだけで、読みに行かない。片方の製品が答えなくても、もう片方は進む
+#[test]
+fn nothing_is_read_while_nobody_waits() {
+    let world = World::new(&json!({ "changes": { "hang": true } }), &json!({}));
+    let read = || Ok(Reader::open(&world.root).unwrap());
+    let rhythm = Rhythm {
+        viewing: Duration::from_millis(20),
+        waiting: Duration::from_millis(20),
+    };
+    let (feeds, waking) = Feeds::new();
+    waking
+        .start(Some(&world.peers), &world.talks, rhythm, read)
+        .unwrap();
+    world.until(POSITION, "kbp試験:1");
+    let before = world.called("kbp", "changes");
+    // 終わったTurnを尋ね終えるまで、係は何度も回っている
+    world.ended(0);
+    feeds.wake();
+    world.until("SELECT kbp_links FROM turns", "seen");
+    assert_eq!((before, world.called("kbp", "changes")), (1, 1));
+    world.waits(0, P);
+    feeds.wake();
+    let end = Instant::now() + LIMIT;
+    while world.called("kbp", "changes") < 3 {
+        assert!(Instant::now() < end, "読みに行かない");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

@@ -64,7 +64,7 @@ target/release/acz backup restore <控えの番号> --as wmh:actor/<ID> --dry-ru
 target/release/acz export --to <まだないフォルダ> --as wmh:actor/<ID>          # 全部の会話を書き出す
 ```
 
-戻すときは、サーバーを止めてから、`--dry-run` を外して行う。くわしくは `acz backup --help`。
+戻すときは、サーバーを止めてから、`--dry-run` を外して行う。WMHにつないでいないACZでは、`--as` を省ける。くわしくは `acz backup --help`。
 
 ## 文書
 

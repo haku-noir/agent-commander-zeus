@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::names::id;
 use super::read::rows;
-use super::{Checked, TurnError};
+use super::{Checked, TurnError, time};
 use crate::db::Reader;
 use crate::{AiValue, Ulid};
 
@@ -71,7 +71,7 @@ impl Reader {
         reference: &str,
         session: Option<Ulid>,
     ) -> Result<Option<GivenTask>, TurnError> {
-        let sql = "SELECT g.ref, ifnull(g.title, ''), g.enforced_ai FROM given_items AS g
+        let sql = "SELECT g.ref, ifnull(g.title, ''), g.enforced_ai, g.source_ai, g.source_checked_at FROM given_items AS g
                    JOIN turns AS t ON (t.thread_id, t.number) = (g.thread_id, g.turn)
                    WHERE g.thread_id = ?1 AND g.section = 'task' AND g.how = 'given'
                        AND substr(g.ref, 1, length(?2) + 1) = ?2 || '@' AND t.received_at IS NOT NULL
@@ -80,19 +80,23 @@ impl Reader {
         let mut find = self.conn.prepare_cached(sql)?;
         let found = find.query_row(
             params![id(who.0), reference, session.map(|id| id.to_string())],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?)),
+            |row| {
+                let texts: [Option<String>; 3] = [row.get(2)?, row.get(3)?, row.get(4)?];
+                Ok((row.get(0)?, row.get(1)?, texts))
+            },
         );
-        Ok(found
-            .optional()?
-            .map(|(reference, title, value)| GivenTask {
-                reference,
-                title,
-                value: Checked {
-                    source: None,
-                    // 読めない値は、どこにも送れないものとして扱う
-                    enforced: value.and_then(|value| value.parse::<AiValue>().ok()),
-                },
-            }))
+        // 読めない値は、どこにも送れないものとして扱う
+        let value = |text: Option<String>| text.and_then(|text| text.parse::<AiValue>().ok());
+        let found = found.optional()?;
+        let found = found.map(|(reference, title, [enforced, source, at])| GivenTask {
+            reference,
+            title,
+            value: Checked {
+                source: value(source).zip(at.and_then(|at| time::read(&at).ok())),
+                enforced: value(enforced),
+            },
+        });
+        Ok(found)
     }
 
     /// このSessionに渡してある知識の参照。版が付いている
