@@ -376,14 +376,13 @@ fn looking(shared: &Arc<Shared>, waking: &Receiver<Wake>) -> Result<(), End> {
 fn find(shared: &Arc<Shared>, limits: &mut Limits) -> Result<Startable, End> {
     // 鍵を二つ同時に持たないよう、先に写す
     let quotas = shared.quotas();
-    let found = shared.db.ask(|writer| {
-        while writer.tend()? {}
-        limits.go_on(writer, &quotas)
+    let found = shared.db.ask(|writer| limits.look(writer, &quotas));
+    // 代わりの候補への切替は、鍵を放して確かめる。替えた会話は、ここで始められるようになる。
+    // 時計は読み直さず、探したときと同じ時刻で見直す
+    let found = found.and_then(|found| match limits.switch_wanted(shared)? {
+        Some(now) => shared.db.ask(|writer| writer.startable_at(now)),
+        None => Ok(found),
     });
-    // 代わりの候補への切替は、鍵を放して確かめる。替えた会話は、ここで始められるようになる
-    let found = found
-        .and_then(|_| limits.switch_wanted(shared))
-        .and_then(|()| shared.db.ask(|writer| writer.startable()));
     limits.read_wanted(shared);
     match found {
         Ok(mut found) => {

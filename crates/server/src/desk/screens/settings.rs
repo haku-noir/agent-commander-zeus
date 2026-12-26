@@ -27,6 +27,10 @@ pub(super) fn router() -> Router<Hub> {
 #[derive(Serialize)]
 struct State {
     version: &'static str,
+    /// DBの世代。控えから戻すと替わる。見ていた版を付けて変える口には、これも付ける
+    generation: String,
+    /// つないでいる、ほかの製品
+    connected: Connected,
     /// 会話を作るときに選べる名前。CLIが入っているかは、確かめていない
     providers: [&'static str; 3],
     /// `normal`、`crashed_twice`、`restored`。後の二つでは、全部の会話が、利用者の確かめを待つ
@@ -41,6 +45,12 @@ struct State {
     remote: Option<String>,
     /// エージェントに渡していない環境変数。値は出さない
     withheld: Vec<Hidden>,
+}
+
+#[derive(Serialize)]
+struct Connected {
+    wmh: bool,
+    kbp: bool,
 }
 
 #[derive(Serialize)]
@@ -62,13 +72,24 @@ struct Hidden {
 async fn state(screen: Screen) -> Result<Json<State>, Refused> {
     let work = move || {
         let desk = &screen.desk;
-        let (mode, auto_resume, pass_names) = desk.read(|reader| {
+        let (mode, auto_resume, pass_names, generation) = desk.read(|reader| {
             let mode = reader.approval_mode()?;
-            Ok((mode, reader.auto_resume()?, reader.pass_names()?))
+            let generation = reader.generation()?;
+            Ok((
+                mode,
+                reader.auto_resume()?,
+                reader.pass_names()?,
+                generation,
+            ))
         })?;
         let withheld = pick(std::env::vars_os(), &pass_names).withheld.into_iter();
         Ok(Json(State {
             version: env!("CARGO_PKG_VERSION"),
+            generation: generation.to_string(),
+            connected: Connected {
+                wmh: desk.is_connected("wmh"),
+                kbp: desk.is_connected("kbp"),
+            },
             providers: PROVIDERS,
             started: match desk.started {
                 RestartKind::Normal => "normal",

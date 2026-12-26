@@ -136,12 +136,19 @@ function Opened({ id }: { id: string }) {
 
 function Settings({ talk }: { talk: Talk }) {
   const [to, setTo] = useState({ title: talk.title ?? "", model: talk.model ?? "", effort: talk.effort ?? "" });
+  // 題を書き始めたときに見ていた番号。直すまでの間に変わっていれば、断られる
+  const [from, setFrom] = useState<number | null>(null);
+  const { server } = useView();
   const { busy, act, said } = useAct();
   const save = () => act(async () => {
-    await change("PATCH", `/api/v1/threads/${talk.id}`, { title: to.title || undefined, model: to.model || null, effort: to.effort || null });
+    const title = from !== null && to.title ? { title: to.title, rev: from, generation: server?.generation } : {};
+    await change("PATCH", `/api/v1/threads/${talk.id}`, { ...title, model: to.model || null, effort: to.effort || null });
+    setFrom(null);
     return "変えた。モデルと努力度は、次の応答から効く";
   });
-  const field = (name: keyof typeof to, label: string) => <label>{label}<input value={to[name]} onChange={(e) => setTo({ ...to, [name]: e.target.value })} /></label>;
+  const field = (name: keyof typeof to, label: string) => (
+    <label>{label}<input value={to[name]} onChange={(e) => (name === "title" && from === null && setFrom(talk.rev), setTo({ ...to, [name]: e.target.value }))} /></label>
+  );
   return (
     <details>
       <summary>題とモデル</summary>

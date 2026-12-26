@@ -306,9 +306,15 @@ impl Writer {
         time::read(&self.ids.now())
     }
 
-    /// 準備を始めてよいThreadを探す（T2の条件）。食い違ったThreadは入らない
+    /// 今、準備を始めてよいThreadを探す
     pub fn startable(&mut self) -> Result<Startable, TurnError> {
-        let now = time::read(&self.ids.now())?;
+        let now = self.now()?;
+        self.startable_at(now)
+    }
+
+    /// `now` に、準備を始めてよいThreadを探す（T2の条件）。食い違ったThreadは入らない。ほかの判断と合わせて使うなら、
+    /// 同じ時刻を渡す
+    pub fn startable_at(&mut self, now: Time) -> Result<Startable, TurnError> {
         let mut found = Startable::default();
         for who in read::waiting(&self.conn)? {
             let thread = match read::thread(&self.conn, who, &Want::default(), Depth::Needed) {

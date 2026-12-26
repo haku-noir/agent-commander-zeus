@@ -30,3 +30,13 @@ test("保存した文章は、書いている途中の文章から除く", () =>
   assert.equal(unsaved("こんにちは", "ちは"), "");
   assert.equal(unsaved("別", "ちは"), "ちは");
 });
+
+test("中身の変わらない行は、前の物のまま返す", () => {
+  const row = (id: number, text: string) => ({ id, text });
+  const before = [row(1, "一"), row(2, "二")];
+  const key = (one: { id: number }) => one.id;
+  assert.equal(merged(before, [row(2, "二")], key), before);
+  const after = merged(before, [row(2, "直した"), row(1, "一")], key);
+  assert.deepEqual([after === before, after[0] === before[0], after[1].text], [false, true, "直した"]);
+  assert.equal(merged(before, [row(3, "三")], key).length, 3);
+});

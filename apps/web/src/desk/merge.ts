@@ -1,10 +1,18 @@
 // 読み足したものを、前に読んだものと合わせる。
 import type { Event } from "./types.ts";
 
-/** 同じものは後の方を使い、番号の順に並べる。 */
+/** 中身が同じか。サーバーの同じ口が返すものは、欄の順も同じ。 */
+export const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * 同じものは後の方を使い、番号の順に並べる。中身が変わらない行は前の物のまま、全部が変わらなければ
+ * 前の並びのまま返すので、画面は変わった行だけを描き直せる。
+ */
 export function merged<T, K extends string | number>(before: T[], after: T[], key: (one: T) => K): T[] {
-  const all = new Map([...before, ...after].map((one) => [key(one), one]));
-  return [...all].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, one]) => one);
+  const all = new Map(before.map((one) => [key(one), one]));
+  for (const one of after) if (!same(all.get(key(one)), one)) all.set(key(one), one);
+  const made = [...all].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, one]) => one);
+  return made.length === before.length && made.every((one, at) => one === before[at]) ? before : made;
 }
 
 /** 最後に入力のあった順。 */
