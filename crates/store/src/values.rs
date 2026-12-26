@@ -168,6 +168,20 @@ impl Computed {
         from_rules(&combine([&written].into_iter().chain(&task)))
     }
 
+    /// `rows` 個を読んだ所で書いたものを、`receiver` の会話で、このプロバイダに渡してよいか
+    pub(crate) fn can_give_written(
+        &self,
+        thread: &str,
+        turn: i64,
+        rows: Option<i64>,
+        receiver: ThreadId,
+        to: &str,
+    ) -> CanGive {
+        let at = (thread_id(thread), number(turn));
+        let from = resolve(&self.upto, at, rows.map(i64::cast_unsigned));
+        self.values.can_give(from, receiver, &Provider(to.into()))
+    }
+
     /// 依頼か返信を、`receiver` の会話で、このプロバイダに渡してよいか。付いているTaskも見る
     pub(crate) fn can_give(&self, message: &str, receiver: ThreadId, to: &str) -> CanGive {
         let Some(message) = self.messages.get(message) else {
@@ -266,9 +280,11 @@ fn inputs(
     messages: &BTreeMap<String, Message>,
 ) -> Result<BTreeMap<At, Reads>, StoreError> {
     let sql =
-        "SELECT thread_id, turn, message_id, kind IN ('request', 'question', 'reply', 'notice'),
-                      origin_ref IS NOT NULL, source_ai, enforced_ai
-               FROM turn_inputs WHERE withdrawn_at IS NULL ORDER BY id";
+        "SELECT i.thread_id, i.turn, i.message_id, i.kind IN ('request', 'question', 'reply', 'notice'),
+                      i.origin_ref IS NOT NULL, i.source_ai, i.enforced_ai, q.turn, q.subject ->> '$.reads'
+               FROM turn_inputs AS i
+               LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
+               WHERE i.withdrawn_at IS NULL ORDER BY i.id";
     let mut found: BTreeMap<At, Reads> = BTreeMap::new();
     let mut statement = conn.prepare(sql)?;
     let mut rows = statement.query([])?;
@@ -286,6 +302,14 @@ fn inputs(
         }
         if row.get(4)? {
             reads.all.push(Read::Source(kept(row, 5)?));
+        }
+        // 問いへの答えは、尋ねた所まで読んで書かれたものとする
+        if let Some(asked) = row.get::<_, Option<i64>>(7)? {
+            reads.all.push(Read::Written {
+                at: (at.0, number(asked)),
+                rows: row.get::<_, Option<i64>>(8)?.map(i64::cast_unsigned),
+                last: None,
+            });
         }
     }
     for reads in found.values_mut() {
@@ -493,9 +517,11 @@ pub(crate) fn sent(conn: &Connection, thread: &str, turn: i64) -> Result<(), Sto
     parts.extend(context(conn, thread, order, included)?);
 
     let sql =
-        "SELECT message_id, kind IN ('request', 'question', 'reply', 'notice'), origin_ref IS NOT NULL,
-                      source_ai, enforced_ai
-               FROM turn_inputs WHERE thread_id = ?1 AND turn = ?2 AND withdrawn_at IS NULL";
+        "SELECT i.message_id, i.kind IN ('request', 'question', 'reply', 'notice'),
+                      i.origin_ref IS NOT NULL, i.source_ai, i.enforced_ai, q.turn, q.subject ->> '$.reads'
+               FROM turn_inputs AS i
+               LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
+               WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL";
     let mut inputs = conn.prepare_cached(sql)?;
     let mut rows = inputs.query(params![thread, turn])?;
     while let Some(row) = rows.next()? {
@@ -507,6 +533,9 @@ pub(crate) fn sent(conn: &Connection, thread: &str, turn: i64) -> Result<(), Sto
         }
         if row.get(2)? {
             parts.push(kept(row, 3)?.usable());
+        }
+        if let Some(asked) = row.get::<_, Option<i64>>(5)? {
+            parts.push(written_at(conn, thread, asked, row.get(6)?)?);
         }
     }
     let start = combine(&parts);
@@ -611,14 +640,31 @@ fn letter(conn: &Connection, id: &str) -> Result<Visibility, StoreError> {
         return Ok(closed());
     };
     let (thread, turn, reads): (String, i64, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
-    let mut parts = items(conn, &thread, turn, Some(reads))?;
-    if parts.len() as i64 != reads {
-        return Ok(closed());
-    }
-    parts.push(read(row.get(6)?).unwrap_or_else(closed));
+    let mut parts = vec![written_at(conn, &thread, turn, Some(reads))?];
     if row.get(3)? {
         parts.push(kept(row, 4)?.usable());
     }
+    Ok(combine(&parts))
+}
+
+/// Turnの途中で、`reads` 個を読んだ所で書いたものの値。数が分からないか、記録が足りなければ、確かめられない
+fn written_at(
+    conn: &Connection,
+    thread: &str,
+    turn: i64,
+    reads: Option<i64>,
+) -> Result<Visibility, StoreError> {
+    let Some(reads) = reads else {
+        return Ok(closed());
+    };
+    let mut parts = items(conn, thread, turn, Some(reads))?;
+    if parts.len() as i64 != reads {
+        return Ok(closed());
+    }
+    let sql = "SELECT ifnull(ai_start, ai) FROM turns WHERE thread_id = ?1 AND number = ?2";
+    let mut find = conn.prepare_cached(sql)?;
+    let start = find.query_row(params![thread, turn], |row| Ok(read(row.get(0)?)));
+    parts.push(start.optional()?.flatten().unwrap_or_else(closed));
     Ok(combine(&parts))
 }
 

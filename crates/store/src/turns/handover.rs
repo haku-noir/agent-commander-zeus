@@ -32,8 +32,8 @@ pub enum Again {
 /// 送る前に分かったこと。
 #[derive(Debug, Clone, Default)]
 pub struct Before {
-    /// このTurnの依頼、質問、返信、連絡のうち、このプロバイダに渡してはいけないもの。送れないものと、確かめられない
-    /// ものの両方（ACZ-23、ACZ-24）
+    /// このTurnの依頼、質問、返信、連絡と、問いへの答えのうち、このプロバイダに渡してはいけないもの。送れないものと、
+    /// 確かめられないものの両方（ACZ-23、ACZ-24）
     pub unsendable: Vec<InputId>,
     /// この会話は、このプロバイダに送れない設定になっている
     pub denied: bool,
@@ -168,6 +168,14 @@ impl Reader {
             rows(&tx, sql, params![me, turn.0.cast_signed()], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
+        // 答えは利用者の言葉でも、問いを書いたときに読んだものが混ざる。問いの値を引き継ぐ
+        let sql = "SELECT i.id, q.turn, q.subject ->> '$.reads' FROM turn_inputs AS i
+                   JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
+                   WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL ORDER BY i.id";
+        let answers: Vec<(String, i64, Option<i64>)> =
+            rows(&tx, sql, params![me, turn.0.cast_signed()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
         let (answered, left_out) = answered(&tx, me)?;
         // 何も読まれていなければ、引き継ぐものもない
         let again = match again == Again::All && !was_read(&tx, me, None)? {
@@ -178,13 +186,19 @@ impl Reader {
             left_out,
             ..Before::default()
         };
-        let all = match letters.is_empty() && again == Again::Changed {
+        let inputs = !letters.is_empty() || !answers.is_empty();
+        let all = match !inputs && again == Again::Changed {
             true => None,
             false => Some(Computed::read(&tx)?),
         };
         if let Some(all) = &all {
             for (input, message) in &letters {
                 if all.can_give(message, who, provider) != CanGive::Yes {
+                    before.unsendable.push(InputId(number(input)?));
+                }
+            }
+            for (input, asked, reads) in &answers {
+                if all.can_give_written(me, *asked, *reads, who, provider) != CanGive::Yes {
                     before.unsendable.push(InputId(number(input)?));
                 }
             }
@@ -286,10 +300,12 @@ fn turns(conn: &Connection, me: &str, order: &[TurnNo]) -> Result<Vec<TalkTurn>,
         }
     }
     // 送り直したものと、移したものは、後の方だけを渡す
+    // 利用者の言葉が問いへの答えなら、問いも渡す。答えだけでは、何のことか分からない
     let sql =
         "SELECT i.turn, i.kind, CASE WHEN i.kind IN ('request', 'question', 'reply', 'notice')
-                   THEN m.body ELSE i.body END
+                   THEN m.body ELSE i.body END, q.subject ->> '$.question'
                FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
+               LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
                WHERE i.thread_id = ?1 AND i.withdrawn_at IS NULL
                AND i.kind IN ('user', 'request', 'question', 'reply', 'notice', 'wmh', 'kbp')
                AND NOT EXISTS (SELECT 1 FROM turn_inputs AS n WHERE n.resent_from = i.id)
@@ -309,6 +325,13 @@ fn turns(conn: &Connection, me: &str, order: &[TurnNo]) -> Result<Vec<TalkTurn>,
             "notice" => Speaker::Other("別の会話からの連絡".into()),
             kind => Speaker::Other(kind.to_uppercase()),
         };
+        if let Some(question) = row.get::<_, Option<String>>(3)? {
+            turn.said.push(Utterance {
+                by: Speaker::Other("利用者に尋ねたこと".into()),
+                text: question,
+                seq: None,
+            });
+        }
         turn.said.push(Utterance {
             by,
             text,

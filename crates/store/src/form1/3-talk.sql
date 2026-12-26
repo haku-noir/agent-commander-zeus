@@ -625,7 +625,11 @@ CREATE TABLE turn_inputs (
         = (kind IN ('request', 'question', 'reply', 'notice', 'withdrawn'))),
     CONSTRAINT input_message CHECK ((message_id IS NOT NULL)
         = (kind NOT IN ('user', 'wmh', 'kbp', 'resume', 'push'))),
-    CONSTRAINT input_approval CHECK ((approval_id IS NOT NULL) = (kind = 'push')),
+    -- 利用者の発言が指すのは、`acz ask` の問いへの答えだけ
+    CONSTRAINT input_approval CHECK (CASE kind
+        WHEN 'push' THEN approval_id IS NOT NULL
+        WHEN 'user' THEN 1
+        ELSE approval_id IS NULL END),
     CONSTRAINT input_about CHECK ((about_turn IS NOT NULL) = (kind = 'halted')),
     CONSTRAINT source_value_has_time CHECK ((source_ai IS NULL) = (source_checked_at IS NULL)),
     CONSTRAINT read_value_is_enforced CHECK (source_ai IS NULL OR enforced_ai IS NOT NULL),
@@ -670,8 +674,9 @@ BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
 -- 会話を消すと、その会話の許可も消える。ほかの会話の入力から指すと、消せなくなる
 CREATE TRIGGER turn_inputs_own_push BEFORE INSERT ON turn_inputs
 WHEN NEW.approval_id IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM approvals WHERE id = NEW.approval_id AND thread_id = NEW.thread_id AND kind = 'push')
-BEGIN SELECT RAISE(ABORT, 'ACZ-48: pushの結果は、pushした会話にだけ届ける'); END;
+        SELECT 1 FROM approvals WHERE id = NEW.approval_id AND thread_id = NEW.thread_id
+            AND kind = iif(NEW.kind = 'user', 'ask', 'push'))
+BEGIN SELECT RAISE(ABORT, 'ACZ-48: pushの結果と問いの答えは、求めた会話にだけ届ける'); END;
 
 CREATE TRIGGER turn_inputs_moved BEFORE INSERT ON turn_inputs
 WHEN NEW.moved_from IS NOT NULL AND NOT EXISTS (

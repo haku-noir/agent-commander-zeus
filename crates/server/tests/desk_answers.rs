@@ -37,11 +37,13 @@ fn set(house: &House, what: Value) {
     assert_eq!(told.status, 200, "{told:?}");
 }
 
-/// 形の違う答えでは、待ったまま。断ると、道具は動かず、言葉がCLIに届く
+/// 形の違う答えでは、待ったまま。断ると、道具は動かず、言葉がCLIに届く。CodexとagyのCLIには言葉を渡す欄がないので、
+/// 次の入力に添える。どのプロバイダでも、一度だけ届く
 #[test]
 fn a_denial_reaches_the_cli_with_its_words() {
     each(|kind| {
         let script = asks(kind.begin(Script::new()), ASKED).then("complete");
+        let script = (0..2).fold(script, |script, _| kind.begin(script).then("complete"));
         let house = House::new(kind, &script);
         let _live = house.start();
         house.say("一番");
@@ -59,9 +61,19 @@ fn a_denial_reaches_the_cli_with_its_words() {
         assert_eq!(house.change("POST", &to, &deny).status, 200);
         house.until(STATES, "completed");
         assert_eq!(house.records.of("command").len(), 0, "{kind:?}");
-        // CodexとagyのCLIには、言葉を渡す欄がない
+        // CodexとagyのCLIには、断る答えに言葉を渡す欄がない
         let words = usize::from(kind == Kind::Claude);
         assert_eq!(house.arrivals("今は公開しない"), words, "{kind:?}");
+
+        for (next, states) in [
+            ("二番", "completed completed"),
+            ("三番", "completed completed completed"),
+        ] {
+            house.say(next);
+            house.until(STATES, states);
+            assert_eq!(house.arrivals("今は公開しない"), 1, "{kind:?} {next}");
+        }
+        house.check();
     });
 }
 

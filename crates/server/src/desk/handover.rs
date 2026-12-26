@@ -62,8 +62,8 @@ pub fn ask_for_note(rules: &[Part], unreflected: usize) -> Option<String> {
     (knows && unreflected > UNREFLECTED).then(|| {
         format!(
             "[ACZからの知らせ。利用者の文ではない]\n現在地に反映していない会話が、約{}KBたまった。区切りのよいところで、\
-             `acz note` で、目的、決まったこと、未決、次の一手、触れてはいけないことを直す。圧縮や引き継ぎの後には、\
-             現在地に書いていないことが失われ得る。\n[知らせの終わり]",
+             `acz note show` で現在地を読み、`acz note add`・`change`・`done` で、目的、決まったこと、未決、次の一手、\
+             触れてはいけないことを直す。圧縮や引き継ぎの後には、現在地に書いていないことが失われ得る。\n[知らせの終わり]",
             unreflected / 1024
         )
     })
@@ -242,6 +242,8 @@ pub struct Around<'a> {
     pub limits: &'a ContextLimits,
     /// 前の応答が途中で終わったことの知らせ。
     pub cut: Option<String>,
+    /// 尋ねたことの取り下げと、断ったときの言葉の知らせ。
+    pub asks: Option<String>,
     /// 変わった「守ること」。
     pub news: Option<String>,
     /// 現在地の更新を頼む文。
@@ -257,7 +259,7 @@ pub struct Around<'a> {
 pub fn text(before: Before, around: Around<'_>) -> Result<(String, Vec<GivenItem>), String> {
     let Around { who, request, .. } = around;
     let (scene, work) = (around.scene, around.work);
-    let notices = [&around.cut, &around.news, &around.ask_note];
+    let notices = [&around.cut, &around.asks, &around.news, &around.ask_note];
     let mut from = Materials {
         rules_in_field: around.rules,
         note: before.note.as_ref().map(|n| (n.note.clone(), n.version)),
@@ -286,7 +288,8 @@ pub fn text(before: Before, around: Around<'_>) -> Result<(String, Vec<GivenItem
             });
         }
         None => {
-            given.extend(around.cut.map(GivenItem::from_acz));
+            let told = [around.cut, around.asks];
+            given.extend(told.into_iter().flatten().map(GivenItem::from_acz));
             let asked = around.ask_note.map(GivenItem::from_acz);
             given.extend(asked.map(GivenItem::asks_for_note));
         }

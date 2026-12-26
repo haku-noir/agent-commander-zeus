@@ -31,8 +31,13 @@ async fn now(agent: Agent, Body(look): Body<Look<Now>>) -> Result<Json<Shown>, R
     given.await.map(Json)
 }
 
+/// この会話のエージェントに返してよい値か。`narrow` は、どのプロバイダにも送れるものだけ。
+pub(super) fn may(value: &AiValue, provider: &str, narrow: bool) -> bool {
+    value.allows(provider) && (!narrow || value.is_open())
+}
+
 /// どのプロバイダにも送れるものだけを求めている。
-fn is_narrow(claims: &Claims) -> bool {
+pub(super) fn is_narrow(claims: &Claims) -> bool {
     claims.reader.as_deref() == Some("ai")
 }
 
@@ -42,7 +47,7 @@ fn work(
     provider: &str,
     narrow: bool,
 ) -> Result<(Shown, Vec<GivenItem>), Refused> {
-    let may = |value: &AiValue| value.allows(provider) && (!narrow || value.is_open());
+    let may = |value: &AiValue| may(value, provider, narrow);
     // 値の計算は長いので、ほかの読む口を待たせない
     let found = desk.read_apart(|reader: &Reader| {
         let row = reader.thread_row(me)?;

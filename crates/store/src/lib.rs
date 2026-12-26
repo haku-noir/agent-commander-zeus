@@ -84,19 +84,19 @@ pub use restore::{
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
+    AGENT_NOTICE, Allowing, ApprovalRow, ChangeError, CheckList, ContextPolicy, CutResult, CutTurn,
+    EventRow, GateFacts, GitPlace, GrantRow, GrantedPush, HoldRow, InputRow, MOST_WORDS,
+    NewProfile, NewThread, NewWord, NewWorkspace, NoteBy, NoteEntry, NoteRow, NoteVersion,
+    NoticeRow, Page, ProfileChange, ProfileContent, ProfileRow, PushRow, Replied, RepositoryChange,
+    RepositoryPlace, RepositoryRow, RunAs, RunChoice, SendEnd, SentLetter, SettingChange,
+    SharedRow, StoredRef, ThreadChange, ThreadRow, ToSend, Together, ToldRules, TurnRow,
+    UnsettledPush, VersionRow, WordRow, WorkspaceRow, note_kind_name, note_kind_named,
+    permissions_named, push_step_name, send_why_words,
+};
+pub use turns::{
     About, Again, Answer, Approval, ApprovalKind, Asked, Before, Checked, Content, Event, Found,
     Fresh, GivenItem, Handed, How, InputText, KnownRepository, Letter, Limited, Mismatch,
     NewApproval, NewPush, NewSession, NoteToGive, Notice, Once, PushFrom, Records, Removal,
     ScanSettings, SendWith, Session, SessionChange, Standing, Startable, Started, TurnError,
     Unscanned, Usage, Watched, With,
-};
-pub use turns::{
-    Allowing, ApprovalRow, ChangeError, CheckList, ContextPolicy, CutResult, CutTurn, EventRow,
-    GateFacts, GitPlace, GrantRow, GrantedPush, HoldRow, InputRow, MOST_WORDS, NewProfile,
-    NewThread, NewWord, NewWorkspace, NoteBy, NoteEntry, NoteRow, NoteVersion, NoticeRow, Page,
-    ProfileChange, ProfileContent, ProfileRow, PushRow, RepositoryChange, RepositoryPlace,
-    RepositoryRow, RunAs, RunChoice, SendEnd, SentLetter, SettingChange, SharedRow, StoredRef,
-    ThreadChange, ThreadRow, ToSend, Together, ToldRules, TurnRow, UnsettledPush, VersionRow,
-    WordRow, WorkspaceRow, note_kind_name, note_kind_named, permissions_named, push_step_name,
-    send_why_words,
 };

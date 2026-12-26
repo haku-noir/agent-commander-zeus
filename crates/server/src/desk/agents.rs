@@ -13,7 +13,7 @@ use acz_broker::Broker;
 use acz_rules::{MessageId, MessageOp, Provider, Reader as For, Stopper, ThreadId};
 use acz_runner::{Request, Runner};
 use acz_store::{
-    Fresh, GivenItem, NewThread, Once, OpenError, Operation, Reader, TurnError, Ulid, Writer,
+    Applied, Fresh, GivenItem, NewThread, OpenError, Operation, Reader, TurnError, Ulid, Writer,
 };
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -22,8 +22,9 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::Desk;
-use super::changes::thread;
+use super::changes::{Change, thread};
 use super::http::{Hub, Refused, bearer, blocking, waiting};
+use super::notes;
 use super::talks::{Talks, settled};
 
 pub use super::screens::Done;
@@ -254,9 +255,30 @@ impl Acting<'_> {
         format!("acz:thread/{}", thread(self.me))
     }
 
-    fn once<E: Into<Refused>>(
+    /// 相手のない操作。中で使うのは、[`Acting::me`] だけ
+    pub fn apply<E: Into<Refused>>(
         &self,
-        save: impl FnOnce(&mut Writer, &Operation<'_>) -> Result<Once, E>,
+        save: impl FnOnce(&mut Writer, &Operation<'_>) -> Result<Applied, E>,
+    ) -> Result<Done, Refused> {
+        self.once(save)
+    }
+
+    /// このプロバイダが、今の現在地を読めるか。
+    pub fn reads_note(&self) -> Result<bool, Refused> {
+        let Some(provider) = &self.provider else {
+            return Ok(false);
+        };
+        Ok(notes::readable(self.desk, self.me, provider, false)?.is_some())
+    }
+
+    /// 会話の行のほかに変わったものを、画面に知らせる。
+    pub fn tell(&self, change: Change) {
+        self.desk.changes.tell(change);
+    }
+
+    fn once<R: Into<Done>, E: Into<Refused>>(
+        &self,
+        save: impl FnOnce(&mut Writer, &Operation<'_>) -> Result<R, E>,
     ) -> Result<Done, Refused> {
         let caller = self.caller();
         let operation = Operation {

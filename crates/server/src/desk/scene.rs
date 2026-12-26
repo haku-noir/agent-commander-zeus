@@ -15,7 +15,7 @@ use super::env::pick;
 use super::handover::{self, Work};
 use super::rules::{self, Now, Opened};
 use super::sources::{Ask, LIMIT};
-use super::{Here, Keys, letters};
+use super::{Here, Keys, asks, letters};
 
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
 #[derive(Clone)]
@@ -122,7 +122,7 @@ impl Scene for TalkScene {
         if !before.unsendable.is_empty() || before.denied {
             let what = match before.unsendable.is_empty() {
                 true => "この会話を",
-                false => "ほかの会話から届いたものを",
+                false => "届いたものか、問いへの答えを",
             };
             let why = format!("{what}、{provider} に送ってよいか確かめられない");
             let inputs = before.unsendable;
@@ -164,9 +164,12 @@ impl Scene for TalkScene {
                 provider: &provider,
                 connected: &self.here.connected,
                 scratch: Some(&scratch),
+                permissions: &now.profile.content.permissions,
             },
         );
         let instructions = rules::field(&rules);
+        let asks = self.read(|reader| asks::added(reader, who));
+        let asks = asks.map_err(PrepareError::Materials)?;
         let versions = |shared: &SharedRow| (shared.version > 0).then_some(shared.version);
         let (shared, local) = (versions(&now.shared), versions(&now.local));
         let changed = told.map(|told| rules::changed(&now, &rules, &told));
@@ -209,6 +212,7 @@ impl Scene for TalkScene {
             rules: instructions.as_ref().map_or(0, String::len),
             limits: &handover::limits(context),
             cut,
+            asks,
             news,
             ask_note,
             scene,

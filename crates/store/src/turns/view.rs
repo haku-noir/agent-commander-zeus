@@ -20,6 +20,8 @@ pub struct InputText {
     pub attachments: Vec<Ulid>,
     /// やり取りに関わる入力なら、そのやり取り
     pub about: Option<About>,
+    /// 利用者の発言が、`acz ask` への答えなら、尋ねた文
+    pub question: Option<String>,
 }
 
 /// 入力の元になった、依頼、質問、連絡
@@ -70,10 +72,11 @@ impl Writer {
         let mut read = self.conn.prepare_cached(
             "SELECT i.id, i.kind,
                  iif(i.kind IN ('request', 'question', 'reply', 'notice'), m.body, i.body),
-                 i.attachments, i.approval_id, o.id, o.kind, i.from_thread, m.reply_as,
-                 o.confirm = 1 AND o.confirmed_at IS NULL, o.ending, i.about_turn,
-                 o.to_thread = i.thread_id
+                 i.attachments, iif(i.kind = 'push', i.approval_id, NULL), o.id, o.kind, i.from_thread,
+                 m.reply_as, o.confirm = 1 AND o.confirmed_at IS NULL, o.ending, i.about_turn,
+                 o.to_thread = i.thread_id, q.subject ->> '$.question'
              FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
+             LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
              LEFT JOIN messages AS o ON o.id = ifnull(m.reply_to, m.id)
              WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL
              AND i.delivery = 'with_turn' ORDER BY i.id",
@@ -109,6 +112,7 @@ impl Writer {
             };
             found.push(InputText {
                 about,
+                question: row.get(13)?,
                 id: InputId(number(&row.get::<_, String>(0)?)?),
                 kind: row.get(1)?,
                 body,

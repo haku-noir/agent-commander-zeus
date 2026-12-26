@@ -95,7 +95,7 @@ pub fn note_kind_named(name: &str) -> Option<NoteKind> {
 pub(super) const GIVEN: &str = "note";
 
 /// 値の元。Turnと、それまでに読んだものの数
-type Origin = Option<(i64, i64)>;
+pub(crate) type Origin = Option<(i64, i64)>;
 
 struct Stored {
     version: i64,

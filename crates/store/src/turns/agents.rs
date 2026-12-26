@@ -146,20 +146,8 @@ pub(super) fn written(
 ) -> Result<With, TurnError> {
     let me = id(who.0);
     caller(tx.conn(), &me, rule)?;
-    let sql =
-        "SELECT number, received_at IS NOT NULL FROM turns WHERE thread_id = ?1 AND state = 'sent'";
-    let now = {
-        let mut read = tx.conn().prepare_cached(sql)?;
-        read.query_row([&me], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?
-    };
-    let (turn, received): (i64, bool) =
-        now.ok_or(TurnError::Refused(rule, Refusal::NotAnswering))?;
-    let before = match received {
-        true => None,
-        false => notes::last_received(tx.conn(), &me)?,
-    };
-    let reads = notes::read_with(tx, who, turn, before.as_slice(), "letter")?;
+    let now = writing_point(tx, who, "letter")?;
+    let (turn, reads) = now.ok_or(TurnError::Refused(rule, Refusal::NotAnswering))?;
     Ok(With {
         letter: Some(Letter {
             turn: TurnNo(turn.cast_unsigned()),
@@ -170,6 +158,32 @@ pub(super) fn written(
         }),
         ..With::default()
     })
+}
+
+/// 今応答しているTurnと、それまでに読んだものの数。応答していなければ `None`。`section` は、前の応答も
+/// 読んだものとして残すときの、区分の名前
+pub(super) fn writing_point(
+    tx: &mut WriteTx<'_>,
+    who: ThreadId,
+    section: &str,
+) -> Result<Option<(i64, i64)>, TurnError> {
+    let me = id(who.0);
+    let sql =
+        "SELECT number, received_at IS NOT NULL FROM turns WHERE thread_id = ?1 AND state = 'sent'";
+    let now = {
+        let mut read = tx.conn().prepare_cached(sql)?;
+        read.query_row([&me], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?
+    };
+    let Some((turn, received)): Option<(i64, bool)> = now else {
+        return Ok(None);
+    };
+    let before = match received {
+        true => None,
+        false => notes::last_received(tx.conn(), &me)?,
+    };
+    let reads = notes::read_with(tx, who, turn, before.as_slice(), section)?;
+    Ok(Some((turn, reads)))
 }
 
 /// 会話からの操作なら、権限を確かめる。操作を足したら、ここにも足す
