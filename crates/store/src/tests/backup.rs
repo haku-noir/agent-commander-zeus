@@ -67,7 +67,8 @@ fn a_backup_is_made_listed_and_verified() {
         (Some("wmh:actor/1"), BackupReason::Daily)
     );
     assert_eq!(info.generation, writer.generation().unwrap().to_string());
-    assert_eq!((info.form, info.position, info.mark), (1, 0, 1));
+    // 会話の値を厳しくしたので、変化が一つある
+    assert_eq!((info.form, info.position, info.mark), (1, 1, 1));
     assert_eq!(
         (
             info.counts["turns"],
@@ -76,7 +77,7 @@ fn a_backup_is_made_listed_and_verified() {
         ),
         (2, 1, 1)
     );
-    assert_eq!((info.ceilings.turns, info.ceilings.numbers), (1002, 0));
+    assert_eq!((info.ceilings.turns, info.ceilings.numbers), (1002, 1001));
 
     let listed = Listed {
         id: id(&info),
