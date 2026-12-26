@@ -1,6 +1,7 @@
 //! 担当を続ける、替える（7章）。担当は、いつも一つの会話だけにあり、終わっていないものは、失われない（ACZ-37）。
 
 use super::actors::{LEAD, X, asked, choosing, existing, seated};
+use super::values::arrive;
 use super::*;
 use crate::{
     ActorRefusal, ActorWish, Again, AiValue, Applied, ChangeError, Checked, Inherited, LeftBehind,
@@ -139,6 +140,32 @@ fn number_of(id: &str) -> u128 {
 /// 子プロセスで、続ける
 pub(in crate::tests) fn keep(writer: &mut Writer) {
     go(writer, 900, &ask(true, None)).unwrap();
+}
+
+/// 前の会話が、次を準備しているときも応答しているときも、止める前に、続けられるかを確かめられる。何も変えない
+#[test]
+fn what_can_go_on_is_known_while_the_former_one_is_at_work() {
+    let place = seated();
+    let mut writer = place.open().unwrap();
+    let ways = [
+        ask(true, None),
+        ask(false, Some(ActorWish::New { name: None })),
+    ];
+    let look = |writer: &mut Writer| {
+        for ask in &ways {
+            let got = writer.rehearse_succession(&asked(900), ask);
+            assert!(matches!(got, Ok(Rehearsal::Fine(_))), "{got:?}");
+        }
+    };
+    arrive(&mut writer, A, Some(r#"{"all":"allow"}"#));
+    let prep = prepare(&mut writer, A);
+    look(&mut writer);
+    let kept = "SELECT prep_id FROM turns WHERE prep_id IS NOT NULL";
+    assert_eq!(place.one(kept), Ulid::from_number(prep.0).to_string());
+    commit(&mut writer, A, &With::default());
+    arrive(&mut writer, A, Some(r#"{"all":"allow"}"#));
+    look(&mut writer);
+    assert_eq!(place.count("threads"), 3);
 }
 
 /// 待ちの入力。Turnごとに区切る。`#` は、前の会話から移したもの
