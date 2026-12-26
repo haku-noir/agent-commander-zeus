@@ -28,6 +28,7 @@ mod profiles;
 mod pushed;
 mod restored;
 mod restored_actors;
+mod rewind;
 mod running;
 mod same;
 mod screens;

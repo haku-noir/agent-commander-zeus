@@ -1115,6 +1115,25 @@ impl World {
         });
     }
 
+    /// 会話に残っている催促。待ちのものと、取り消していないTurnで読んだもの
+    fn reminders(&self, who: ThreadId) -> Vec<MessageId> {
+        let turns = self.s.thread(who).turns.iter().filter(|t| !t.undone);
+        let inputs = turns.flat_map(|t| match &t.state {
+            TurnState::Waiting { inputs, .. } | TurnState::Unknown { inputs } => {
+                inputs.as_slice().to_vec()
+            }
+            state => body(state).map_or(Vec::new(), |b| {
+                let steers = b.steers.iter().map(|s| s.input);
+                b.inputs.iter().copied().chain(steers).collect()
+            }),
+        });
+        let of = inputs.filter_map(|input| match input.source {
+            Source::Acz(Own::Reminder(id)) => Some(id),
+            _ => None,
+        });
+        of.collect()
+    }
+
     /// 巻き戻し（T16）。戻る先と、入力が何を頼りにするかは、列の値から作る。
     fn rewind(&mut self, who: ThreadId, pick: usize, more: usize) -> bool {
         let thread = self.thread(who);
@@ -1164,6 +1183,7 @@ impl World {
         let ties = ties.collect();
         let before = self.sent_again.len();
         let arrived = self.arrived.len();
+        let reminders = self.reminders(who);
         self.resending = true;
         let done = self.op(who, Op::Rewind { to, ties });
         self.resending = false;
@@ -1175,14 +1195,10 @@ impl World {
             self.planned.remove(&who);
             self.paused.remove(&who);
             self.limited.remove(&who);
-            // 催促は、付け直した後にもう一度できる
-            let held = self.s.messages.iter().filter_map(|m| {
-                let (holder, _) = sides(m)?;
-                (holder == who).then_some(m.id)
-            });
-            let held: Vec<_> = held.collect();
-            for id in held {
-                if let Some(told) = self.told.get_mut(&id).filter(|t| t.silent == 0) {
+            // 会話に残らなくなった催促は、もう一度できる
+            let left = self.reminders(who);
+            for id in reminders.iter().filter(|id| !left.contains(id)) {
+                if let Some(told) = self.told.get_mut(id).filter(|t| t.silent == 0) {
                     told.reminded = 0;
                 }
             }
@@ -1821,7 +1837,7 @@ const NAMES: &[&str] = &[
     "planned-stop", "withhold", "progress", "move-reply", "take-back", "limit-moved",
     // その場に合わせて、上のどれかを選ぶ。FindCycle（M7）は、止まったときに見る
     "drive", "find-cycle",
-    // T16。多めにする操作に挙げた列だけで行う（`acz-store` の試験は、別の場面で確かめる）
+    // T16。多めにする操作に挙げた列だけで行う
     "rewind",
 ];
 

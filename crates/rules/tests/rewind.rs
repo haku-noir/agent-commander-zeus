@@ -502,3 +502,21 @@ fn a_preparation_is_redone() {
     assert!(format!("{saves:?}").contains("ClearPrep"));
     assert!(format!("{got:?}").contains("DropPrep"));
 }
+
+/// 戻り先までのTurnで読んだ催促は、会話に残る。戻した後に、もう一度は催促しない
+#[test]
+fn a_reminder_still_in_the_talk_is_not_sent_again() {
+    let mut t = Test::new();
+    talk(&mut t, B);
+    t.send(1, request(false), A, B);
+    let asked = waiting(&t, B)[0].1[0].id;
+    answer(&mut t, B);
+    assert_eq!(t.follow(B), [(B, reminder(1))]);
+    let read = waiting(&t, B)[0].0;
+    answer(&mut t, B);
+    talk(&mut t, B);
+    let ties = vec![tie(asked, Since::Nothing, true)];
+    rewind(&mut t, B, read, ties);
+    talk(&mut t, B);
+    assert_eq!(t.follow(B), [(A, silent(1))]);
+}

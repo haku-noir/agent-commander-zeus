@@ -389,7 +389,7 @@ pub(super) fn thread(
     let Some((gone, last)) = head(conn, &me)? else {
         return Ok(None);
     };
-    let numbers = if depth == Depth::Whole {
+    let numbers = if depth == Depth::Whole || want.whole {
         let sql = "SELECT number FROM turns WHERE thread_id = ?1";
         rows(conn, sql, [&me], |row| whole(row, 0))?
     } else {
@@ -469,7 +469,7 @@ struct InputRow {
     carried: bool,
 }
 
-fn full(conn: &Connection, me: &str, numbers: &[u64]) -> Result<Vec<Turn>, TurnError> {
+pub(super) fn full(conn: &Connection, me: &str, numbers: &[u64]) -> Result<Vec<Turn>, TurnError> {
     let numbers = serde_json::to_string(numbers).map_err(StoreError::from)?;
     let mut inputs = inputs(conn, me, &numbers)?;
     let sql = "SELECT number, state, why, stopped_by, prep_id, returned, tokens,

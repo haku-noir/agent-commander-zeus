@@ -40,6 +40,7 @@ fn reapply(db: &Db, marks: &[Mark]) -> Fixed {
         newest: None,
         direct: false,
         fixed: Fixed::default(),
+        again: Default::default(),
         unfinished: Default::default(),
         notices: vec![],
     };

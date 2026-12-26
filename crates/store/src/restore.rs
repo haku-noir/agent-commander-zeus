@@ -349,6 +349,7 @@ fn carry_out(
         newest,
         direct,
         fixed: Default::default(),
+        again: Default::default(),
         unfinished: unfinished(root)?,
         notices: vec![],
     };
@@ -717,6 +718,8 @@ impl Numbering<'_> {
                     next += 1;
                 }
             }
+            // 巻き戻しを当て直して届け直すもの。移した待ちの後ろに置く
+            next = fix.deliver_again(&thread, next)?;
             let notices = std::mem::take(&mut fix.notices);
             let (mine, others) = notices.into_iter().partition(|(to, _)| *to == thread);
             fix.notices = others;

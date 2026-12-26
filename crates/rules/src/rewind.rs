@@ -39,6 +39,23 @@ pub struct Tie {
 }
 
 impl Tie {
+    /// 取り消すTurnに届いていた入力を、もう一度届けるか。`gone` は、取り消し済みのTurnと、今取り消すTurn。
+    /// 控えから戻したときの当て直しも、これで決める
+    pub fn delivers_again(&self, source: Source, gone: &TurnSet) -> bool {
+        let kept = match self.since {
+            Since::Nothing => false,
+            Since::Turn(no) => !gone.contains(no),
+            Since::Before => true,
+        };
+        !self.resent && owed(source, kept, self.open)
+    }
+
+    /// 待ちの入力が、取り消すTurnの続きでしかないか。`resumed` は、「再開」を作った元のTurnを取り消すか
+    pub fn goes_with(&self, source: Source, gone: &TurnSet, resumed: bool) -> bool {
+        let of_gone = matches!(self.since, Since::Turn(no) if gone.contains(no));
+        stale(source, of_gone, resumed)
+    }
+
     fn none(input: InputId) -> Self {
         Self {
             input,
@@ -98,8 +115,7 @@ pub(crate) fn rewind(
     for (turn, inputs, _) in after.waiting() {
         let mut left = Some(inputs.clone());
         for input in inputs.as_slice() {
-            let of_gone = matches!(tie(input.id).since, Since::Turn(no) if gone.contains(no));
-            if !stale(input.source, of_gone, resumed) {
+            if !tie(input.id).goes_with(input.source, &gone, resumed) {
                 continue;
             }
             withdrawn.push(Save::WithdrawInput {
@@ -117,15 +133,8 @@ pub(crate) fn rewind(
     save.extend(withdrawn);
 
     // もう一度届けるもの。元の順のまま、新しいTurnに入れる。依頼は一つのTurnに一件まで
-    let owed = undo.iter().flat_map(|t| read(t)).filter(|input| {
-        let tie = tie(input.id);
-        let kept = match tie.since {
-            Since::Nothing => false,
-            Since::Turn(no) => !gone.contains(no),
-            Since::Before => true,
-        };
-        !tie.resent && owed(input.source, kept, tie.open)
-    });
+    let owed = undo.iter().flat_map(|t| read(t));
+    let owed = owed.filter(|input| tie(input.id).delivers_again(input.source, &gone));
     let mut current: Option<(TurnNo, bool)> = None;
     for input in owed {
         let again = input.again(ids());

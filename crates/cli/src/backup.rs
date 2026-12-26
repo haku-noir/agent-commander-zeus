@@ -643,6 +643,10 @@ fn restored(found: &Restored, dry: bool) -> Reply {
             _ => 0,
         }),
         "actors": count(|one| u64::from(matches!(one, Reapplied::Actor { .. }))),
+        "rewound": count(|one| match one {
+            Reapplied::Rewound { turns, .. } => turns.len() as u64,
+            _ => 0,
+        }),
     });
     let previous = match &found.previous {
         Previous::Backup(id) => Some(place_of(id)),
@@ -732,6 +736,7 @@ fn about_restore(data: &Value, dry: bool) -> String {
         ("browsers", "外したブラウザ"),
         ("settings", "守りの設定"),
         ("actors", "担当"),
+        ("rewound", "巻き戻しで取り消した応答"),
     ]
     .into_iter()
     .filter(|(key, _)| count(key) > 0)

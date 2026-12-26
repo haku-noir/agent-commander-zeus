@@ -1,0 +1,294 @@
+//! 巻き戻し（T16）の保存（docs/DETAIL.md）。
+
+use super::*;
+use crate::tests::redact::{holding, wish};
+use crate::tests::restore;
+use crate::turns::whole_board;
+use crate::{BackupReason, ChangeError, NoteBy, Operation, Reading, Reapplied, RestoreFrom};
+
+const C: ThreadId = ThreadId(3);
+
+pub(super) fn operation_at(number: u128) -> Operation<'static> {
+    static INPUT: serde_json::Value = serde_json::Value::Null;
+    Operation {
+        id: Ulid::from_number(number),
+        name: "rewind",
+        caller: "acz:browser/1",
+        input: &INPUT,
+    }
+}
+
+fn message(writer: &mut Writer, turn: u64, from: ThreadId, to: ThreadId, kind: MessageKind) {
+    let send = |new: &mut crate::Fresh<'_, '_>| MessageOp::Send {
+        id: new.message(),
+        kind,
+        from,
+        to,
+    };
+    writer.message(send, &letter(turn, "中身")).unwrap();
+}
+
+const REQUEST: MessageKind = MessageKind::Request { confirm: false };
+
+/// Aは一つ目を終え、二つ目でBの依頼を読んで、Cに依頼と知らせを出して終えた。二つ目は、問いの答えを
+/// 待っている。Aには、Sessionが一つある
+fn worked() -> (Place, Writer) {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    say(&mut writer, A, "一");
+    let token = answering(&mut writer, A);
+    complete(&mut writer, A, token);
+    say(&mut writer, B, "頼む");
+    let token = answering(&mut writer, B);
+    message(&mut writer, 1, B, A, REQUEST);
+    complete(&mut writer, B, token);
+    let token = answering(&mut writer, A);
+    message(&mut writer, 2, A, C, REQUEST);
+    message(&mut writer, 2, A, C, MessageKind::Notice);
+    complete(&mut writer, A, token);
+    place.raw(
+        "INSERT INTO sessions (id, thread_id, provider, workspace_id, created_at, pid, pid_started)
+             VALUES (printf('%026d', 8), printf('%026d', 1), 'claude', printf('%026d', 1), 'x', 1, 1);
+         INSERT INTO approvals (id, thread_id, turn, kind, subject, state, created_at)
+             VALUES (printf('%026d', 9), printf('%026d', 1), 2, 'ask', '{}', 'waiting', 'x');",
+    );
+    (place, writer)
+}
+
+fn rewind(writer: &mut Writer, number: u128, to: u64) -> Result<(), ChangeError> {
+    let operation = operation_at(number);
+    writer.rewind(&operation, A, TurnNo(to)).map(drop)
+}
+
+const TURNS: &str = "SELECT group_concat(substr(thread_id, 26) || ':' || number || state
+                         || iif(undone, 'x', ''), ' ')
+                     FROM (SELECT * FROM turns ORDER BY thread_id, number)";
+
+/// ACZ-10：取り消したTurnで読んだ依頼は、もう一度届く。出して読まれていないものは取り下げ、答えの
+/// 待ちと、プロバイダのSessionは終える
+#[test]
+fn what_the_undone_turn_read_comes_again_and_what_it_sent_unread_is_called_off() {
+    let (place, mut writer) = worked();
+    rewind(&mut writer, 900, 1).unwrap();
+    assert_eq!(
+        place.one(TURNS),
+        "1:1completed 1:2completedx 1:3waiting 2:1completed 3:1interrupted"
+    );
+    let resent =
+        "SELECT count(*) FROM turn_inputs AS i JOIN turn_inputs AS o ON o.id = i.resent_from
+                  WHERE i.turn = 3 AND o.turn = 2 AND i.message_id = o.message_id
+                      AND i.kind = 'request'";
+    assert_eq!(place.one(resent), "1");
+    let letters = "SELECT group_concat(substr(to_thread, 26) || kind || stage, ' ')
+                   FROM (SELECT * FROM messages ORDER BY id)";
+    assert_eq!(
+        place.one(letters),
+        "1requestopen 3requestclosed 3noticeclosed"
+    );
+    let unread = "SELECT count(*) FROM turn_inputs
+                  WHERE thread_id = printf('%026d', 3) AND withdrawn_at IS NULL";
+    assert_eq!(place.one(unread), "0");
+    let left = "SELECT (SELECT state FROM approvals) || (SELECT end_reason FROM sessions)
+                    || (SELECT ifnull(pid, 'なし') FROM sessions)
+                    || (SELECT group_concat(reason) FROM thread_holds)";
+    assert_eq!(place.one(left), "withdrawn巻き戻したなしstopped");
+    whole_board(&place.direct());
+
+    // 同じ操作IDは、一度だけ
+    rewind(&mut writer, 900, 1).unwrap();
+    let again = "SELECT count(*) FROM turns WHERE thread_id = printf('%026d', 1)";
+    assert_eq!(place.one(again), "3");
+}
+
+/// 相手が読んだものは、取り下げない
+#[test]
+fn what_was_read_by_the_other_side_stays() {
+    let (place, mut writer) = worked();
+    let token = answering(&mut writer, C);
+    complete(&mut writer, C, token);
+    rewind(&mut writer, 900, 1).unwrap();
+    let letters = "SELECT group_concat(stage, ' ') FROM (SELECT * FROM messages ORDER BY id)";
+    assert_eq!(place.one(letters), "open open closed");
+}
+
+/// 戻れないときは、何も変えない
+#[test]
+fn a_refused_rewind_changes_nothing() {
+    let (place, mut writer) = worked();
+    let everything =
+        "SELECT (SELECT count(*) FROM turns WHERE undone) || (SELECT state FROM approvals)
+                          || (SELECT count(ended_at) FROM sessions)";
+    let refused = rewind(&mut writer, 901, 2);
+    let nothing = matches!(
+        refused,
+        Err(ChangeError::Store(TurnError::Refused(
+            Rule::T16,
+            Refusal::NothingToRewind
+        )))
+    );
+    assert!(nothing, "{refused:?}");
+
+    place.raw(
+        "INSERT INTO repositories (id) VALUES ('r');
+         INSERT INTO approvals (id, thread_id, turn, kind, subject, state, repository_id, remote,
+                 deletes_ref, findings, send_state, created_at, decided_at)
+             VALUES (printf('%026d', 10), printf('%026d', 1), 2, 'push', '{}', 'allowed', 'r', 'o',
+                 1, '[]', 'sending', 'x', 'x');",
+    );
+    let refused = rewind(&mut writer, 902, 1);
+    assert!(
+        matches!(refused, Err(ChangeError::Blocked(why)) if why.contains("push")),
+        "{refused:?}"
+    );
+    place.raw(
+        "UPDATE approvals SET send_state = 'sent' WHERE kind = 'push';
+         UPDATE threads SET continued_by = printf('%026d', 3) WHERE id = printf('%026d', 1);",
+    );
+    let refused = rewind(&mut writer, 903, 1);
+    assert!(
+        matches!(refused, Err(ChangeError::Blocked(why)) if why.contains("担当")),
+        "{refused:?}"
+    );
+    let ask = "SELECT (SELECT count(*) FROM turns WHERE undone)
+                   || (SELECT state FROM approvals WHERE kind = 'ask')";
+    assert_eq!(place.one(ask), "0waiting");
+    assert!(place.one(everything).starts_with('0'));
+}
+
+fn note(writer: &mut Writer, place: &Place, number: u128, by: NoteBy, words: &str) {
+    let seen = Reader::open(&place.root).unwrap().note(A).unwrap().seen;
+    let edit = NoteEdit::Add(NoteLine {
+        kind: NoteKind::Next,
+        text: words.into(),
+        about: None,
+    });
+    let operation = operation_at(number);
+    writer
+        .change_note(&operation, A, by, &seen, &edit, &|_| vec![])
+        .unwrap();
+}
+
+/// 今の現在地の版と、その項目の数
+fn shown(place: &Place) -> (i64, usize) {
+    let note = Reader::open(&place.root).unwrap().note(A).unwrap();
+    (note.version, note.items.values().map(Vec::len).sum())
+}
+
+/// 取り消したTurnで書いた版は、今の現在地にしない。利用者が後で直した版も、元の版の中身が混ざるので、同じ。
+/// 前の版としては読め、次に直すと、残った版に足す
+#[test]
+fn a_note_written_in_an_undone_turn_is_not_used() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    for (number, words) in [(910, "一"), (911, "二")] {
+        say(&mut writer, A, words);
+        let token = answering(&mut writer, A);
+        note(&mut writer, &place, number, NoteBy::Agent, words);
+        complete(&mut writer, A, token);
+    }
+    note(&mut writer, &place, 912, NoteBy::User, "利用者");
+    assert_eq!(shown(&place), (3, 3));
+    rewind(&mut writer, 900, 1).unwrap();
+    assert_eq!(shown(&place), (1, 1));
+    let reader = Reader::open(&place.root).unwrap();
+    assert_eq!(reader.note_versions(A, 10).unwrap().len(), 3);
+    assert!(reader.note_at(A, 3).unwrap().is_some());
+    note(&mut writer, &place, 913, NoteBy::User, "直す");
+    assert_eq!(shown(&place), (4, 2));
+}
+
+/// ACZ-44：控えの後の巻き戻しは、戻すと当て直す。取り消すだけでなく、届け直すものと、取り下げるものも。
+/// 控えの後のTurnまで含めて巻き戻していても、番号は使い回さない
+#[test]
+fn a_rewind_after_the_backup_is_done_again() {
+    for broken in [false, true] {
+        let (place, mut writer) = worked();
+        let backup = writer.start_backup(None, BackupReason::Daily);
+        let backup = backup.unwrap().finish().unwrap();
+        writer.ids.start_after(Some(backup.id.parse().unwrap()));
+        rewind(&mut writer, 900, 1).unwrap();
+        let hold = Hold::Stopped(Stopper::User);
+        let by = ReleasedBy::User;
+        op(&mut writer, A, Op::Release { hold, by });
+        let token = answering(&mut writer, A);
+        complete(&mut writer, A, token);
+        say(&mut writer, A, "二");
+        let token = answering(&mut writer, A);
+        complete(&mut writer, A, token);
+        rewind(&mut writer, 901, 3).unwrap();
+        drop(writer);
+        if broken {
+            // 今のDBが読めなければ、印だけで当て直す
+            let mut bytes = std::fs::read(place.root.db()).unwrap();
+            bytes[..3000].fill(9);
+            std::fs::write(place.root.db(), bytes).unwrap();
+        }
+
+        let from = RestoreFrom::Here(backup.id.parse().unwrap());
+        let done = restore(&place.root, SystemSource, &from, None, false).unwrap();
+        let rewound = Reapplied::Rewound {
+            thread: Ulid::from_number(1).to_string(),
+            turns: vec![2],
+        };
+        assert!(done.reapplied.contains(&rewound), "{:?}", done.reapplied);
+        let conn = place.direct();
+        whole_board(&conn);
+        let undone = "SELECT group_concat(number) FROM turns WHERE undone = 1";
+        assert_eq!(place.one(undone), "2");
+        // 届け直した依頼は、使った番号より後のTurnに入る
+        let again =
+            "SELECT count(*) FROM turn_inputs AS i JOIN turn_inputs AS o ON o.id = i.resent_from
+                     JOIN turns AS t ON (t.thread_id, t.number) = (i.thread_id, i.turn)
+                     WHERE o.turn = 2 AND i.turn > 4 AND i.kind = 'request'
+                         AND i.withdrawn_at IS NULL AND t.state = 'waiting'";
+        assert_eq!(place.one(again), "1");
+        let letters = "SELECT group_concat(substr(to_thread, 26) || kind || stage, ' ')
+                       FROM (SELECT * FROM messages ORDER BY id)";
+        assert_eq!(
+            place.one(letters),
+            "1requestopen 3requestclosed 3noticeclosed"
+        );
+        let unread = "SELECT count(*) FROM turn_inputs
+                      WHERE thread_id = printf('%026d', 3) AND withdrawn_at IS NULL";
+        assert_eq!(place.one(unread), "0");
+    }
+}
+
+/// 会話を読むと、取り消したTurnには取り消しの印が付く。要点と、発言の両方で
+#[test]
+fn reading_the_talk_shows_what_was_undone() {
+    let (place, mut writer) = worked();
+    rewind(&mut writer, 900, 1).unwrap();
+    let reader = Reader::open(&place.root).unwrap();
+    let claude = acz_rules::Reader::Ai(Provider("claude".into()));
+    let reading = Reading::by(claude);
+    let range = format!("acz:thread/{:026}#turn=1-3", 1);
+    let outline = reader
+        .resolve(std::slice::from_ref(&range), &reading)
+        .unwrap();
+    let turns = outline.data["items"][0]["turns"].as_array().unwrap();
+    let undone: Vec<_> = turns.iter().map(|turn| turn["undone"].as_bool()).collect();
+    assert_eq!(undone, [Some(false), Some(true), Some(false)]);
+
+    let read = reader.read_thread(&range, None, None, &reading).unwrap();
+    let turns = read.data["turns"].as_array().unwrap();
+    let marks: Vec<_> = turns.iter().map(|turn| turn["status"].as_str()).collect();
+    assert_eq!(marks, [Some("ok"), Some("undone"), Some("ok")]);
+}
+
+/// 取り消したTurnの文も、秘密の消去の対象のまま
+#[test]
+fn what_was_undone_is_still_erased() {
+    const SECRET: &str = "hunter2-rewound-secret";
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    for words in ["一", SECRET] {
+        say(&mut writer, A, words);
+        let token = answering(&mut writer, A);
+        complete(&mut writer, A, token);
+    }
+    rewind(&mut writer, 900, 1).unwrap();
+    assert!(!holding(&place.root, SECRET).is_empty());
+    writer.redact(wish(SECRET)).unwrap().done();
+    assert_eq!(holding(&place.root, SECRET), Vec::<String>::new());
+}
