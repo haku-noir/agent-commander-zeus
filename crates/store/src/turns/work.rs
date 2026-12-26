@@ -64,21 +64,24 @@ impl Reader {
         Ok(found.optional()?)
     }
 
-    /// この会話に、最後に渡したTask。`reference` は、版を付けない参照
+    /// この会話に、最後に渡したTask。`session` を書けば、そのSessionに渡したものだけを見る。`reference` は、版を付けない参照
     pub fn given_task(
         &self,
         who: ThreadId,
         reference: &str,
+        session: Option<Ulid>,
     ) -> Result<Option<GivenTask>, TurnError> {
         let sql = "SELECT g.ref, ifnull(g.title, ''), g.enforced_ai FROM given_items AS g
                    JOIN turns AS t ON (t.thread_id, t.number) = (g.thread_id, g.turn)
                    WHERE g.thread_id = ?1 AND g.section = 'task' AND g.how = 'given'
                        AND substr(g.ref, 1, length(?2) + 1) = ?2 || '@' AND t.received_at IS NOT NULL
+                       AND (?3 IS NULL OR t.session_id = ?3)
                    ORDER BY t.answer_order DESC, g.position DESC LIMIT 1";
         let mut find = self.conn.prepare_cached(sql)?;
-        let found = find.query_row([&id(who.0), reference], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?))
-        });
+        let found = find.query_row(
+            params![id(who.0), reference, session.map(|id| id.to_string())],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?)),
+        );
         Ok(found
             .optional()?
             .map(|(reference, title, value)| GivenTask {
@@ -92,13 +95,16 @@ impl Reader {
             }))
     }
 
-    /// この会話に渡してある知識の参照。版が付いている
-    pub fn given_knowledge(&self, who: ThreadId) -> Result<Vec<String>, TurnError> {
+    /// このSessionに渡してある知識の参照。版が付いている
+    pub fn given_knowledge(&self, who: ThreadId, session: Ulid) -> Result<Vec<String>, TurnError> {
         let sql = "SELECT DISTINCT g.ref FROM given_items AS g
                    JOIN turns AS t ON (t.thread_id, t.number) = (g.thread_id, g.turn)
-                   WHERE g.thread_id = ?1 AND g.section = 'knowledge' AND g.how = 'given'
+                   WHERE g.thread_id = ?1 AND t.session_id = ?2
+                       AND g.section = 'knowledge' AND g.how = 'given'
                        AND g.ref NOT NULL AND t.received_at IS NOT NULL";
-        rows(&self.conn, sql, [id(who.0)], |row| row.get(0))
+        rows(&self.conn, sql, [id(who.0), session.to_string()], |row| {
+            row.get(0)
+        })
     }
 
     /// 知識を探す手がかりにする文。会話の題と、準備中か、最後に応答したTurnの、利用者の入力と依頼

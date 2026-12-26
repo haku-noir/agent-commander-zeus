@@ -169,6 +169,12 @@ impl Desk {
         db.execute_batch(sql).unwrap();
     }
 
+    pub fn one(&self, sql: &str) -> String {
+        let db = rusqlite::Connection::open(self.data.join("main/sky/acz.sqlite3")).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(20)).unwrap();
+        db.query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
     /// 利用者の入力を、送ったところまで進める。
     pub fn say_and_send(&mut self, body: &str) {
         self.send_from(Source::User, body);

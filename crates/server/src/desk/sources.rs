@@ -25,7 +25,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use acz_rules::{Knowledge, Task, ThreadId, Wants};
-use acz_store::Checked;
+use acz_store::{Checked, Ulid};
 
 /// 一回の準備で、WMHとKBPを待つ上限。二つを合わせた時間。
 pub const LIMIT: Duration = Duration::from_secs(2);
@@ -36,9 +36,11 @@ pub struct Ask<'a> {
     pub thread: ThreadId,
     /// 渡す相手。
     pub provider: &'a str,
-    /// [`Wants::Changed`] なら、この会話に渡した後に変わったものだけ。変わっていなければ `None`。渡したものは、
+    /// [`Wants::Changed`] なら、`session` に渡した後に変わったものだけ。変わっていなければ `None`。渡したものは、
     /// `given_items` の `section`（`task`、`knowledge`）と `ref` で分かる。[`Wants::Nothing`] では呼ばない。
     pub wants: Wants,
+    /// 続けるSession。新しく始めるなら `None`
+    pub session: Option<Ulid>,
     pub until: Instant,
     /// Taskの文。知識を探す手がかりにする。[`Sources::read`] が入れる
     pub task: Option<&'a Later>,
