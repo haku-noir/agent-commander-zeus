@@ -591,11 +591,9 @@ fn how_long_following_takes() {
 /// 真ん中と、最も長いもの
 fn spread(all: &mut [f64]) -> String {
     all.sort_by(f64::total_cmp);
-    format!(
-        "真ん中 {:.1} ms、最長 {:.1} ms",
-        all[all.len() / 2],
-        all[all.len() - 1]
-    )
+    let over = all.iter().filter(|one| **one > 50.0).count();
+    let (middle, most) = (all[all.len() / 2], all[all.len() - 1]);
+    format!("真ん中 {middle:.1} ms、最長 {most:.1} ms、50 ms超え {over}回")
 }
 
 fn took(work: &mut dyn FnMut()) -> f64 {

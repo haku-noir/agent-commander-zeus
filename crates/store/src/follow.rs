@@ -28,7 +28,7 @@ use crate::values::{self, Computed, closed, covers, from_rules, ranges, read};
 
 /// 一度の保存で、直すTurnの数と、使う時間。直したTurnの数だけ、控えの印も書くので、時間だけでは足りない
 const TURNS: usize = 100;
-const TIME: Duration = Duration::from_millis(10);
+const TIME: Duration = Duration::from_millis(5);
 
 /// 時間が切れていても、一つの会話で見るTurnの数。長い会話では、始めるまでの読み取りだけで、時間が切れることがある。
 /// 一つずつしか進まないと、終わらない
