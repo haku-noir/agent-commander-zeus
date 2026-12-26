@@ -138,7 +138,7 @@
 
 | 口 | `ask` | すること |
 |---|---|---|
-| `POST /agent/v1/send` | `to`、`kind`（`request`、`question`、`notice`）、`confirm`、`body` | ほかの会話に送る |
+| `POST /agent/v1/send` | `to`、`kind`（`request`、`question`、`notice`）、`confirm`、`task`、`body` | ほかの会話に送る。`task` は、依頼に付けるWMHのTask（版を書いてもよい）。付けたら、`body` は4 KBまで |
 | `POST /agent/v1/reply` | `message`、`as`（`accept`、`question`、`answer`、`decline`、`result`）、`body` | 依頼か質問に返す。`body` が空でよいのは `accept` だけ |
 | `POST /agent/v1/withdraw` | `message` | 送ったものを取り下げる |
 | `POST /agent/v1/thread/start` | `profile`（名前）、`workspace`、`provider`、`title`、`actor`、`actor_name`、`confirm`、`continues`、`replaces`、`accept`、`body` | 起動して、最初の依頼を送る。`continues` か `replaces` に会話を書くと、その会話の担当を続けるか、替える。担当の登録を待つなら、`warnings` に `actor_pending` |
@@ -151,7 +151,7 @@
 | `POST /agent/v1/note/add`、`change`、`done`、`set` | `expect`、直す中身 | 現在地を直す。`expect` は、見ていた `seen`。返事の `seen` は、直してできた版のもの |
 | `POST /agent/v1/now` | `untold` | 今の仕事（Task、現在地、知識）を取り直す。読む口だが、返したものを今のTurnの一覧に残す |
 
-- 返すのは、`items`、`again`、`warnings`（記号 `code`、説明 `message`）。`receiver_held` は、相手が止まっていて、まだ読まないこと。`receiver_unknown` は、それを確かめられなかったこと。
+- 返すのは、`items`、`again`、`warnings`（記号 `code`、説明 `message`）。`receiver_held` は、相手が止まっていて、まだ読まないこと。`receiver_unknown` は、それを確かめられなかったこと。`task` を付けた依頼では、`older_version`（書いた版より新しい版が渡る）と `task_lacking`（足りない項目があり、相談として届けた）がある。
 - 本文と返事の型は、`acz-cli` の `ask.rs`、`letters.rs`、`threads.rs`、`asks.rs`、`note.rs` にあり、`acz` とサーバーで同じものを使う。
 - 様子の答えの `shown` は、題を返した会話とその値。`acz` が、出す前に、会話の値のファイルへ書く。書けなければ、`untold` を付けて頼み直し、どこにも送れるものだけを出す。
 - `claims` は、`acz` が引数と環境変数で受け取った名乗り。**使うのは鍵の会話だけ**で、渡したものと違えば `not_permitted` で断る。操作IDの照合より先に確かめる。

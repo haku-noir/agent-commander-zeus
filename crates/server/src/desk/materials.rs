@@ -5,9 +5,12 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acz_rules::{Impact, Knowledge, Task, TaskPart, ThreadId, Time, Wants};
-use acz_store::{AiValue, Checked, DataRoot, GivenTask, OpenTask, Reader, TurnError, Ulid};
+use acz_store::{
+    AiValue, Checked, DataRoot, GivenTask, LetterTask, OpenTask, Reader, TurnError, Ulid,
+};
 use serde_json::{Value, json};
 
+use super::http::Refused;
 use super::peers::{Call, Failed, Peers, Product, Reply};
 use super::sources::{Ask, Found, Read, Source, Unread};
 
@@ -17,6 +20,8 @@ const MARGIN: Duration = Duration::from_millis(250);
 const WORDS: usize = 4 * 1024;
 /// 一度に受け取る知識の数。渡すのは、この中から（8章）。
 const MOST: &str = "20";
+/// `acz send --task` と返信で、WMHを待つ上限。`acz` が返事を待つ40秒より、短くする。
+const LONG: Duration = Duration::from_secs(20);
 
 pub struct FromPeers {
     peers: Peers,
@@ -396,4 +401,85 @@ fn matched(reply: &Reply, known: &[String]) -> Result<Found, String> {
         });
     }
     Ok(found)
+}
+
+// ── 依頼と返信に付けるTask ──
+
+/// 送る前に見たTask。
+pub(super) struct SeenTask {
+    /// 今の版と、値
+    pub task: LetterTask,
+    /// 足りない項目
+    pub lacking: Vec<String>,
+}
+
+/// `wmh:task/<ID>` と、書いてあれば版。
+pub(super) fn task_reference(text: &str) -> Option<(String, Option<i64>)> {
+    let (base, version) = match text.split_once('@') {
+        Some((base, version)) => (base, Some(version.parse().ok().filter(|no| *no > 0)?)),
+        None => (text, None),
+    };
+    let id: Ulid = base.strip_prefix("wmh:task/")?.parse().ok()?;
+    Some((format!("wmh:task/{id}"), version))
+}
+
+/// ないTaskと、読めないTaskは、分けずに断る。わけから、送れないものがあると分からないように
+pub(super) fn look_at_task(
+    peers: Option<&Peers>,
+    reference: &str,
+    actor: Option<&str>,
+    provider: Option<&str>,
+) -> Result<SeenTask, Refused> {
+    let peers = peers.filter(|peers| peers.connected().is_linked("wmh"));
+    let peers = peers
+        .ok_or_else(|| Refused::unsupported("WMHにつないでいないので、Taskの参照は付けられない"))?;
+    let actor = actor.ok_or_else(|| Refused::blocked("担当なしの会話は、WMHのTaskを扱えない"))?;
+    let reader = provider.map_or_else(|| "ai".into(), |provider| format!("ai:{provider}"));
+    let until = Instant::now() + LONG;
+    let call = |words: &[&str]| {
+        let (by, reader) = (Some(actor), Some(reader.as_str()));
+        let (op, input) = (None, None);
+        let call = Call {
+            words,
+            by,
+            reader,
+            op,
+            input,
+            until,
+        };
+        peers.call(Product::Wmh, call)
+    };
+    let gone = || Refused::not_found("そのTaskはないか、この会話では読めない");
+    let refused = |failed: Failed| match &failed {
+        Failed::Refused { code, .. } if matches!(code.as_str(), "withheld" | "not_found") => gone(),
+        failed => Refused::by_peer(failed),
+    };
+    let found = call(&["resolve", reference]).map_err(refused)?;
+    let one = &found.data["items"][0];
+    let unread = || Refused::unavailable_because("WMHの答えを読めない");
+    match one["status"].as_str() {
+        Some("ok") => {}
+        Some("unavailable") | None => return Err(unread()),
+        Some(_) => return Err(gone()),
+    }
+    let version = one["current_version"].as_i64().or(one["version"].as_i64());
+    let check = call(&["task", "check", reference]).map_err(refused)?;
+    Ok(SeenTask {
+        task: LetterTask {
+            reference: reference.into(),
+            // 下書きには、まだ版がない
+            version: version.unwrap_or(0),
+            value: settled(value(&one["ai"])),
+        },
+        lacking: missing(&check).map_err(|_| unread())?,
+    })
+}
+
+/// 初めて読んだ値は、そのまま使う
+fn settled(value: Checked) -> Checked {
+    let read = value.source.as_ref().map(|(read, _)| read.clone());
+    Checked {
+        enforced: read,
+        ..value
+    }
 }

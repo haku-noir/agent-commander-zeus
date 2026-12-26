@@ -10,11 +10,15 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use acz_fake_provider::harness::Script;
+use acz_fake_provider::SCRIPT_FILE;
+use acz_fake_provider::harness::{Records, Script};
 use acz_os_platform::{configure_background, end_children_with_me};
+use acz_rules::{ThreadId, Wants};
 use acz_server::desk::actors::{Answer, Registry};
+use acz_server::desk::materials::FromPeers;
 use acz_server::desk::peers::{Peers, Product, Setup, Version};
-use acz_store::{Programs, Registration, Ulid};
+use acz_server::desk::sources::{Ask, LIMIT as LIMIT_OF_ONE, Sources};
+use acz_store::{NewWorkspace, Programs, Registration, SystemSource, Ulid, Writer};
 use serde_json::{Value, json};
 
 use common::live::*;
@@ -183,6 +187,213 @@ fn the_real_wmh_registers_one_actor_for_one_operation() {
     );
     let nobody = peers.add(&ask);
     assert!(matches!(nobody, Answer::Refused { code, .. } if code == "not_found"));
+}
+
+/// 真ん中と、いちばん遅いもの。
+fn times(mut all: Vec<Duration>) -> String {
+    all.sort();
+    format!(
+        "真ん中 {:?}、いちばん遅いもの {:?}（{}回）",
+        all[all.len() / 2],
+        all[all.len() - 1],
+        all.len()
+    )
+}
+
+/// Taskを付けた依頼で、受け手に、本物のTaskと知識が2秒以内に渡る。受け手が書いた記録には、そのTurnが発端として付く
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn a_task_and_knowledge_reach_the_receiver_and_its_records_say_where() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let run = |argv: &[&str]| json!({ "do": "run", "argv": argv });
+    let wait = |file: &str| json!({ "do": "wait", "file": file });
+    let send = [
+        "acz",
+        "send",
+        "--to",
+        "<peer.txt",
+        "--kind",
+        "request",
+        "--task",
+        "<task.txt",
+        "--body",
+        "急がない",
+        "--json",
+    ];
+    let mine = Kind::Claude.begin(Script::new()).with(wait("1.go"));
+    let mine = mine.with(run(&send)).then("complete");
+    let mine = (0..4).fold(mine, |script, _| {
+        Kind::Claude.begin(script).then("complete")
+    });
+    house.set_script(&mine);
+    let capture = |body: &str| run(&["kbp", "capture", "--body", body, "--json"]);
+    let theirs = Kind::Claude.begin(Script::new());
+    let theirs = theirs
+        .with(run(&["wmh", "task", "take", "<task.txt", "--json"]))
+        .with(capture("初めの気づき"))
+        .then("complete");
+    let theirs = Kind::Claude.begin(theirs).with(capture("次の気づき"));
+    let place = house.at("peer");
+    std::fs::create_dir_all(&place).unwrap();
+    git(&place, &["init", "-q", "-b", "main"]);
+    std::fs::write(place.join(SCRIPT_FILE), theirs.then("complete").to_string()).unwrap();
+    let records = Records::new(place.join(format!("{SCRIPT_FILE}.records")));
+    let mut writer = Writer::open(&house.root, SystemSource).unwrap();
+    let workspace = NewWorkspace {
+        name: "相手の場所".into(),
+        path: place.to_string_lossy().into_owned(),
+        git: None,
+    };
+    let there = common::made(
+        writer
+            .add_workspace(&common::operation(11), &workspace)
+            .unwrap(),
+    );
+    drop(writer);
+    let here = house.one(&format!("SELECT id FROM workspaces WHERE id <> '{there}'"));
+    house.sql(
+        r#"INSERT INTO workspace_projects SELECT id, 'wmh:project/1' FROM workspaces;
+        INSERT INTO profile_versions SELECT profile_id, version + 1, '', '', '{}',
+            '{"instruct":["same_project"],"contact":["same_project"]}', '[]', '{}', 'x' FROM profile_versions;"#,
+    );
+
+    let live = house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let index = json!({ "name": "索引作り", "kind": "automation" });
+    let index = real.made("wmh", &["actor", "add", "--as", &admin], index);
+    let data = house.root.path().to_string_lossy().into_owned();
+    let people = json!({ "admin": admin, "automation": index });
+    real.run("kbp", &["init", "--data", &data], people);
+    real.post("/api/v1/products/kbp/link", json!({}));
+    let shared = ["--as", &admin, "--for", "human"];
+    let knowledge = |title: &str| {
+        let new = json!({ "action": "new", "about": "変更", "reason": "理由", "kind": "知見", "support": "仮説",
+            "impact": "通常", "title": title, "summary": format!("{title}の要点"), "applies_when": "写真の一覧を作る",
+            "exceptions": ["架空の例外"], "checked_scope": "架空の範囲", "body": "架空の本文",
+            "topics": ["写真"], "cues": ["写真"] });
+        let args = [&["proposal", "add", "--accept"], &shared[..]].concat();
+        let made = real.run("kbp", &args, new);
+        made["items"][1]["ref"].as_str().unwrap().to_owned()
+    };
+    knowledge("写真は名前順に並べる");
+    let hidden = knowledge("渡せない知識");
+    let hide = [
+        "visibility",
+        &hidden,
+        "--ai",
+        "allow,claude=deny",
+        "--reason",
+        "架空のわけ",
+    ];
+    real.run("kbp", &[&hide[..], &shared].concat(), Value::Null);
+
+    let talk = |workspace: &str, name: &str| {
+        let new = json!({ "workspace": workspace, "actor": "new", "actor_name": name, "provider": "claude" });
+        let made = real.post("/api/v1/threads", new);
+        let thread = made["items"][0]["ref"].as_str().unwrap().to_owned();
+        let thread = thread.rsplit('/').next().unwrap().to_owned();
+        let seated = format!("SELECT count(*) FROM thread_actors WHERE thread_id = '{thread}'");
+        house.until(&seated, "1");
+        thread
+    };
+    let (lead, peer) = (talk(&here, "担当1"), talk(&there.to_string(), "担当2"));
+    let actor = house.one(&format!(
+        "SELECT actor FROM thread_actors WHERE thread_id = '{peer}'"
+    ));
+    let no_codex: Value = serde_json::from_str(NO_CODEX).unwrap();
+    let task = json!({ "title": "写真の一覧を作る", "purpose": "探しやすくする", "scope": "一覧の画面",
+        "out_of_scope": "本文は直さない", "conditions": ["順が残る"], "assignee": actor,
+        "ai": no_codex, "ready": true });
+    let task = real.made("wmh", &["task", "add", "--as", &admin], task);
+    let base = task.split('@').next().unwrap();
+    for folder in ["work", "peer"] {
+        std::fs::write(house.at(folder).join("peer.txt"), &peer).unwrap();
+        std::fs::write(house.at(folder).join("task.txt"), base).unwrap();
+    }
+
+    let words = json!({ "text": "頼んで" });
+    real.post(&format!("/api/v1/threads/{lead}/inputs"), words);
+    house.go("1.go");
+    let state = |number: u32| {
+        format!(
+            "SELECT group_concat(state) FROM turns WHERE thread_id = '{peer}' AND number = {number}"
+        )
+    };
+    house.until(&state(1), "completed");
+    let words = json!({ "text": "続けて" });
+    real.post(&format!("/api/v1/threads/{peer}/inputs"), words);
+    house.until(&state(2), "completed");
+
+    let got = records.of("stdin");
+    let got: String = got.iter().map(Value::to_string).collect();
+    for words in [
+        "写真の一覧を作る",
+        base,
+        "本文は直さない",
+        "順が残る",
+        "写真は名前順に並べる",
+        "急がない",
+    ] {
+        assert!(got.contains(words), "{words} がない\n{got}");
+    }
+    assert!(!got.contains("渡せない知識"), "{got}");
+    let value = format!("SELECT ai FROM turns WHERE thread_id = '{peer}' AND number = 1");
+    assert_eq!(house.one(&value), NO_CODEX);
+
+    let ran = records.of("command");
+    let ran: Vec<Value> = ran
+        .iter()
+        .map(|one| serde_json::from_str(one["stdout"].as_str().unwrap()).unwrap())
+        .collect();
+    assert!(ran.iter().all(|one| one["ok"] == true), "{ran:?}");
+    let history = real.run(
+        "wmh",
+        &[&["history", base], &shared[..]].concat(),
+        Value::Null,
+    );
+    let first = format!("acz:thread/{peer}#turn=1");
+    assert!(history.to_string().contains(&first), "{history}");
+    for (made, turn) in [(&ran[1], 1), (&ran[2], 2)] {
+        let entry = made["data"]["items"][0]["ref"].as_str().unwrap();
+        let shown = real.run(
+            "kbp",
+            &[&["show", entry], &shared[..]].concat(),
+            Value::Null,
+        );
+        let source = &shown["items"][0]["detail"]["source"];
+        assert_eq!(source, &json!(format!("acz:thread/{peer}#turn={turn}")));
+    }
+    drop(live);
+
+    // 一回の準備にかかる時間
+    let setup = Setup {
+        data: house.root.clone(),
+        config: house.at("conf"),
+        programs: real.programs.clone(),
+        path: std::env::var_os("PATH").unwrap(),
+        limit: Duration::from_secs(10),
+    };
+    end_children_with_me().unwrap();
+    let peers = Peers::start(setup, &Product::ALL).unwrap();
+    let sources = Sources::new(FromPeers::new(peers, house.root.clone()));
+    let mut took = vec![];
+    for _ in 0..20 {
+        let began = Instant::now();
+        let ask = Ask {
+            thread: ThreadId(peer.parse::<Ulid>().unwrap().number()),
+            provider: "claude",
+            wants: Wants::All,
+            until: began + LIMIT_OF_ONE,
+            task: None,
+        };
+        let both = sources.read(&ask, true);
+        took.push(began.elapsed());
+        assert!(matches!(both.task, Some(Ok(_))), "{:?}", both.task);
+        assert_eq!(both.known.unwrap().unwrap().all.len(), 1);
+    }
+    eprintln!("Taskと知識を読む時間：{}", times(took));
 }
 
 /// つないでから、担当のある会話を作り、エージェントが本物の `wmh` と `kbp` で制限のあるものを読む。読んだ値が、Turnに

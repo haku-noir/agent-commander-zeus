@@ -43,6 +43,19 @@ pub struct About {
     pub ending: Option<String>,
     /// 途中で止まった、相手のTurn
     pub halted: Option<u64>,
+    /// 依頼に付いているTask
+    pub task: Option<AboutTask>,
+}
+
+/// 依頼に付いているTask
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AboutTask {
+    /// 版を付けない参照
+    pub reference: String,
+    /// 依頼したときの版
+    pub asked: i64,
+    /// 返信したときの、今の版。返信でないか、確かめられなかったら `None`
+    pub now: Option<i64>,
 }
 
 /// 終わっていないものがあり、誰かが受け持っているはずのThread
@@ -74,7 +87,8 @@ impl Writer {
                  iif(i.kind IN ('request', 'question', 'reply', 'notice'), m.body, i.body),
                  i.attachments, iif(i.kind = 'push', i.approval_id, NULL), o.id, o.kind, i.from_thread,
                  m.reply_as, o.confirm = 1 AND o.confirmed_at IS NULL, o.ending, i.about_turn,
-                 o.to_thread = i.thread_id, q.subject ->> '$.question'
+                 o.to_thread = i.thread_id, q.subject ->> '$.question', o.task_ref, o.task_version,
+                 iif(m.reply_to IS NULL, NULL, m.task_version)
              FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
              LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
              LEFT JOIN messages AS o ON o.id = ifnull(m.reply_to, m.id)
@@ -108,6 +122,14 @@ impl Writer {
                     confirm: row.get(9)?,
                     ending: row.get(10)?,
                     halted: row.get::<_, Option<i64>>(11)?.map(i64::cast_unsigned),
+                    task: match row.get::<_, Option<String>>(14)? {
+                        Some(reference) => Some(AboutTask {
+                            reference,
+                            asked: row.get(15)?,
+                            now: row.get(16)?,
+                        }),
+                        None => None,
+                    },
                 }),
             };
             found.push(InputText {

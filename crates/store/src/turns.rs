@@ -50,6 +50,7 @@ pub use actors::{
     ACTOR_NAME, ActorRefusal, ActorRow, ActorWish, Choosing, Registered, RegisteringRow,
     Registration, is_actor,
 };
+pub use agents::LetterTask;
 pub(crate) use agents::related;
 use agents::relations as relations_of;
 pub use asks::{AGENT_NOTICE, Replied};
@@ -90,7 +91,7 @@ pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching};
 pub use value::ThreadValue;
 pub(crate) use value_file::{ValueFiles, clear_value_files};
 pub use value_file::{source_file, value_file};
-pub use view::{About, InputText, Standing, Watched};
+pub use view::{About, AboutTask, InputText, Standing, Watched};
 pub(crate) use with::ADDED;
 pub use with::{
     Checked, Content, Event, GivenItem, How, Letter, NewSession, Notice, Records, Removal,

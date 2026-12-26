@@ -23,6 +23,16 @@ use super::{Answer, Ask, Checked, Fresh, Once, Standing, TurnError, save_step};
 use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation, Ulid};
 
+/// 依頼か返信に付ける、WMHのTask。渡す前に、相手から読む
+#[derive(Debug, Clone)]
+pub struct LetterTask {
+    /// 版を付けない。`wmh:task/<ID>`
+    pub reference: String,
+    pub version: i64,
+    /// 相手から読んだ値。空なら、どこにも送れない（ACZ-23）
+    pub value: Checked,
+}
+
 pub(super) struct Seat {
     workspace: String,
     profile: String,
@@ -149,6 +159,7 @@ pub(super) fn written(
     rule: Rule,
     who: ThreadId,
     body: &str,
+    task: Option<&LetterTask>,
 ) -> Result<With, TurnError> {
     let me = id(who.0);
     caller(tx.conn(), &me, rule)?;
@@ -159,8 +170,8 @@ pub(super) fn written(
             turn: TurnNo(turn.cast_unsigned()),
             reads: reads.cast_unsigned(),
             body: body.into(),
-            task: None,
-            value: Checked::default(),
+            task: task.map(|task| (task.reference.clone(), task.version)),
+            value: task.map_or_else(Checked::default, |task| task.value.clone()),
         }),
         ..With::default()
     })
@@ -320,7 +331,7 @@ impl Writer {
                 provider: new.provider.clone().or(role).or(found.1),
                 ..new.clone()
             };
-            let with = written(tx, Rule::M1, me, request)?;
+            let with = written(tx, Rule::M1, me, request, None)?;
             let (to, mut items) = make_thread(tx, new, Some(me), check)?;
             let by = Chooser::Agent(me);
             actors::choose(tx, to, BindScene::AgentStarts, by, choosing)?;

@@ -1,13 +1,13 @@
 //! 会話の今の仕事を、WMHとKBPから集めるために、DBから読むもの（docs/DETAIL.md 8章）。
 
 use acz_rules::ThreadId;
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
 
 use super::names::id;
 use super::read::rows;
 use super::{Checked, TurnError};
-use crate::AiValue;
 use crate::db::Reader;
+use crate::{AiValue, Ulid};
 
 /// 会話が受けている依頼のTask
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +44,24 @@ impl Reader {
         // いちばん新しい依頼にTaskがなければ、その前の依頼のTaskは、今の仕事ではない
         let found = found.and_then(|(reference, asked)| reference.zip(asked));
         Ok(found.map(|(reference, asked)| OpenTask { reference, asked }))
+    }
+
+    /// `me` が返す依頼に付いているTask
+    pub fn task_of_message(
+        &self,
+        message: Ulid,
+        me: ThreadId,
+    ) -> Result<Option<OpenTask>, TurnError> {
+        let sql = "SELECT task_ref, task_version FROM messages
+                   WHERE id = ?1 AND ?2 IN (to_thread, reply_thread) AND task_ref NOT NULL";
+        let mut find = self.conn.prepare_cached(sql)?;
+        let found = find.query_row(params![message.to_string(), id(me.0)], |row| {
+            Ok(OpenTask {
+                reference: row.get(0)?,
+                asked: row.get(1)?,
+            })
+        });
+        Ok(found.optional()?)
     }
 
     /// この会話に、最後に渡したTask。`reference` は、版を付けない参照
@@ -98,5 +116,11 @@ impl Reader {
         let all: Vec<Option<String>> = rows(&self.conn, sql, [&me], |row| row.get(0))?;
         let all: Vec<String> = all.into_iter().flatten().collect();
         Ok((title.optional()?.flatten(), all.join("\n\n")))
+    }
+
+    /// 前に受けた操作か。相手の製品に尋ねる前に見る。送り直しなら、尋ねずに、前の結果を返す
+    pub fn knows_operation(&self, op: Ulid) -> Result<bool, TurnError> {
+        let sql = "SELECT 1 FROM requests WHERE op_id = ?1";
+        Ok(self.conn.prepare_cached(sql)?.exists([op.to_string()])?)
     }
 }

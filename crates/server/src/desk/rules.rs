@@ -155,7 +155,14 @@ fn dealings(permissions: &Permissions, wmh: bool) -> Vec<String> {
             may(Permit::Stop),
             "`acz thread stop`：その会話に、仕事を続けさせてはいけないとき。".into(),
         ),
-        (ask, "`acz send --kind request`：今ある会話に、仕事を頼むとき。".into()),
+        (
+            ask,
+            match wmh {
+                true => "`acz send --kind request`：今ある会話に、仕事を頼むとき。WMHのTaskがあれば `--task` で付ける。",
+                false => "`acz send --kind request`：今ある会話に、仕事を頼むとき。",
+            }
+            .into(),
+        ),
         (
             tell,
             "`acz send --kind question・notice`：ほかの会話に聞く、伝えるとき。".into(),

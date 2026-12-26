@@ -301,7 +301,7 @@ fn actor_setting(conn: &Connection, key: &str) -> Result<Option<String>, TurnErr
     Ok(value.flatten().filter(|actor| actor_id(actor).is_some()))
 }
 
-fn is_pending(conn: &Connection, who: &str) -> Result<bool, TurnError> {
+pub(super) fn is_pending(conn: &Connection, who: &str) -> Result<bool, TurnError> {
     let sql = "SELECT 1 FROM thread_holds WHERE thread_id = ?1 AND reason = 'actor_pending'";
     Ok(conn.prepare_cached(sql)?.exists([who])?)
 }

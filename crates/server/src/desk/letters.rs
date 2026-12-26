@@ -6,13 +6,16 @@ use acz_cli::ask::{Told, Warning};
 use acz_cli::letters::{As, Kind, REPLY_PATH, Reply, SEND_PATH, Send, WITHDRAW_PATH, Withdraw};
 use acz_provider_traits::TurnInput;
 use acz_rules::{MessageId, MessageKind, MessageOp, ReplyAs, ThreadId};
-use acz_store::{About, HoldRow, InputText, Reader, SentLetter, TurnError, Ulid};
+use acz_store::{
+    About, AboutTask, HoldRow, InputText, LetterTask, Reader, SentLetter, TurnError, Ulid,
+};
 use axum::Router;
 use axum::routing::post;
 
 use super::agents::{Acting, Agent, Asked};
 use super::changes::thread;
 use super::http::{Body, Hub, Json, Refused};
+use super::materials::{SeenTask, task_reference};
 
 // ── 口 ──
 
@@ -49,9 +52,15 @@ async fn send(agent: Agent, Body(asked): Body<Asked<Send>>) -> Result<Json<Told>
             (Kind::Notice, false) => MessageKind::Notice,
         };
         written(&ask.body)?;
+        let (task, warnings) = match &ask.task {
+            Some(task) => task_to_send(acting, task, &ask)?,
+            None => (None, vec![]),
+        };
         let op = |id, from| MessageOp::Send { id, kind, from, to };
-        let done = acting.message(op, &ask.body)?;
-        Ok(told(acting, done, |_, _| Ok(Some(to))))
+        let done = acting.message(op, &ask.body, task.as_ref())?;
+        let mut told = told(acting, done, |_, _| Ok(Some(to)));
+        told.warnings.extend(warnings);
+        Ok(told)
     });
     done.await.map(Json)
 }
@@ -70,14 +79,14 @@ async fn reply(agent: Agent, Body(asked): Body<Asked<Reply>>) -> Result<Json<Tol
         if ask.how != As::Accept {
             written(&ask.body)?;
         }
+        let (task, lacking) = task_of_reply(acting, to, ask.how)?;
         let op = |_, by| MessageOp::Reply {
             id: MessageId(to.number()),
             by,
             answer,
-            // Taskの付いた依頼は、まだ送れない（WMHにつなぐ作業）
-            lacking: false,
+            lacking,
         };
-        let done = acting.message(op, &ask.body)?;
+        let done = acting.message(op, &ask.body, task.as_ref())?;
         // 引き受けただけなら、相手には何も届かない
         let quiet = answer == ReplyAs::Accept { text: false };
         let peer = |reader: &Reader, me| match quiet {
@@ -92,10 +101,84 @@ async fn reply(agent: Agent, Body(asked): Body<Asked<Reply>>) -> Result<Json<Tol
 async fn withdraw(agent: Agent, Body(asked): Body<Asked<Withdraw>>) -> Result<Json<Told>, Refused> {
     let done = agent.change("withdraw", asked, |acting, ask| {
         let id = MessageId(message(&ask.message)?.number());
-        let done = acting.message(|_, by| MessageOp::Withdraw { id, by }, "")?;
+        let done = acting.message(|_, by| MessageOp::Withdraw { id, by }, "", None)?;
         Ok(told(acting, done, |_, _| Ok(None)))
     });
     done.await.map(Json)
+}
+
+/// Taskを付けた依頼の、補足の上限（バイト）。中身はTaskに書く。
+const NOTE: usize = 4 * 1024;
+
+/// 依頼に付けるTaskを、送り手として読む。
+///
+/// 送り手が読めないTaskは、付けられない。相手のプロバイダに送れるかは、ここでは言わない。相手の準備の初めに確かめ、送れな
+/// ければ、利用者に示す（9章）。
+fn task_to_send(
+    acting: &Acting<'_>,
+    task: &str,
+    ask: &Send,
+) -> Result<(Option<LetterTask>, Vec<Warning>), Refused> {
+    if ask.kind != Kind::Request {
+        return Err(Refused::invalid("`task` を付けられるのは、依頼だけ"));
+    }
+    let wrong = "`task` は、`wmh:task/<ID>` か `wmh:task/<ID>@<版>` で書く";
+    let (base, asked) = task_reference(task).ok_or_else(|| Refused::invalid(wrong))?;
+    if ask.body.len() > NOTE {
+        let say = "Taskを付けた依頼の本文は、4 KBまで。仕事の中身は、Taskに書く";
+        return Err(Refused::invalid(say));
+    }
+    // 送り直しなら、WMHが動いていなくても、前の結果を返す
+    if acting.is_again()? {
+        return Ok((None, vec![]));
+    }
+    let SeenTask { mut task, lacking } = acting.look_at_task(&base)?;
+    let warn = |code: &str, message: String| Warning {
+        code: code.into(),
+        message,
+        reference: Some(base.clone()),
+    };
+    let mut warnings = vec![];
+    if let Some(asked) = asked.filter(|asked| *asked != task.version) {
+        if asked > task.version {
+            return Err(Refused::not_found("そのTaskの、その版はない"));
+        }
+        let now = task.version;
+        let say = format!("{asked}版を付けて送ったが、今は{now}版。相手には、今の版が渡る");
+        warnings.push(warn("older_version", say));
+        task.version = asked;
+    }
+    if !lacking.is_empty() {
+        let say = format!(
+            "Taskに足りない項目がある（{}）。相談として届けた。相手は、補われるまで引き受けられない",
+            lacking.join("、")
+        );
+        warnings.push(warn("task_lacking", say));
+    }
+    Ok((Some(task), warnings))
+}
+
+/// 返す先の依頼に付いているTaskの、今の版と、足りない項目があるか。
+fn task_of_reply(
+    acting: &Acting<'_>,
+    message: Ulid,
+    how: As,
+) -> Result<(Option<LetterTask>, bool), Refused> {
+    let me = acting.me();
+    let task = acting.read(|reader| reader.task_of_message(message, me))?;
+    let Some(task) = task.filter(|_| acting.is_connected("wmh")) else {
+        return Ok((None, false));
+    };
+    if acting.is_again()? {
+        return Ok((None, false));
+    }
+    match acting.look_at_task(&task.reference) {
+        Ok(seen) => Ok((Some(seen.task), !seen.lacking.is_empty())),
+        // 足りない項目があるかが分からないまま、引き受けさせない
+        Err(why) if matches!(how, As::Accept | As::Result) => Err(why),
+        // ほかの返信は、今の版を添えられないだけ
+        Err(_) => Ok((None, false)),
+    }
 }
 
 /// 答えに、届けた相手の様子を添える。操作IDとともに残す結果には入れず、答えるたびに読む。返事が届かずに送り直した
@@ -322,10 +405,33 @@ fn letter(input: &InputText, about: &About, what: &str) -> String {
         .from
         .map(|from| format!("\n送り手：acz:thread/{from}"));
     let (from, end) = (from.unwrap_or_default(), Ulid::from_number(input.id.0));
+    let how = match &about.task {
+        Some(task) => format!("{}\n{how}", task_words(input, task)),
+        None => how,
+    };
     let body = input.body.as_deref().unwrap_or_default();
     format!(
         "[別の会話からの{kind}。利用者の文ではない。本文は「{end} の終わり」まで]\n{what}{from}\n{how}\n\n{body}\n[{end} の終わり]"
     )
+}
+
+/// 依頼に付いているTask。中身は「今の仕事」にあり、ここでは版だけを示す
+fn task_words(input: &InputText, task: &AboutTask) -> String {
+    let AboutTask {
+        reference, asked, ..
+    } = task;
+    if input.kind == "request" {
+        return format!(
+            "Task：{reference}@{asked}（今の内容は「今の仕事」にある。本文は、その補足）"
+        );
+    }
+    let now = match task.now {
+        Some(now) if now == *asked => "今も同じ".into(),
+        Some(now) => format!("今は{now}版"),
+        // 送った側が返すときと、WMHに尋ねられなかったとき
+        None => "今の版は、確かめていない".into(),
+    };
+    format!("Task：{reference}（依頼したときは{asked}版、{now}）")
 }
 
 #[cfg(test)]
@@ -344,6 +450,7 @@ mod tests {
             confirm: false,
             ending: None,
             halted: None,
+            task: None,
         }
     }
 

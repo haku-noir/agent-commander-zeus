@@ -13,8 +13,8 @@ use acz_broker::Broker;
 use acz_rules::{Chooser, MessageId, MessageOp, Provider, Reader as For, Stopper, ThreadId};
 use acz_runner::{Request, Runner};
 use acz_store::{
-    ActorWish, Applied, Fresh, GivenItem, NewThread, OpenError, Operation, Reader, Succeeding,
-    TurnError, Ulid, Writer,
+    ActorWish, Applied, Fresh, GivenItem, LetterTask, NewThread, OpenError, Operation, Reader,
+    Succeeding, TurnError, Ulid, Writer,
 };
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -24,6 +24,7 @@ use tokio::time::Instant;
 
 use super::changes::{Change, thread};
 use super::http::{Hub, Refused, bearer, blocking, waiting};
+use super::materials::{self, SeenTask};
 use super::notes;
 use super::succeed::Succeeded;
 use super::talks::{Talks, settled};
@@ -180,6 +181,7 @@ impl Acting<'_> {
         &self,
         op: impl FnOnce(MessageId, ThreadId) -> MessageOp,
         body: &str,
+        task: Option<&LetterTask>,
     ) -> Result<Done, Refused> {
         let mut to = None;
         let done = self.once(|writer, operation| {
@@ -190,12 +192,29 @@ impl Acting<'_> {
                 }
                 op
             };
-            writer.message_by(operation, self.me, op, body)
+            writer.message_about(operation, self.me, op, body, task)
         });
         done.map_err(|why| match to {
             Some(to) => self.unseen(to, why),
             None => why,
         })
+    }
+
+    /// 前に受けた操作の送り直しか。相手の製品に尋ねる前に見る。前の結果は、相手が動いていなくても返す
+    pub(super) fn is_again(&self) -> Result<bool, Refused> {
+        Ok(self.desk.read(|reader| reader.knows_operation(self.id))?)
+    }
+
+    /// 操作する会話の担当として、そのプロバイダで読めるTaskを見る
+    pub(super) fn look_at_task(&self, reference: &str) -> Result<SeenTask, Refused> {
+        let actor = self.desk.read(|reader| reader.thread_actor(self.me))?;
+        let provider = self.provider.as_deref();
+        let peers = self.desk.here.peers.as_ref();
+        materials::look_at_task(peers, reference, actor.as_deref(), provider)
+    }
+
+    pub(super) fn is_connected(&self, product: &str) -> bool {
+        self.desk.is_connected(product)
     }
 
     /// 起動して、最初の依頼を送る。`profile` は、Profileの名前。`actor` は、付ける担当で、書かなければ初めの値。

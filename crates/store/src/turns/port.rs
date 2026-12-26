@@ -12,7 +12,8 @@ use acz_rules::{
 };
 use rusqlite::params;
 
-use super::agents::written;
+use super::actors;
+use super::agents::{self, LetterTask, written};
 use super::names::{self, id};
 use super::read::{self, Depth};
 use super::with::{self, NewSession, Records, SessionChange};
@@ -162,6 +163,18 @@ impl Writer {
         op: impl FnOnce(&mut Fresh<'_, '_>) -> MessageOp,
         body: &str,
     ) -> Result<Once, TurnError> {
+        self.message_about(operation, me, op, body, None)
+    }
+
+    /// Taskを付けた、[`Writer::message_by`]。担当なしの会話は、Taskの依頼を受けられない（7章）
+    pub fn message_about(
+        &mut self,
+        operation: &Operation<'_>,
+        me: ThreadId,
+        op: impl FnOnce(&mut Fresh<'_, '_>) -> MessageOp,
+        body: &str,
+        task: Option<&LetterTask>,
+    ) -> Result<Once, TurnError> {
         self.once_in(operation, |tx| {
             let mut fresh = Fresh::new(tx);
             let op = op(&mut fresh);
@@ -170,8 +183,20 @@ impl Writer {
                 return Err(TurnError::Refused(Rule::M1, Refusal::NotSender));
             }
             let with = match op {
-                MessageOp::Send { .. } => written(tx, Rule::M1, me, body)?,
-                MessageOp::Reply { .. } => written(tx, Rule::M2, me, body)?,
+                MessageOp::Send { to, .. } => {
+                    let with = written(tx, Rule::M1, me, body, task)?;
+                    if task.is_some() {
+                        // ない会話と、権限のない相手には、担当のことを言わない
+                        agents::check(tx.conn(), &Ask::Message(op))?;
+                        let to = id(to.0);
+                        let seated = actors::current(tx.conn(), &to)?.is_some();
+                        if !seated && !actors::is_pending(tx.conn(), &to)? {
+                            return Err(TurnError::Refused(Rule::M1, Refusal::NoActor));
+                        }
+                    }
+                    with
+                }
+                MessageOp::Reply { .. } => written(tx, Rule::M2, me, body, task)?,
                 _ => With::default(),
             };
             step(tx, Ask::Message(op), &with)
