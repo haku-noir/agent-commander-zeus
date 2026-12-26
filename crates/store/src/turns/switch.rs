@@ -3,7 +3,9 @@
 //! 確かめる計算は全部の会話を読むので、保存の外で行う（[`Reader::switch_check`]）。替える保存の中では、計算した時と
 //! 会話が同じことと、利用者の見た確かめが今のものであることだけを見る。
 
-use acz_rules::{Hold, Op, ReleasedBy, SwitchCheck, ThreadId, TurnNo, TurnSet, may_switch};
+use acz_rules::{
+    CanGive, Hold, Op, ReleasedBy, SwitchCheck, ThreadId, TurnNo, TurnSet, may_switch,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::json;
@@ -20,6 +22,7 @@ use super::save::ranges_text;
 use super::with::OUTSIDE;
 use super::{Ask, ChangeError, Fresh, Notice, Standing, TurnError, With, with};
 use crate::db::{Reader, WriteTx, Writer};
+use crate::open::UNNAMED;
 use crate::values::Computed;
 use crate::{AiValue, Applied, Operation, StoreError, clearances, digest};
 
@@ -27,11 +30,15 @@ use crate::{AiValue, Applied, Operation, StoreError, clearances, digest};
 const SOURCES: usize = 10;
 const FILES: usize = 100;
 
-/// 送れない元になった、渡したもの
+/// 送れない元になった、渡したものか、ほかの会話から届いたもの
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SwitchSource {
     pub turn: u64,
+    /// 渡したものの題。届いたものなら、書いた会話の題
     pub title: String,
+    /// 届いたものの種類（`request`、`question`、`reply`、`notice`）。渡したものにはない
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 /// 替える前に、利用者に示すもの。番号はTurnの番号
@@ -153,7 +160,7 @@ impl Reader {
             None => answered.iter().copied().collect(),
         };
         let until = check.as_ref().and_then(SwitchCheck::sendable_until);
-        let sources = sources(&tx, me, to, &blocked)?;
+        let sources = sources(&tx, &all, who, to, &blocked)?;
         let (files, outside) = files(&tx, me, &leave_out)?;
         let view = SwitchView {
             from,
@@ -319,13 +326,45 @@ fn last(conn: &Connection, me: &str) -> Result<(i64, i64), TurnError> {
     Ok(conn.query_row(sql, [me], |row| Ok((row.get(0)?, row.get(1)?)))?)
 }
 
-/// 送れないTurnで渡したもののうち、題があって、`to` に送れないもの
+/// 送れないTurnで読んだもののうち、`to` に送れないもの。届いた依頼と返信は、書いた会話の題と種類で示し、
+/// 渡したものは、題のあるものを示す
 fn sources(
     conn: &Connection,
-    me: &str,
+    all: &Computed,
+    who: ThreadId,
     to: &str,
     blocked: &[u64],
 ) -> Result<Vec<SwitchSource>, TurnError> {
+    let me = &id(who.0);
+    let sql = "SELECT i.turn, i.kind, i.message_id, t.title, t.deleted_at IS NOT NULL
+               FROM turn_inputs AS i
+               JOIN messages AS m ON m.id = i.message_id
+               JOIN threads AS t ON t.id = m.from_thread
+               WHERE i.thread_id = ?1 AND i.withdrawn_at IS NULL
+               AND i.kind IN ('request', 'question', 'reply', 'notice') ORDER BY i.turn, i.id";
+    let letters = rows(conn, sql, [me], |row| {
+        Ok((
+            row.get::<_, i64>(0)?.cast_unsigned(),
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, bool>(4)?,
+        ))
+    })?;
+    let letters = letters.into_iter().filter(|(turn, _, message, ..)| {
+        blocked.contains(turn) && all.can_give(message, who, to) != CanGive::Yes
+    });
+    let letters = letters.map(|(turn, kind, _, title, gone)| {
+        let unnamed = match gone {
+            true => "（消した会話）",
+            false => UNNAMED,
+        };
+        SwitchSource {
+            turn,
+            title: title.unwrap_or_else(|| unnamed.into()),
+            kind: Some(kind),
+        }
+    });
     let sql = "SELECT turn, title, enforced_ai FROM given_items
                WHERE thread_id = ?1 AND how <> 'omitted' AND title IS NOT NULL
                AND enforced_ai IS NOT NULL ORDER BY turn, position";
@@ -340,8 +379,15 @@ fn sources(
     let found = found
         .into_iter()
         .filter(|(turn, _, value)| blocked.contains(turn) && denied(value))
-        .map(|(turn, title, _)| SwitchSource { turn, title });
-    Ok(found.take(SOURCES).collect())
+        .map(|(turn, title, _)| SwitchSource {
+            turn,
+            title,
+            kind: None,
+        });
+    let mut found: Vec<_> = letters.chain(found).collect();
+    found.sort_by_key(|one| one.turn);
+    found.truncate(SOURCES);
+    Ok(found)
 }
 
 fn files(conn: &Connection, me: &str, turns: &TurnSet) -> Result<(Vec<String>, bool), TurnError> {

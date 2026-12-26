@@ -25,7 +25,7 @@ fn wish(op: u128) -> Wish {
         op: Ulid::from_number(1 << 100 | op),
         secrets: Secrets::new([WORD.to_string()]).unwrap(),
         reason: None,
-        by: "wmh:actor/1".into(),
+        by: Some("wmh:actor/1".into()),
         continues: None,
         accept_unreachable: false,
         shown: None,

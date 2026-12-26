@@ -27,7 +27,7 @@ use serde::Serialize;
 use super::Desk;
 use super::agents::{Agent, Asked};
 use super::http::{Hub, Json, Quiet, Refused};
-use super::now::{is_narrow, may};
+use super::now::{is_narrow, note_may};
 use super::screens::note_refusal;
 
 /// 読ませられないときの答え。わけは言わない
@@ -46,7 +46,8 @@ pub fn router() -> Router<Hub> {
 
 /// このプロバイダに返せる、今の現在地と、渡したものに残す元。返せなければ `None`。まだ書いていなければ、元はない。
 ///
-/// 送ってよいかは、`acz now` と同じに確かめる。今の版が渡せないときは、前の版に替えない。見ていない版を直すことになる
+/// 送ってよいかは、引き継ぎ、`acz now` と同じに確かめる。今の版が渡せないときは、前の版に替えない。見ていない版を直す
+/// ことになる
 pub(super) fn readable(
     desk: &Desk,
     me: ThreadId,
@@ -61,10 +62,7 @@ pub(super) fn readable(
         }
         // 入力の確かめではないので、どのTurnでもない番号を渡す
         let before = reader.before_sending(me, TurnNo(0), provider, Again::Note, None)?;
-        let fine = |given: &NoteToGive| {
-            let value = given.value.as_ref();
-            given.version == note.version && value.is_some_and(|value| may(value, provider, narrow))
-        };
+        let fine = |given: &NoteToGive| given.version == note.version && note_may(given, narrow);
         Ok(before.note.filter(fine).map(|given| (note, Some(given))))
     });
     Ok(found?)

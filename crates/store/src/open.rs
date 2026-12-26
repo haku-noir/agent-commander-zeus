@@ -32,7 +32,7 @@ const TITLE: usize = 120;
 const SUMMARY: usize = 240;
 /// 会話の題を返せないときに、替わりに置く、種類の名前。`resolve` の題は、空けられない
 const NO_TITLE: &str = "会話";
-const UNNAMED: &str = "（題のない会話）";
+pub(crate) const UNNAMED: &str = "（題のない会話）";
 const ERASED: &str = "利用者が削除した";
 const RESTORED: &str = "控えから戻したときに失われた";
 

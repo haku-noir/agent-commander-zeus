@@ -156,6 +156,8 @@ impl Reading {
         // 今読んでいるファイル
         let mut current: Option<(String, Patch)> = None;
         let mut line = Vec::new();
+        // 長い行は分けて読む。続きの塊は、`diff --git` で始まっても、行の初めではない
+        let mut first = true;
         loop {
             line.clear();
             let most = bounded::LINE as u64;
@@ -166,8 +168,9 @@ impl Reading {
                 break;
             }
             read += got;
-            let header = line.starts_with(b"diff --git ");
-            if header || line.starts_with(b"* Unmerged path ") {
+            let begins = std::mem::replace(&mut first, line.ends_with(b"\n"));
+            let header = begins && line.starts_with(b"diff --git ");
+            if header || begins && line.starts_with(b"* Unmerged path ") {
                 patches.put(current.take());
                 if header {
                     let path = header_path(&String::from_utf8_lossy(&line));
@@ -175,7 +178,7 @@ impl Reading {
                 }
             }
             if let Some((_, patch)) = &mut current {
-                patch.binary |= line.starts_with(b"Binary files ");
+                patch.binary |= begins && line.starts_with(b"Binary files ");
                 let fits = !patch.cut && patch.text.len() + got <= limits.each;
                 if fits && kept + got <= limits.all {
                     patch.text += &String::from_utf8_lossy(&line);

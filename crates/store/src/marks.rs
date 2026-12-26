@@ -65,7 +65,7 @@ pub(crate) struct Redaction {
     pub(crate) asked: bool,
     /// どこかで見つかった
     pub(crate) found: bool,
-    pub(crate) by: String,
+    pub(crate) by: Option<String>,
     pub(crate) at: String,
     /// 関わる会話と、最初のTurn
     pub(crate) talks: Vec<(String, Option<i64>)>,
