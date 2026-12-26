@@ -435,7 +435,7 @@ impl Shot<'_> {
             return Ok(Found::Item(Box::new(Item {
                 status: "ok",
                 title: self.title(&talk, &whole),
-                summary: self.summary(id)?,
+                summary: self.summary(id, &whole)?,
                 state: standing(talk.archived),
                 rev: talk.rev,
                 at: status::moved_at(self.conn, id)?,
@@ -476,16 +476,24 @@ impl Shot<'_> {
         })))
     }
 
-    /// 会話の要点。今の現在地の目的
-    fn summary(&self, id: &str) -> Result<Option<String>, OpenError> {
-        let sql = "SELECT content ->> '$.goal[0].text' FROM notes WHERE thread_id = ?1
-                   ORDER BY version DESC LIMIT 1";
-        let found = self
-            .conn
-            .query_row(sql, [id], |row| row.get(0))
-            .optional()?;
-        let found: Option<String> = found.flatten();
-        Ok(found.and_then(|text| line(&text, SUMMARY)))
+    /// 会話の要点。今の現在地の目的。前の会話から写した版は、`whole` より厳しければ出さない。まだ何も読んでいない会話の
+    /// 値には、前の会話の値が入っていないため
+    fn summary(&self, id: &str, whole: &AiValue) -> Result<Option<String>, OpenError> {
+        let sql = "SELECT content ->> '$.goal[0].text', written_thread, written_turn, written_reads
+                   FROM notes WHERE thread_id = ?1 ORDER BY version DESC LIMIT 1";
+        type Row = (Option<String>, Option<String>, Option<i64>, Option<i64>);
+        let found = self.conn.query_row(sql, [id], |row| {
+            Ok::<Row, _>((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        });
+        let Some((text, from, turn, reads)) = found.optional()? else {
+            return Ok(None);
+        };
+        if let (Some(from), Some(turn)) = (from, turn)
+            && !covers(whole, &self.values.written(&from, turn, reads)?)
+        {
+            return Ok(None);
+        }
+        Ok(text.and_then(|text| line(&text, SUMMARY)))
     }
 
     fn open_message(&self, id: &str) -> Result<Found, OpenError> {

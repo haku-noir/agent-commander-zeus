@@ -241,7 +241,7 @@ fn written_settings_replace_only_themselves() {
         .settings(&format!(
             "\u{feff}port = 5000\n[programs]\nwmh = {wmh}\n[intervals]\nrescan_seconds = 0.1\n\
              call_timeout_seconds = 3\n[deadlines]\npush_grant_seconds = 1\n\
-             [push]\nfile_mb = 8\n"
+             [push]\nfile_mb = 8\n[worktrees]\nroot = {wmh}\n"
         ))
         .unwrap();
     let mut wanted = Settings {
@@ -253,6 +253,7 @@ fn written_settings_replace_only_themselves() {
     wanted.intervals.call_timeout = Duration::from_secs(3);
     wanted.deadlines.push_grant = Duration::from_secs(1);
     wanted.push.file_mb = 8;
+    wanted.worktrees.root = Some(s.at("wmh"));
     assert_eq!(read, wanted);
 }
 
@@ -284,6 +285,8 @@ fn unknown_or_out_of_range_settings_are_refused() {
         "[push]\ntotal_mb = 1001",
         "[push]\nread_mb = 9",
         "[push]\nlisted = 5",
+        "[worktrees]\nroot = 'relative'",
+        "[worktrees]\nfolder = '/somewhere'",
         "port = ",
     ] {
         let error = s.settings(text).expect_err(text);

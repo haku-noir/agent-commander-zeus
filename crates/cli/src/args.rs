@@ -3,14 +3,19 @@
 use crate::terminal::Refused;
 
 /// 値を取る指定。どの操作のものも、ここに並べる。操作の名前より前に置かれても、値と語を取り違えないため
-const VALUED: [&str; 22] = [
+const VALUED: [&str; 28] = [
+    "--about",
     "--actor",
+    "--actor-name",
     "--after",
     "--as",
     "--body",
+    "--choice",
+    "--continue",
     "--continues",
     "--count",
     "--data",
+    "--expect",
     "--for",
     "--input",
     "--kind",
@@ -20,6 +25,7 @@ const VALUED: [&str; 22] = [
     "--profile",
     "--provider",
     "--reason",
+    "--replace",
     "--space",
     "--title",
     "--to",
@@ -27,6 +33,8 @@ const VALUED: [&str; 22] = [
     "--wait",
     "--workspace",
 ];
+/// 何度でも書ける指定
+const REPEATED: [&str; 1] = ["--choice"];
 
 /// 引数を、語と指定に分けたもの。指定は、語の前にも後にも置ける
 pub(crate) struct Args<'a> {
@@ -62,14 +70,23 @@ impl<'a> Args<'a> {
         options.find(|(option, _)| *option == name)?.1
     }
 
-    /// 使える指定だけが、一度ずつ、値も付いてあること。渡された値は、断りの文に出さない
+    /// 書いた順の、全部の値
+    pub(crate) fn values(&self, name: &str) -> Vec<&'a str> {
+        let options = self.options.iter();
+        let named = options.filter(|(option, _)| *option == name);
+        named.filter_map(|(_, value)| *value).collect()
+    }
+
+    /// 使える指定だけが、一度ずつ（[`REPEATED`] を除く）、値も付いてあること。渡された値は、断りの文に出さない
     pub(crate) fn check(&self, known: &[&str], usage: &str) -> Result<(), Refused> {
         for (at, (name, value)) in self.options.iter().enumerate() {
             let say = if !known.contains(name) {
                 "知らない指定がある"
             } else if value.is_none() && VALUED.contains(name) {
                 "値のない指定がある"
-            } else if self.options[..at].iter().any(|(before, _)| before == name) {
+            } else if !REPEATED.contains(name)
+                && self.options[..at].iter().any(|(before, _)| before == name)
+            {
                 "同じ指定が二度ある"
             } else {
                 continue;

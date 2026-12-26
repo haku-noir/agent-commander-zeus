@@ -134,6 +134,8 @@ fn told(
         items: done.items,
         again: done.again,
         warnings: warning.into_iter().collect(),
+        seen: None,
+        place: None,
     }
 }
 
@@ -208,7 +210,7 @@ pub fn text(inputs: &[InputText]) -> TurnInput {
     TurnInput::text(inputs.iter().map(words).collect::<Vec<_>>().join("\n\n"))
 }
 
-fn notice(say: &str) -> String {
+pub(super) fn notice(say: &str) -> String {
     format!("[ACZからの知らせ。利用者の文ではない]\n{say}\n[知らせの終わり]")
 }
 
@@ -250,6 +252,9 @@ fn words(input: &InputText) -> String {
         None if input.kind == "resume" => notice("途中で終わった応答の、続きを行う。"),
         None => format!("[{}]", input.kind),
     };
+    if let Some(question) = &input.question {
+        return answer(input, question);
+    }
     let Some(about) = &input.about else {
         return plain();
     };
@@ -269,7 +274,7 @@ fn words(input: &InputText) -> String {
             format!("{what} に、相手がまだ返していない。催促しても、返事がなかった。{or}")
         }
         "halted" => format!(
-            "{what} について、相手の応答{}が、途中で止まった。続くまで、返事は来ない。",
+            "{what} について、相手の応答{}が、途中で止まった。返事は遅れるか、来ないことがある。",
             about
                 .halted
                 .map(|turn| format!("（Turn {turn}）"))
@@ -288,6 +293,17 @@ fn words(input: &InputText) -> String {
         _ => return letter(input, about, &what),
     };
     notice(&say)
+}
+
+/// `acz ask` への答え。何への答えかは、ACZの文で示し、利用者の文は、その後にそのまま置く。
+fn answer(input: &InputText, question: &str) -> String {
+    let end = Ulid::from_number(input.id.0);
+    let say = format!(
+        "次の知らせの後の文は、あなたが `acz ask` で尋ねたことへの、利用者の答え。尋ねた文は「{end} の終わり」まで。\n\
+         {question}\n[{end} の終わり]"
+    );
+    let body = input.body.as_deref().unwrap_or_default();
+    format!("{}\n\n{body}", notice(&say))
 }
 
 /// ほかの会話が書いた文。終わりの印に、書いた側が知り得ない番号を入れ、本文から偽の終わりを作れないようにする。
@@ -338,6 +354,7 @@ mod tests {
             body: body.map(Into::into),
             attachments: vec![],
             about,
+            question: None,
         }
     }
 

@@ -1,21 +1,23 @@
 //! 会話の開き方と、渡す文章。入力の文章は、そのまま渡す。前の応答が途中で終わっているか、「守ること」が変わって
 //! いれば、ACZからの文を前に添える。
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use acz_provider_traits::link::{Aside, EnvVars};
-use acz_rules::{ThreadId, wanted};
+use acz_rules::{Provider, Reader as For, ThreadId, TurnNo, wanted};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
 use acz_store::{Again, CutTurn, Reader, SentLetter, Session, SharedRow, TurnError, Ulid};
+use acz_workspace_git::{Reading, Snapshot};
 
 use super::env::pick;
-use super::handover::{self, Work};
+use super::handover::{self, Dropped, Work};
 use super::rules::{self, Now, Opened};
 use super::sources::{Ask, LIMIT};
-use super::{Here, Keys, letters};
+use super::{Here, Keys, asks, letters, succeed};
 
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
 #[derive(Clone)]
@@ -54,6 +56,8 @@ pub struct TalkScene {
     shared: Shared,
     reader: Mutex<Reader>,
     keys: Keys,
+    /// 送る前の作業フォルダの様子。Turnが終わったら、比べて捨てる
+    watched: Mutex<HashMap<(ThreadId, TurnNo), (Reading, Snapshot)>>,
 }
 
 /// `all` に重ねる。Windowsでは `Path` のように書かれているので、大文字と小文字は区別しない。
@@ -69,6 +73,7 @@ impl TalkScene {
             shared,
             reader: Mutex::new(reader),
             keys,
+            watched: Mutex::default(),
         }
     }
 
@@ -86,6 +91,23 @@ impl TalkScene {
         }
         EnvVars::new(all)
     }
+
+    /// 送る前の作業フォルダの様子を控える。Gitで管理していないか、読めなければ、控えない
+    fn look(&self, who: ThreadId, turn: TurnNo, place: &Path) {
+        let managed = place.ancestors().any(|at| at.join(".git").exists());
+        let seen = managed
+            .then(|| Reading::open(&self.here.data.sky().join("push"), place).ok())
+            .flatten()
+            .and_then(|reading| {
+                let before = reading.snapshot().ok()?;
+                Some((reading, before))
+            });
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        match seen {
+            Some(seen) => watched.insert((who, turn), seen),
+            None => watched.remove(&(who, turn)),
+        };
+    }
 }
 
 impl Scene for TalkScene {
@@ -94,14 +116,15 @@ impl Scene for TalkScene {
         let cannot = |why: &str| PrepareError::CannotStart(why.into());
         let found = self.read(|reader| {
             let row = reader.thread_row(who)?;
-            let place = reader.gate_facts(who)?.map(|facts| facts.place);
+            let place = reader.gate_facts(who)?;
+            let place = place.map(|facts| (facts.place, facts.actor));
             let cut = reader.cut_turn(who)?;
             let sent = cut.as_ref().map(|cut| reader.letters_of(who, cut.number));
             let cut = cut.zip(sent.transpose()?);
             Ok((row.zip(place), reader.pass_names()?, cut))
         });
         let (found, mut names, cut) = found.map_err(PrepareError::Materials)?;
-        let (row, place) = found.ok_or_else(|| cannot("この会話は、もうない"))?;
+        let (row, (place, actor)) = found.ok_or_else(|| cannot("この会話は、もうない"))?;
         let provider = row
             .provider
             .ok_or_else(|| cannot("プロバイダが決まっていない"))?;
@@ -109,20 +132,32 @@ impl Scene for TalkScene {
             .workspace
             .parse()
             .map_err(|_| cannot("作業場所の番号を読めない"))?;
-        // 作業場所を移ったら、前のSessionは続けない
+        // 作業場所を移ったか、抜くと決めたTurnを覚えているなら、前のSessionは続けない
         let known = turn.session(&provider);
         let session = known.filter(|session| session.workspace == workspace);
+        let mut dropped = (known.is_some() && session.is_none()).then_some(Dropped::Moved);
+        let may = |session: &Session| self.read(|reader| reader.may_continue(who, session.id));
+        let may = session.map(may).transpose();
+        let session = match may.map_err(PrepareError::Materials)? {
+            Some(false) => {
+                dropped = Some(Dropped::LeftOut);
+                None
+            }
+            _ => session,
+        };
         let was_read = |session: &Session| self.read(|reader| reader.was_read(who, session.id));
         let was_read = session.map(was_read).transpose();
         let was_read = was_read.map_err(PrepareError::Materials)?.unwrap_or(false);
         let again = handover::again(session, was_read);
         // 準備の初めに確かめる。送れないか、確かめられない依頼と返信があれば、何も渡さない（ACZ-23、ACZ-24）
-        let before = self.read(|reader| reader.before_sending(who, turn.turn, &provider, again));
+        let held = session.map(|session| session.id);
+        let before =
+            self.read(|reader| reader.before_sending(who, turn.turn, &provider, again, held));
         let before = before.map_err(PrepareError::Materials)?;
         if !before.unsendable.is_empty() || before.denied {
             let what = match before.unsendable.is_empty() {
                 true => "この会話を",
-                false => "ほかの会話から届いたものを",
+                false => "届いたものか、問いへの答えを",
             };
             let why = format!("{what}、{provider} に送ってよいか確かめられない");
             let inputs = before.unsendable;
@@ -164,9 +199,27 @@ impl Scene for TalkScene {
                 provider: &provider,
                 connected: &self.here.connected,
                 scratch: Some(&scratch),
+                permissions: &now.profile.content.permissions,
             },
         );
         let instructions = rules::field(&rules);
+        let asks = self.read(|reader| asks::added(reader, who));
+        let asks = asks.map_err(PrepareError::Materials)?;
+        // 続きをする会話に、引き継いだものを伝える。値の計算は長いので、初めに読まれるまでだけ行う
+        let from = self.read(|reader| {
+            let Some(from) = reader.inherited(who)? else {
+                return Ok(None);
+            };
+            let to = For::Ai(Provider(provider.clone()));
+            // 確かめられなければ、場所を示さない
+            let readable = reader.is_readable(ThreadId(from.from.number()), &to);
+            Ok(Some(succeed::words(&from, readable.unwrap_or(false))))
+        });
+        let from = from.map_err(PrepareError::Materials)?;
+        let asks = [from, asks]
+            .into_iter()
+            .flatten()
+            .reduce(|a, b| format!("{a}\n\n{b}"));
         let versions = |shared: &SharedRow| (shared.version > 0).then_some(shared.version);
         let (shared, local) = (versions(&now.shared), versions(&now.local));
         let changed = told.map(|told| rules::changed(&now, &rules, &told));
@@ -175,7 +228,7 @@ impl Scene for TalkScene {
         let news = changed.as_deref().and_then(rules::words);
         let why_new = match session {
             Some(_) => None,
-            None => handover::why_new(turn, known.is_some(), &before),
+            None => handover::why_new(turn, dropped, &before),
         };
         let left_out = before.left_out.clone();
         let context = &now.profile.content.context;
@@ -209,6 +262,7 @@ impl Scene for TalkScene {
             rules: instructions.as_ref().map_or(0, String::len),
             limits: &handover::limits(context),
             cut,
+            asks,
             news,
             ask_note,
             scene,
@@ -223,9 +277,10 @@ impl Scene for TalkScene {
             Some(changed) => given.extend(rules::given(changed, true)),
             None => given.extend(rules::given(rules, false)),
         }
+        self.look(who, turn.turn, &cwd);
         Ok(Ready {
             open: OpenAs {
-                env: self.env(&names, self.here.given(who, &provider)),
+                env: self.env(&names, self.here.given(who, &provider, actor.as_deref())),
                 provider,
                 cwd,
                 model: row.model.or(model),
@@ -245,6 +300,14 @@ impl Scene for TalkScene {
             shared,
             local,
         })
+    }
+
+    fn changed(&self, who: ThreadId, turn: TurnNo) -> Vec<String> {
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = watched.remove(&(who, turn));
+        drop(watched);
+        let changed = seen.and_then(|(reading, before)| reading.changed_since(&before).ok());
+        changed.unwrap_or_default()
     }
 
     fn opening(&self, who: ThreadId) -> Opening {

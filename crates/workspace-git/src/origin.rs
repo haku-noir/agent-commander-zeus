@@ -5,9 +5,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::bounded::local;
-use crate::outgoing::{LocalRefs, Objects, Oid, Piped, ReadError, Reading, lock};
+use crate::outgoing::{LocalRefs, Objects, Oid, Piped, ReadError, Reading, lock, text_of};
 use crate::parse_worktree_list;
 
 /// 送り先での名前として使えるか。`refs/` から始まる、Gitの決まりに合うものだけ。
@@ -33,6 +34,30 @@ pub struct Roots {
     pub found: BTreeSet<Oid>,
     /// 途中までしかない履歴の、切れ目に着いた。ほかにも根があるかもしれない。
     pub cut: bool,
+}
+
+/// 一度だけ使う、`HEAD` だけのフォルダ。設定とオブジェクトは、ACZの空のリポジトリのものになる。
+struct Seat(PathBuf);
+
+impl Seat {
+    fn new(room: &Path, head: &str) -> std::io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("look-{}-{number}", std::process::id());
+        // 前に落ちたときの残りは、上書きする
+        let seat = Self(room.with_file_name(name));
+        std::fs::create_dir_all(&seat.0)?;
+        std::fs::write(seat.0.join("HEAD"), format!("{head}\n"))?;
+        let room = room.to_string_lossy().replace('\\', "/");
+        std::fs::write(seat.0.join("commondir"), format!("{room}\n"))?;
+        Ok(seat)
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 impl Reading {
@@ -121,7 +146,7 @@ impl Reading {
     }
 
     /// 手元の参照。初めの一度だけ読む。
-    fn refs(&self) -> Result<Arc<LocalRefs>, ReadError> {
+    pub(crate) fn refs(&self) -> Result<Arc<LocalRefs>, ReadError> {
         const BAD: ReadError = ReadError::Unreadable("for-each-ref");
         let mut kept = lock(&self.kept.refs);
         if let Some(refs) = &*kept {
@@ -152,14 +177,20 @@ impl Reading {
     }
 
     /// 今いる所が指す番号。まだコミットがなければ `None`。
-    fn head(&self) -> Result<Option<Oid>, ReadError> {
+    pub(crate) fn head(&self) -> Result<Option<Oid>, ReadError> {
+        let head = self.head_number()?;
+        Ok(self.only_here(vec![head])?.pop().flatten())
+    }
+
+    /// [`Self::head`] の番号。手元にあるかは見ない。
+    fn head_number(&self) -> Result<Option<Oid>, ReadError> {
         let kept = lock(&self.kept.head).clone();
         let head = match kept {
             Some(head) => head,
             None => self.numbers(&["HEAD"])?.pop().flatten(),
         };
         *lock(&self.kept.head) = Some(head.clone());
-        Ok(self.only_here(vec![head])?.pop().flatten())
+        Ok(head)
     }
 
     /// 手元のブランチ、タグ、今いる所の、指す先のコミット。
@@ -200,43 +231,73 @@ impl Reading {
 
     /// 保存していない変更のあるファイルの数。Gitの知らないファイルも数える。
     pub fn unsaved(&self) -> Result<usize, ReadError> {
-        // 索引を書き直させず、設定に書いた監視のプログラムも動かさない。
-        let quiet = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
-        let status = ["status", "--porcelain", "--untracked-files=all"];
-        let told = self.ask(&[&quiet[..], &status].concat(), "status")?;
+        let told = self.status(&["--untracked-files=all"])?;
         Ok(told.lines().count())
     }
 
     /// 今いるブランチ、最後のコミット、保存していない変更。会話を引き継ぐときに、続きの手がかりとして渡す。
     pub fn state(&self) -> Result<String, ReadError> {
-        let quiet = [
-            "--no-optional-locks",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.quotePath=false",
-            "-c",
-            "log.showSignature=false",
-        ];
-        let ask = |args: &[&str], name| self.ask(&[&quiet[..], args].concat(), name);
-        let status = ask(&["status", "--porcelain", "--branch"], "status")?;
-        let mut lines = status.lines();
-        let branch = lines.next().unwrap_or_default().trim_start_matches("## ");
+        let status = self.status(&[])?;
+        let last = ["log", "-1", "--format=%h %s"];
         // まだコミットがなければ、読めない
-        let last = ask(&["log", "-1", "--format=%h %s"], "log").unwrap_or_default();
+        let last = self.ask(
+            &[&["-c", "log.showSignature=false"], &last[..]].concat(),
+            "log",
+        );
+        let last = last.unwrap_or_default();
         let last = match last.trim() {
             "" => "まだない",
             last => last,
         };
-        let changed: Vec<&str> = lines.collect();
+        let changed: Vec<&str> = status.lines().collect();
         let count = match changed.len() {
             0 => "ない".into(),
             count => format!("{count}件"),
         };
-        let changed = changed.join("\n");
+        let (branch, changed) = (self.branch()?, changed.join("\n"));
         Ok(format!(
             "ブランチ：{branch}\n最後のコミット：{last}\n保存していない変更：{count}\n{changed}"
         ))
+    }
+
+    /// 今いるブランチと、追っているブランチとの差。
+    fn branch(&self) -> Result<String, ReadError> {
+        let name = self.ask(&["symbolic-ref", "-q", "HEAD"], "symbolic-ref");
+        let Ok(name) = name else {
+            return Ok("ない（コミットを直に開いている）".into());
+        };
+        let format = "--format=%(refname:short)%(if)%(upstream)%(then)...%(upstream:short) %(upstream:track)%(end)";
+        let told = self.ask(&["for-each-ref", format, &name], "for-each-ref")?;
+        let short = name.strip_prefix("refs/heads/").unwrap_or(&name);
+        // まだコミットがなければ、一覧にない
+        let told = told.lines().next().unwrap_or(short);
+        Ok(told.trim_end().into())
+    }
+
+    /// 作業フォルダの変更。
+    ///
+    /// リポジトリの設定は、エージェントが書き換えられる。`filter` の `clean` や、監視のプログラムが動かないよう、
+    /// ACZの空のリポジトリの設定で、索引だけを借りて見る。部分モジュールの中では、その設定のプログラムが動くので、
+    /// 指すコミットの違いだけを見る。
+    fn status(&self, more: &[&str]) -> Result<String, ReadError> {
+        const BAD: ReadError = ReadError::Failed("status");
+        let top = self.top().ok_or(BAD)?;
+        let head = match self.head_number()? {
+            Some(head) => head.to_string(),
+            None => "ref: refs/heads/none".into(),
+        };
+        let seat = Seat::new(&self.room, &head).map_err(|_| BAD)?;
+        let status = [
+            // 索引を書き直させない
+            "--no-optional-locks",
+            "-c",
+            "core.quotePath=false",
+            "status",
+            "--porcelain",
+            "--ignore-submodules=dirty",
+        ];
+        let command = self.apart(&seat.0, top, &self.index, &[&status[..], more].concat());
+        text_of(command, "status")
     }
 
     /// `tips` からさかのぼって、最初のコミットを全部探す。コミットを指さないものは飛ばす。

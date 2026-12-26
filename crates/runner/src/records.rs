@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use acz_provider_traits::link::{EnvVars, Item, Permission};
+use acz_provider_traits::link::{EnvVars, Item, Permission, ToolAct};
 use acz_rules::{TurnNo, trail};
 use acz_store::{Event, Records, ResultStore, StoreError, Usage};
 use serde_json::{Value, json};
@@ -56,6 +56,15 @@ pub(crate) fn veil(env: &EnvVars, value: &Value) -> Value {
             Value::Object(all.collect())
         }
         other => other.clone(),
+    }
+}
+
+/// 道具が書くか消すファイルの名前を足す。シェルの命令が何を変えるかは、ここでは分からない。
+fn written(act: &ToolAct, env: &EnvVars, into: &mut Vec<String>) {
+    match act {
+        ToolAct::Write { path } | ToolAct::Delete { path } => into.push(env.redact(path)),
+        ToolAct::Many(all) => all.iter().for_each(|one| written(one, env, into)),
+        _ => {}
     }
 }
 
@@ -179,8 +188,10 @@ impl Pending {
                 call_id,
                 name,
                 input,
-                act: _,
+                act,
             } => {
+                // 書く、消す道具は、呼んだだけで記録する。断られて変わらなくても、多めに示すほうに倒す
+                written(&act, env, &mut self.records.files);
                 let data = json!({ "call_id": call_id, "name": name, "input": veil(env, &input) });
                 self.records.events.push(said(TOOL_CALL, None, Some(data)));
             }

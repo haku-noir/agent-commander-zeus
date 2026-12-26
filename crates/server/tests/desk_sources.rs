@@ -104,6 +104,7 @@ impl Stage {
             body: Some("架空の依頼".into()),
             attachments: vec![],
             about: None,
+            question: None,
         };
         self.scene.prepare(&ToPrepare {
             thread: self.desk.who,

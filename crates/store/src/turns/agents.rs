@@ -7,11 +7,12 @@
 //! `desk/agents.rs`）。値の計算が長く、保存を待たせるため。
 
 use acz_rules::{
-    Denied, MessageId, MessageKind, MessageOp, Op, Permit, Range, Reach, Refusal, Rule, StartPlace,
-    Stopper, ThreadId, TurnNo, needed_to_send,
+    BindScene, Chooser, Denied, MessageId, MessageKind, MessageOp, Op, Permit, Range, Reach,
+    Refusal, Rule, StartPlace, Stopper, ThreadId, TurnNo, needed_to_send,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::actors::{self, Choosing};
 use super::names::{self, id};
 use super::notes;
 use super::places::{ChangeError, NewThread, make_thread, pass_names};
@@ -21,12 +22,12 @@ use super::{Answer, Ask, Checked, Fresh, Once, Standing, TurnError, save_step};
 use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation, Ulid};
 
-struct Seat {
+pub(super) struct Seat {
     workspace: String,
     profile: String,
 }
 
-fn seat(conn: &Connection, who: &str) -> Result<Option<Seat>, TurnError> {
+pub(super) fn seat(conn: &Connection, who: &str) -> Result<Option<Seat>, TurnError> {
     let sql = "SELECT workspace_id, profile_id FROM threads WHERE id = ?1 AND deleted_at IS NULL";
     let mut read = conn.prepare_cached(sql)?;
     let found = read.query_row([who], |row| {
@@ -37,7 +38,7 @@ fn seat(conn: &Connection, who: &str) -> Result<Option<Seat>, TurnError> {
 }
 
 /// `who` を起動した会話か。担当を続けるか替えて、別の会話が続きをしていれば、その続きとみなす
-fn started(conn: &Connection, by: &str, who: &str) -> Result<bool, TurnError> {
+pub(super) fn started(conn: &Connection, by: &str, who: &str) -> Result<bool, TurnError> {
     let sql = "WITH RECURSIVE line (id) AS (
                    SELECT ?2 UNION SELECT t.id FROM threads AS t JOIN line ON t.continued_by = line.id),
                starter (id) AS (
@@ -49,7 +50,7 @@ fn started(conn: &Connection, by: &str, who: &str) -> Result<bool, TurnError> {
 }
 
 /// `me` から見た、`to` との関係。`DerivedWorktree` は、起動する場所にだけ使うので、ここには出ない
-fn relations(
+pub(super) fn relations(
     conn: &Connection,
     me: (&str, &Seat),
     to: (&str, &Seat),
@@ -87,14 +88,14 @@ pub(crate) fn related(
     Ok(all.into_iter().map(names::range).collect())
 }
 
-fn content(conn: &Connection, seat: &Seat) -> Result<ProfileContent, TurnError> {
+pub(super) fn content(conn: &Connection, seat: &Seat) -> Result<ProfileContent, TurnError> {
     let found = profiles::latest(conn, &seat.profile)?;
     let lacking = || super::Mismatch::Row("会話のProfileに、版がない".into());
     Ok(found.ok_or_else(lacking)?.content)
 }
 
 /// 操作する会話。片付けた会話からの操作は受けない
-fn caller(conn: &Connection, me: &str, rule: Rule) -> Result<Seat, TurnError> {
+pub(super) fn caller(conn: &Connection, me: &str, rule: Rule) -> Result<Seat, TurnError> {
     match with::standing(conn, me)? {
         Standing::Open => {}
         Standing::Archived | Standing::Erased => {
@@ -106,7 +107,7 @@ fn caller(conn: &Connection, me: &str, rule: Rule) -> Result<Seat, TurnError> {
 }
 
 /// 相手のある操作
-fn reach(
+pub(super) fn reach(
     conn: &Connection,
     rule: Rule,
     me: ThreadId,
@@ -146,20 +147,8 @@ pub(super) fn written(
 ) -> Result<With, TurnError> {
     let me = id(who.0);
     caller(tx.conn(), &me, rule)?;
-    let sql =
-        "SELECT number, received_at IS NOT NULL FROM turns WHERE thread_id = ?1 AND state = 'sent'";
-    let now = {
-        let mut read = tx.conn().prepare_cached(sql)?;
-        read.query_row([&me], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?
-    };
-    let (turn, received): (i64, bool) =
-        now.ok_or(TurnError::Refused(rule, Refusal::NotAnswering))?;
-    let before = match received {
-        true => None,
-        false => notes::last_received(tx.conn(), &me)?,
-    };
-    let reads = notes::read_with(tx, who, turn, before.as_slice(), "letter")?;
+    let now = writing_point(tx, who, "letter")?;
+    let (turn, reads) = now.ok_or(TurnError::Refused(rule, Refusal::NotAnswering))?;
     Ok(With {
         letter: Some(Letter {
             turn: TurnNo(turn.cast_unsigned()),
@@ -170,6 +159,33 @@ pub(super) fn written(
         }),
         ..With::default()
     })
+}
+
+/// 今応答しているTurnと、それまでに読んだものの数。応答していなければ `None`。`section` は、前の応答も
+/// 読んだものとして残すときの、区分の名前
+pub(super) fn writing_point(
+    tx: &mut WriteTx<'_>,
+    who: ThreadId,
+    section: &str,
+) -> Result<Option<(i64, i64)>, TurnError> {
+    let me = id(who.0);
+    let sql =
+        "SELECT number, received_at IS NOT NULL FROM turns WHERE thread_id = ?1 AND state = 'sent'";
+    let now = {
+        let mut read = tx.conn().prepare_cached(sql)?;
+        read.query_row([&me], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?
+    };
+    let Some((turn, received)): Option<(i64, bool)> = now else {
+        return Ok(None);
+    };
+    let before = match received {
+        true => None,
+        false => notes::last_received(tx.conn(), &me)?,
+    };
+    let before = before.map(|turn| notes::turn_ref(&me, turn));
+    let reads = notes::read_with(tx, who, turn, before.as_slice(), section)?;
+    Ok(Some((turn, reads)))
 }
 
 /// 会話からの操作なら、権限を確かめる。操作を足したら、ここにも足す
@@ -240,28 +256,52 @@ fn may_start(
     })
 }
 
+/// 起動する側と、起動してよいと分かった場所
+pub(super) struct Starting {
+    own: ProfileContent,
+    place: StartPlace,
+}
+
+impl Starting {
+    /// このProfileで起動してよいか
+    pub(super) fn may(&self, conn: &Connection, role: &ProfileContent) -> Result<(), ChangeError> {
+        may_start(conn, self.place, &self.own, role)
+    }
+}
+
+/// 作業場所とProfileの有無を答える前に、起動してよい場所かを決める
+pub(super) fn starting(
+    conn: &Connection,
+    me: ThreadId,
+    workspace: &Ulid,
+) -> Result<Starting, ChangeError> {
+    let mine = caller(conn, &id(me.0), Rule::M1)?;
+    let own = content(conn, &mine)?;
+    let place = start_place(conn, &mine, &own, &workspace.to_string())?;
+    Ok(Starting { own, place })
+}
+
 impl Writer {
     /// 会話が、別の会話を起動し、最初の依頼を送る。起動の権限だけで足りる。会話、依頼、操作IDを、一度に保存する。
     /// `request` は、依頼の本文。`profile` は、起動するProfileの名前で、`new.profile` は見ない。
     ///
-    /// プロバイダは、渡されたもの、Profileの値、起動する側と同じもの、の順に決める
+    /// プロバイダは、渡されたもの、Profileの値、起動する側と同じもの、の順に決める。新しい担当は、起動する側の担当が
+    /// 登録する。答えが分かるまで、最初の依頼は待つ
+    #[allow(clippy::too_many_arguments)]
     pub fn start_thread(
         &mut self,
         operation: &Operation<'_>,
         me: ThreadId,
         new: &NewThread,
         profile: &str,
+        choosing: &Choosing,
         confirm: bool,
         request: &str,
     ) -> Result<Once, ChangeError> {
         let mut answer = None;
         let applied = self.apply(operation, |tx| {
-            // 作業場所とProfileの有無を答える前に、起動してよい場所かを決める
-            let mine = caller(tx.conn(), &id(me.0), Rule::M1)?;
-            let own = content(tx.conn(), &mine)?;
-            let place = start_place(tx.conn(), &mine, &own, &new.workspace.to_string())?;
-            let check =
-                |conn: &Connection, role: &ProfileContent| may_start(conn, place, &own, role);
+            let to = starting(tx.conn(), me, &new.workspace)?;
+            let check = |conn: &Connection, role: &ProfileContent| to.may(conn, role);
             let sql = "SELECT id, (SELECT provider FROM threads WHERE id = ?2) FROM profiles
                        WHERE name = ?1 AND archived_at IS NULL";
             let found = tx.conn().query_row(sql, params![profile, id(me.0)], |row| {
@@ -277,6 +317,8 @@ impl Writer {
             };
             let with = written(tx, Rule::M1, me, request)?;
             let (to, mut items) = make_thread(tx, new, Some(me), check)?;
+            let by = Chooser::Agent(me);
+            actors::choose(tx, to, BindScene::AgentStarts, by, choosing)?;
             let mut fresh = Fresh::new(tx);
             let send = MessageOp::Send {
                 id: fresh.message(),
@@ -305,9 +347,6 @@ impl Writer {
 impl Reader {
     /// 会話の、今の担当
     pub fn thread_actor(&self, who: ThreadId) -> Result<Option<String>, TurnError> {
-        let sql = "SELECT actor FROM thread_actors WHERE thread_id = ?1 AND detached_at IS NULL";
-        let mut read = self.conn.prepare_cached(sql)?;
-        let found = read.query_row(params![id(who.0)], |row| row.get(0));
-        Ok(found.optional()?)
+        actors::current(&self.conn, &id(who.0))
     }
 }

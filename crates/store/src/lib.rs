@@ -22,6 +22,7 @@
 
 mod ai;
 mod backup;
+mod clearances;
 mod config;
 mod db;
 mod digest;
@@ -59,7 +60,7 @@ pub use backup::{
 };
 pub use config::{
     ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places, Process,
-    Programs, Push, Remote, Settings, locate, settings,
+    Programs, Push, Remote, Settings, Worktrees, locate, settings,
 };
 pub use db::{Reader, WriteTx, Writer, data_form};
 pub use error::StoreError;
@@ -85,19 +86,25 @@ pub use restore::{
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
-    About, Again, Answer, Approval, ApprovalKind, Asked, Before, Checked, Content, Event, Found,
-    Fresh, GivenItem, Handed, How, InputText, KnownRepository, Letter, Limited, Mismatch,
-    NewApproval, NewPush, NewSession, NoteToGive, Notice, Once, PushFrom, Records, Removal,
-    ScanSettings, SendWith, Session, SessionChange, Standing, Startable, Started, TurnError,
-    Unscanned, Usage, Watched, With,
+    ACTOR_NAME, APPROVAL_MODES, ActorRefusal, ActorRow, ActorWish, Choosing, Registered,
+    RegisteringRow, Registration, is_actor,
 };
 pub use turns::{
-    Allowing, ApprovalRow, ChangeError, CheckList, ContextPolicy, CutResult, CutTurn, EventRow,
-    GateFacts, GitPlace, GrantRow, GrantedPush, HoldRow, InputRow, MOST_WORDS, NewProfile,
-    NewThread, NewWord, NewWorkspace, NoteBy, NoteEntry, NoteRow, NoteVersion, NoticeRow, Page,
-    ProfileChange, ProfileContent, ProfileRow, PushRow, RepositoryChange, RepositoryPlace,
-    RepositoryRow, RunAs, RunChoice, SendEnd, SentLetter, SettingChange, SharedRow, StoredRef,
-    ThreadChange, ThreadRow, ThreadValue, ToSend, Together, ToldRules, TurnRow, UnsettledPush,
-    VersionRow, WordRow, WorkspaceRow, note_kind_name, note_kind_named, permissions_named,
-    push_step_name, send_why_words,
+    AGENT_NOTICE, Allowing, ApprovalRow, ChangeError, CheckList, ContextPolicy, CutResult, CutTurn,
+    EventRow, GateFacts, GitPlace, GrantRow, GrantedPush, HoldRow, InputRow, MOST_WORDS,
+    NewProfile, NewThread, NewWord, NewWorkspace, NoteBy, NoteEntry, NoteRow, NoteVersion,
+    NoticeRow, Page, ProfileChange, ProfileContent, ProfileRow, PushRow, Replied, RepositoryChange,
+    RepositoryPlace, RepositoryRow, RunAs, RunChoice, SendEnd, SentLetter, SettingChange,
+    SharedRow, StoredRef, ThreadChange, ThreadRow, ThreadValue, ToSend, Together, ToldRules,
+    TurnRow, UnsettledPush, VersionRow, WordRow, WorkspaceRow, note_kind_name, note_kind_named,
+    permissions_named, push_step_name, send_why_words,
 };
+pub use turns::{
+    About, Again, Answer, Approval, ApprovalKind, Asked, Before, Checked, Content, Event, Found,
+    Fresh, GivenItem, Handed, How, InputText, KnownRepository, Letter, Limited, Making, Mismatch,
+    NewApproval, NewPush, NewSession, NewWorktree, NoteToGive, Notice, Once, PushFrom, Records,
+    Removal, ScanSettings, SendWith, Session, SessionChange, Standing, Startable, Started,
+    TurnError, UNFIT, Unscanned, Usage, Watched, With,
+};
+pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
+pub use turns::{SwitchChoice, SwitchSource, SwitchView, Switching};

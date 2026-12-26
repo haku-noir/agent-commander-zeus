@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    Again, Applied, ChangeError, NewThread, Operation, ProfileChange, Reader, RunAs,
+    Again, Applied, ChangeError, Choosing, NewThread, Operation, ProfileChange, Reader, RunAs,
     permissions_named,
 };
 
@@ -315,7 +315,17 @@ fn begin(
         WORKER => "担当",
         _ => "ない役割",
     };
-    writer.start_thread(&asked(number, &input), me, &new, name, false, "最初の依頼")
+    let none = Choosing::default();
+    let request = "最初の依頼";
+    writer.start_thread(
+        &asked(number, &input),
+        me,
+        &new,
+        name,
+        &none,
+        false,
+        request,
+    )
 }
 
 /// 起動は、会話、最初の依頼、操作IDを一度に残す。断ったら、どれも残さない
@@ -494,7 +504,7 @@ fn acz_23_24_what_cannot_be_given_is_found_before_the_turn() {
     let held = |provider: &str| {
         let reader = Reader::open(&place.root).unwrap();
         reader
-            .before_sending(worker, TurnNo(2), provider, Again::Changed)
+            .before_sending(worker, TurnNo(2), provider, Again::Changed, None)
             .unwrap()
             .unsendable
             .len()
@@ -608,7 +618,7 @@ fn acz_24_a_letter_before_the_receipt_also_carries_the_answer_before_it() {
     assert_eq!(place.one(state), "waiting");
     let reader = Reader::open(&place.root).unwrap();
     let held = |provider| {
-        let held = reader.before_sending(worker, TurnNo(2), provider, Again::Changed);
+        let held = reader.before_sending(worker, TurnNo(2), provider, Again::Changed, None);
         held.unwrap().unsendable.len()
     };
     assert_eq!((held("claude"), held("codex")), (0, 1));

@@ -181,7 +181,7 @@ fn look(
             .execute(params![thread, first, now.actor, op, ids.now()])?;
     }
     let first = now.turns.keys().next().copied().unwrap_or(0);
-    let left = push(conn, thread, first, &op, budget)?;
+    // 先に消す。渡した先には、この会話の、ほかのTurnもあり得る
     match next {
         None => forget(conn, thread)?,
         // 見終えたTurnの分を消す。残りは、前の値を知らせ終えたので、値を持たない
@@ -195,6 +195,7 @@ fn look(
             add(conn, thread, next, &op)?;
         }
     }
+    let left = push(conn, thread, first, &op, budget)?;
     left.map_or(Ok(()), |turn| add(conn, thread, turn, &op))
 }
 
@@ -365,7 +366,8 @@ fn refresh(conn: &Connection, thread: &str, turn: i64) -> Result<(), StoreError>
     let rows: Vec<(i64, String, Option<String>)> = rows.collect::<Result<_, _>>()?;
     for (position, reference, own) in rows {
         // 値のないものは、もうどこにも送れない
-        let (Some(own), Some(now)) = (read(own), values::source_now(conn, &reference)?) else {
+        let (Some(own), Some(now)) = (read(own), values::source_now(conn, thread, &reference)?)
+        else {
             continue;
         };
         if covers(&own, &now) {
@@ -439,21 +441,24 @@ fn push(
                WHERE ref >= ?1 AND ref < ?2 AND how <> 'omitted' AND enforced_ai IS NOT NULL";
     let mut find = conn.prepare_cached(sql)?;
     let mut rows = find.query([begin, end])?;
-    let mut known: BTreeMap<String, Option<Visibility>> = BTreeMap::new();
+    let mut known: BTreeMap<(String, bool), Option<Visibility>> = BTreeMap::new();
     while let Some(row) = rows.next()? {
-        let reference: String = row.get(2)?;
-        let now = match known.get(&reference) {
+        // 引き継ぎ文は、自分の会話も参照で指す。そのときは、会話自身の値を合わせない
+        let here: String = row.get(0)?;
+        let one = (row.get::<_, String>(2)?, here == thread);
+        let now = match known.get(&one) {
             Some(now) => now.clone(),
             None => {
-                let now = values::source_now(conn, &reference)?;
-                known.entry(reference).or_insert(now).clone()
+                let now = values::source_now(conn, &here, &one.0)?;
+                known.entry(one).or_insert(now).clone()
             }
         };
         let kept = read(row.get(3)?).unwrap_or_else(closed);
         if now.is_some_and(|now| !covers(&kept, &now)) {
-            add(conn, &row.get::<_, String>(0)?, row.get(1)?, op)?;
+            add(conn, &here, row.get(1)?, op)?;
         }
     }
+    asked(conn, thread, first, op)?;
     let sql = "SELECT from_turn, id, written_reads, task_ref IS NOT NULL FROM messages
                WHERE from_thread = ?1 AND from_turn >= ?2 ORDER BY from_turn";
     let mut find = conn.prepare_cached(sql)?;
@@ -474,9 +479,9 @@ fn push(
         let (reads, task): (i64, bool) = (row.get(2)?, row.get(3)?);
         let now = match same.get(&reads) {
             Some(now) if !task => now.clone(),
-            _ => values::letter(conn, &id)?,
+            _ => values::letter(conn, &id, "")?,
         };
-        given_to(conn, &id, &now, op)?;
+        given_to(conn, thread, &id, &now, op)?;
         if !task {
             same.insert(reads, now);
         }
@@ -484,8 +489,35 @@ fn push(
     Ok(None)
 }
 
+/// 利用者に尋ねた問いの、答えの届いた先。同じ会話でも、尋ねたTurnが、会話に入っていないことがある（切替で抜いたとき）。
+/// 数は少ないので、途中で止めない
+fn asked(conn: &Connection, thread: &str, first: i64, op: &str) -> Result<(), StoreError> {
+    let sql =
+        "SELECT q.turn, q.subject ->> '$.reads', i.thread_id, i.turn, ifnull(t.ai_start, t.ai)
+               FROM approvals AS q JOIN turn_inputs AS i ON i.approval_id = q.id
+               JOIN turns AS t ON (t.thread_id, t.number) = (i.thread_id, i.turn)
+               WHERE q.thread_id = ?1 AND q.turn >= ?2 AND q.kind = 'ask' AND i.withdrawn_at IS NULL
+               AND t.answer_order IS NOT NULL AND t.ai IS NOT NULL";
+    let mut find = conn.prepare_cached(sql)?;
+    let mut rows = find.query(params![thread, first])?;
+    while let Some(row) = rows.next()? {
+        let here: String = row.get(2)?;
+        let now = values::written_at(conn, (thread, row.get(0)?), row.get(1)?, &here)?;
+        if !covers(&read(row.get(4)?).unwrap_or_else(closed), &now) {
+            add(conn, &here, row.get(3)?, op)?;
+        }
+    }
+    Ok(())
+}
+
 /// 値が `now` の依頼か返信の、届いた先のうち、まだ緩いもの
-fn given_to(conn: &Connection, id: &str, now: &Visibility, op: &str) -> Result<(), StoreError> {
+fn given_to(
+    conn: &Connection,
+    from: &str,
+    id: &str,
+    now: &Visibility,
+    op: &str,
+) -> Result<(), StoreError> {
     let sql = "SELECT i.thread_id, i.turn, ifnull(t.ai_start, t.ai)
                FROM turn_inputs AS i JOIN turns AS t ON (t.thread_id, t.number) = (i.thread_id, i.turn)
                WHERE i.message_id = ?1 AND i.kind IN ('request', 'question', 'reply', 'notice')
@@ -496,8 +528,15 @@ fn given_to(conn: &Connection, id: &str, now: &Visibility, op: &str) -> Result<(
     let mut find = conn.prepare_cached(sql)?;
     let mut rows = find.query([id])?;
     while let Some(row) = rows.next()? {
-        if !covers(&read(row.get(2)?).unwrap_or_else(closed), now) {
-            add(conn, &row.get::<_, String>(0)?, row.get(1)?, op)?;
+        let here: String = row.get(0)?;
+        let kept = read(row.get(2)?).unwrap_or_else(closed);
+        // 書いた会話が、自分で開いたとき。会話自身の値は、使うときに合わせる
+        let loose = match here == from {
+            true => !covers(&kept, &values::letter(conn, id, from)?),
+            false => !covers(&kept, now),
+        };
+        if loose {
+            add(conn, &here, row.get(1)?, op)?;
         }
     }
     Ok(())
@@ -576,11 +615,28 @@ impl<'c> Known<'c> {
         Ok(from_rules(&combine(&parts)))
     }
 
+    /// `reads` 個を読んだ所で書いたものの値
+    pub(crate) fn written(
+        &self,
+        thread: &str,
+        turn: i64,
+        reads: Option<i64>,
+    ) -> Result<AiValue, StoreError> {
+        match (&self.all, reads) {
+            (Some(all), _) => Ok(all.written(thread, turn, reads)),
+            (None, None) => self.turn(thread, turn),
+            (None, _) => {
+                let value = values::written_at(self.conn, (thread, turn), reads, "")?;
+                Ok(from_rules(&value))
+            }
+        }
+    }
+
     /// 依頼か返信の値
     pub(crate) fn message(&self, id: &str) -> Result<AiValue, StoreError> {
         match &self.all {
             Some(all) => Ok(all.message(id)),
-            None => Ok(from_rules(&values::letter(self.conn, id)?)),
+            None => Ok(from_rules(&values::letter(self.conn, id, "")?)),
         }
     }
 }

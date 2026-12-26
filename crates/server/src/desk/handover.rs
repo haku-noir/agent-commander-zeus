@@ -26,12 +26,23 @@ pub fn again(session: Option<&Session>, was_read: bool) -> Again {
     }
 }
 
+/// 続けられるSessionがあるのに、続けないわけ。
+pub enum Dropped {
+    /// 作業場所を移った
+    Moved,
+    /// 抜くと決めたTurnを覚えている
+    LeftOut,
+}
+
 /// これまでの会話があるのに、新しいSessionで始めるわけ。
 /// 送れないTurnを抜いたなら、そのことも書く。利用者に見せるもので、プロバイダには渡さない。
-pub fn why_new(turn: &ToPrepare, moved: bool, before: &Before) -> Option<String> {
+pub fn why_new(turn: &ToPrepare, dropped: Option<Dropped>, before: &Before) -> Option<String> {
     before.talk.as_ref()?;
-    let moved = moved.then(|| "作業場所を移った".into());
-    let why = turn.lost.clone().or(moved).or(before.last_end.clone());
+    let dropped = dropped.map(|dropped| match dropped {
+        Dropped::Moved => "作業場所を移った".into(),
+        Dropped::LeftOut => "渡さないと決めたTurnを、前のSessionが覚えている".into(),
+    });
+    let why = turn.lost.clone().or(dropped).or(before.last_end.clone());
     let mut why = why.unwrap_or_else(|| "続けられるSessionがない".into());
     if !before.left_out.is_empty() {
         let turns = turn_words(&before.left_out);
@@ -44,6 +55,9 @@ pub fn why_new(turn: &ToPrepare, moved: bool, before: &Before) -> Option<String>
 
 /// どの場面か。集める材料は、規則（[`wanted`]）が決める。
 pub fn scene(before: &Before, again: Again, goes_on: bool) -> Scene {
+    if before.back {
+        return Scene::Back;
+    }
     match (before.talk.is_some(), again) {
         (true, _) => Scene::Fresh,
         (false, Again::Note) => Scene::Compacted,
@@ -62,8 +76,8 @@ pub fn ask_for_note(rules: &[Part], unreflected: usize) -> Option<String> {
     (knows && unreflected > UNREFLECTED).then(|| {
         format!(
             "[ACZからの知らせ。利用者の文ではない]\n現在地に反映していない会話が、約{}KBたまった。区切りのよいところで、\
-             `acz note` で、目的、決まったこと、未決、次の一手、触れてはいけないことを直す。圧縮や引き継ぎの後には、\
-             現在地に書いていないことが失われ得る。\n[知らせの終わり]",
+             `acz note show` で現在地を読み、`acz note add`・`change`・`done` で、目的、決まったこと、未決、次の一手、\
+             触れてはいけないことを直す。圧縮や引き継ぎの後には、現在地に書いていないことが失われ得る。\n[知らせの終わり]",
             unreflected / 1024
         )
     })
@@ -242,6 +256,8 @@ pub struct Around<'a> {
     pub limits: &'a ContextLimits,
     /// 前の応答が途中で終わったことの知らせ。
     pub cut: Option<String>,
+    /// 尋ねたことの取り下げと、断ったときの言葉の知らせ。
+    pub asks: Option<String>,
     /// 変わった「守ること」。
     pub news: Option<String>,
     /// 現在地の更新を頼む文。
@@ -257,7 +273,7 @@ pub struct Around<'a> {
 pub fn text(before: Before, around: Around<'_>) -> Result<(String, Vec<GivenItem>), String> {
     let Around { who, request, .. } = around;
     let (scene, work) = (around.scene, around.work);
-    let notices = [&around.cut, &around.news, &around.ask_note];
+    let notices = [&around.cut, &around.asks, &around.news, &around.ask_note];
     let mut from = Materials {
         rules_in_field: around.rules,
         note: before.note.as_ref().map(|n| (n.note.clone(), n.version)),
@@ -266,7 +282,7 @@ pub fn text(before: Before, around: Around<'_>) -> Result<(String, Vec<GivenItem
             .talk
             .is_some()
             .then(|| folder(around.rooms, around.place)),
-        again: matches!(scene, Scene::Continue | Scene::Compacted),
+        again: matches!(scene, Scene::Continue | Scene::Compacted | Scene::Back),
         talk: before.talk,
         notices: notices.into_iter().flatten().cloned().collect(),
         request,
@@ -286,7 +302,8 @@ pub fn text(before: Before, around: Around<'_>) -> Result<(String, Vec<GivenItem
             });
         }
         None => {
-            given.extend(around.cut.map(GivenItem::from_acz));
+            let told = [around.cut, around.asks];
+            given.extend(told.into_iter().flatten().map(GivenItem::from_acz));
             let asked = around.ask_note.map(GivenItem::from_acz);
             given.extend(asked.map(GivenItem::asks_for_note));
         }

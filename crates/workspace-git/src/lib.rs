@@ -1,15 +1,17 @@
 //! Git の worktree と差分を読む口と、編集の衝突の観測。
 //!
-//! ここにあるのは読み取りだけで、`git` コマンドを呼んで結果を解釈する。
-//! worktree の作成やコピーオンライトでの複製は、まだ無い。
+//! `git` コマンドを呼んで結果を解釈する。作業フォルダに書くのは、worktree の作成（`worktree`）だけ。
+//! コピーオンライトでの複製は、まだ無い。
 
 mod bounded;
+mod changed;
 mod origin;
 mod outgoing;
 mod parse;
 mod remote;
 #[cfg(feature = "tally")]
 pub mod tally;
+mod worktree;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,12 +20,14 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 pub use acz_os_platform::{FsCapabilities, detect_capabilities};
+pub use changed::Snapshot;
 pub use origin::{Roots, is_ref_name};
 pub use outgoing::{Change, Changes, ObjectKind, Objects, Oid, ReadError, Reading};
 pub use parse::{parse_status, parse_worktree_list};
 pub use remote::{
     BadDestination, Destination, Outside, Pushed, RemoteError, SendRef, UserConfig, has_hook,
 };
+pub use worktree::{Failed, NotAdded, Worktree, is_worktree_name};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {

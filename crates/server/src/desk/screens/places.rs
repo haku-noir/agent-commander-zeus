@@ -92,7 +92,7 @@ fn place(desk: &Desk, path: &str, name: Option<String>) -> Result<NewWorkspace, 
 }
 
 /// リポジトリの中なのに読めなければ、登録しない。普通のフォルダとして登録すると、禁止も凍結も効かなくなる。
-fn git_place(rooms: &Path, place: &Path) -> Result<Option<GitPlace>, Refused> {
+pub(in crate::desk) fn git_place(rooms: &Path, place: &Path) -> Result<Option<GitPlace>, Refused> {
     // 見られないものは、あるとみなす
     let there = |at: &Path| match at.symlink_metadata() {
         Ok(_) => true,

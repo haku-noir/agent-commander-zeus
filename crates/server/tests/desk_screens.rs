@@ -265,6 +265,10 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", one("resolve")),
         ("GET", one("value")),
         ("PUT", one("value")),
+        ("GET", "/api/v1/actors".into()),
+        ("POST", one("actor")),
+        ("POST", one("continue")),
+        ("POST", one("replace")),
         ("GET", one("note")),
         ("PUT", one("note")),
         ("POST", one("note/items")),
@@ -815,8 +819,10 @@ fn a_long_read_does_not_hold_back_a_save() {
         push_broker: false,
         push_hook: false,
         push_grant: Duration::from_secs(4 * 3600),
+        worktrees: None,
         connected: vec![],
         sources: Default::default(),
+        registrar: Default::default(),
     };
     let shared = Shared::of(&house.at("bin/git-remote-acz"), "");
     let writer = Writer::open(&house.root, SystemSource).unwrap();

@@ -1,10 +1,11 @@
 //! 作業場所、会話、設定、覚えたブラウザを、作る口と変える口。Turnの状態は変えない。
 
 use acz_os_platform::workspace_path_key;
-use acz_rules::{Audience, PushPolicy, RepositoryRule, ThreadId};
+use acz_rules::{Audience, BindScene, Chooser, PushPolicy, RepositoryRule, ThreadId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
+use super::actors::{self, ActorRefusal, Choosing};
 use super::checks::MOST_WORDS;
 use super::freeze::fit_holds;
 use super::freeze::{self, Resized};
@@ -17,7 +18,17 @@ use crate::ai::AiValue;
 use crate::db::{WriteTx, Writer};
 use crate::{Applied, Item, Operation, StoreError, Ulid};
 
-pub(super) const APPROVAL_MODE: &str = "approval_mode";
+pub(crate) const APPROVAL_MODE: &str = "approval_mode";
+/// 承認モードの名前。多く尋ねるものから。`acz-tool-rules` の `ApprovalMode` と、同じ並び
+pub const APPROVAL_MODES: [&str; 5] = ["request_review", "default", "auto", "turbo", "full_access"];
+
+/// 設定の値（JSON）の、[`APPROVAL_MODES`] での位置。決めていなければ `default`、読めない名前なら、最も多く尋ねるもの
+pub(crate) fn mode_rank(value: Option<&str>) -> usize {
+    let Some(value) = value else { return 1 };
+    let name = serde_json::from_str::<String>(value).unwrap_or_default();
+    let mut all = APPROVAL_MODES.iter();
+    all.position(|one| *one == name).unwrap_or(0)
+}
 pub(crate) const PASS_NAMES: &str = "pass_names";
 
 /// 変えられなかったわけ。何も変えていない
@@ -32,6 +43,13 @@ pub enum ChangeError {
     /// 渡した内容を、別のプロバイダへ送ってよいかを確かめる所がまだない（9章）
     #[error("最初の入力を送った後は、プロバイダを変えられない")]
     ProviderFixed,
+    #[error("応答しているか、始めている途中なので、替えられない")]
+    Busy,
+    /// どこが送れないかは、確かめる口が示す
+    #[error("送れないTurnがある。どうするかを選んでから、替える")]
+    Unsendable,
+    #[error("この会話は、そのプロバイダに送れない設定になっている")]
+    Denied,
     #[error("この許しは、もう効いていないか、今の設定ではまとめて許せない")]
     NotInEffect,
     #[error("「このPCだけ」のリポジトリでは、pushの方針は「禁止」だけ")]
@@ -58,6 +76,11 @@ pub enum ChangeError {
     Note(acz_rules::NoteRefusal),
     #[error("まだ一度も応答していない会話では、エージェントは現在地を書けない")]
     NotAnswering,
+    /// 今はできない。わけは、そのまま返す
+    #[error("{0}")]
+    Blocked(&'static str),
+    #[error(transparent)]
+    Actor(#[from] ActorRefusal),
     #[error(transparent)]
     Store(#[from] TurnError),
 }
@@ -226,6 +249,11 @@ impl Writer {
     ) -> Result<Applied, ChangeError> {
         self.apply(operation, |tx| {
             let key = workspace_path_key(&new.path);
+            let making = "SELECT 1 FROM workspaces WHERE path_key = ?1 AND making = 'now'";
+            if tx.conn().prepare(making)?.exists([&key])? {
+                let say = "その場所には、会話が、作業場所を作っている途中";
+                return Err(ChangeError::Blocked(say));
+            }
             let sql = "SELECT id, repository_id FROM workspaces WHERE path_key = ?1";
             let known = tx.conn().query_row(sql, [&key], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
@@ -246,7 +274,7 @@ impl Writer {
                     // Gitだったものが普通のフォルダに見えても、前のリポジトリの禁止を外さない
                     let changed = repository.is_some() && repository != before;
                     tx.conn().execute(
-                        "UPDATE workspaces SET archived_at = NULL, rev = rev + 1,
+                        "UPDATE workspaces SET archived_at = NULL, making = NULL, rev = rev + 1,
                              kind = iif(?2, ?3, kind), repository_id = iif(?2, ?4, repository_id)
                          WHERE id = ?1 AND (?2 OR archived_at IS NOT NULL)",
                         params![me, changed, kind, repository],
@@ -271,14 +299,26 @@ impl Writer {
         })
     }
 
-    /// 利用者が、会話を作る。値は、どのプロバイダにも送れるもので始める（9章）
+    /// 利用者が、担当なしの会話を作る。値は、どのプロバイダにも送れるもので始める（9章）
     pub fn add_thread(
         &mut self,
         operation: &Operation<'_>,
         new: &NewThread,
     ) -> Result<Applied, ChangeError> {
+        self.add_thread_with(operation, new, &Choosing::default())
+    }
+
+    /// 担当も選んで、会話を作る。新しい担当は、利用者が登録する
+    pub fn add_thread_with(
+        &mut self,
+        operation: &Operation<'_>,
+        new: &NewThread,
+        choosing: &Choosing,
+    ) -> Result<Applied, ChangeError> {
         self.apply(operation, |tx| {
-            make_thread(tx, new, None, |_, _| Ok(())).map(|(_, items)| items)
+            let (who, items) = make_thread(tx, new, None, |_, _| Ok(()))?;
+            actors::choose(tx, who, BindScene::UserCreates, Chooser::User, choosing)?;
+            Ok(items)
         })
     }
 
@@ -469,7 +509,7 @@ pub(super) fn item(kind: &str, me: &str, rev: Option<i64>, created: bool) -> Ite
 ///
 /// - コミットのないときに割り当てたIDの行のほかに、同じ最初のコミットの行が、もうある。
 /// - 前のコミットが一つも見つからない。別のリポジトリに置き換わったので、利用者にも知らせる。
-fn repository_of(
+pub(super) fn repository_of(
     tx: &mut WriteTx<'_>,
     git: &GitPlace,
     before: Option<String>,

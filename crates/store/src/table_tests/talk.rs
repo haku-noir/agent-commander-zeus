@@ -815,7 +815,7 @@ fn records_are_erased_only_through_the_gate() {
     db.accept(&format!(
         "{SAY} VALUES ('#e2', '#a', 1, 'agent', '@5', '秘密')"
     ));
-    db.accept("INSERT INTO notes VALUES ('#a', 1, '{\"x\":\"秘密\"}', 'agent', 1, 0, 1, '@5')");
+    db.accept("INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at) VALUES ('#a', 1, '{\"x\":\"秘密\"}', 'agent', 1, 0, 1, '@5')");
     let open = "BEGIN; INSERT INTO erase_gate DEFAULT VALUES";
     let close = "DELETE FROM erase_gate; COMMIT";
     let erase = "UPDATE events SET text = '［消去］'; UPDATE messages SET body = '［消去］';
@@ -918,7 +918,7 @@ fn a_note_keeps_its_versions() {
     let db = Db::with_request();
     let add = |version: u32, content: &str, author: &str, turn: &str| {
         format!(
-            "INSERT OR REPLACE INTO notes
+            "INSERT OR REPLACE INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at)
              VALUES ('#a', {version}, '{content}', '{author}', {turn}, {turn}, 0, '@5')"
         )
     };
@@ -935,6 +935,18 @@ fn a_note_keeps_its_versions() {
     db.accept(&add(4, "{}", "user", "1"));
     let half = add(5, "{}", "user", "1").replace("1, 1, 0,", "1, NULL, 0,");
     db.refuse("agent_note_has_turn", &half);
+    // 値の元は、この会話のTurnか、書いた会話を挙げたTurn
+    db.refuse("ACZ-24", &add(5, "{}", "agent", "77"));
+    let of = |thread: &str, turn: &str| {
+        let own = add(5, "{}", "agent", turn);
+        let own = own.replace("reflected, at)", "reflected, at, written_thread)");
+        own.replace("'@5')", &format!("'@5', {thread})"))
+    };
+    db.refuse("FOREIGN KEY", &of("'#b'", "77"));
+    db.refuse(
+        "note_of_another_has_turn",
+        &of("'#b'", "NULL").replace("'agent'", "'user'"),
+    );
     db.refuse("ACZ-9", "UPDATE notes SET content = '{}'");
     db.refuse("ACZ-9", "DELETE FROM notes");
 }

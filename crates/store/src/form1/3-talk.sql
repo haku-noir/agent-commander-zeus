@@ -25,6 +25,8 @@ CREATE TABLE erase_gate (
 -- 消したThreadは、番号と日時を残すために行を残し、題を空ける
 -- 消したThreadには、中身の行を足せない（各表の *_not_erased）。消した後に届いた出力が、書き戻さないため。
 -- どの表に要るかは、消すときに空にする表（reapply.rs の EMPTIED）で決まる
+-- left_out は、プロバイダを替えるときに、会話から抜くと決めたTurn（turns.included と同じ書き方）。NULLは、
+-- 選んでいないことで、最後に送ったTurnの included から分かる。替えた先で送ったTurnが読まれたら、NULLに戻す
 -- continued_by は、担当を続けるか替えるかして、この続きをする新しいThread（7章）。担当を外すのと同じ
 -- 保存で書く。担当のないThreadにも続きはあるので、thread_actors ではなく、ここに置く
 CREATE TABLE threads (
@@ -39,6 +41,7 @@ CREATE TABLE threads (
     forked_from  TEXT,
     forked_turn  INTEGER,
     continued_by TEXT REFERENCES threads (id),
+    left_out     TEXT CHECK (left_out IS NULL OR (json_valid(left_out) AND json_type(left_out) = 'array')),
     ai           TEXT NOT NULL CHECK ((json_valid(ai)
                       AND ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)
                       AND ifnull(json_type(ai, '$.except'), 'object') = 'object')),
@@ -626,7 +629,11 @@ CREATE TABLE turn_inputs (
         = (kind IN ('request', 'question', 'reply', 'notice', 'withdrawn'))),
     CONSTRAINT input_message CHECK ((message_id IS NOT NULL)
         = (kind NOT IN ('user', 'wmh', 'kbp', 'resume', 'push'))),
-    CONSTRAINT input_approval CHECK ((approval_id IS NOT NULL) = (kind = 'push')),
+    -- 利用者の発言が指すのは、`acz ask` の問いへの答えだけ
+    CONSTRAINT input_approval CHECK (CASE kind
+        WHEN 'push' THEN approval_id IS NOT NULL
+        WHEN 'user' THEN 1
+        ELSE approval_id IS NULL END),
     CONSTRAINT input_about CHECK ((about_turn IS NOT NULL) = (kind = 'halted')),
     CONSTRAINT source_value_has_time CHECK ((source_ai IS NULL) = (source_checked_at IS NULL)),
     CONSTRAINT read_value_is_enforced CHECK (source_ai IS NULL OR enforced_ai IS NOT NULL),
@@ -668,11 +675,15 @@ WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NO
      AND NOT EXISTS (SELECT 1 FROM erase_gate)
 BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
 
--- 会話を消すと、その会話の許可も消える。ほかの会話の入力から指すと、消せなくなる
+-- 会話を消すと、その会話の許可も消える。ほかの会話の入力から指すと、消せなくなる。例外は、問いへの答えで、担当を
+-- 続けるか替えた後は、続きをする会話へ届ける。前の会話を消すときは、指されている問いの行だけ、中身を空けて残す
 CREATE TRIGGER turn_inputs_own_push BEFORE INSERT ON turn_inputs
 WHEN NEW.approval_id IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM approvals WHERE id = NEW.approval_id AND thread_id = NEW.thread_id AND kind = 'push')
-BEGIN SELECT RAISE(ABORT, 'ACZ-48: pushの結果は、pushした会話にだけ届ける'); END;
+        SELECT 1 FROM approvals AS a WHERE id = NEW.approval_id
+            AND kind = iif(NEW.kind = 'user', 'ask', 'push')
+            AND (thread_id = NEW.thread_id OR (NEW.kind = 'user' AND EXISTS (
+                SELECT 1 FROM threads WHERE id = a.thread_id AND continued_by IS NOT NULL))))
+BEGIN SELECT RAISE(ABORT, 'ACZ-48: pushの結果と問いの答えは、求めた会話か、その続きにだけ届ける'); END;
 
 CREATE TRIGGER turn_inputs_moved BEFORE INSERT ON turn_inputs
 WHEN NEW.moved_from IS NOT NULL AND NOT EXISTS (
@@ -814,18 +825,21 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-9: 会話の記録は追記だけ'); END;
 -- written_turn と written_reads は、中身の値の元で、どのTurnの、どこまで読んで書かれたか。エージェントの版では、
 -- 書いたTurn。利用者の版では、直す前の版のものを写す。空けると、エージェントの書いた送れない内容が、送れるものに
 -- 見える。初めから利用者だけが書いた版ではNULL。
+-- written_thread は、担当を続けるか替えて、前の会話から写した版で、書いた会話を指す。NULLなら、この会話
 -- content の上限は、渡すときの文で8 KB（acz-rules の NOTE_LIMIT）。ここでは、JSONにした分の余裕を見る
 CREATE TABLE notes (
     thread_id     TEXT NOT NULL REFERENCES threads (id),
     version       INTEGER NOT NULL CHECK (version >= 1),
     content       TEXT NOT NULL CHECK (json_type(content) = 'object'),
     author        TEXT NOT NULL CHECK (author IN ('user', 'agent')),
+    written_thread TEXT,
     written_turn  INTEGER,
     written_reads INTEGER CHECK (written_reads >= 0),
     reflected     INTEGER NOT NULL CHECK (reflected >= 0),
     at            TEXT NOT NULL,
     PRIMARY KEY (thread_id, version),
-    FOREIGN KEY (thread_id, written_turn) REFERENCES turns (thread_id, number),
+    FOREIGN KEY (written_thread, written_turn) REFERENCES turns (thread_id, number),
+    CONSTRAINT note_of_another_has_turn CHECK (written_thread IS NULL OR written_turn IS NOT NULL),
     CONSTRAINT note_is_short CHECK (octet_length(content) <= 32768),
     CONSTRAINT agent_note_has_turn CHECK ((author <> 'agent' OR written_turn IS NOT NULL)
         AND (written_turn IS NULL) = (written_reads IS NULL))
@@ -834,6 +848,12 @@ CREATE TABLE notes (
 CREATE TRIGGER notes_grow BEFORE INSERT ON notes
 WHEN NEW.version <= (SELECT max(version) FROM notes WHERE thread_id = NEW.thread_id)
 BEGIN SELECT RAISE(ABORT, 'ACZ-21: 現在地の版は増えるだけ'); END;
+
+-- written_thread がなければ、この会話のTurn。空いた参照は、外部キーでは確かめられない
+CREATE TRIGGER notes_own_turn BEFORE INSERT ON notes
+WHEN NEW.written_thread IS NULL AND NEW.written_turn IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.written_turn))
+BEGIN SELECT RAISE(ABORT, 'ACZ-24: 現在地の値の元のTurnがない'); END;
 
 CREATE TRIGGER notes_not_erased BEFORE INSERT ON notes
 WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)

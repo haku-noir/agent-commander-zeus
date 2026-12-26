@@ -112,6 +112,8 @@ pub struct Reading {
     /// 番号の桁数。
     pub(crate) digits: usize,
     pub(crate) common: PathBuf,
+    /// この作業フォルダの索引。
+    pub(crate) index: PathBuf,
     pub(crate) top: Option<PathBuf>,
     pub(crate) kept: Arc<Kept>,
 }
@@ -167,7 +169,7 @@ pub(crate) fn plain_git() -> Command {
 }
 
 /// 利用者の設定も読まない `git`。
-fn git(nothing: &Path) -> Command {
+pub(crate) fn git(nothing: &Path) -> Command {
     let mut command = plain_git();
     // 親子の索引は、コミットそのものと食い違っていても、Gitは気付かない。調べるコミットが抜けるので、使わない。
     command
@@ -177,7 +179,7 @@ fn git(nothing: &Path) -> Command {
     command
 }
 
-fn text_of(command: Command, name: &'static str) -> Result<String, ReadError> {
+pub(crate) fn text_of(command: Command, name: &'static str) -> Result<String, ReadError> {
     let (status, told) = local(command).map_err(|why| why.of(name))?;
     if !status.success() {
         return Err(ReadError::Failed(name));
@@ -216,19 +218,27 @@ impl Reading {
         command.arg("-C").arg(repository);
         command.args(["rev-parse", "--path-format=absolute"]);
         command.args(["--git-path", "objects", "--git-path", "shallow"]);
+        command.args(["--git-path", "index"]);
         // 作業フォルダがなければ、最後の問いだけが失敗し、前の答えは出ている。
         command.args(["--show-object-format", "--git-common-dir"]);
         command.arg("--show-toplevel");
         let (status, told) = local(command).map_err(|why| why.of("rev-parse"))?;
         let told = String::from_utf8(told).map_err(|_| ReadError::Unreadable("rev-parse"))?;
         let told: Vec<&str> = told.lines().collect();
-        let (all, top) = match told.split_at_checked(4) {
+        let (all, top) = match told.split_at_checked(5) {
             Some((all, [])) => (all, None),
             Some((all, [top])) if status.success() => (all, Some(top)),
             None if !status.success() => return Err(ReadError::Failed("rev-parse")),
             _ => return Err(ReadError::Unreadable("rev-parse")),
         };
-        let [objects, shallow, format @ ("sha1" | "sha256"), common] = *all else {
+        let [
+            objects,
+            shallow,
+            index,
+            format @ ("sha1" | "sha256"),
+            common,
+        ] = *all
+        else {
             return Err(ReadError::Unreadable("rev-parse"));
         };
         let (objects, shallow) = (PathBuf::from(objects), PathBuf::from(shallow));
@@ -239,6 +249,7 @@ impl Reading {
             shallow: shallow.is_file().then_some(shallow),
             digits: if format == "sha256" { 64 } else { 40 },
             common: common.into(),
+            index: index.into(),
             top: top.filter(|top| !top.is_empty()).map(PathBuf::from),
             kept: Arc::default(),
         })

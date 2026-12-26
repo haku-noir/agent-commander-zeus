@@ -99,7 +99,7 @@ impl<'a, 'w> Fresh<'a, 'w> {
     }
 }
 
-fn run(
+pub(super) fn run(
     tx: &mut WriteTx<'_>,
     ask: impl FnOnce(&mut Fresh<'_, '_>) -> Ask,
     with: &With,
@@ -187,7 +187,7 @@ impl Writer {
         self.once_in(operation, |tx| run(tx, ask, with))
     }
 
-    fn once_in(
+    pub(super) fn once_in(
         &mut self,
         operation: &Operation<'_>,
         work: impl FnOnce(&mut WriteTx<'_>) -> Result<Answer, TurnError>,

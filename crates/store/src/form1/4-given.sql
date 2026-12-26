@@ -152,6 +152,15 @@ WHEN EXISTS (
             END)
 BEGIN SELECT RAISE(ABORT, 'clearances: turns は、送ったことのあるTurnの番号の範囲だけ'); END;
 
+-- 会話の値を利用者が厳しくしたら、新しく送れなくなるプロバイダの許しは終える。緩めただけでは終えない
+CREATE TRIGGER clearances_end_with_thread_value AFTER UPDATE OF ai ON threads
+BEGIN
+    UPDATE clearances SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), end_reason = '会話の値が厳しくなった'
+    WHERE thread_id = NEW.id AND ended_at IS NULL
+        AND ifnull(json_extract(OLD.ai, '$.except."' || provider || '"'), json_extract(OLD.ai, '$.all')) = 'allow'
+        AND ifnull(json_extract(NEW.ai, '$.except."' || provider || '"'), json_extract(NEW.ai, '$.all')) IS NOT 'allow';
+END;
+
 CREATE TRIGGER clearances_only_end BEFORE UPDATE ON clearances
 WHEN (NEW.id, NEW.thread_id, NEW.provider, NEW.turns, NEW.actor, NEW.at)
         IS NOT (OLD.id, OLD.thread_id, OLD.provider, OLD.turns, OLD.actor, OLD.at)

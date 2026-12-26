@@ -169,6 +169,8 @@ impl Writer {
         #[cfg(test)]
         crate::stop::at("change:done");
         tx.commit()?;
+        #[cfg(test)]
+        crate::stop::at("change:committed");
         Ok(done)
     }
 

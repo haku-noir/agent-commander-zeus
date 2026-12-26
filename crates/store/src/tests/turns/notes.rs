@@ -3,7 +3,7 @@
 use super::*;
 use crate::tests::redact::wish;
 use crate::values::Computed;
-use crate::{Applied, ChangeError, NoteBy, NoteRow, Operation, Reader, note_kind_name};
+use crate::{Again, Applied, ChangeError, NoteBy, NoteRow, Operation, Reader, note_kind_name};
 
 const KEY: &str = "架空の鍵";
 
@@ -408,4 +408,43 @@ fn a_closed_talk_keeps_its_note_unchanged() {
 
 fn empty_seen() -> String {
     now(&talk()).seen
+}
+
+/// 今のプロバイダに送れる現在地だけを渡す。値は、書いた所からたどる
+#[test]
+fn acz_24_the_note_is_given_only_if_it_can_be() {
+    const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
+    let place = a_is_answering();
+    let mut writer = place.open().unwrap();
+    let mut item = GivenItem::new(How::Opened);
+    item.reference = Some("wmh:task/1".into());
+    item.value.enforced = Some(NO_CODEX.parse().unwrap());
+    let records = Records {
+        given: vec![item],
+        ..Records::default()
+    };
+    writer.record(A, TurnNo(1), &records).unwrap();
+    // 直す道具は、自分で開く
+    drop(writer);
+    edit(&place, 1, NoteBy::Agent, &next("架空の次の一手"));
+    let mut writer = place.open().unwrap();
+
+    let read = |who, provider| {
+        let reader = Reader::open(&place.root).unwrap();
+        let before = reader.before_sending(who, TurnNo(0), provider, Again::Note, None);
+        let before = before.unwrap();
+        let value = before.note.and_then(|note| note.value);
+        (value.map(|ai| ai.to_string()), before.note_withheld)
+    };
+    let given = (Some(NO_CODEX.to_string()), false);
+    assert_eq!(read(A, "claude"), given);
+    assert_eq!(read(A, "codex"), (None, true));
+    assert_eq!(read(B, "codex"), (None, false));
+
+    let token = place.one("SELECT tokens ->> 0 FROM turns WHERE state = 'sent'");
+    complete(&mut writer, A, Token(number(token.parse().unwrap())));
+    say(&mut writer, A, "次");
+    answering(&mut writer, A);
+    assert_eq!(read(A, "claude"), given);
+    assert_eq!(read(A, "codex"), (None, true));
 }

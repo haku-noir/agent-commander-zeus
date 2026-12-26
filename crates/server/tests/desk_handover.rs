@@ -411,3 +411,78 @@ fn acz_24_what_is_opened_again_is_listed() {
         assert_eq!(house.one(listed), "2openednotev11", "{kind:?}");
     });
 }
+
+/// 答えを待っている問いは、新しいSessionに替わっても答えられ、何への答えかが分かる。後の引き継ぎにも、問いと答えが
+/// 一緒に渡る
+#[test]
+fn a_waiting_question_is_answered_in_a_new_session() {
+    const QUESTION: &str = "どちらの案にする？";
+    each(|kind| {
+        let argv = ["acz", "ask", "--body", QUESTION, "--json"];
+        let ask = json!({ "do": "run", "argv": argv });
+        let first = kind.begin(Script::new().with(launch(1))).with(ask);
+        let mut script = first.with(text("尋ねた。答えを待つ")).then("complete");
+        for (n, words) in [(2, "二番の返答"), (3, "三番の返答")] {
+            let next = kind.begin(script.with(launch(n)));
+            script = next.with(text(words)).then("complete");
+        }
+        let house = House::new(kind, &script);
+        let live = house.start();
+        house.say("一番の依頼");
+        house.until(STATES, "completed");
+        live.kill();
+        forget(&house);
+
+        let live = house.start();
+        let waiting = "SELECT id FROM approvals WHERE kind = 'ask' AND state = 'waiting'";
+        let reply = format!("/api/v1/approvals/{}/reply", house.one(waiting));
+        let told = house.change("POST", &reply, &json!({ "text": "乙の案" }));
+        assert_eq!(told.status, 200, "{told:?}");
+        house.until(STATES, "completed completed");
+        assert!(house.one(WHY).starts_with("2:新しいSessionで始めた"));
+        let input = last_input(&house);
+        for words in [
+            "[Turn 1 利用者]\n一番の依頼",
+            "## 今回の依頼（指示）\n[ACZからの知らせ",
+            QUESTION,
+            "[知らせの終わり]\n\n乙の案",
+        ] {
+            assert!(input.contains(words), "{kind:?} {words}がない\n{input}");
+        }
+
+        live.kill();
+        forget(&house);
+        house.sql("UPDATE meta SET crashed_at = NULL");
+        let _live = house.start();
+        house.say("三番の依頼");
+        house.until(STATES, "completed completed completed");
+        let input = last_input(&house);
+        let told = format!("[Turn 2 利用者に尋ねたこと]\n{QUESTION}\n[Turn 2 利用者]\n乙の案");
+        assert!(input.contains(&told), "{kind:?}\n{input}");
+    });
+}
+
+/// 現在地に反映していない会話がたまったら、次の入力で、更新を一度だけ頼む
+#[test]
+fn a_note_is_asked_for_once_after_much_was_said() {
+    const ASKED: &str = "現在地に反映していない会話が";
+    each(|kind| {
+        let long = "架".repeat(7000);
+        let replies: &[&str] = &[&long, "二番の返答", "三番の返答"];
+        let house = House::new(kind, &answers(kind, &[replies]));
+        let _live = house.start();
+        house.say("一番の依頼");
+        house.until(STATES, "completed");
+        assert_eq!(house.arrivals(ASKED), 0);
+        house.say("二番の依頼");
+        house.until(STATES, "completed completed");
+        let input = last_input(&house);
+        assert!(
+            input.contains(ASKED) && input.contains("`acz note show`"),
+            "{kind:?}\n{input}"
+        );
+        house.say("三番の依頼");
+        house.until(STATES, "completed completed completed");
+        assert_eq!(house.arrivals(ASKED), 1, "{kind:?} 二度は頼まない");
+    });
+}

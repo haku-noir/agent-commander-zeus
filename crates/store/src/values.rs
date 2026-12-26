@@ -15,13 +15,13 @@
 use std::collections::BTreeMap;
 
 use acz_rules::{
-    BrokenFlow, CanGive, Item, Kept, Provider, Sending, SwitchCheck, ThreadFlow, ThreadId,
-    TurnFlow, TurnNo, TurnSet, Values, Visibility, Written, combine, compute,
+    BrokenFlow, CanGive, CarriedOf, Clearance, Item, Kept, Provider, Sending, SwitchCheck,
+    ThreadFlow, ThreadId, TurnFlow, TurnNo, TurnSet, Values, Visibility, Written, combine, compute,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::ai::{Access, AiValue};
-use crate::{StoreError, Ulid, digest};
+use crate::{StoreError, Ulid, clearances, digest};
 
 fn access(value: Access) -> acz_rules::Access {
     match value {
@@ -56,7 +56,7 @@ pub(crate) fn read(text: Option<String>) -> Option<Visibility> {
 }
 
 /// 規則の側の番号。ACZの作った形でなければ、照合値から作る。計算の中で見分けるだけで、保存しない
-fn thread_id(text: &str) -> ThreadId {
+pub(crate) fn thread_id(text: &str) -> ThreadId {
     let made = |_| {
         let digest = digest::of(text.as_bytes());
         let half: [u8; 16] = std::array::from_fn(|at| digest[at]);
@@ -71,6 +71,8 @@ type At = (ThreadId, TurnNo);
 #[derive(Clone)]
 enum Read {
     Source(Kept),
+    /// 同じ会話のTurnを指す参照に写した値。元は、並べて積む `Written` でもたどれる
+    Carried(Visibility, TurnSet),
     Written {
         at: At,
         /// `None` は、そのTurnのすべて
@@ -113,9 +115,10 @@ impl Computed {
         let mut reads = inputs(conn, &messages)?;
         given(conn, &messages, &mut reads)?;
         let mut flows = flows(conn, &reads)?;
+        let cleared = clearances::active(conn)?;
         // 記録の食い違った会話は外す。どこにも送れないものになり、そこから届いたものも、元をたどれない
         let values = loop {
-            match compute(&flows, &[]) {
+            match compute(&flows, &cleared) {
                 Ok(values) => break values,
                 Err(
                     BrokenFlow::DuplicateThread(id)
@@ -173,6 +176,20 @@ impl Computed {
         from_rules(&combine([&written].into_iter().chain(&task)))
     }
 
+    /// `rows` 個を読んだ所で書いたものを、`receiver` の会話で、このプロバイダに渡してよいか
+    pub(crate) fn can_give_written(
+        &self,
+        thread: &str,
+        turn: i64,
+        rows: Option<i64>,
+        receiver: ThreadId,
+        to: &str,
+    ) -> CanGive {
+        let at = (thread_id(thread), number(turn));
+        let from = resolve(&self.upto, at, rows.map(i64::cast_unsigned));
+        self.values.can_give(from, receiver, &Provider(to.into()))
+    }
+
     /// 依頼か返信を、`receiver` の会話で、このプロバイダに渡してよいか。付いているTaskも見る
     pub(crate) fn can_give(&self, message: &str, receiver: ThreadId, to: &str) -> CanGive {
         let Some(message) = self.messages.get(message) else {
@@ -189,16 +206,19 @@ impl Computed {
 }
 
 impl Computed {
+    /// 利用者がこのTurnを許したとしたら、の計算にする。保存はしない
+    pub(crate) fn allow(&mut self, thread: ThreadId, to: &str, turns: TurnSet) {
+        self.values.allow(Clearance {
+            thread,
+            provider: Provider(to.into()),
+            turns,
+        });
+    }
+
     /// これまでの会話を、このプロバイダに渡せるか。`left_out` は、もう抜いてあるTurn
     pub(crate) fn check(&self, who: ThreadId, to: &str, left_out: &TurnSet) -> Option<SwitchCheck> {
         self.values
             .check_switch(who, &Provider(to.into()), left_out)
-    }
-
-    /// `rows` 個を読んだ所で書いた現在地を、同じ会話で、このプロバイダに渡してよいか
-    pub(crate) fn can_give_note(&self, who: ThreadId, turn: i64, rows: i64, to: &str) -> bool {
-        let from = resolve(&self.upto, (who, number(turn)), Some(rows.cast_unsigned()));
-        self.values.can_give(from, who, &Provider(to.into())) == CanGive::Yes
     }
 }
 
@@ -277,10 +297,14 @@ fn inputs(
     messages: &BTreeMap<String, Message>,
 ) -> Result<BTreeMap<At, Reads>, StoreError> {
     let sql =
-        "SELECT thread_id, turn, message_id, kind IN ('request', 'question', 'reply', 'notice'),
-                      origin_ref IS NOT NULL, source_ai, enforced_ai,
-                      (SELECT ifnull(ai_start, ai) FROM turns AS t WHERE t.thread_id = i.thread_id AND number = turn)
-               FROM turn_inputs AS i WHERE withdrawn_at IS NULL ORDER BY id";
+        "SELECT i.thread_id, i.turn, i.message_id, i.kind IN ('request', 'question', 'reply', 'notice'),
+                      i.origin_ref IS NOT NULL, i.source_ai, i.enforced_ai, q.turn, q.subject ->> '$.reads',
+                      q.thread_id,
+                      (SELECT ifnull(ai_start, ai) FROM turns AS t WHERE t.thread_id = i.thread_id AND number = i.turn),
+                      (SELECT deleted_at IS NOT NULL FROM threads WHERE id = q.thread_id)
+               FROM turn_inputs AS i
+               LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
+               WHERE i.withdrawn_at IS NULL ORDER BY i.id";
     let mut found: BTreeMap<At, Reads> = BTreeMap::new();
     let mut statement = conn.prepare(sql)?;
     let mut rows = statement.query([])?;
@@ -293,12 +317,25 @@ fn inputs(
         {
             reads.all.extend(match messages.get(&id) {
                 // 送ったTurnの値には、送るまでに確かめた分が入っている
-                Some(message) => of_message(message, read(row.get(7)?)),
+                Some(message) => of_message(message, read(row.get(10)?)),
                 None => vec![Read::Source(Kept::default())],
             });
         }
         if row.get(4)? {
             reads.all.push(Read::Source(kept(row, 5)?));
+        }
+        // 問いへの答えは、尋ねた所まで読んで書かれたものとする。尋ねたのは、続きをする前の会話のこともある
+        if let Some(asked) = row.get::<_, Option<i64>>(7)? {
+            // 尋ねた会話を消してあれば、送るまでに確かめた分だけが残る
+            let known = read(row.get(10)?).filter(|_| row.get(11).unwrap_or(false));
+            reads.all.push(match known {
+                Some(known) => Read::Source(Kept::new(None, Some(known))),
+                None => Read::Written {
+                    at: (thread_id(&row.get::<_, String>(9)?), number(asked)),
+                    rows: row.get::<_, Option<i64>>(8)?.map(i64::cast_unsigned),
+                    last: None,
+                },
+            });
         }
     }
     for reads in found.values_mut() {
@@ -332,7 +369,12 @@ fn given(
             // ACZの中のものは、元のTurnから分かる。確かめた値もあれば、両方を使う
             (_, Some(_)) | (None, _) if own.enforced().is_none() => {}
             // 確かめたことのない参照は、どこにも送れない
-            _ => reads.all.push(Read::Source(own)),
+            _ => reads.all.push(
+                match reference.as_deref().and_then(|one| turns_of(one, at.0)) {
+                    Some(turns) if own.enforced().is_some() => Read::Carried(own.usable(), turns),
+                    _ => Read::Source(own),
+                },
+            ),
         }
         reads.all.extend(inside.into_iter().flatten());
         reads.upto.push(reads.all.len());
@@ -361,6 +403,16 @@ fn acz(reference: &str) -> Option<Inside<'_>> {
             let (first, end): (u64, u64) = (first.parse().ok()?, end.parse().ok()?);
             // 広すぎる範囲は、たどらずに、確かめた値だけを使う
             (end.checked_sub(first)? < 1000).then_some(Inside::Turns(thread, first, end))
+        }
+        _ => None,
+    }
+}
+
+/// この会話のTurnを指す参照なら、その範囲
+fn turns_of(reference: &str, here: ThreadId) -> Option<TurnSet> {
+    match acz(reference)? {
+        Inside::Turns(thread, first, end) if thread_id(thread) == here => {
+            Some(TurnSet::from_ranges([(TurnNo(first), TurnNo(end))]))
         }
         _ => None,
     }
@@ -432,22 +484,28 @@ fn flows(conn: &Connection, reads: &BTreeMap<At, Reads>) -> Result<Vec<ThreadFlo
         let end = read(row.get(2)?);
         let start = match (read(row.get(6)?).or_else(|| end.clone()), order) {
             // 送ったのに値がなければ、確かめたことがない
-            (None, Some(_)) => Kept::default(),
-            (None, None) => Kept::new(None, Some(Visibility::open())),
-            (value, _) => Kept::new(None, value),
+            (None, Some(_)) => Item::Source(Kept::default()),
+            (None, None) => Item::Source(Kept::new(None, Some(Visibility::open()))),
+            (Some(value), _) => stored(value),
         };
-        let mut items = vec![Item::Source(start)];
+        let mut items = vec![start];
         for one in reads.get(&(id, no)).map_or(&[][..], |reads| &reads.all) {
             items.push(match one.clone() {
                 Read::Source(kept) => Item::Source(kept),
+                Read::Carried(value, turns) => Item::Carried {
+                    value,
+                    of: CarriedOf::Turns(turns),
+                },
                 Read::Written { at, rows, last } => Item::Written {
                     from: resolve(&upto, at, rows),
                     last,
                 },
             });
         }
-        let end = end.unwrap_or_else(Visibility::open);
-        items.push(Item::Source(Kept::new(None, Some(end))));
+        items.push(match end {
+            Some(value) => stored(value),
+            None => Item::Source(Kept::new(None, Some(Visibility::open()))),
+        });
         flow.turns.push(TurnFlow {
             no,
             sending,
@@ -458,6 +516,13 @@ fn flows(conn: &Connection, reads: &BTreeMap<At, Reads>) -> Result<Vec<ThreadFlo
     Ok(threads.into_values().collect())
 }
 
+/// 保存したTurnの値。会話に入っていた前のTurnと、読んだものの値の写し
+fn stored(value: Visibility) -> Item {
+    let of = CarriedOf::Stored;
+    Item::Carried { value, of }
+}
+
+/// 番号の範囲の列（`turns.included` と `threads.left_out` の書き方）
 pub(crate) fn ranges(text: &str) -> Result<TurnSet, StoreError> {
     let ranges: Vec<(u64, u64)> = serde_json::from_str(text)?;
     let ranges = ranges.into_iter().map(|(a, b)| (TurnNo(a), TurnNo(b)));
@@ -484,6 +549,7 @@ pub(crate) fn tighten(
     if (Some(&start), Some(&end)) == (old_start.as_ref(), old_end.as_ref()) {
         return Ok(());
     }
+    clearances::end_if_newly_denied(conn, thread, turn, old_end.as_ref(), &end)?;
     let sql = "UPDATE turns SET ai_start = ?3, ai = ?4 WHERE thread_id = ?1 AND number = ?2";
     let (start, end) = (from_rules(&start), from_rules(&end));
     conn.prepare_cached(sql)?
@@ -516,24 +582,34 @@ pub(crate) fn inputs_of(
     let mut parts = vec![];
     // 書いた会話を消してあれば、元はたどれない。前に決めた値があれば、その中に入っている
     let sql =
-        "SELECT message_id, kind IN ('request', 'question', 'reply', 'notice'), origin_ref IS NOT NULL,
-                      source_ai, enforced_ai,
+        "SELECT i.message_id, i.kind IN ('request', 'question', 'reply', 'notice'),
+                      i.origin_ref IS NOT NULL, i.source_ai, i.enforced_ai, q.turn, q.subject ->> '$.reads',
+                      q.thread_id,
                       EXISTS (SELECT 1 FROM messages AS m JOIN threads AS h ON h.id = m.from_thread
-                              JOIN turns AS t ON (t.thread_id, t.number) = (i.thread_id, i.turn)
-                              WHERE m.id = i.message_id AND h.deleted_at IS NOT NULL AND t.ai IS NOT NULL)
-               FROM turn_inputs AS i WHERE thread_id = ?1 AND turn = ?2 AND withdrawn_at IS NULL";
+                              WHERE m.id = i.message_id AND h.deleted_at IS NOT NULL) AND t.ai IS NOT NULL,
+                      EXISTS (SELECT 1 FROM threads AS h
+                              WHERE h.id = q.thread_id AND h.deleted_at IS NOT NULL) AND t.ai IS NOT NULL
+               FROM turn_inputs AS i JOIN turns AS t ON (t.thread_id, t.number) = (i.thread_id, i.turn)
+               LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
+               WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL";
     let mut inputs = conn.prepare_cached(sql)?;
     let mut rows = inputs.query(params![thread, turn])?;
     while let Some(row) = rows.next()? {
         // ACZの知らせ（催促など）と取り下げは、本文を渡さない
         if row.get(1)?
-            && !row.get::<_, bool>(5)?
+            && !row.get::<_, bool>(8)?
             && let Some(id) = row.get::<_, Option<String>>(0)?
         {
-            parts.push(letter(conn, &id)?);
+            parts.push(letter(conn, &id, thread)?);
         }
         if row.get(2)? {
             parts.push(kept(row, 3)?.usable());
+        }
+        if let Some(asked) = row.get::<_, Option<i64>>(5)?
+            && !row.get::<_, bool>(9)?
+        {
+            let asker: String = row.get(7)?;
+            parts.push(written_at(conn, (&asker, asked), row.get(6)?, thread)?);
         }
     }
     Ok(parts)
@@ -550,26 +626,33 @@ pub(crate) fn opened(
     let mut find = conn.prepare_cached(sql)?;
     let start = find.query_row(params![thread, turn], |row| Ok(read(row.get(0)?)));
     match start.optional()?.flatten() {
-        Some(start) => tighten(conn, (thread, turn), &start, &combine(all)),
+        Some(start) => {
+            // 保存した値が前から送れないTurnでも、足したものが送れなければ、利用者の見ていないもの
+            clearances::end_if_newly_denied(conn, thread, turn, None, &combine(all))?;
+            tighten(conn, (thread, turn), &start, &combine(all))
+        }
         // まだ送っていないTurnでは、送るときに合わせる。送ったのに値がなければ、もうどこにも送れない
         None => Ok(()),
     }
 }
 
-/// 一覧に残す値。ACZの中のもので、まだ確かめていなければ、元の値を写す。後で元をたどらずに済むように
+/// 会話 `here` の一覧に残す値。ACZの中のもので、まだ確かめていなければ、元の値を写す。後で元をたどらずに済むように
 pub(crate) fn of_reference(
     conn: &Connection,
+    here: &str,
     reference: Option<&str>,
     own: Option<&AiValue>,
 ) -> Result<Option<AiValue>, StoreError> {
     let found = match (own, reference.and_then(acz)) {
         (Some(own), _) => return Ok(Some(own.clone())),
         (None, None | Some(Inside::Plain)) => return Ok(None),
-        (None, Some(Inside::Message(id))) => letter(conn, id)?,
+        (None, Some(Inside::Message(id))) => letter(conn, id, here)?,
         (None, Some(Inside::Turns(thread, first, end))) => {
             let ranges = TurnSet::from_ranges([(TurnNo(first), TurnNo(end))]);
             let mut all = turns(conn, thread, &ranges)?;
-            all.push(own_value(conn, thread)?);
+            if thread != here {
+                all.push(own_value(conn, thread)?);
+            }
             combine(&all)
         }
     };
@@ -584,9 +667,10 @@ fn own_value(conn: &Connection, thread: &str) -> Result<Visibility, StoreError> 
     Ok(own.optional()?.flatten().unwrap_or_else(closed))
 }
 
-/// 前に開いた、ACZの中のものの、今の値。元をたどれなければ `None`。開いたときに写した値を使う
+/// 会話 `here` が前に開いた、ACZの中のものの、今の値。元をたどれなければ `None`。開いたときに写した値を使う
 pub(crate) fn source_now(
     conn: &Connection,
+    here: &str,
     reference: &str,
 ) -> Result<Option<Visibility>, StoreError> {
     match acz(reference) {
@@ -595,7 +679,7 @@ pub(crate) fn source_now(
             let sql = "SELECT 1 FROM messages AS m JOIN threads AS h ON h.id = m.from_thread
                        WHERE m.id = ?1 AND h.deleted_at IS NULL";
             let there = conn.prepare_cached(sql)?.exists([id])?;
-            there.then(|| letter(conn, id)).transpose()
+            there.then(|| letter(conn, id, here)).transpose()
         }
         Some(Inside::Turns(thread, first, end)) => {
             // 送ったTurnがそろっているかは、開いたときに見てある
@@ -604,7 +688,10 @@ pub(crate) fn source_now(
             let mut find = conn.prepare_cached(sql)?;
             let range = params![thread, first.cast_signed(), end.cast_signed()];
             let found = find.query_map(range, |row| Ok(read(row.get(0)?)))?;
-            let mut all = vec![own_value(conn, thread)?];
+            let mut all = vec![];
+            if thread != here {
+                all.push(own_value(conn, thread)?);
+            }
             for one in found {
                 all.push(one?.unwrap_or_else(closed));
             }
@@ -669,11 +756,10 @@ fn turns(conn: &Connection, thread: &str, of: &TurnSet) -> Result<Vec<Visibility
     Ok(all)
 }
 
-/// 依頼か返信の値。書いた時までの値と、書いた会話の値と、付いているTaskの値
-pub(crate) fn letter(conn: &Connection, id: &str) -> Result<Visibility, StoreError> {
-    let sql = "SELECT from_thread, from_turn, written_reads, task_ref IS NOT NULL, source_ai, enforced_ai,
-                   (SELECT ifnull(ai_start, ai) FROM turns WHERE thread_id = from_thread AND number = from_turn),
-                   (SELECT ai FROM threads WHERE id = from_thread)
+/// 依頼か返信が、会話 `to` に渡るときの値。書いた時までの値と、書いた会話の値と、付いているTaskの値
+pub(crate) fn letter(conn: &Connection, id: &str, to: &str) -> Result<Visibility, StoreError> {
+    let sql =
+        "SELECT from_thread, from_turn, written_reads, task_ref IS NOT NULL, source_ai, enforced_ai
                FROM messages WHERE id = ?1";
     let mut find = conn.prepare_cached(sql)?;
     let mut rows = find.query([id])?;
@@ -681,15 +767,34 @@ pub(crate) fn letter(conn: &Connection, id: &str) -> Result<Visibility, StoreErr
         return Ok(closed());
     };
     let (thread, turn, reads): (String, i64, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
-    let mut parts = items(conn, &thread, turn, Some(reads))?;
+    let mut parts = vec![written_at(conn, (&thread, turn), Some(reads), to)?];
+    if row.get(3)? {
+        parts.push(kept(row, 4)?.usable());
+    }
+    Ok(combine(&parts))
+}
+
+/// Turnの途中で、`reads` 個を読んだ所で書いたものの、会話 `to` に渡るときの値。数が分からないか、記録が足りなければ、
+/// 確かめられない。ほかの会話へ渡るなら、書いた会話の値も合わせる。同じ会話の中では、使うときに合わせる
+pub(crate) fn written_at(
+    conn: &Connection,
+    (thread, turn): (&str, i64),
+    reads: Option<i64>,
+    to: &str,
+) -> Result<Visibility, StoreError> {
+    let Some(reads) = reads else {
+        return Ok(closed());
+    };
+    let mut parts = items(conn, thread, turn, Some(reads))?;
     if parts.len() as i64 != reads {
         return Ok(closed());
     }
-    for at in [6, 7] {
-        parts.push(read(row.get(at)?).unwrap_or_else(closed));
-    }
-    if row.get(3)? {
-        parts.push(kept(row, 4)?.usable());
+    let sql = "SELECT ifnull(ai_start, ai) FROM turns WHERE thread_id = ?1 AND number = ?2";
+    let mut find = conn.prepare_cached(sql)?;
+    let start = find.query_row(params![thread, turn], |row| Ok(read(row.get(0)?)));
+    parts.push(start.optional()?.flatten().unwrap_or_else(closed));
+    if thread != to {
+        parts.push(own_value(conn, thread)?);
     }
     Ok(combine(&parts))
 }

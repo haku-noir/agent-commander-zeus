@@ -182,7 +182,7 @@ impl Gate for Ears {
 
     fn hear(&self, who: ThreadId, heard: Heard<'_>) {
         let words = match heard {
-            Heard::Opened { resumed } => format!("opened {resumed}"),
+            Heard::Opened { resumed, .. } => format!("opened {resumed}"),
             Heard::Tool(Item::ToolCall { call_id, .. }) => format!("call {call_id}"),
             Heard::Tool(_) => "result".into(),
             Heard::AnswerEnded => "ended".into(),

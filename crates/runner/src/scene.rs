@@ -95,6 +95,12 @@ pub trait Scene: Send + Sync {
         Opening::default()
     }
 
+    /// 送ったTurnが「送信済み」でなくなった後に呼ぶ。そのTurnの間に変わったファイルの名前を返す。
+    /// 専用のスレッドで呼ぶので、時間がかかってよい。
+    fn changed(&self, _who: ThreadId, _turn: TurnNo) -> Vec<String> {
+        vec![]
+    }
+
     /// 会話のためでない起動（利用枠を読む）の、場所と環境変数。会話の鍵は入れない。`None` なら、読みに行かない。
     fn aside(&self, provider: &str) -> Option<Aside>;
 

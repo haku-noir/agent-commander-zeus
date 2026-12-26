@@ -5,11 +5,14 @@
 //! - `scene`：会話の開き方。`handover`：渡す文章の材料。`sources`：WMHとKBPから読む口。`now`：今の仕事を取り直す口。`rules`：「守ること」の組み立て。`first`：初めのProfile。`keys`：会話の鍵。
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
 //! - `shell`：Claudeのシェルの現在地。
-//! - `http`：受け付けの入口。`agents`：会話からの操作の入口。`letters`：会話の間のやり取り。`others`：ほかの会話の起動、停止、様子。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。`redact`：秘密を消す、端末の口。
+//! - `http`：受け付けの入口。`agents`：会話からの操作の入口。`letters`：会話の間のやり取り。`others`：ほかの会話の起動、停止、様子。`places`：作業場所を作る。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。`redact`：秘密を消す、端末の口。
+//! - `actors`：担当の登録を呼ぶ係。`succeed`：担当を続ける、替える。
 //! - `changes`：画面への、変わったことの知らせ。`works`：長くかかる仕事の様子。
 //! - `talks`：実行係を使う、ただ一つの口。`web`：画面のファイル。
 
+pub mod actors;
 pub mod agents;
+mod asks;
 pub mod changes;
 pub mod env;
 pub mod first;
@@ -22,6 +25,7 @@ pub mod notes;
 mod now;
 pub mod open;
 mod others;
+mod places;
 pub mod pushes;
 mod redact;
 pub mod rules;
@@ -30,12 +34,13 @@ pub mod scene;
 mod screens;
 mod shell;
 pub mod sources;
+mod succeed;
 pub mod talks;
 pub mod web;
 mod works;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -52,6 +57,7 @@ use acz_store::{
 use acz_tool_rules::SCRATCH_ENV;
 use acz_workspace_git::UserConfig;
 
+use actors::{Actors, Registrar};
 use changes::Changes;
 use gate::RuleGate;
 use keys::Keys;
@@ -84,10 +90,14 @@ pub struct Here {
     pub push_hook: bool,
     /// pushをまとめて許す時間の、初めの値。
     pub push_grant: Duration,
+    /// 会話が作る作業場所の、置く先の根元。`None` なら、元のリポジトリの隣。
+    pub worktrees: Option<PathBuf>,
     /// つないでいて、版も合う製品（`wmh`、`kbp`）。
     pub connected: Vec<&'static str>,
     /// WMHとKBPから、渡す材料を読む口。
     pub sources: sources::Sources,
+    /// WMHに、担当を登録する口。
+    pub registrar: Registrar,
 }
 
 impl Here {
@@ -99,17 +109,34 @@ impl Here {
 
     /// 会話のプロセスに渡す、ACZの値（11章）。エージェントは、変えることも外すこともできない。会話の鍵は、開く
     /// たびに替わるので、入れない。
-    pub fn given(&self, who: ThreadId, provider: &str) -> Vec<(String, String)> {
+    ///
+    /// `actor` は、会話の今の担当。会話を開くときと、許可を判断するときで、必ず同じもの（`GateFacts::actor`）を渡す。
+    /// つないでいない製品には、名乗りを渡さない。
+    pub fn given(
+        &self,
+        who: ThreadId,
+        provider: &str,
+        actor: Option<&str>,
+    ) -> Vec<(String, String)> {
         let text = |path: PathBuf| path.to_string_lossy().into_owned();
-        [
+        let connected = |product| self.connected.contains(&product);
+        let own = || format!("acz:thread/{}", changes::thread(who));
+        // WMHには、担当だけが書ける。KBPには、担当のない会話も、投入だけはできる
+        let wmh = actor.filter(|_| connected("wmh")).map(String::from);
+        let kbp = connected("kbp").then(|| actor.map_or_else(own, String::from));
+        let names = [("WMH_ACTOR", wmh), ("KBP_ACTOR", kbp)];
+        let names = names
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, value?)));
+        let fixed = [
             (acz_cli::ENV_URL, self.url.clone()),
             ("ACZ_FOR", format!("ai:{provider}")),
             ("ACZ_DATA", text(self.data.path().into())),
             ("ACZ_CONFIG", text(self.config.clone())),
             (SCRATCH_ENV, text(self.scratch(who))),
-        ]
-        .map(|(name, value)| (name.to_string(), value))
-        .into()
+        ];
+        let all = fixed.into_iter().chain(names);
+        all.map(|(name, value)| (name.to_string(), value)).collect()
     }
 }
 
@@ -118,6 +145,7 @@ pub struct Desk {
     pub here: Here,
     pub keys: Keys,
     pub talks: Talks,
+    pub actors: Actors,
     pub pushes: Pushes,
     pub links: open::Codes,
     pub tickets: open::Codes,
@@ -141,9 +169,16 @@ impl Desk {
         here: &Here,
         shared: &scene::Shared,
         settings: &Settings,
-        writer: Writer,
+        mut writer: Writer,
         news: impl Fn(News) + Send + Sync + 'static,
     ) -> Result<(Self, Started), String> {
+        // 見られないものも、残っているとみなす
+        let there = |path: &str| match Path::new(path).symlink_metadata() {
+            Ok(_) => true,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        };
+        let settled = writer.settle_worktrees(there);
+        settled.map_err(|error| format!("作りかけの作業場所を片付けられない: {error}"))?;
         let read = || Reader::open(&here.data).map_err(|error| error.to_string());
         let keys = Keys::default();
         let scene = TalkScene::new(here.clone(), shared.clone(), read()?, keys.clone());
@@ -165,6 +200,10 @@ impl Desk {
         let started = Runner::start(writer, parts).map_err(|error| error.to_string());
         let (runner, started) = started?;
         let talks = Talks::new(runner, changes.clone());
+        let actors = match here.connected.contains(&"wmh") {
+            true => Actors::start(here.registrar.clone(), talks.clone(), read()?)?,
+            false => Actors::default(),
+        };
         let broker = Broker::new(acz_broker::Parts {
             books: talks.clone(),
             data: here.data.clone(),
@@ -180,6 +219,7 @@ impl Desk {
             here: here.clone(),
             keys,
             talks,
+            actors,
             pushes,
             links: open::Codes::links(),
             tickets: open::Codes::tickets(),

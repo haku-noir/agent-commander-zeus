@@ -36,7 +36,7 @@ fn wordy() -> (Place, Writer) {
     run(
         &mut writer,
         &format!(
-            "INSERT INTO notes VALUES ('{THREAD}', 1, '{{\"goal\":\"大事な目的\",\"x\":\"{KEY}\"}}', 'agent', 1, 0, 0, 'x');
+            "INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at) VALUES ('{THREAD}', 1, '{{\"goal\":\"大事な目的\",\"x\":\"{KEY}\"}}', 'agent', 1, 0, 0, 'x');
              INSERT INTO path_rules VALUES ('{}', '{path}', '{{\"all\":\"deny\"}}', '@1')",
             acz_os_platform::workspace_path_key(&path)
         ),
@@ -281,7 +281,7 @@ fn digits_are_short_and_own_names_stay() {
     run(
         &mut writer,
         &format!(
-            "INSERT INTO notes VALUES ('{THREAD}', 1, '{{\"next\":[{{\"text\":\"a text b\"}}]}}', 'agent', 1, 0, 0, 'x');
+            "INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at) VALUES ('{THREAD}', 1, '{{\"next\":[{{\"text\":\"a text b\"}}]}}', 'agent', 1, 0, 0, 'x');
              INSERT INTO events (id, thread_id, turn, kind, at, data)
                  VALUES ('#E', '{THREAD}', 1, 'tool_call', 'x', '{{\"text\":\"x\",\"input\":{{\"text\":\"y\"}}}}');
              INSERT INTO settings VALUES ('k', '{{\"sk-text-9\":1}}', 'x')"

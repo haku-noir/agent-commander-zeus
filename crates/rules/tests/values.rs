@@ -808,6 +808,8 @@ fn tainted(flows: &[ThreadFlow], at: Written, to: &Provider) -> bool {
                         _ => return true,
                     }
                 }
+                // 写しは、この表では作らない。`flow_carried.rs` で見る
+                Item::Carried { .. } => unreachable!(),
             }
         }
     }
@@ -831,7 +833,7 @@ fn reaches_a_gap(flows: &[ThreadFlow], at: Written) -> bool {
             next.extend(before(flow, turn).map(|b| wrote(flow.id, b.no.0, b.items.len())));
             next.extend(turn.items[..at.reads].iter().filter_map(|i| match i {
                 Item::Written { from, .. } => Some(*from),
-                Item::Source(_) => None,
+                Item::Source(_) | Item::Carried { .. } => None,
             }));
         }
     }
@@ -906,19 +908,43 @@ proptest! {
         order.sort_by_key(|t| t.sending.order);
         // 送れないTurnを、応答した順に、定義どおりに求める
         let mut bad = BTreeSet::new();
+        // 先に応答したTurnごとの、(会話の値と前のTurnが渡せる, 先頭から何個まで渡せる)
+        let mut open: BTreeMap<TurnNo, (bool, usize)> = BTreeMap::new();
+        let alone = |item: &Item| {
+            let one = thread(ThreadId(99), vec![turn_with(item)]);
+            let all = [flows.clone(), vec![one]].concat();
+            !tainted(&all, wrote(ThreadId(99), 1, 1), &to)
+        };
         for turn in &order {
-            let own_ok = flow.value.allows(&to)
-                && turn.items.iter().all(|i| {
-                    let one = thread(ThreadId(99), vec![turn_with(i)]);
-                    let all = [flows.clone(), vec![one]].concat();
-                    !tainted(&all, wrote(ThreadId(99), 1, 1), &to)
-                });
+            let ok = |n: usize, item: &Item| {
+                let Item::Written { from, .. } = item else {
+                    return alone(item);
+                };
+                if from.thread != flow.id {
+                    return alone(item);
+                }
+                // 同じ会話で書いたものは、書いた所までを渡せるかで決まる
+                match open.get(&from.turn) {
+                    Some((base, until)) => {
+                        let given = seen.contains(from.turn) || *base && from.reads <= *until;
+                        given && !reaches_a_gap(&flows, *from)
+                    }
+                    None if from.turn == turn.no && from.reads <= n => {
+                        !reaches_a_gap(&flows, *from)
+                    }
+                    None => alone(item),
+                }
+            };
+            let until = turn.items.iter().enumerate().position(|(n, i)| !ok(n, i));
+            let until = until.unwrap_or(turn.items.len());
             let inherits = before(flow, turn).any(|b| bad.contains(&b.no));
+            let base = flow.value.allows(&to) && !inherits;
             let all = wrote(flow.id, turn.no.0, turn.items.len());
             let gap = reaches_a_gap(&flows, all);
-            if gap || (!seen.contains(turn.no) && (!own_ok || inherits)) {
+            if gap || (!seen.contains(turn.no) && (!base || until < turn.items.len())) {
                 bad.insert(turn.no);
             }
+            open.insert(turn.no, (base, until));
         }
         let live = order.iter().filter(|t| !t.undone && !left_out.contains(t.no));
         let live: Vec<_> = live.map(|t| t.no).collect();

@@ -43,6 +43,47 @@ fn set(writer: &mut Writer, who: ThreadId, ai: &str) -> String {
     op.to_string()
 }
 
+/// 会話から抜くTurnを決めて送り、受領まで進める。切替の後の形
+fn answering_without(writer: &mut Writer, who: ThreadId, turns: &[u64]) -> Token {
+    let prep = prepare(writer, who);
+    let left_out: TurnSet = turns.iter().copied().map(TurnNo).collect();
+    let op = |new: &mut crate::Fresh<'_, '_>| Op::Commit {
+        prep,
+        token: new.token(),
+        left_out,
+    };
+    let Answer::Changed { then, .. } = writer.turn(who, op, &With::default()).unwrap() else {
+        panic!("送るはず")
+    };
+    let [(_, Act::Write(permit))] = &then[..] else {
+        panic!("{then:?}")
+    };
+    let token = permit.token();
+    self::op(writer, who, Op::Ack { token });
+    token
+}
+
+/// 今のTurnから利用者に尋ねる。上限で断られたら `None`
+fn question(writer: &mut Writer, who: ThreadId) -> Option<Ulid> {
+    let id = Ulid::from_number(new_id(writer));
+    let input = json!({ "ask": id.to_string() });
+    let operation = Operation {
+        id,
+        name: "ask",
+        caller: "試験",
+        input: &input,
+    };
+    writer
+        .ask_question(&operation, who, "どれにする", &[])
+        .ok()?;
+    let last = "SELECT max(id) FROM approvals WHERE kind = 'ask'";
+    let found = |tx: &mut crate::WriteTx<'_>| {
+        let id: String = tx.conn().query_row(last, [], |row| row.get(0))?;
+        Ok::<_, StoreError>(id.parse().unwrap())
+    };
+    Some(writer.change(found).unwrap())
+}
+
 /// 知らせた変化。会話、最初のTurn、担当
 fn told(place: &Place) -> Vec<(u128, i64, Option<String>)> {
     let conn = place.direct();
@@ -152,6 +193,141 @@ fn acz_22_what_was_opened_from_another_talk_is_followed() {
         );
         assert_eq!(stored(&place, B, 1), NO_CODEX, "{reference}");
     }
+}
+
+/// 尋ねたTurnを会話から抜いても、答えが届いたTurnには、尋ねるまでに読んだものが伝わる。尋ねた後に開いたものは伝わらない
+#[test]
+fn acz_24_an_answer_is_followed_when_its_question_was_left_out() {
+    let place = a_is_answering();
+    follow::limit(Some(100));
+    let mut writer = place.open().unwrap();
+    add(&mut writer, A, 1, vec![opened("wmh:task/1", Some(OPEN))]);
+    let asked = question(&mut writer, A).unwrap();
+    add(&mut writer, A, 1, vec![opened("wmh:task/2", Some(OPEN))]);
+    let token = writer
+        .thread(A)
+        .unwrap()
+        .unwrap()
+        .sent()
+        .unwrap()
+        .1
+        .tokens()
+        .as_slice()[0];
+    complete(&mut writer, A, token);
+    writer.reply_question(asked, Some("甲")).unwrap();
+    let token = answering_without(&mut writer, A, &[1]);
+    complete(&mut writer, A, token);
+    let later = format!(
+        "UPDATE given_items SET enforced_ai = '{NO_AGY}' WHERE thread_id = '{}' AND position = 2",
+        thread(A)
+    );
+    change(&mut writer, &later);
+    assert_eq!(
+        (stored(&place, A, 1).as_str(), stored(&place, A, 2).as_str()),
+        (NO_AGY, OPEN)
+    );
+    reread(&mut writer, A, 1, NO_CODEX);
+    assert_eq!(stored(&place, A, 2), NO_CODEX);
+    assert_eq!(told(&place), [(1, 1, None), (1, 1, None), (1, 2, None)]);
+}
+
+/// 担当を続けた後は、答えが、続きをする会話へ届く。尋ねた会話から伝わり、消した後も、確かめた値が残る
+#[test]
+fn an_answer_in_the_next_talk_is_followed_from_the_asker() {
+    let place = a_is_answering();
+    follow::limit(Some(100));
+    let mut writer = place.open().unwrap();
+    add(&mut writer, A, 1, vec![opened("wmh:task/1", Some(OPEN))]);
+    let asked = question(&mut writer, A).unwrap();
+    let token = writer
+        .thread(A)
+        .unwrap()
+        .unwrap()
+        .sent()
+        .unwrap()
+        .1
+        .tokens()
+        .as_slice()[0];
+    complete(&mut writer, A, token);
+    let next = format!(
+        "UPDATE threads SET continued_by = '{}' WHERE id = '{}'",
+        thread(B),
+        thread(A)
+    );
+    change(&mut writer, &next);
+    writer.reply_question(asked, Some("甲")).unwrap();
+    let token = answering(&mut writer, B);
+    complete(&mut writer, B, token);
+    set(&mut writer, A, NO_AGY);
+    assert_eq!(told(&place), [(1, 1, None), (2, 1, None)]);
+    follow::limit(Some(0));
+    reread(&mut writer, A, 1, NO_CODEX);
+    writer.erase_talk(&operation(7), A, None, true).unwrap();
+    let again = format!(
+        "INSERT INTO value_moves (thread_id, turn) VALUES ('{}', 1) ON CONFLICT DO NOTHING",
+        thread(B)
+    );
+    change(&mut writer, &again);
+    while writer.follow_on().unwrap() {}
+    assert_eq!(stored(&place, B, 1), NEITHER);
+    let all = Computed::read(&place.direct()).unwrap();
+    assert_eq!(all.turn(&thread(B), 1).to_string(), NEITHER);
+}
+
+/// 引き継ぎ文は、自分の会話を参照で指す。抜いたTurnを指していても伝わり、会話自身の値は、緩めれば戻る
+#[test]
+fn a_talk_that_points_at_itself_is_followed_and_still_loosens() {
+    let place = a_is_answering();
+    follow::limit(Some(100));
+    let mut writer = place.open().unwrap();
+    add(&mut writer, A, 1, vec![opened("wmh:task/1", Some(OPEN))]);
+    let token = writer
+        .thread(A)
+        .unwrap()
+        .unwrap()
+        .sent()
+        .unwrap()
+        .1
+        .tokens()
+        .as_slice()[0];
+    complete(&mut writer, A, token);
+    set(&mut writer, A, NO_AGY);
+    say(&mut writer, A, "続けて");
+    let token = answering_without(&mut writer, A, &[1]);
+    let me = format!("acz:thread/{}#turn=1-1", thread(A));
+    add(&mut writer, A, 2, vec![opened(&me, None)]);
+    complete(&mut writer, A, token);
+    assert_eq!(
+        (stored(&place, A, 2).as_str(), now(&place, A, 2).as_str()),
+        (OPEN, NO_AGY)
+    );
+    set(&mut writer, A, OPEN);
+    assert_eq!(now(&place, A, 2), OPEN);
+    reread(&mut writer, A, 1, NO_CODEX);
+    assert_eq!(stored(&place, A, 2), NO_CODEX);
+}
+
+/// 渡した先が送れなくなったら、利用者が見て許した範囲も終える。残りがある間も、会話の今の値は緩くない
+#[test]
+fn what_a_person_allowed_ends_when_its_source_gets_stricter() {
+    let place = chain();
+    place.raw(&format!(
+        "INSERT INTO clearances (id, thread_id, provider, turns, actor, at)
+             VALUES ('{:026}', '{}', 'codex', '[[1,2]]', '{USER}', 'x')",
+        7,
+        thread(C)
+    ));
+    let mut writer = place.open().unwrap();
+    follow::limit(Some(1));
+    reread(&mut writer, A, 1, NO_AGY);
+    let reader = Reader::open(&place.root).unwrap();
+    assert_eq!(reader.value_now(C).unwrap().to_string(), NO_AGY);
+    while writer.follow_on().unwrap() {}
+    let going = "SELECT count(*) FROM clearances WHERE ended_at IS NULL";
+    assert_eq!(place.one(going), "1", "ほかのプロバイダの許しは残る");
+    reread(&mut writer, A, 1, NEITHER);
+    while writer.follow_on().unwrap() {}
+    assert_eq!(place.one(going), "0");
 }
 
 /// 渡した先を見ている途中で上限になっても、続きのTurnから見る
@@ -382,6 +558,10 @@ enum Step {
     OpenMessage(usize),
     Ask(usize, u64),
     Next,
+    /// 前のTurnを一つ抜いて送る
+    NextWithout(u64),
+    Question,
+    Reply(usize),
     /// 開いた資料か、届いた資料を読み直した
     Reread(u64, usize),
     Input(usize),
@@ -401,6 +581,9 @@ fn steps() -> impl Strategy<Value = Vec<(usize, Step)>> {
         2 => (0..8_usize).prop_map(Step::OpenMessage),
         5 => (0..3_usize, 0..4_u64).prop_map(|(to, reads)| Step::Ask(to, reads)),
         8 => Just(Step::Next),
+        3 => (1..4_u64).prop_map(Step::NextWithout),
+        2 => Just(Step::Question),
+        3 => (0..4_usize).prop_map(Step::Reply),
         3 => (1..5_u64, ai.clone()).prop_map(|(turn, ai)| Step::Reread(turn, ai)),
         1 => ai.clone().prop_map(Step::Input),
         2 => ai.prop_map(Step::Set),
@@ -425,6 +608,7 @@ proptest! {
         let values = [OPEN, NO_AGY, NO_CODEX, NEITHER, CLOSED];
         let count = |sql: String| conn.query_row(&sql, [], |row| row.get::<_, i64>(0)).unwrap().cast_unsigned();
         let mut messages: Vec<String> = vec![];
+        let mut questions: Vec<Ulid> = vec![];
         let mut watcher = Watcher::default();
         for (n, (who, step)) in steps.into_iter().enumerate() {
             let me = all[who];
@@ -441,7 +625,18 @@ proptest! {
                         answering(&mut writer, me);
                     }
                 }
-                (Step::Next, Some((_, token))) => complete(&mut writer, me, token),
+                (Step::NextWithout(turn), None) => {
+                    let sent = format!("SELECT count(*) FROM turns WHERE answer_order NOTNULL AND thread_id = '{}' AND number = {turn}", thread(me));
+                    let ready = writer.startable().unwrap().ready.iter().any(|(ready, _)| *ready == me);
+                    if ready && count(sent) == 1 {
+                        answering_without(&mut writer, me, &[turn]);
+                    }
+                }
+                (Step::Next | Step::NextWithout(_), Some((_, token))) => complete(&mut writer, me, token),
+                (Step::Question, Some(_)) => questions.extend(question(&mut writer, me)),
+                (Step::Reply(n), _) => if let Some(id) = questions.get(n) {
+                    writer.reply_question(*id, Some("甲")).unwrap();
+                },
                 (Step::Reread(turn, ai), _) => {
                     let sql = format!("SELECT enforced_ai FROM given_items WHERE thread_id = '{}' AND turn = {turn} AND position = 1", thread(me));
                     if let Ok(old) = conn.query_row(&sql, [], |row| row.get::<_, AiValue>(0)) {

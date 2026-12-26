@@ -31,7 +31,7 @@ pub(super) fn bare() -> Db {
              VALUES ('#t', '#c', 2, 'user', '', 'steer', 't', 'saving', '@5');
          INSERT INTO events (id, thread_id, turn, kind, at, data)
              VALUES ('#e', '#a', 1, 'tool_call', '@5', '{}');
-         INSERT INTO notes VALUES ('#a', 1, '{}', 'agent', 1, 0, 0, '@5');
+         INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at) VALUES ('#a', 1, '{}', 'agent', 1, 0, 0, '@5');
          INSERT INTO given_items (thread_id, turn, position, how, ref, bytes)
              VALUES ('#a', 1, 1, 'given', 'x', 1);
          INSERT INTO push_grants VALUES ('#g', 'r', 'origin', 'main', NULL, '@1', '@2', NULL);
@@ -70,6 +70,7 @@ fn values_stay_in_their_range() {
         ("repositories", "push_policy", word),
         ("repositories", "push_refs", object),
         ("workspaces", "kind", word),
+        ("workspaces", "making", word),
         ("profiles", "name", empty),
         ("profile_versions", "version", zero),
         ("profile_versions", "run", list),

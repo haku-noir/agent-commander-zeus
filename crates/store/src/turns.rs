@@ -4,7 +4,9 @@
 //! 読むのも書くのも、書く権利を取った [`WriteTx`] の中で行う。先に読むと、古い状態で判断し得る。
 //! 確定した後に行うこと（`Act`）は、確定した後にだけ、呼ぶ側へ渡す。サーバーが使う口は [`port`] にある。
 
+mod actors;
 mod agents;
+mod asks;
 mod checks;
 mod freeze;
 mod grants;
@@ -23,10 +25,13 @@ mod restart;
 mod save;
 mod screen;
 mod session;
+mod succeed;
+mod switch;
 mod time;
 mod value;
 mod view;
 mod with;
+mod worktrees;
 
 use acz_rules::{
     Board, BoardChange, BoardSave, Broken, BrokenBoard, Decision, InputId, MessageId, MessageOp,
@@ -38,7 +43,13 @@ use crate::StoreError;
 use crate::db::WriteTx;
 use crate::talk::Unsettled;
 
+pub use actors::{
+    ACTOR_NAME, ActorRefusal, ActorRow, ActorWish, Choosing, Registered, RegisteringRow,
+    Registration, is_actor,
+};
 pub(crate) use agents::related;
+use agents::relations as relations_of;
+pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use freeze::RepositoryPlace;
 pub use grants::Together;
@@ -46,7 +57,8 @@ pub use handover::{Again, Before, NoteToGive};
 pub use limit::Limited;
 pub use notes::{NoteBy, NoteEntry, NoteRow, NoteVersion, note_kind_name, note_kind_named};
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
-pub(crate) use places::PASS_NAMES;
+pub use places::APPROVAL_MODES;
+pub(crate) use places::{APPROVAL_MODE, PASS_NAMES, mode_rank};
 pub use places::{
     ChangeError, GitPlace, NewThread, NewWorkspace, RepositoryChange, SettingChange, ThreadChange,
 };
@@ -68,6 +80,8 @@ pub use screen::{
     WorkspaceRow,
 };
 pub use session::Session;
+pub use succeed::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
+pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching};
 pub use value::ThreadValue;
 pub use view::{About, InputText, Standing, Watched};
 pub(crate) use with::ADDED;
@@ -75,6 +89,7 @@ pub use with::{
     Checked, Content, Event, GivenItem, How, Letter, NewSession, Notice, Records, Removal,
     SendWith, SessionChange, Usage, With,
 };
+pub use worktrees::{Making, NewWorktree, UNFIT};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TurnError {

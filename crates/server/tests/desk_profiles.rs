@@ -320,6 +320,8 @@ fn profiles_are_checked_and_edited_from_the_screen() {
         json!({ "name": "x", "skills": [""] }),
         json!({ "name": "x", "context": { "limits": { "all": 4096 } } }),
         json!({ "name": "x", "context": { "limits": { "total": 1 } } }),
+        // 「守ること」は、CLIの引数に入るので、ほかより小さい
+        json!({ "name": "x", "context": { "limits": { "rules": 24 * 1024 + 1 } } }),
     ] {
         assert_eq!(refused(&house, "POST", all, wrong.clone()), bad, "{wrong}");
     }

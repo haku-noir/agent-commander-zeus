@@ -45,7 +45,34 @@ export function Permits({ onTalk }: { onTalk: () => void }) {
   );
 }
 
-export function Permit({ permit }: { permit: Approval }) {
+export const Permit = ({ permit }: { permit: Approval }) => (permit.kind === "ask" ? <Question permit={permit} /> : <Confirm permit={permit} />);
+
+/** `acz ask` の問い。答えは、尋ねた会話の次の入力になる。 */
+function Question({ permit: { id, state, answer, subject } }: { permit: Approval }) {
+  const [text, setText] = useState("");
+  const { busy, act, said } = useAct();
+  const at = `/api/v1/approvals/${id}`;
+  const reply = (words: string) => act(() => settle(`${at}/reply`, { text: words }));
+  return (
+    <div className="card permit" aria-label="問い" role="group">
+      <b>エージェントからの問い</b>
+      <pre>{subject.question}</pre>
+      {state === "waiting" ? (
+        <>
+          {subject.choices?.map((one) => <p key={one}><button disabled={busy} onClick={() => reply(one)}>{one}</button></p>)}
+          <p>
+            <textarea aria-label="答え" placeholder="答え" value={text} onChange={(e) => setText(e.target.value)} />
+            <button disabled={busy || !text.trim()} onClick={() => reply(text)}>答える</button>
+            <button disabled={busy} title="エージェントには、何も届きません" onClick={() => act(() => settle(`${at}/dismiss`, {}))}>答えずに閉じる</button>
+          </p>
+        </>
+      ) : <p className="note">{answer ?? "答えずに閉じた"}</p>}
+      {said}
+    </div>
+  );
+}
+
+function Confirm({ permit }: { permit: Approval }) {
   const [text, setText] = useState("");
   const { busy, act, said } = useAct();
   const { subject } = permit;

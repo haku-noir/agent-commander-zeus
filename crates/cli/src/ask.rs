@@ -61,6 +61,18 @@ pub struct Told {
     /// この呼び出しの時の様子。送り直しでは、最初と違ってよい。
     #[serde(default)]
     pub warnings: Vec<Warning>,
+    /// 現在地を直した返事で、続けて直すときに渡すもの。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<String>,
+    /// 作った作業場所。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Made>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Made {
+    pub path: String,
+    pub branch: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -341,7 +353,13 @@ pub(crate) fn show(
     let json = args.has("--json");
     match answer {
         Ok(Done { op, told }) if json => {
-            let data = json!({ "items": told.items, "again": told.again });
+            let mut data = json!({ "items": told.items, "again": told.again });
+            if let Some(seen) = &told.seen {
+                data["seen"] = json!(seen);
+            }
+            if let Some(place) = &told.place {
+                data["place"] = json!(place);
+            }
             println!("{}", done(Some(op), &data, &told.warnings, &no_more()));
             ExitCode::SUCCESS
         }

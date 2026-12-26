@@ -92,7 +92,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "workspaces",
         "workspace",
         Belongs::Nowhere(Some(("workspace", "id"))),
-        "id name kind path repository_id made_from rev created_at archived_at",
+        "id name kind path repository_id made_from making rev created_at archived_at",
         "id",
     ),
     kind(
@@ -156,7 +156,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "thread",
         Belongs::Thread("id"),
         "id title workspace_id profile_id provider model effort started_by forked_from forked_turn \
-         continued_by rev created_at archived_at deleted_at",
+         continued_by left_out rev created_at archived_at deleted_at",
         "id",
     ),
     kind(
@@ -210,7 +210,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "notes",
         "note",
         Belongs::Turn("thread_id", "written_turn"),
-        "thread_id version content author written_turn written_reads reflected at",
+        "thread_id version content author written_thread written_turn written_reads reflected at",
         "thread_id, version",
     ),
     kind(
@@ -387,6 +387,7 @@ const JSON: &[&str] = &[
     "value",
     "ai",
     "included",
+    "left_out",
     "attachments",
     "source_ai",
     "enforced_ai",
@@ -871,7 +872,8 @@ impl Belongs {
                     turn,
                     number("reflected").and(number("written_reads")),
                 ) {
-                    *value = values.all.written(&id, turn, Some(reads));
+                    let from = text("written_thread").unwrap_or_else(|| id.clone());
+                    *value = values.all.written(&from, turn, Some(reads));
                 }
                 // 省いた資料と、取り下げた入力は、Turnの値に入っていない
                 if let Some(value) = &mut ai {

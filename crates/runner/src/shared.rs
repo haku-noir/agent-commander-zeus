@@ -1,6 +1,7 @@
 //! スレッドの間で共に使うもの。
 //!
 //! 鍵は、`db` の中、`desk`、`troubles`、`linked`、`quotas`、`leaving` の六つだけ。同時には持たない。持ったまま、接続と、外から渡された口を呼ばない。
+//! 例外は一つで、`db` の中から `desk` を見る（[`Runner::save_alone`](crate::Runner::save_alone)）。逆の順では、どこでも持たない。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

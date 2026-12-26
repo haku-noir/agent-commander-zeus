@@ -1,6 +1,6 @@
 //! `acz version` が、製品間の約束の形と例に合うこと。サーバーもデータもない所で動かす。
 
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
@@ -90,4 +90,18 @@ fn a_wrong_call_is_refused_without_echoing_it() {
         assert_eq!((out.status.code(), out.stdout.len()), (Some(2), 0));
         assert!(!out.stderr.is_empty());
     }
+}
+
+/// 受け取る側が先に閉じても、黙って終わらない
+#[test]
+fn a_closed_reader_is_told_on_the_other_side() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_acz"));
+    command.args(["version", "--json"]).env_remove("ACZ_TOKEN");
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut running = command.spawn().unwrap();
+    drop(running.stdout.take());
+    let out = running.wait_with_output().unwrap();
+    let erred = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(4), "{erred}");
+    assert!(erred.contains("internal: "), "{erred}");
 }

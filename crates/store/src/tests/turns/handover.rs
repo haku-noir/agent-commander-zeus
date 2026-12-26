@@ -6,7 +6,7 @@ use crate::{Again, Before};
 fn before(place: &Place, turn: u64, again: Again) -> Before {
     let reader = Reader::open(&place.root).unwrap();
     reader
-        .before_sending(A, TurnNo(turn), "claude", again)
+        .before_sending(A, TurnNo(turn), "claude", again, None)
         .unwrap()
 }
 

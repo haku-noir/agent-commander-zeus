@@ -26,7 +26,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "作業場所の名前と場所。守りではない",
         "workspaces",
-        "id name kind path path_key repository_id made_from created_at archived_at",
+        "id name kind path path_key repository_id made_from making created_at archived_at",
     ),
     (
         "作業場所とProjectの対応。守りではない",
@@ -52,12 +52,12 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "会話の設定と、つながり。戻すと、どの会話も止まる",
         "threads",
-        "id title workspace_id profile_id provider model effort started_by forked_from forked_turn continued_by created_at archived_at",
+        "id title workspace_id profile_id provider model effort started_by forked_from forked_turn continued_by left_out created_at archived_at",
     ),
     (
-        "担当の結び付き。控えの時点に戻る",
+        "担当の結び付き。控えの時点に戻る。変わったことは、ほかの列で拾う",
         "thread_actors",
-        "thread_id actor attached_at detached_at",
+        "thread_id attached_at",
     ),
     (
         "戻すと、すべて終わらせる",
@@ -113,7 +113,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "現在地。追記だけで、版は外から指されない",
         "notes",
-        "thread_id version content author written_turn written_reads reflected at",
+        "thread_id version content author written_thread written_turn written_reads reflected at",
     ),
     ("渡した文。追記だけ", "given_texts", "id digest text at"),
     (

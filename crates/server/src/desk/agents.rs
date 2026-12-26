@@ -10,10 +10,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use acz_broker::Broker;
-use acz_rules::{MessageId, MessageOp, Provider, Reader as For, Stopper, ThreadId};
+use acz_rules::{Chooser, MessageId, MessageOp, Provider, Reader as For, Stopper, ThreadId};
 use acz_runner::{Request, Runner};
 use acz_store::{
-    Fresh, GivenItem, NewThread, Once, OpenError, Operation, Reader, TurnError, Ulid, Writer,
+    ActorWish, Applied, Fresh, GivenItem, NewThread, OpenError, Operation, Reader, Succeeding,
+    TurnError, Ulid, Writer,
 };
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -21,10 +22,12 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::Desk;
-use super::changes::thread;
+use super::changes::{Change, thread};
 use super::http::{Hub, Refused, bearer, blocking, waiting};
+use super::notes;
+use super::succeed::Succeeded;
 use super::talks::{Talks, settled};
+use super::{Desk, Here};
 
 pub use super::screens::Done;
 pub use acz_cli::ask::{Asked, Claims};
@@ -195,18 +198,48 @@ impl Acting<'_> {
         })
     }
 
-    /// 起動して、最初の依頼を送る。
-    /// `profile` は、Profileの名前。
+    /// 起動して、最初の依頼を送る。`profile` は、Profileの名前。`actor` は、付ける担当で、書かなければ初めの値。
     pub fn start(
         &self,
         new: &NewThread,
         profile: &str,
+        actor: Option<ActorWish>,
         confirm: bool,
         request: &str,
     ) -> Result<Done, Refused> {
-        self.once(|writer, operation| {
-            writer.start_thread(operation, self.me, new, profile, confirm, request)
-        })
+        let choosing = self.desk.choosing(actor);
+        let done = self.once(|writer, operation| {
+            writer.start_thread(
+                operation, self.me, new, profile, &choosing, confirm, request,
+            )
+        });
+        self.desk.actors.wake();
+        done
+    }
+
+    /// 起動した相手を、担当の登録を待たずに、担当なしで始める（7章）。
+    pub fn start_without_actor(&self, to: ThreadId) -> Result<Done, Refused> {
+        let done =
+            self.once(|writer, operation| writer.start_without_actor(operation, self.me, to));
+        done.map_err(|why| self.unseen(to, why))
+    }
+
+    /// 起動した相手の担当を続けるか、替える（7章）。相手は止まり、続きは、新しい会話が行う。
+    pub(super) fn succeed(&self, ask: &Succeeding<'_>, accept: bool) -> Result<Succeeded, Refused> {
+        let caller = self.caller();
+        let operation = Operation {
+            id: self.id,
+            name: self.name,
+            caller: &caller,
+            input: &self.input,
+        };
+        let ask = Succeeding {
+            by: Chooser::Agent(self.me),
+            choosing: self.desk.choosing(ask.choosing.wish.clone()),
+            ..ask.clone()
+        };
+        let done = self.desk.succeed(&operation, &ask, accept);
+        done.map_err(|why| self.unseen(ask.from, why))
     }
 
     /// 相手を止める（T12、T7）。応答の終わりは待たない。
@@ -254,10 +287,19 @@ impl Acting<'_> {
         format!("acz:thread/{}", thread(self.me))
     }
 
-    fn once<E: Into<Refused>>(
+    /// 相手のない操作。中で使うのは、[`Acting::me`] だけ
+    pub fn apply<E: Into<Refused>>(
         &self,
-        save: impl FnOnce(&mut Writer, &Operation<'_>) -> Result<Once, E>,
+        save: impl FnOnce(&mut Writer, &Operation<'_>) -> Result<Applied, E>,
     ) -> Result<Done, Refused> {
+        self.once(save)
+    }
+
+    /// 何度かに分けて保存する操作の、一回分。最後の一回を [`Acting::apply`] で行うまで、操作IDは残らない。
+    pub(super) fn save<T, E: Into<Refused>>(
+        &self,
+        save: impl FnOnce(&mut Writer, &Operation<'_>) -> Result<T, E>,
+    ) -> Result<T, Refused> {
         let caller = self.caller();
         let operation = Operation {
             id: self.id,
@@ -266,7 +308,32 @@ impl Acting<'_> {
             input: &self.input,
         };
         let save = |writer: &mut Writer| save(writer, &operation);
-        let done = settled(self.desk.talks.ask(|runner| runner.save(save)))?;
+        settled(self.desk.talks.ask(|runner| runner.save(save)))
+    }
+
+    /// 動いている間は変わらない、場所と口。
+    pub(super) fn here(&self) -> &Here {
+        &self.desk.here
+    }
+
+    /// このプロバイダが、今の現在地を読めるか。
+    pub fn reads_note(&self) -> Result<bool, Refused> {
+        let Some(provider) = &self.provider else {
+            return Ok(false);
+        };
+        Ok(notes::readable(self.desk, self.me, provider, false)?.is_some())
+    }
+
+    /// 会話の行のほかに変わったものを、画面に知らせる。
+    pub fn tell(&self, change: Change) {
+        self.desk.changes.tell(change);
+    }
+
+    fn once<R: Into<Done>, E: Into<Refused>>(
+        &self,
+        save: impl FnOnce(&mut Writer, &Operation<'_>) -> Result<R, E>,
+    ) -> Result<Done, Refused> {
+        let done = self.save(save)?;
         Ok(self.told(done.into()))
     }
 

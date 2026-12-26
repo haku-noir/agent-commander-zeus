@@ -169,6 +169,42 @@ impl Runner {
         self.ask(who, |reply| Msg::CloseLink { request, reply })
     }
 
+    /// プロバイダを替える。`work` は、DBを変えて、答えと、開いているCLIを閉じるかを返す。
+    pub fn switch<T: Send + 'static>(
+        &self,
+        who: ThreadId,
+        work: impl FnOnce(&mut Writer) -> (T, bool) + Send + 'static,
+    ) -> Result<T, Stopped> {
+        self.ask(who, |reply| {
+            Msg::Switch(Box::new(move |writer: &mut Writer| {
+                let (done, close) = work(writer);
+                let _ = reply.send(done);
+                close
+            }))
+        })
+    }
+
+    /// 止めた会話のCLIを、応答の終わりを待って閉じる。終わるのを待つのは [`Runner::still_going`]。
+    ///
+    /// 閉じ終わるまで、次を始めない。裏の処理と予約は失われる。
+    pub fn let_go(&self, who: ThreadId) {
+        if self.shared.seated().contains(&who) {
+            self.shared.tell(who, Msg::LetGo);
+        }
+    }
+
+    /// 会話の持ち主がいなければ、`work` を行う。いれば、行わずに `None`。
+    ///
+    /// 持ち主がいない間は、応答も、準備も、CLIもない。確かめるのと `work` を、DBの同じ鍵の中で行うので、間に動き
+    /// 出すことはない。後から着く持ち主は、`work` の後の様子を読む。
+    pub fn save_alone<T>(
+        &self,
+        who: ThreadId,
+        work: impl FnOnce(&mut Writer) -> T,
+    ) -> Result<Option<T>, Stopped> {
+        self.save(|writer| (!self.shared.seated().contains(&who)).then(|| work(writer)))
+    }
+
     /// 開いているCLIの、今の様子。ない会話は、開いていない。
     pub fn links(&self) -> HashMap<ThreadId, LinkState> {
         self.shared.links()

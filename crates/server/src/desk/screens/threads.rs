@@ -17,6 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use super::{Done, Range, number, provider, short};
+use crate::desk::actors::wish;
 use crate::desk::changes::Link;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::talks::settled;
@@ -50,14 +51,20 @@ struct Shown {
     thread: ThreadRow,
     /// CLIの様子。開いていなければ `null`
     link: Option<Link>,
+    /// 担当。WMHにつないでいなければ、欄ごと返さない
+    #[serde(flatten)]
+    seat: Option<super::actors::Seat>,
 }
 
 fn shown(screen: &Screen, rows: Vec<ThreadRow>) -> Vec<Shown> {
     let links = screen.desk.talks.ask(Runner::links).unwrap_or_default();
-    let rows = rows.into_iter().map(|thread| {
+    let pending = |row: &ThreadRow| row.holds.iter().any(|hold| hold.reason == "actor_pending");
+    let which = rows.iter().map(|row| (row.id.clone(), pending(row)));
+    let seats = super::actors::seats(&screen.desk, &which.collect::<Vec<_>>());
+    let rows = rows.into_iter().zip(seats).map(|(thread, seat)| {
         let who = thread.id.parse().ok().map(|id: Ulid| ThreadId(id.number()));
         let link = who.and_then(|who| links.get(&who)).map(Link::from);
-        Shown { thread, link }
+        Shown { thread, link, seat }
     });
     rows.collect()
 }
@@ -187,12 +194,18 @@ struct Add {
     /// この会話だけの値。書かなければ、Profileの値、プロバイダの初めの値の順。
     model: Option<String>,
     effort: Option<String>,
+    /// `new`、`none`、`wmh:actor/<ID>`。書かなければ、WMHにつないでいるときは新しい担当。
+    actor: Option<String>,
+    /// 新しい担当の名前。書かなければ、Profileの名前に番号を付ける。
+    actor_name: Option<String>,
 }
 
 async fn add(screen: Screen, Body(add): Body<Add>) -> Result<Json<Done>, Refused> {
     let id = number(&add.operation, "操作")?;
     let input = json!({ "workspace": add.workspace, "profile": add.profile, "title": add.title,
-                        "provider": add.provider, "model": add.model, "effort": add.effort });
+                        "provider": add.provider, "model": add.model, "effort": add.effort,
+                        "actor": add.actor, "actor_name": add.actor_name });
+    let wish = wish(add.actor.as_deref(), add.actor_name.as_deref())?;
     let workspace = number(&add.workspace, "作業場所")?;
     let profile = add.profile.as_deref().map(|id| number(id, "Profile"));
     let profile = profile.transpose()?;
@@ -208,6 +221,7 @@ async fn add(screen: Screen, Body(add): Body<Add>) -> Result<Json<Done>, Refused
             caller: &caller,
             input: &input,
         };
+        let choosing = screen.desk.choosing(wish);
         let add = |writer: &mut Writer| {
             let new = NewThread {
                 title,
@@ -217,11 +231,11 @@ async fn add(screen: Screen, Body(add): Body<Add>) -> Result<Json<Done>, Refused
                 model,
                 effort,
             };
-            writer.add_thread(&operation, &new)
+            writer.add_thread_with(&operation, &new, &choosing)
         };
         let done = settled(screen.desk.talks.ask(|runner| runner.save(add)))?;
         for one in made(&done) {
-            screen.desk.changes.thread(one);
+            screen.desk.chosen(one);
         }
         Ok::<_, Refused>(Json(done.into()))
     };
