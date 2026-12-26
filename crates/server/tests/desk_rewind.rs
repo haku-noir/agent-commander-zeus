@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use acz_fake_provider::SCRIPT_FILE;
 use acz_fake_provider::harness::Script;
 use acz_store::{NewThread, NewWorkspace, SystemSource, Writer};
@@ -41,6 +43,15 @@ fn preview(house: &House, to: u64) -> Value {
 fn rewind(house: &House, to: u64, seen: &Value, operation: &str) -> Told {
     let body = json!({ "operation": operation, "to": to, "seen": seen });
     house.change("POST", &house.thread("rewind"), &body)
+}
+
+/// 画面に出る接続の様子は、Turnを保存した少し後に替わる。
+fn until_idle(house: &House) {
+    let end = Instant::now() + LIMIT;
+    while house.get(&house.thread(""))["link"]["now"] != "idle" {
+        assert!(Instant::now() < end, "{}", house.picture());
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// これまでに開いたCLIの数。
@@ -91,7 +102,7 @@ fn what_is_rewound_never_reaches_the_provider_again() {
         assert_eq!(house.one(STATES), "completed sent");
         house.go("1.go");
         house.until(STATES, "completed completed");
-        assert_eq!(house.get(&house.thread(""))["link"]["now"], "idle");
+        until_idle(&house);
 
         let seen = preview(&house, 1);
         assert_eq!(seen["seen"]["turns"], json!([2]), "{seen}");
