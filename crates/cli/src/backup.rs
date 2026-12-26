@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::ENV_TOKEN;
 use crate::args::Args;
-use crate::ask::{Warning, given_op, knows_space, symbol};
+use crate::ask::{Warning, knows_space, symbol, tell_op};
 use crate::reply::{SPACE, contract, done, no_more};
 use crate::terminal::{Refused, Unanswered, places, post};
 
@@ -386,10 +386,12 @@ fn invalid(say: &str) -> Refused {
     Refused("invalid_input", format!("{say}\n{USAGE}"))
 }
 
-/// `op` には、変える操作の操作IDが決まったら入れる。断るときにも返すため。
+/// `op` には、変える操作の操作IDを告げたら入れる。断るときにも返すため。
 fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Reply, Refused> {
-    let given = args.value("--op").map(|_| given_op(args)).transpose()?;
-    *op = given;
+    let changes = matches!(operation, "create" | "restore" | "export");
+    if changes && args.value("--op").is_some() {
+        tell_op(args, op)?;
+    }
     if !knows_space(args) {
         return Err(Refused("unsupported", "領域は `main` だけを扱う".into()));
     }
@@ -428,15 +430,6 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
     }
     let input = input(args)?;
     let data = args.value("--data").map(PathBuf::from);
-    let mut change = || -> Result<Ulid, Refused> {
-        let found = match given {
-            Some(found) => found,
-            None => given_op(args)?,
-        };
-        eprintln!("op: {found}");
-        *op = Some(found);
-        Ok(found)
-    };
     match operation {
         "list" => {
             let root = places(data)?.data.at;
@@ -454,7 +447,7 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
         }
         "create" => {
             let by = args.value("--as").map(str::to_owned);
-            let operation = change()?.to_string();
+            let operation = tell_op(args, op)?.to_string();
             carry(data, Ask::Create { operation, by })
         }
         "export" => {
@@ -464,7 +457,7 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
             // 頼む先は、別のフォルダで動いている
             let to = std::path::absolute(to).map_err(|_| invalid("`--to` を読めない"))?;
             let by = args.value("--as").map(str::to_owned);
-            let operation = change()?.to_string();
+            let operation = tell_op(args, op)?.to_string();
             carry(data, Ask::Export { operation, by, to })
         }
         _ => {
@@ -485,16 +478,8 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
             let by = args.value("--as");
             let dry = args.has("--dry-run");
             let loss = args.has("--accept-loss") || input.accept_loss;
-            let op = if dry {
-                match given {
-                    Some(found) => found,
-                    None => given_op(args)?,
-                }
-            } else {
-                change()?
-            };
             let wish = Restoring {
-                op,
+                op: tell_op(args, op)?,
                 from: &from,
                 by,
                 accept_loss: loss,
