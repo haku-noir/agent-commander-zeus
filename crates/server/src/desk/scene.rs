@@ -20,6 +20,7 @@ use serde_json::json;
 use super::daily::Daily;
 use super::env::pick;
 use super::handover::{self, Dropped, Work};
+use super::peers::Product;
 use super::reopen::{Reopened, Reopener};
 use super::rules::{self, Now, Opened};
 use super::sources::{Ask, LIMIT};
@@ -154,6 +155,35 @@ impl TalkScene {
 }
 
 impl TalkScene {
+    /// 変化を読む。厳しくなったものがあれば真。読めなくても、最後に確かめた値で進む
+    fn hear(&self, product: Product, until: Instant) -> bool {
+        let until = until.checked_sub(MARGIN).unwrap_or(until);
+        let reader = Reader::open(&self.here.data).ok();
+        let caught = reader.map(|reader| self.reopener.catch_up(&reader, product, until));
+        matches!(caught, Some(Ok(caught)) if caught.tightened)
+    }
+
+    /// 控えから戻した後に、つないだ製品の値を、すべて読み直し終えたか。終わっていなければ、続きを読んでみる
+    fn read_after_restore(&self) -> Result<(), String> {
+        let failed = |error: TurnError| error.to_string();
+        let reader = Reader::open(&self.here.data).map_err(|error| error.to_string())?;
+        for product in self.reopener.unread(&reader).map_err(failed)? {
+            let until = Instant::now() + self.wait;
+            let caught = self.reopener.catch_up(&reader, product, until);
+            if caught.is_ok_and(|caught| caught.done) {
+                continue;
+            }
+            self.reopener
+                .tell_unread(&reader, product)
+                .map_err(failed)?;
+            return Err(format!(
+                "控えから戻した後の、{}の値をまだ読み直せていない。控えの後に送れなくなったものを、送ってしまうおそれがある",
+                product.shown()
+            ));
+        }
+        Ok(())
+    }
+
     /// 渡した元が、間に厳しくなっていたら `None`。値はもう保存したので、初めからやり直す。`again` なら、開き直さない
     fn prepare_once(&self, turn: &ToPrepare, again: bool) -> Result<Option<Ready>, PrepareError> {
         let is_second = again;
@@ -194,6 +224,8 @@ impl TalkScene {
         let was_read = session.map(was_read).transpose();
         let was_read = was_read.map_err(PrepareError::Materials)?.unwrap_or(false);
         let again = handover::again(session, was_read);
+        // 控えから戻した後は、値を読み直し終えるまで、どの会話も送らない
+        self.read_after_restore().map_err(PrepareError::Materials)?;
         // 準備の初めに確かめる。送れないか、確かめられない依頼と返信があれば、何も渡さない（ACZ-23、ACZ-24）
         let held = session.map(|session| session.id);
         let before =
@@ -315,7 +347,7 @@ impl TalkScene {
         };
         let knows = context.knowledge != Some(false);
         // 会話に入っているものの元も、同じ時間の中で開き直す（9章）。間に合わなければ、最後に確かめた値を使う
-        let (both, reopened) = std::thread::scope(|scope| {
+        let (both, reopened, heard) = std::thread::scope(|scope| {
             let reopen = || {
                 let until = ask.until.checked_sub(MARGIN).unwrap_or(ask.until);
                 self.reopener.reopen(&self.here.data, who, until)
@@ -334,9 +366,19 @@ impl TalkScene {
                 true => scope.spawn(reopen),
                 false => scope.spawn(places),
             });
+            // ほかの会話に渡したものの値も厳しくし、続けて開き直す分の順を決めるために、変化も読む
+            let heard = (!is_second && self.reopener.is_on())
+                .then(|| Product::ALL.map(|one| scope.spawn(move || self.hear(one, ask.until))));
             let both = self.here.sources.read(&ask, knows);
-            (both, reopen.map(|reopen| reopen.join()))
+            let heard = heard.is_some_and(|all| {
+                let all = all.into_iter().map(|one| one.join().unwrap_or(false));
+                all.fold(false, |any, one| any | one)
+            });
+            (both, reopen.map(|reopen| reopen.join()), heard)
         });
+        if heard {
+            return Ok(None);
+        }
         match reopened {
             Some(Ok(Ok(done))) if done.tightened => return Ok(None),
             Some(Ok(Err(_)) | Err(_)) => {

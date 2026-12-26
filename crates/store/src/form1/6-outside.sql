@@ -50,8 +50,11 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-29: 送る操作は消せない'); END;
 CREATE TABLE feed_positions (
     product    TEXT NOT NULL CHECK (product IN ('wmh', 'kbp')),
     purpose    TEXT NOT NULL CHECK (purpose IN ('inputs', 'visibility')),
-    position   TEXT NOT NULL,
+    -- visibility では、まだ取っていないか、changes を扱えない製品なら NULL
+    position   TEXT CHECK (position IS NOT NULL OR purpose = 'visibility'),
     updated_at TEXT NOT NULL,
+    -- 参照を全部開き直した時の、このDBの世代。今と違えば、控えから戻した後に、まだ読み終えていない
+    generation TEXT,
     PRIMARY KEY (product, purpose)
 ) STRICT, WITHOUT ROWID;
 

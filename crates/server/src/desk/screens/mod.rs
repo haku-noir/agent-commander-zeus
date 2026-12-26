@@ -30,7 +30,7 @@ pub(super) use threads::title_of;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use acz_store::{Applied, Item, Page, Ulid};
+use acz_store::{Applied, Item, Page, Ulid, Warning};
 use axum::{Router, middleware};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -80,6 +80,9 @@ pub struct Done {
     pub items: Vec<Item>,
     /// 前に受けた操作の送り直し。何も変えていない
     pub again: bool,
+    /// 行ったが、知っておいてほしいこと
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Warning>,
 }
 
 impl From<Applied> for Done {
@@ -88,7 +91,11 @@ impl From<Applied> for Done {
             Applied::First(items) => (items, false),
             Applied::Again(items) => (items, true),
         };
-        Self { items, again }
+        Self {
+            items,
+            again,
+            warnings: vec![],
+        }
     }
 }
 

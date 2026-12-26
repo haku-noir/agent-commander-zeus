@@ -16,20 +16,24 @@ use acz_store::{
 };
 use serde_json::{Value, json};
 
-use super::peers::{Call, Failed, Peers, Product, Reply};
+use super::peers::{Call, Failed, Mark, Peers, Product, Reply};
 use super::talks::Users;
 
 /// `resolve` に一度に渡せる参照の数。
 const AT_ONCE: usize = 50;
 /// 一つの製品を、同時に呼ぶ数。
 const WIDE: usize = 4;
-const INDEX: &str = "index";
+pub(super) const INDEX: &str = "index";
 
 #[derive(Clone, Default)]
 pub struct Reopener {
-    peers: Option<Peers>,
+    pub(super) peers: Option<Peers>,
     /// 値を保存する口。強く持つと、始め直せなくなる
-    runner: Arc<OnceLock<Users>>,
+    pub(super) runner: Arc<OnceLock<Users>>,
+    /// 製品ごとに、変化を読むのは一度に一つだけ
+    pub(super) reading: Arc<[Mutex<()>; 2]>,
+    /// `changes` を扱えない実行ファイル。入れ替わるまで呼ばない
+    pub(super) unable: Arc<Mutex<BTreeMap<&'static str, Option<Mark>>>>,
 }
 
 /// 開き直した結果。
@@ -41,14 +45,21 @@ pub struct Reopened {
     pub tightened: bool,
 }
 
-/// 一つの参照の、今の値。読めなければ `None`
-type Now = Option<Reread>;
+/// 一つの参照を開き直した答え。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Heard {
+    Value(Reread),
+    /// なくなっていたか、相手が扱えない参照。待っても値は決まらないので、最後に確かめた値を使う
+    Gone,
+    /// 答えがないか、今は確かめられない
+    Nothing,
+}
 
 impl Reopener {
     pub fn new(peers: Option<Peers>) -> Self {
         Self {
             peers,
-            runner: Arc::default(),
+            ..Self::default()
         }
     }
 
@@ -79,12 +90,7 @@ impl Reopener {
         if !reader.places_are_behind()? {
             return Ok(false);
         }
-        let runner = self.runner.get();
-        let save = |runner: &acz_runner::Runner| runner.save(acz_store::Writer::follow_places);
-        match runner.and_then(|runner| runner.ask(save)) {
-            Some(Ok(saved)) => saved,
-            _ => Err(StoreError::Busy.into()),
-        }
+        self.keep(acz_store::Writer::follow_places)
     }
 
     /// 会話の中身の元を開き直し、厳しくなった分を保存する。`until` までに返る。
@@ -116,6 +122,10 @@ impl Reopener {
             };
             of.entry(product.name()).or_default().push(one);
         }
+        // 時間が足りないときに、確かめてから長いものが残らないように
+        for all in of.values_mut() {
+            all.sort_by(|a, b| a.checked_at.cmp(&b.checked_at));
+        }
         let found = std::thread::scope(|scope| {
             let ask = |(name, all): (&'static str, Vec<OutsideOrigin>)| {
                 let by = by.as_deref();
@@ -135,7 +145,7 @@ impl Reopener {
                 oldest: None,
             };
             for (origin, now) in all {
-                if !matches!(now, Some(Reread::Now(_))) {
+                if !matches!(now, Heard::Value(Reread::Now(_))) {
                     unknown.count += 1;
                     let known = unknown.oldest.take();
                     unknown.oldest = match (known, origin.checked_at) {
@@ -143,36 +153,38 @@ impl Reopener {
                         (a, b) => a.or(b),
                     };
                 }
-                values.extend(now.map(|now| (origin.reference, now)));
+                if let Heard::Value(now) = now {
+                    values.push((origin.reference, now));
+                }
             }
             if unknown.count > 0 {
                 done.unconfirmed.push(unknown);
             }
         }
-        if !values.is_empty() {
-            let save = |writer: &mut acz_store::Writer| writer.reopened(&values);
-            let runner = self.runner.get();
-            let saved = runner.and_then(|runner| runner.ask(|runner| runner.save(save)));
-            done.tightened |= match saved {
-                Some(Ok(saved)) => saved?,
-                _ => return Err(StoreError::Busy.into()),
-            };
-        }
+        done.tightened |= self.save(&values)?;
         Ok(done)
     }
 
+    /// 厳しくなった分を保存する。厳しくなったものがあれば真
+    pub(super) fn save(&self, values: &[(String, Reread)]) -> Result<bool, TurnError> {
+        match values {
+            [] => Ok(false),
+            _ => self.keep(|writer| writer.reopened(values)),
+        }
+    }
+
     /// 一つの製品の分。50件ずつ、いくつかを同時に読む
-    fn look(
+    pub(super) fn look(
         &self,
         name: &str,
         all: Vec<OutsideOrigin>,
         by: Option<&str>,
         until: Instant,
-    ) -> Vec<(OutsideOrigin, Now)> {
+    ) -> Vec<(OutsideOrigin, Heard)> {
         let linked = |peers: &&Peers| peers.connected().is_linked(name);
         let peers = self.peers.as_ref().filter(linked);
         let (Some(peers), Some(product)) = (peers, Product::named(name)) else {
-            return all.into_iter().map(|one| (one, None)).collect();
+            return all.into_iter().map(|one| (one, Heard::Nothing)).collect();
         };
         let call = |words: &[&str]| {
             peers.call(
@@ -188,7 +200,7 @@ impl Reopener {
             )
         };
         let chunks = Mutex::new(all.chunks(AT_ONCE));
-        let found: Mutex<BTreeMap<String, Now>> = Mutex::default();
+        let found: Mutex<BTreeMap<String, Heard>> = Mutex::default();
         std::thread::scope(|scope| {
             for _ in 0..WIDE.min(all.len().div_ceil(AT_ONCE)) {
                 scope.spawn(|| {
@@ -209,7 +221,7 @@ impl Reopener {
         let mut found = found.into_inner().unwrap_or_else(PoisonError::into_inner);
         all.into_iter()
             .map(|one| {
-                let now = found.remove(&one.reference).flatten();
+                let now = found.remove(&one.reference).unwrap_or(Heard::Nothing);
                 (one, now)
             })
             .collect()
@@ -220,7 +232,7 @@ impl Reopener {
 fn resolve(
     some: &[&str],
     call: &(dyn Fn(&[&str]) -> Result<Reply, Failed> + Sync),
-) -> Vec<(String, Now)> {
+) -> Vec<(String, Heard)> {
     let words: Vec<&str> = ["resolve"].iter().chain(some).copied().collect();
     let reply = match call(&words) {
         Ok(reply) => reply,
@@ -232,6 +244,14 @@ fn resolve(
             return [a, b]
                 .into_iter()
                 .flat_map(|half| resolve(half, call))
+                .collect();
+        }
+        Err(Failed::Refused { code, .. })
+            if matches!(code.as_str(), "invalid_input" | "not_found") =>
+        {
+            return some
+                .iter()
+                .map(|one| ((*one).to_owned(), Heard::Gone))
                 .collect();
         }
         Err(_) => return vec![],
@@ -260,8 +280,10 @@ fn resolve(
                 .map(Reread::Now),
             "ok" if is_stale(reference) => value.map(Reread::Old),
             "ok" => value.map(Reread::Now),
+            "not_found" | "lost" => return Some((reference.to_owned(), Heard::Gone)),
             _ => None,
         };
+        let now = now.map_or(Heard::Nothing, Heard::Value);
         some.contains(&reference)
             .then(|| (reference.to_owned(), now))
     };

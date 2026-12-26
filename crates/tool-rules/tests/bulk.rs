@@ -134,6 +134,7 @@ fn reading_everything_below_is_always_asked_and_counted() {
     }
     for command in [
         "Get-ChildItem -Recurse | Get-Content",
+        "Get-ChildItem -Recurse -Exclude closed | Get-Content",
         "gci -r -Filter *.txt | ForEach-Object { Get-Content $_ }",
         "Get-ChildItem -Recurse -File | Where-Object Length | Select-String word",
         "Select-String -Path **/*.txt word",
@@ -141,6 +142,41 @@ fn reading_everything_below_is_always_asked_and_counted() {
         "git diff",
     ] {
         let act = run(command, Shell::PowerShell);
+        assert!(
+            is_guarded(&place.judged(&act)),
+            "{command}: {:?}",
+            place.judged(&act)
+        );
+        assert!(place.touches(&act), "{command}");
+    }
+}
+
+/// 除いたつもりで、除けていない書き方。どれも、本物の道具で読めることを確かめた
+#[test]
+fn an_exclusion_that_does_not_work_is_not_believed() {
+    let place = place();
+    for command in [
+        "rg word -g '!closed' -g '*'",
+        "rg word -g '!closed/**' -g '*.txt'",
+        "rg -g'!closed' -ig '*.txt' word",
+        "rg word --glob='!closed/**' --glob='*.txt'",
+        "rg word -g '!./a/closed'",
+        "rg word -g '!CLOSED'",
+        "rg word -g '!closed/*'",
+        "rg word a -g '!a/open'",
+        "grep -r word . --exclude-dir=CLOSED",
+        "grep -r word . --exclude-dir=./closed",
+        "grep -r word . --exclude-dir=a/closed",
+        "find . -not -path 'a/closed/*' -type f -exec cat {} +",
+        "find . -not -path './A/CLOSED/*' -type f -exec cat {} +",
+        "find . -not -path ./a/closed -type f -exec cat {} +",
+        "find . -not -name closed -type f -exec cat {} +",
+        "find . -name CLOSED -prune -o -type f -exec cat {} +",
+        "find a -path ./a/closed -prune -o -type f -exec cat {} +",
+        "git diff -- . ':!A/CLOSED'",
+        "git diff -- . ':!closed'",
+    ] {
+        let act = run(command, Shell::Posix);
         assert!(
             is_guarded(&place.judged(&act)),
             "{command}: {:?}",
@@ -197,6 +233,18 @@ fn a_narrowed_read_is_neither_asked_nor_counted() {
         "rg word -g '!closed'",
         "rg word -g '!a/closed/**'",
         "rg word -g '!a'",
+        "rg word -g '*.txt' -g '!a/closed/**'",
+        "rg word --iglob '!CLOSED'",
+        "rg word -g '!closed/'",
+        "rg word -g '!**/closed/**'",
+        "rg word a -g '!a/closed'",
+        "grep -r word . --exclude-dir=closed",
+        "grep -r word . --exclude-dir closed/",
+        "find . -not -path '*/closed/*' -type f -exec cat {} +",
+        "find . -ipath './A/CLOSED' -prune -o -type f -exec cat {} +",
+        "find a -not -path 'a/closed/*' -type f | xargs cat",
+        "git diff -- . ':(exclude,icase)A/CLOSED'",
+        "git diff -- . ':!./a/closed'",
         "cargo test 2>&1 | rg FAIL",
         "grep -n 'end$' src/c.rs",
         "sed -n '$p' src/c.rs",
@@ -216,7 +264,6 @@ fn a_narrowed_read_is_neither_asked_nor_counted() {
         "Get-ChildItem | Get-Content",
         "Get-ChildItem src -Recurse | Get-Content",
         "Get-ChildItem -Recurse",
-        "Get-ChildItem -Recurse -Exclude closed | Get-Content",
     ] {
         let act = run(command, Shell::PowerShell);
         assert!(

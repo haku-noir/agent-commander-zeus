@@ -469,7 +469,7 @@ impl From<OpenError> for Refused {
             OpenError::Invalid(_) => Self::invalid(error.to_string()),
             // 送れない会話は、ない会話と同じ
             OpenError::NotFound | OpenError::Withheld(_) => Self::not_found("その会話はない"),
-            OpenError::Untold => Self::unavailable_because(error.to_string()),
+            OpenError::Untold | OpenError::Unread => Self::unavailable_because(error.to_string()),
             OpenError::Store(error) => Self::broken(&error.sort()),
             OpenError::UnknownKind(_) => Self::broken("Open.UnknownKind"),
             OpenError::Resync => Self::broken("Open.Resync"),

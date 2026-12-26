@@ -93,6 +93,10 @@ pub enum OpenError {
     Withheld(For),
     #[error("会話の値のファイルに書き足せないので、制限のあるものは返しません")]
     Untold,
+    #[error(
+        "控えから戻した後の、WMHかKBPの確かめが終わっていないので、値を決められません。時間を置いて、もう一度試してください"
+    )]
+    Unread,
     #[error("渡された位置は、控えから戻す前のもの。全体を読み直してください")]
     Resync,
     #[error(transparent)]
@@ -115,7 +119,7 @@ impl OpenError {
             Self::UnknownKind(_) => "unsupported",
             Self::NotFound => "not_found",
             Self::Withheld(_) => "withheld",
-            Self::Untold => "unavailable",
+            Self::Untold | Self::Unread => "unavailable",
             Self::Resync => "resync",
             Self::Store(error) => error.code(),
         }
@@ -242,6 +246,7 @@ impl Reader {
                 "参照は、1件から50件までを渡してください",
             ));
         }
+        self.is_settled(reading)?;
         let targets = refs.iter().map(|one| Ok((one, target(one)?)));
         let targets: Vec<_> = targets.collect::<Result<_, OpenError>>()?;
         let shot = self.conn.unchecked_transaction()?;
@@ -293,6 +298,17 @@ struct Item {
     /// `Some(None)` は、担当のない会話
     actor: Option<Option<String>>,
     turns: Option<Value>,
+}
+
+impl Reader {
+    /// 控えから戻した後に、値を読み直し終えるまでは、緩い値を返し得る。値を決めずに断る（製品間の約束の4章）
+    fn is_settled(&self, reading: &Reading) -> Result<(), OpenError> {
+        let unread = match reading.reader {
+            For::Human => vec![],
+            _ => self.unread_products().map_err(status::store)?,
+        };
+        unread.is_empty().then_some(()).ok_or(OpenError::Unread)
+    }
 }
 
 impl Shot<'_> {
