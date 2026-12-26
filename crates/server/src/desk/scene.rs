@@ -5,25 +5,32 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{Provider, Reader as For, ThreadId, TurnNo, wanted};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Remind, Reminder, Scene, ToPrepare};
 use acz_store::{
-    Again, CutTurn, Programs, Reader, SentLetter, Session, SharedRow, Switching, TurnError, Ulid,
-    Writer,
+    Again, CutTurn, Notice, Programs, Reader, SentLetter, Session, SharedRow, Switching, TurnError,
+    Ulid, Writer,
 };
 use acz_workspace_git::{Reading, Snapshot};
+use serde_json::json;
 
 use super::daily::Daily;
 use super::env::pick;
 use super::handover::{self, Dropped, Work};
+use super::reopen::Reopener;
 use super::rules::{self, Now, Opened};
 use super::sources::{Ask, LIMIT};
 use super::{Here, Keys, asks, letters, succeed};
 
 mod remind;
+
+/// 準備で元を開き直すとき、返す前に残す時間。
+const MARGIN: Duration = Duration::from_millis(250);
+/// 利用上限の自動の切替で、元を開き直すのを待つ上限。
+const UNASKED: Duration = Duration::from_secs(5);
 
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
 #[derive(Clone)]
@@ -74,6 +81,10 @@ pub struct TalkScene {
     keys: Keys,
     /// 日ごとの控え。なければ、作らない
     daily: Option<Daily>,
+    /// 元の値を開き直す口
+    reopener: Reopener,
+    /// 準備で、WMHとKBPを待つ上限
+    wait: Duration,
     /// 送る前の作業フォルダの様子。Turnが終わったら、比べて捨てる
     watched: Mutex<HashMap<(ThreadId, TurnNo), (Reading, Snapshot)>>,
 }
@@ -92,12 +103,20 @@ impl TalkScene {
             reader: Mutex::new(reader),
             keys,
             daily: None,
+            reopener: Reopener::default(),
+            wait: LIMIT,
             watched: Mutex::default(),
         }
     }
 
     pub fn with_daily(mut self, daily: Daily) -> Self {
         self.daily = Some(daily);
+        self
+    }
+
+    /// `wait` は、準備でWMHとKBPを待つ上限（設定の `prepare_wait_seconds`）
+    pub fn with_reopener(mut self, reopener: Reopener, wait: Duration) -> Self {
+        (self.reopener, self.wait) = (reopener, wait);
         self
     }
 
@@ -134,14 +153,10 @@ impl TalkScene {
     }
 }
 
-impl Scene for TalkScene {
-    fn before_turn(&self, writer: &mut Writer) {
-        if let Some(daily) = &self.daily {
-            daily.before_turn(writer);
-        }
-    }
-
-    fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError> {
+impl TalkScene {
+    /// 渡した元が、間に厳しくなっていたら `None`。値はもう保存したので、初めからやり直す。`again` なら、開き直さない
+    fn prepare_once(&self, turn: &ToPrepare, again: bool) -> Result<Option<Ready>, PrepareError> {
+        let is_second = again;
         let who = turn.thread;
         let cannot = |why: &str| PrepareError::CannotStart(why.into());
         let found = self.read(|reader| {
@@ -284,16 +299,34 @@ impl Scene for TalkScene {
             provider: &provider,
             wants: wanted(scene).work,
             session: held,
-            until: Instant::now() + LIMIT,
+            until: Instant::now() + self.wait,
             task: None,
         };
-        let both = self
-            .here
-            .sources
-            .read(&ask, context.knowledge != Some(false));
+        let knows = context.knowledge != Some(false);
+        // 会話に入っているものの元も、同じ時間の中で開き直す（9章）。間に合わなければ、最後に確かめた値を使う
+        let (both, reopened) = std::thread::scope(|scope| {
+            let reopen = || {
+                let until = ask.until.checked_sub(MARGIN).unwrap_or(ask.until);
+                self.reopener.reopen(&self.here.data, who, until)
+            };
+            let reopen = (!is_second && self.reopener.is_on()).then(|| scope.spawn(reopen));
+            let both = self.here.sources.read(&ask, knows);
+            (both, reopen.map(|reopen| reopen.join()))
+        });
+        match reopened {
+            Some(Ok(Ok(done))) if done.tightened => return Ok(None),
+            Some(Ok(Err(_)) | Err(_)) => {
+                let why = "会話に入っているものの、今の値を保存できない";
+                return Err(PrepareError::Materials(why.into()));
+            }
+            _ => {}
+        }
         let work = Work::of(both, &own, &|value| value.allows(&provider));
         if work.denied {
-            let why = format!("この会話のTaskを、{provider} に送ってよいか確かめられない");
+            let why = match work.forbidden {
+                true => format!("この会話のTaskは、{provider} に送れない設定になっている"),
+                false => format!("この会話のTaskを、{provider} に送ってよいか確かめられない"),
+            };
             let inputs = vec![];
             return Err(PrepareError::ConfirmSend { why, inputs });
         }
@@ -303,6 +336,15 @@ impl Scene for TalkScene {
             return Err(PrepareError::Materials(format!(
                 "Taskを取得できない：{why}"
             )));
+        }
+        if let Some(at) = &work.last_checked {
+            let (thread, turn) = (Ulid::from_number(who.0), turn.turn.0);
+            self.reopener.tell(&Notice {
+                kind: "task_unchecked".into(),
+                thread: Some(who),
+                body: json!({ "turn": turn, "checked_at": at, "why": work.unread }),
+                once: Some(format!("task_unchecked:{thread}/{turn}")),
+            });
         }
         let ask_note = handover::ask_for_note(&rules, unreflected);
         let around = handover::Around {
@@ -326,7 +368,7 @@ impl Scene for TalkScene {
             None => given.extend(rules::given(rules, false)),
         }
         self.look(who, turn.turn, &cwd);
-        Ok(Ready {
+        Ok(Some(Ready {
             open: OpenAs {
                 env: self.env(&names, self.here.given(who, &provider, actor.as_deref())),
                 provider,
@@ -347,7 +389,23 @@ impl Scene for TalkScene {
             profile: Some((profile, now.profile.version)),
             shared,
             local,
-        })
+        }))
+    }
+}
+
+impl Scene for TalkScene {
+    fn before_turn(&self, writer: &mut Writer) {
+        if let Some(daily) = &self.daily {
+            daily.before_turn(writer);
+        }
+    }
+
+    fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError> {
+        if let Some(ready) = self.prepare_once(turn, false)? {
+            return Ok(ready);
+        }
+        let ready = self.prepare_once(turn, true)?;
+        ready.ok_or_else(|| PrepareError::Materials("元の値が、確かめる間に変わった".into()))
     }
 
     fn remind(&self, to: Remind<'_>) -> Result<Reminder, String> {
@@ -355,7 +413,10 @@ impl Scene for TalkScene {
     }
 
     fn switch_check(&self, who: ThreadId, to: &str) -> Option<Switching> {
-        self.read(|reader| reader.switch_unasked(who, to))
+        // 探す係が待つ間、ほかの会話も始まらない。画面の切替より短くする
+        let until = Instant::now() + UNASKED;
+        let reopened = self.reopener.reopen(&self.here.data, who, until).ok()?;
+        self.read(|reader| reader.switch_unasked(who, to, reopened.unconfirmed))
             .ok()
             .flatten()
     }

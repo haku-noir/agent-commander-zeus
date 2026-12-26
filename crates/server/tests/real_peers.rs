@@ -49,6 +49,8 @@ impl Real {
             kbp.display()
         );
         let rest = rest.replace("[programs]\n", &set);
+        // 混んだPCでも、準備の間に読み終えられるように。速さは、別に測る
+        let rest = rest.replace("[intervals]\n", "[intervals]\nprepare_wait_seconds = 30\n");
         std::fs::write(house.at("conf/rest.toml"), rest).unwrap();
         // 渡し忘れがあっても、利用者のデータには届かない
         for name in [
@@ -402,6 +404,162 @@ fn a_task_and_knowledge_reach_the_receiver_and_its_records_say_where() {
     eprintln!("20回のうち、両方を読めた数：{read}");
     assert!(read > 0);
     eprintln!("Taskと知識を読む時間：{}", times(took));
+}
+
+/// 会話が読んで引いた文書と知識を、利用者が後からCodexに送れなくする。替える前に見つかり、抜いて替えれば、中身は渡らない。
+/// 元が多いときの時間も測る
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn acz_22_what_was_closed_later_does_not_reach_codex() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let run = |argv: &[&str]| json!({ "do": "run", "argv": argv });
+    let kind = Kind::Claude;
+    let script = kind.begin(Script::new().with(launch(1)));
+    let script = kind.begin(script.with(text("一番の返答")).then("complete"));
+    let script = script
+        .with(run(&["wmh", "show", "<doc.txt", "--json"]))
+        .with(run(&["kbp", "open", "<known.txt", "--json"]))
+        .with(text("秘密を引いた返答"))
+        .then("complete");
+    let script = Kind::Codex.begin(script.with(launch(2)));
+    house.set_script(&script.with(text("三番の返答")).then("complete"));
+    let _live = house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let index = json!({ "name": "索引作り", "kind": "automation" });
+    let index = real.made("wmh", &["actor", "add", "--as", &admin], index);
+    let data = house.root.path().to_string_lossy().into_owned();
+    let people = json!({ "admin": admin, "automation": index });
+    real.run("kbp", &["init", "--data", &data], people);
+    real.post("/api/v1/products/kbp/link", json!({}));
+    let shared = ["--as", &admin, "--for", "human"];
+    let doc = |n: u32| {
+        let new =
+            json!({ "title": format!("架空の文書{n}"), "body": "架空の本文", "state": "current" });
+        real.made("wmh", &[&["doc", "add"], &shared[..]].concat(), new)
+    };
+    let secret = doc(0);
+    let new = json!({ "action": "new", "about": "変更", "reason": "理由", "kind": "知見", "support": "仮説",
+        "impact": "通常", "title": "架空の知識", "summary": "要点", "applies_when": "架空の場面",
+        "exceptions": ["架空の例外"], "checked_scope": "架空の範囲", "body": "架空の本文",
+        "topics": ["写真"], "cues": ["写真"] });
+    let known = real.run(
+        "kbp",
+        &[&["proposal", "add", "--accept"], &shared[..]].concat(),
+        new,
+    );
+    let known = known["items"][1]["ref"].as_str().unwrap().to_owned();
+    std::fs::write(house.at("work/doc.txt"), &secret).unwrap();
+    std::fs::write(house.at("work/known.txt"), &known).unwrap();
+
+    let new = json!({ "workspace": house.one("SELECT id FROM workspaces"), "actor": "new",
+        "actor_name": "担当1", "provider": "claude" });
+    let made = real.post("/api/v1/threads", new);
+    let thread = made["items"][0]["ref"].as_str().unwrap();
+    let thread = thread.rsplit('/').next().unwrap();
+    house.until("SELECT count(*) FROM thread_actors", "1");
+    let say = |words: &str, turn: u32| {
+        let path = format!("/api/v1/threads/{thread}/inputs");
+        real.post(&path, json!({ "text": words }));
+        let state = format!("SELECT group_concat(state) FROM turns WHERE number = {turn}");
+        house.until(&state, "completed");
+    };
+    say("一番の依頼", 1);
+    say("二番の依頼", 2);
+    let opened = "SELECT group_concat(ref) FROM given_items WHERE how = 'opened'";
+    let opened = house.one(opened);
+    assert!(
+        opened.contains(&secret) && opened.contains(&known),
+        "{opened}"
+    );
+    house.until("SELECT count(*) > 0 FROM turn_files WHERE turn = 2", "1");
+    let path = format!("/api/v1/threads/{thread}/switch");
+    let check = || house.get(&format!("{path}?provider=codex"));
+    let fine = check();
+    assert_eq!(
+        (&fine["blocked"], &fine["unconfirmed"]),
+        (&json!([]), &json!([])),
+        "{fine}"
+    );
+
+    let close =
+        json!({ "ai": serde_json::from_str::<Value>(NO_CODEX).unwrap(), "reason": "架空のわけ" });
+    real.run(
+        "wmh",
+        &[&["visibility", &secret, "--expect", "1"], &shared[..]].concat(),
+        close,
+    );
+    let only = |seen: &Value| seen["blocked"] == json!([2]) && seen["unconfirmed"] == json!([]);
+    let seen = check();
+    assert!(only(&seen), "{seen}");
+    let answer = |seen: &Value, answer: &str| {
+        house.change(
+            "POST",
+            &path,
+            &json!({ "operation": new_operation(), "provider": "codex",
+            "check": seen["check"], "answer": answer }),
+        )
+    };
+    assert_eq!(answer(&fine, "go").status, 409);
+    assert_eq!(answer(&seen, "go").status, 409);
+    // 知識も、同じように見つかる
+    let hide = [
+        "visibility",
+        &known,
+        "--ai",
+        "allow,codex=deny",
+        "--reason",
+        "架空のわけ",
+    ];
+    real.run("kbp", &[&hide[..], &shared].concat(), Value::Null);
+    let row =
+        |reference: &str| format!("SELECT enforced_ai FROM given_items WHERE ref = '{reference}'");
+    let seen = check();
+    assert!(only(&seen), "{seen}");
+    assert_eq!(
+        (house.one(&row(&secret)), house.one(&row(&known))),
+        (NO_CODEX.into(), NO_CODEX.into())
+    );
+    let told = answer(&seen, "cut");
+    assert_eq!(told.status, 200, "{told:?}");
+    let before = house.records.of("stdin").len();
+    say("三番の依頼", 3);
+    let got: String = house.records.of("stdin")[before..]
+        .iter()
+        .map(Value::to_string)
+        .collect();
+    assert!(
+        got.contains("一番の返答") && !got.contains("秘密を引いた返答"),
+        "{got}"
+    );
+
+    // 元が多いとき。半分ずつ、WMHの文書とKBPの投入にする
+    let mut count = 0;
+    for most in [100, 500] {
+        while count < most {
+            count += 2;
+            let entry = json!({ "body": format!("架空の気づき{count}") });
+            let entry = real.made("kbp", &[&["capture"], &shared[..]].concat(), entry);
+            for reference in [doc(count), entry] {
+                house.sql(&format!(
+                    "INSERT INTO given_items (thread_id, turn, position, how, ref, source_ai, source_checked_at, enforced_ai)
+                     SELECT '{thread}', 1, max(position) + 1, 'opened', '{reference}', '{{\"all\":\"allow\"}}', 'x', '{{\"all\":\"allow\"}}'
+                     FROM given_items WHERE turn = 1"
+                ));
+            }
+        }
+        let took = (0..10).map(|_| {
+            let began = Instant::now();
+            let seen = check();
+            assert_eq!(seen["unconfirmed"], json!([]), "{seen}");
+            began.elapsed()
+        });
+        eprintln!(
+            "元が{most}件の会話を確かめる時間：{}",
+            times(took.collect())
+        );
+    }
 }
 
 /// 会話が本物のWMHに問いを出し、利用者が端末で答えると、その会話に、中身が一度だけ届く。質問返しと確定も、それぞれ届く

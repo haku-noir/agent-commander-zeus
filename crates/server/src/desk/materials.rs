@@ -59,7 +59,8 @@ fn value(ai: &Value) -> Checked {
     }
 }
 
-/// 送れない相手に、Taskの中身と、送れないことのほかを言わない。
+/// 送れない相手に、Taskの中身と、送れないことのほかを言わない。どのプロバイダに送れるかは分からないので、どこにも送れない
+/// ものとする
 fn withheld(task: &OpenTask) -> Read<Task> {
     Read {
         what: Task {
@@ -68,7 +69,10 @@ fn withheld(task: &OpenTask) -> Read<Task> {
             parts: vec![],
             unchecked: None,
         },
-        value: Checked::default(),
+        value: Checked {
+            source: None,
+            enforced: json!({ "all": "deny" }).to_string().parse().ok(),
+        },
     }
 }
 

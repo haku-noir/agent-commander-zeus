@@ -594,6 +594,8 @@ WHEN OLD.stage = 'closed' AND (NEW.stage, NEW.ending, NEW.closed_at, NEW.accepte
      IS NOT (OLD.stage, OLD.ending, OLD.closed_at, OLD.accepted_at)
 BEGIN SELECT RAISE(ABORT, 'messages: 終わった段階は変えられない'); END;
 
+CREATE INDEX messages_task ON messages (task_ref) WHERE task_ref IS NOT NULL;
+
 CREATE TRIGGER messages_no_delete BEFORE DELETE ON messages
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: メッセージの行は消せない'); END;
 
@@ -690,6 +692,8 @@ CREATE TABLE turn_inputs (
 CREATE INDEX turn_inputs_turn ON turn_inputs (thread_id, turn, kind, from_thread, message_id, about_turn,
     approval_id, delivery, token, steer_state, carried, resent_from, withdrawn_at);
 CREATE INDEX turn_inputs_message ON turn_inputs (message_id) WHERE message_id IS NOT NULL;
+-- 元の値を開き直したとき、同じ元のものをすべて直す
+CREATE INDEX turn_inputs_origin ON turn_inputs (origin_ref) WHERE origin_ref IS NOT NULL;
 CREATE INDEX turn_inputs_approval ON turn_inputs (approval_id) WHERE approval_id IS NOT NULL;
 CREATE INDEX turn_inputs_resent ON turn_inputs (resent_from) WHERE resent_from IS NOT NULL;
 

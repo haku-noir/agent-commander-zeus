@@ -24,6 +24,11 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::ai::{Access, AiValue};
 use crate::{StoreError, Ulid, clearances, digest};
 
+mod origins;
+
+pub use origins::{OutsideOrigin, Reread};
+pub(crate) use origins::{origins, reopened};
+
 fn access(value: Access) -> acz_rules::Access {
     match value {
         Access::Allow => acz_rules::Access::Allow,

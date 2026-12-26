@@ -96,8 +96,12 @@ pub struct Work {
     withheld: Vec<String>,
     /// Taskを、このプロバイダに送れない。
     pub denied: bool,
+    /// `denied` のうち、送れないと分かっている。偽なら、確かめられない
+    pub forbidden: bool,
     /// Taskを取得できなかったわけ。
     pub unread: Option<String>,
+    /// 前に渡したTaskを渡すとき、その値を最後に確かめた時刻。
+    pub last_checked: Option<String>,
 }
 
 /// 使う値。相手の値を初めて読んだときは、そのまま使う。
@@ -117,6 +121,7 @@ impl Work {
         let put = |work: &mut Self, read: Read<Task>, unchecked: Option<String>| {
             let value = settled(read.value);
             work.denied = !fine(&value);
+            work.forbidden = work.denied && value.enforced.is_some();
             let what = Task {
                 unchecked,
                 ..read.what
@@ -133,7 +138,19 @@ impl Work {
             Some(Err(Unread { why, last })) => {
                 work.unread = Some(why.clone());
                 match last {
-                    Some(last) => put(&mut work, *last, Some(why)),
+                    Some(last) => {
+                        let at = last
+                            .value
+                            .source
+                            .as_ref()
+                            .map(|(_, at)| acz_store::time_text(at.0));
+                        let words = match &at {
+                            Some(at) => format!("{why}。最後に確かめたのは {at}"),
+                            None => why,
+                        };
+                        put(&mut work, *last, Some(words));
+                        work.last_checked = at.filter(|_| !work.denied);
+                    }
                     None => work.task = Some(Err(why)),
                 }
             }

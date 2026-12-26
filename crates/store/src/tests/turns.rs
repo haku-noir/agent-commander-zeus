@@ -27,6 +27,7 @@ mod notes;
 mod places;
 mod profiles;
 mod pushed;
+mod reopen;
 mod restored;
 mod restored_actors;
 mod running;

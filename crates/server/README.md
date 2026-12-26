@@ -70,6 +70,8 @@
 | `POST …/inputs` | `text`、`now` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む |
 | `POST …/inputs/{入力}/withdraw` | | まだ送っていない入力を取り下げる |
 | `POST …/inputs/{入力}/withhold` | | 送ってよいか確かめられない依頼か返信（`holds` が `confirm_send`）を、届けないと決める。確認待ちも外れ、送り手には、断りか、届けられなかったことだけが届く |
+| `GET …/switch` | `provider`、`allow`（応答の番号を `,` で区切る） | プロバイダを替えられるかを確かめる。会話の中身の元を、WMHとKBPで開き直してから答えるので、10秒までかかる。送れない応答（`blocked`、`first_blocked`、`sources`）、そのうち見ても渡せないもの（`unverified`）、「ここまで」の番号（`until`）と抜く範囲（`leave_out`）、その間に変わったファイル（`files`、`outside`）、会話の値そのものが送れないか（`thread_denied`）、確かめの印（`check`）を返す。`unconfirmed` は、今の値を確かめ直せず、最後に確かめた値を使ったもの。製品（`product`）ごとの件数（`count`）と、いちばん古い確かめの時刻（`oldest`。覚えていなければ `null`） |
+| `POST …/switch` | `provider`、`check`、`answer`（`go`、`cut`、`stay`）、`allow`（番号の並び） | 替える。もう一度開き直し、見せたものと違えば `conflict`。`cut` は、送れるところまでで続ける |
 | `POST …/stop` | | 応答をやめさせ、次を始めない |
 | `POST …/close` | | 使っていないCLIを閉じる。裏の処理と予約は失われる（`link.kept`） |
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |

@@ -15,6 +15,7 @@
 //! | `contract` | 約束の版 |
 //! | `wait_ms` | 答える前に待つ |
 //! | `hang` | 子を起動し、どちらも終わらない。子の番号は `fake-<名前>.child` に書く |
+//! | `reads` | 会話の値のファイルに、1件ずつ書き足す |
 //! | `flood` | このバイト数を出す |
 //!
 //! 呼ばれたことは、`fake-<名前>.calls` に、一回一つのファイルで残す。鍵は書かない。
@@ -119,6 +120,14 @@ pub fn run(name: &str) {
     };
     if let Some(wait) = say["wait_ms"].as_u64() {
         std::thread::sleep(Duration::from_millis(wait));
+    }
+    // 本物と同じに、返すものの参照と値を、会話の値のファイルに書き足す
+    let values = std::env::var(format!("{}_AI", name.to_uppercase())).unwrap_or_default();
+    if let (Some(reads), Some(file)) = (say["reads"].as_array(), values.strip_prefix('@')) {
+        let mut file = std::fs::File::options().append(true).open(file).unwrap();
+        for line in reads {
+            file.write_all(format!("{line}\n").as_bytes()).unwrap();
+        }
     }
     if say["hang"] == true {
         // 標準出力を持ったままの子が残る

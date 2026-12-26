@@ -322,9 +322,9 @@ fn acz_49_another_version_is_not_called() {
     assert!(place.called("wmh", "brief").is_empty() && place.called("kbp", "match").is_empty());
 }
 
-/// 送れないTaskは、値のないものとして返し、送る前に止まるようにする。わけも題も言わない
+/// 送れないTaskは、どこにも送れないものとして返し、送る前に止まるようにする。わけも題も言わない
 #[test]
-fn acz_23_a_withheld_task_has_no_value() {
+fn acz_23_a_withheld_task_is_closed() {
     let refuse = json!({ "brief": { "error": ["withheld", "架空の秘密の題"], "exit": 1 } });
     let place = Place::new(&refuse, &known());
     let both = place.read(Wants::All);
@@ -333,7 +333,9 @@ fn acz_23_a_withheld_task_has_no_value() {
     };
     assert_eq!(read.what.reference, format!("{TASK}@2"));
     assert_eq!(text(&read.what), "");
-    assert!(read.value.source.is_none() && read.value.enforced.is_none());
+    // どのプロバイダに送れるかは分からないので、どこにも送れないものにする
+    let value = read.value.enforced.as_ref().unwrap();
+    assert_eq!(value.to_string(), r#"{"all":"deny"}"#);
     // 知識を探す手がかりにもしない
     let input = place.called("kbp", "match")[0]["input"].to_string();
     assert!(!input.contains("秘密"), "{input}");

@@ -98,7 +98,7 @@ pub use screen::{
 };
 pub use session::Session;
 pub use succeed::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
-pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching};
+pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching, Unconfirmed};
 pub use usage::{Total, Totals};
 pub use value::ThreadValue;
 pub(crate) use value_file::{ValueFiles, clear_value_files};

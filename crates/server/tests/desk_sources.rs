@@ -212,6 +212,11 @@ fn acz_20_a_task_that_cannot_be_read_is_never_called_absent() {
     let ready = stage.prepare("user").unwrap();
     let text = &ready.input.text;
     assert!(text.contains("今は確かめられない：WMHにつながらない") && text.contains("架空の仕事"));
+    // いつ確かめた値かも示す
+    assert!(
+        text.contains("最後に確かめたのは 1970-01-01T00:00:00.000Z"),
+        "{text}"
+    );
     stage.task(unread(None));
     let ready = stage.prepare("user").unwrap();
     assert!(
@@ -227,12 +232,12 @@ fn acz_20_a_task_that_cannot_be_read_is_never_called_absent() {
 #[test]
 fn acz_23_a_task_that_cannot_be_sent_stops_the_turn() {
     let stage = Stage::new();
-    for ai in [NO_CLAUDE, ""] {
+    // 利用者には、送れない設定なのか、確かめられないのかを分けて示す
+    for (ai, words) in [(NO_CLAUDE, "送れない設定"), ("", "確かめられない")] {
         stage.task(Ok(task(ai)));
-        let got = stage.prepare("user");
-        assert!(
-            matches!(got, Err(PrepareError::ConfirmSend { .. })),
-            "{ai} {got:?}"
-        );
+        let Err(PrepareError::ConfirmSend { why, .. }) = stage.prepare("user") else {
+            panic!("{ai} 送ってしまう");
+        };
+        assert!(why.contains(words) && why.contains("claude"), "{why}");
     }
 }

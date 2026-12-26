@@ -125,7 +125,8 @@ impl Limits {
         let mut switched = None;
         for (limit, others) in std::mem::take(&mut self.switches) {
             let (who, turn) = limit;
-            let mut unsendable = false;
+            // 替えられなかったわけ。確かめ直せれば替えられる候補があれば、そちらを知らせる
+            let mut why = None;
             for to in others
                 .iter()
                 .filter(|to| shared.connectors.contains_key(*to))
@@ -134,7 +135,10 @@ impl Limits {
                     continue;
                 };
                 if !found.goes() {
-                    unsendable = true;
+                    why = match found.is_only_unconfirmed() {
+                        true => Some("unconfirmed"),
+                        false => why.or(Some("unsendable")),
+                    };
                     continue;
                 }
                 if !shared
@@ -150,11 +154,11 @@ impl Limits {
                         shared.tell(who, Msg::Switch(Box::new(|_| true)));
                     }
                 }
-                unsendable = false;
+                why = None;
                 break;
             }
-            if unsendable {
-                let notice = not_switched(who, turn);
+            if let Some(why) = why {
+                let notice = not_switched(who, turn, why);
                 shared.db.ask(|writer| writer.tell_user(&notice))?;
             }
         }
@@ -306,11 +310,11 @@ impl Limits {
 }
 
 /// 代わりの候補に、送れないものがあるので替えない知らせ。一つの上限では一度だけ。
-fn not_switched(who: ThreadId, turn: TurnNo) -> Notice {
+fn not_switched(who: ThreadId, turn: TurnNo, why: &str) -> Notice {
     Notice {
         kind: "provider_not_switched".into(),
         thread: Some(who),
-        body: json!({ "turn": turn.0, "why": "unsendable" }),
+        body: json!({ "turn": turn.0, "why": why }),
         once: Some(format!("provider_not_switched:{:032x}/{}", who.0, turn.0)),
     }
 }

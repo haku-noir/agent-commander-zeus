@@ -79,7 +79,7 @@ fn refer(writer: &mut Writer, turn: u64, of: &str) {
 
 fn found(place: &Place, to: &str, allow: &[u64]) -> Switching {
     let reader = Reader::open(&place.root).unwrap();
-    reader.switch_check(A, to, allow).unwrap().unwrap()
+    reader.switch_check(A, to, allow, vec![]).unwrap().unwrap()
 }
 
 fn blocked(place: &Place) -> Vec<u64> {
