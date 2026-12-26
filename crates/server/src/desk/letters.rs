@@ -368,7 +368,13 @@ fn words(input: &InputText) -> String {
                 Some("thread_gone") => "相手の会話が片付けられた",
                 _ => "利用者が取り下げた",
             };
-            format!("{what} は、{why}ので、終わった。返事は来ない。返すこともできない。")
+            match about.received {
+                true => {
+                    format!("{what} は、{why}ので、終わった。返事は来ない。返すこともできない。")
+                }
+                // 送り手には、断りとして伝える
+                false => format!("{what} は、{why}ので、断られた扱いで終わった。返事は来ない。"),
+            }
         }
         "undelivered" => {
             format!("{what} への相手の返信は、届けられなかった。どう進めるかは、利用者に尋ねる。")
@@ -527,6 +533,23 @@ mod tests {
             let got = say(kind, about("question", true));
             assert!(got.contains(&Ulid::from_number(7).to_string()), "{got}");
             assert!(got.starts_with("[ACZからの知らせ"), "{got}");
+        }
+        // 終わった知らせは、送り手には断りとして伝え、返し方の話をしない
+        for (ending, why) in [
+            ("user_dropped", "利用者が取り下げた"),
+            ("thread_gone", "相手の会話が片付けられた"),
+        ] {
+            let closed = |received| About {
+                ending: Some(ending.into()),
+                ..about("request", received)
+            };
+            let sender = say("closed", closed(false));
+            assert!(
+                sender.contains(why) && sender.contains("断られた"),
+                "{sender}"
+            );
+            assert!(!sender.contains("返すこと"), "{sender}");
+            assert!(say("closed", closed(true)).contains("返すこともできない"));
         }
         let confirm = About {
             confirm: true,

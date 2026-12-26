@@ -466,6 +466,10 @@ fn acz_23_24_what_cannot_be_given_is_not_handed_over() {
         ours.contains("利用者が取り下げた") && !ours.contains("送ってよいか"),
         "{ours}"
     );
+    assert!(
+        ours.contains("断られた扱い") && !ours.contains("返すこともできない"),
+        "{ours}"
+    );
 }
 
 /// 送れない依頼を、送り手が取り下げたら、受け手は、利用者を待たずに動ける
