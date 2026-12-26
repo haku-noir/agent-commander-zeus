@@ -216,12 +216,21 @@ impl Scene for TalkScene {
             Ok(Some(succeed::words(&from, readable.unwrap_or(false))))
         });
         let from = from.map_err(PrepareError::Materials)?;
-        let asks = [from, asks]
+        // 前の場所の相対の名前を、そのまま使わないように
+        let moved = matches!(dropped, Some(Dropped::Moved)).then(|| {
+            letters::notice(&format!(
+                "作業場所を移った。今の作業フォルダは `{}`。前の会話に出てくる場所は、移る前のもの。",
+                cwd.display()
+            ))
+        });
+        let asks = [from, moved, asks]
             .into_iter()
             .flatten()
             .reduce(|a, b| format!("{a}\n\n{b}"));
         let versions = |shared: &SharedRow| (shared.version > 0).then_some(shared.version);
-        let (shared, local) = (versions(&now.shared), versions(&now.local));
+        let local = now.local.origin();
+        let local = local.and_then(|(from, version)| Some((from.parse().ok()?, version)));
+        let shared = versions(&now.shared);
         let changed = told.map(|told| rules::changed(&now, &rules, &told));
         let mut input = letters::text(&turn.inputs);
         let cut = cut.map(|(cut, sent)| cut_words(&cut, &sent));

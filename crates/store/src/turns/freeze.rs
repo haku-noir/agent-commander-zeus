@@ -184,17 +184,21 @@ pub(super) enum Resized<'a> {
     Thread(&'a str),
 }
 
+/// 会話の作業場所と、その元。元の指示を使っていることがある
+const DERIVED: &str = "WITH RECURSIVE line (id) AS (SELECT threads.workspace_id UNION
+    SELECT w.made_from FROM workspaces AS w JOIN line USING (id) WHERE w.made_from NOTNULL) SELECT id FROM line";
+
 /// 「上限に収まらない」で止まっていれば外し、もう一度だけ試させる。まだ収まらなければ、次の準備でまた止まる。
 /// 変わったときにだけ呼ぶので、同じものを繰り返し試すことはない
 pub(super) fn try_again(tx: &mut WriteTx<'_>, of: &Resized<'_>) -> Result<(), TurnError> {
     let (column, value) = match of {
         Resized::All => ("''", ""),
-        Resized::Workspace(id) => ("workspace_id", *id),
+        Resized::Workspace(id) => (DERIVED, *id),
         Resized::Profile(id) => ("profile_id", *id),
         Resized::Thread(id) => ("id", *id),
     };
     let sql = format!(
-        "SELECT id FROM threads WHERE {column} = ?1 AND archived_at IS NULL AND deleted_at IS NULL
+        "SELECT id FROM threads WHERE ?1 IN ({column}) AND archived_at IS NULL AND deleted_at IS NULL
          AND id IN (SELECT thread_id FROM thread_holds WHERE reason = 'too_large') ORDER BY id"
     );
     let held: Vec<String> = rows(tx.conn(), &sql, [value], |row| row.get(0))?;

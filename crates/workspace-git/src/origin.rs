@@ -182,12 +182,17 @@ impl Reading {
         Ok(self.only_here(vec![head])?.pop().flatten())
     }
 
+    /// 今いる所の番号を、読み直す。
+    pub(crate) fn head_now(&self) -> Result<Option<Oid>, ReadError> {
+        Ok(self.numbers(&["HEAD"])?.pop().flatten())
+    }
+
     /// [`Self::head`] の番号。手元にあるかは見ない。
     fn head_number(&self) -> Result<Option<Oid>, ReadError> {
         let kept = lock(&self.kept.head).clone();
         let head = match kept {
             Some(head) => head,
-            None => self.numbers(&["HEAD"])?.pop().flatten(),
+            None => self.head_now()?,
         };
         *lock(&self.kept.head) = Some(head.clone());
         Ok(head)
@@ -231,13 +236,15 @@ impl Reading {
 
     /// 保存していない変更のあるファイルの数。Gitの知らないファイルも数える。
     pub fn unsaved(&self) -> Result<usize, ReadError> {
-        let told = self.status(&["--untracked-files=all"])?;
+        let head = self.head_number()?;
+        let told = self.status(head.as_ref(), &["--untracked-files=all"])?;
         Ok(told.lines().count())
     }
 
     /// 今いるブランチ、最後のコミット、保存していない変更。会話を引き継ぐときに、続きの手がかりとして渡す。
     pub fn state(&self) -> Result<String, ReadError> {
-        let status = self.status(&[])?;
+        let head = self.head_number()?;
+        let status = self.status(head.as_ref(), &[])?;
         let last = ["log", "-1", "--format=%h %s"];
         // まだコミットがなければ、読めない
         let last = self.ask(
@@ -279,10 +286,10 @@ impl Reading {
     /// リポジトリの設定は、エージェントが書き換えられる。`filter` の `clean` や、監視のプログラムが動かないよう、
     /// ACZの空のリポジトリの設定で、索引だけを借りて見る。部分モジュールの中では、その設定のプログラムが動くので、
     /// 指すコミットの違いだけを見る。
-    fn status(&self, more: &[&str]) -> Result<String, ReadError> {
+    pub(crate) fn status(&self, head: Option<&Oid>, more: &[&str]) -> Result<String, ReadError> {
         const BAD: ReadError = ReadError::Failed("status");
         let top = self.top().ok_or(BAD)?;
-        let head = match self.head_number()? {
+        let head = match head {
             Some(head) => head.to_string(),
             None => "ref: refs/heads/none".into(),
         };

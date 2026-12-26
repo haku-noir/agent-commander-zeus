@@ -388,6 +388,7 @@ mod tests {
             name: "operations",
             title: "使える操作",
             version: None,
+            from: None,
             text: text.into(),
         };
         let knows = [part("- `acz note add` で足す。")];

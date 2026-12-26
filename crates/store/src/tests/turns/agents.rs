@@ -247,6 +247,8 @@ fn acz_15_the_relation_is_what_it_is_now() {
         number
     };
     let notice = MessageKind::Notice;
+    // 起動した関係だけを見る。worktreeは、自分の対応がなければ、元の作業場所と同じProjectになる
+    place.raw("INSERT INTO workspace_projects VALUES (printf('%026d', 2), 'wmh:project/2')");
     // 場所を移ると、同じ場所の相手ではなくなる。起動した相手は、移っても相手のまま
     assert_eq!(mail(&mut writer, next(), (at(1), at(6)), notice), Ok(true));
     place.raw("UPDATE threads SET workspace_id = printf('%026d', 3) WHERE id IN (printf('%026d', 6), printf('%026d', 2))");

@@ -1,4 +1,4 @@
-//! 会話から、作業場所を作る口（10章「作業場所を作る」）。`acz workspace create`。
+//! 会話から、作業場所を作る口と、移る口（10章「作業場所を作る」「作業場所を移る」）。`acz workspace create`、`use`。
 //!
 //! 順番：送り直しの照合 → 元の場所を調べる → 行を入れる（ここで、同じ名前、凍結、送れない場所を断る） → Git →
 //! 使えるようにし、操作IDを残す。Gitを動かす間、DBの書き込みは持たない。
@@ -6,20 +6,26 @@
 use std::path::Path;
 
 use acz_cli::ask::{Made, Told, Warning};
-use acz_cli::workspaces::{CREATE_PATH, Create};
+use acz_cli::workspaces::{CREATE_PATH, Create, USE_PATH, Use};
 use acz_os_platform::real_place;
 use acz_store::{Item, Making, NewWorktree, Operation, TurnError, UNFIT, WorkspaceRow, Writer};
-use acz_workspace_git::{Failed, NotAdded, Reading, Worktree, is_worktree_name};
+use acz_workspace_git::{Failed, NotAdded, Worktree, is_worktree_name};
 use axum::Router;
 use axum::routing::post;
 
 use super::agents::{Acting, Agent, Asked};
 use super::changes::Change;
 use super::http::{Body, Hub, Json, Refused};
+use super::letters::number;
 use super::screens::git_place;
 
+/// 作業フォルダの規則のファイル（7章）。
+const RULES: &str = ".acz/rules.toml";
+
 pub fn router() -> Router<Hub> {
-    Router::new().route(CREATE_PATH, post(create))
+    Router::new()
+        .route(CREATE_PATH, post(create))
+        .route(USE_PATH, post(move_to))
 }
 
 async fn create(agent: Agent, Body(asked): Body<Asked<Create>>) -> Result<Json<Told>, Refused> {
@@ -29,11 +35,46 @@ async fn create(agent: Agent, Body(asked): Body<Asked<Create>>) -> Result<Json<T
     made.await.map(Json)
 }
 
+/// 移る。変えるのは、会話の作業場所だけ。次の準備で、前のSessionと場所が違うと分かり、新しいSessionで引き継ぐ。
+async fn move_to(agent: Agent, Body(asked): Body<Asked<Use>>) -> Result<Json<Told>, Refused> {
+    let moved = agent.change("workspace_use", asked, |acting, ask| {
+        let to = number(&ask.workspace, "作業場所")?;
+        // 前に移っていれば、フォルダが今はなくても、前の返事を返す
+        let mut row = None;
+        if acting.save(done_before)?.is_none() {
+            row = workspace(acting, &to.to_string()).ok();
+        }
+        let there = row.is_some_and(|row| {
+            let place = Path::new(&row.path);
+            place.is_dir() && real_place(place).is_ok_and(|real| real == place)
+        });
+        let me = acting.me();
+        let done =
+            acting.apply(|writer, operation| writer.use_workspace(operation, me, to, there))?;
+        let row = workspace(acting, &to.to_string())?;
+        Ok(Told {
+            items: done.items,
+            again: done.again,
+            warnings: vec![],
+            seen: None,
+            place: Some(Made {
+                path: row.path,
+                branch: None,
+            }),
+        })
+    });
+    moved.await.map(Json)
+}
+
+fn done_before(
+    writer: &mut Writer,
+    operation: &Operation<'_>,
+) -> Result<Option<Vec<Item>>, TurnError> {
+    writer.done_before(operation).map_err(TurnError::from)
+}
+
 fn make(acting: &Acting<'_>, name: &str) -> Result<Told, Refused> {
-    let before = |writer: &mut Writer, operation: &Operation<'_>| {
-        writer.done_before(operation).map_err(TurnError::from)
-    };
-    if let Some(items) = acting.save(before)? {
+    if let Some(items) = acting.save(done_before)? {
         return told(acting, items, true, vec![]);
     }
     if !is_worktree_name(name) {
@@ -48,8 +89,8 @@ fn make(acting: &Acting<'_>, name: &str) -> Result<Told, Refused> {
     let place = real_place(Path::new(&row.path)).map_err(|_| closed())?;
     let rooms = here.data.sky().join("push");
     let git = git_place(&rooms, &place)?;
-    let git = git.ok_or_else(|| Refused::blocked("今の作業場所は、Gitのリポジトリではない"))?;
-    let reading = Reading::open(&rooms, &place).map_err(|why| unmade(&why.into()))?;
+    let none = || Refused::blocked("今の作業場所は、Gitのリポジトリではない");
+    let (git, reading) = git.ok_or_else(none)?;
     // 一部のフォルダだけを任されているときに、リポジトリの全部を渡さない
     let top = reading.top().and_then(|top| real_place(top).ok());
     if top.is_none_or(|top| top != place) {
@@ -93,7 +134,18 @@ fn make(acting: &Acting<'_>, name: &str) -> Result<Told, Refused> {
     let done = acting.apply(|writer, operation| writer.finish_worktree(operation, making));
     let done = done.inspect_err(|_| drop(true))?;
     acting.tell(Change::Workspaces);
-    told(acting, done.items, done.again, warnings(&made))
+    let mut warned = warnings(&made);
+    if place.join(RULES).exists() && !to.join(RULES).exists() {
+        warned.push(Warning {
+            code: "rules_not_carried".into(),
+            message: format!(
+                "元の作業場所の `{RULES}`（実行許可を厳しくする規則）は、コミットに入っていないので、新しい作業場所には\
+                 ない。要るかを、利用者に確かめる"
+            ),
+            reference: None,
+        });
+    }
+    told(acting, done.items, done.again, warned)
 }
 
 fn unmade(why: &NotAdded) -> Refused {
@@ -128,7 +180,7 @@ fn told(
         seen: None,
         place: Some(Made {
             path: row.path,
-            branch: row.name,
+            branch: Some(row.name),
         }),
     })
 }

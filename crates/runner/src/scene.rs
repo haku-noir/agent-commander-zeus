@@ -60,7 +60,7 @@ pub struct Ready {
     /// 指示欄に入れた版：Profile、全体の指示、Workspaceの指示。
     pub profile: Option<(Ulid, i64)>,
     pub shared: Option<i64>,
-    pub local: Option<i64>,
+    pub local: Option<(Ulid, i64)>,
 }
 
 /// 送れないわけ。その理由で会話を止める。

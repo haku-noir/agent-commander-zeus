@@ -259,6 +259,13 @@ impl Reading {
             names += name;
             names.push('\0');
         }
+        // 属性を書いたファイルがなければ、掛かるものもない
+        let written = names
+            .split('\0')
+            .any(|name| name.rsplit('/').next() == Some(".gitattributes"));
+        if !written && !self.common.join("info/attributes").exists() {
+            return Ok(found);
+        }
         let told = ask(
             &["check-attr", "--stdin", "-z", "filter"],
             "check-attr",
@@ -300,7 +307,7 @@ impl Reading {
             let file = slashed(&self.common.join("info").join(file));
             command.arg("-c").arg(format!("{name}={file}"));
         }
-        for setting in self.plain_settings() {
+        for setting in self.kept.plain.get_or_init(|| self.plain_settings()) {
             command.arg("-c").arg(setting);
         }
         command.args(args).env("GIT_INDEX_FILE", index);

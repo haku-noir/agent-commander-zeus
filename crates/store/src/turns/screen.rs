@@ -77,7 +77,8 @@ pub struct ToldRules {
     /// 会話を開いたときに、指示欄に入れた版
     pub profile: Option<(String, i64)>,
     pub shared: Option<i64>,
-    pub local: Option<i64>,
+    /// どの作業場所のものかと、版
+    pub local: Option<(String, i64)>,
 }
 
 /// 会話の一行。一覧と、開いた会話の上に出す
@@ -567,7 +568,7 @@ impl Reader {
         squeezed: bool,
     ) -> Result<Option<ToldRules>, TurnError> {
         let me = id(who.0);
-        let sql = "SELECT id, profile_id, profile_version, shared_version, workspace_version
+        let sql = "SELECT id, profile_id, profile_version, shared_version, workspace_version, instructed_from
                    FROM sessions WHERE thread_id = ?1 AND provider = ?2 AND ended_at IS NULL
                    ORDER BY id DESC LIMIT 1";
         let mut read = self.conn.prepare_cached(sql)?;
@@ -577,7 +578,7 @@ impl Reader {
                 parts: BTreeMap::new(),
                 profile: profile.zip(row.get(2)?),
                 shared: row.get(3)?,
-                local: row.get(4)?,
+                local: row.get::<_, Option<_>>(5)?.zip(row.get(4)?),
             };
             Ok((row.get::<_, String>(0)?, told))
         });

@@ -13,6 +13,7 @@ use super::freeze::{self, Resized};
 use super::names::{self, id, number};
 use super::places::{ChangeError, item};
 use super::read::rows;
+use super::worktrees::holder;
 use super::{Mismatch, TurnError};
 use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation, StoreError, Ulid, digest};
@@ -127,6 +128,15 @@ pub struct SharedRow {
 }
 
 impl SharedRow {
+    /// 作業場所の指示の、どこのものかと版。まだ書いていなければ `None`
+    pub fn origin(&self) -> Option<(String, i64)> {
+        let written = self.version > 0;
+        self.workspace
+            .clone()
+            .filter(|_| written)
+            .zip(Some(self.version))
+    }
+
     /// まだ書いていないもの
     pub fn unwritten() -> Self {
         Self::new(None, 0, String::new(), None)
@@ -525,8 +535,13 @@ impl Reader {
         all.map(|place| shared(&self.conn, place)).collect()
     }
 
+    /// 会話に渡す指示。作業場所に自分の指示がなければ、元の作業場所のもの。どこのものかは、返す行に入っている
     pub fn instructions(&self, workspace: Option<Ulid>) -> Result<SharedRow, TurnError> {
         let place = workspace.map(|place| place.to_string());
-        shared(&self.conn, place.as_deref())
+        let of = match &place {
+            Some(place) => holder(&self.conn, place, "shared_instructions")?,
+            None => None,
+        };
+        shared(&self.conn, of.or(place).as_deref())
     }
 }

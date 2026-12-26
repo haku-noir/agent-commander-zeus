@@ -325,6 +325,33 @@ fn acz_28_a_running_cli_is_judged_by_what_it_was_given() {
     assert_eq!(desk.rule(&for_kbp(&own)), Deny);
 }
 
+/// 応答の途中で作業場所を移っても、動いているCLIの許可は、前の場所で判断する。相対の場所も、作業フォルダの規則も
+/// 同じ。開き直すと、新しい場所になる
+#[test]
+fn acz_28_a_running_cli_stays_where_it_was_opened() {
+    let mut desk = Desk::new();
+    let old = desk.work.clone();
+    let new = desk.dir.path().join("moved");
+    std::fs::create_dir_all(new.join(".acz")).unwrap();
+    let text = "[[shell]]\ncommand = \"git status\"\ndecision = \"deny\"\n";
+    std::fs::write(new.join(".acz/rules.toml"), text).unwrap();
+    // 前の場所からは外、新しい場所からは中を指す
+    let across = write(Path::new("../moved/a.txt"));
+    let before = |desk: &Desk| {
+        assert_eq!(desk.rule(&write(&old.join("a.txt"))), Allow);
+        assert_eq!(desk.rule(&write(&new.join("a.txt"))), Ask(Run));
+        assert_eq!(desk.rule(&across), Ask(Run));
+        assert_eq!(desk.rule(&shell("git status")), Allow);
+    };
+    before(&desk);
+    desk.move_to("moved");
+    before(&desk);
+    desk.open(false);
+    assert_eq!(desk.rule(&write(&old.join("a.txt"))), Ask(Run));
+    assert_eq!(desk.rule(&write(&new.join("a.txt"))), Allow);
+    assert_eq!(desk.rule(&shell("git status")), Deny);
+}
+
 /// 控えから戻すときに比べる並びは、許可の判断が使うモードの並びと同じ
 #[test]
 fn the_modes_are_in_the_same_order_everywhere() {

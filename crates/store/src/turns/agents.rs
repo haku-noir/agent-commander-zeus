@@ -10,7 +10,7 @@ use acz_rules::{
     BindScene, Chooser, Denied, MessageId, MessageKind, MessageOp, Op, Permit, Range, Reach,
     Refusal, Rule, StartPlace, Stopper, ThreadId, TurnNo, needed_to_send,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use super::actors::{self, Choosing};
 use super::names::{self, id};
@@ -18,6 +18,7 @@ use super::notes;
 use super::places::{ChangeError, NewThread, make_thread, pass_names};
 use super::profiles::{self, ProfileContent};
 use super::with::{self, Letter, With};
+use super::worktrees::holder;
 use super::{Answer, Ask, Checked, Fresh, Once, Standing, TurnError, save_step};
 use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation, Ulid};
@@ -59,13 +60,17 @@ pub(super) fn relations(
         "SELECT 1 FROM workspace_projects AS a JOIN workspace_projects AS b USING (project_ref)
                         WHERE a.workspace_id = ?1 AND b.workspace_id = ?2";
     let places = [&me.1.workspace, &to.1.workspace];
+    // 対応のない作業場所は、元の作業場所の対応を使う
+    let of = |place: &String| holder(conn, place, "workspace_projects");
+    let projects = [of(places[0])?, of(places[1])?];
     let all = [
         (Range::Starter, started(conn, to.0, me.0)?),
         (Range::Started, started(conn, me.0, to.0)?),
         (Range::SameWorkspace, places[0] == places[1]),
         (
             Range::SameProject,
-            conn.prepare_cached(same_project)?.exists(places)?,
+            conn.prepare_cached(same_project)?
+                .exists(params_from_iter(projects))?,
         ),
     ];
     let all = all.into_iter().filter(|(_, is)| *is);

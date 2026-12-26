@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use acz_os_platform::configure_background;
@@ -126,6 +126,8 @@ pub(crate) struct Kept {
     pub(crate) refs: Mutex<Option<Arc<LocalRefs>>>,
     /// 今いる所の番号。なければ、中が `None`。
     pub(crate) head: Mutex<Option<Option<Oid>>>,
+    /// 元の設定から写す、改行の扱いなど。
+    pub(crate) plain: OnceLock<Vec<String>>,
 }
 
 // 参照の名前を出さない。

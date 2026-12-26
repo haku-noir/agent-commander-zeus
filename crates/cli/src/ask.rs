@@ -19,6 +19,8 @@ use crate::{ENV_TOKEN, ENV_URL, is_loopback_url};
 
 /// サーバーが、始める途中の呼び出しを待たせる時間より、長く待つ。
 const LIMIT: Duration = Duration::from_secs(40);
+/// 作業場所を作る間、待つ上限。エージェントのコマンドが時間切れになる（ふつう2分）前に、送り直し方を伝える。
+pub(crate) const LONG: Duration = Duration::from_secs(100);
 /// 変える操作の、どれにも付けられる指定。
 pub(crate) const SHARED: [&str; 4] = ["--op", "--for", "--space", "--json"];
 
@@ -64,7 +66,7 @@ pub struct Told {
     /// 現在地を直した返事で、続けて直すときに渡すもの。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<String>,
-    /// 作った作業場所。
+    /// 作ったか、移った作業場所。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Made>,
 }
@@ -72,7 +74,9 @@ pub struct Told {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Made {
     pub path: String,
-    pub branch: String,
+    /// 作ったときだけ。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -224,11 +228,16 @@ impl Server {
         Ok(Self { url, token })
     }
 
-    fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T, Fault> {
+    fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+        limit: Duration,
+    ) -> Result<T, Fault> {
         let agent = ureq::AgentBuilder::new().redirects(0).build();
         let answer = agent
             .post(&format!("{}{path}", self.url.trim_end_matches('/')))
-            .timeout(LIMIT)
+            .timeout(limit)
             .set("Authorization", &format!("Bearer {}", self.token))
             .send_json(body);
         match answer {
@@ -258,6 +267,17 @@ pub(crate) fn change<T: Serialize>(
     actor: Option<&str>,
     ask: T,
 ) -> Result<Done, Denied> {
+    change_within(LIMIT, path, args, actor, ask)
+}
+
+/// [`change`] の、返事を待つ長さを決めるもの。
+pub(crate) fn change_within<T: Serialize>(
+    limit: Duration,
+    path: &str,
+    args: &Args<'_>,
+    actor: Option<&str>,
+    ask: T,
+) -> Result<Done, Denied> {
     let server = Server::given()?;
     let op = given_op(args)?;
     let asked = Asked {
@@ -269,7 +289,7 @@ pub(crate) fn change<T: Serialize>(
     // 行われたか分からないか、後でなら行えるとき
     let again =
         |say: &str| format!("{say}。同じ内容に `--op {op}` を付けて送り直すと、一度だけ行う");
-    let told = server.post(path, &asked).map_err(|fault| {
+    let told = server.post(path, &asked, limit).map_err(|fault| {
         let (code, say, rule) = match fault {
             Fault::Said(said) => {
                 let code = symbol(&said.error);
@@ -312,7 +332,7 @@ pub(crate) fn look<T: DeserializeOwned>(
         claims: claims(args, None),
         ask,
     };
-    let answer = Server::given()?.post(path, &look);
+    let answer = Server::given()?.post(path, &look, LIMIT);
     answer.map_err(|fault| {
         let (code, say, rule) = match fault {
             Fault::Said(said) => (symbol(&said.error), said.message, said.rule),

@@ -152,9 +152,9 @@ fn make_runnable(file: &Path) {
     let _ = Command::new("chmod").arg("+x").arg(file).status();
 }
 
-/// 仕掛けは、普通の `git` では全部が動き、ACZの口では一つも動かない
+/// ACZ-57：仕掛けは、普通の `git` では全部が動き、ACZの口では一つも動かない
 #[test]
-fn no_program_written_in_the_repository_is_run() {
+fn acz_57_no_program_written_in_the_repository_is_run() {
     let place = Place::new();
     place.set_traps();
     // 仕掛けが働くことを、先に確かめる
@@ -182,9 +182,32 @@ fn no_program_written_in_the_repository_is_run() {
     assert_eq!(place.marks(), BTreeSet::new());
 }
 
+/// ACZ-57：応答の前後の様子を比べるときも、仕掛けは動かない。間にコミットがあっても、控えた後のものを見る
+#[test]
+fn acz_57_comparing_two_moments_runs_nothing() {
+    let place = Place::new();
+    place.set_traps();
+    let reading = place.reading("repo");
+    let before = reading.snapshot().unwrap();
+    assert_eq!(
+        reading.changed_since(&before).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(place.marks(), BTreeSet::new());
+
+    std::fs::write(place.at("repo").join("a.txt"), "二つ目\n").unwrap();
+    place.git("repo", &["commit", "-q", "-m", "z", "a.txt"]);
+    std::fs::write(place.at("repo").join("b.two"), "別の\n").unwrap();
+    place.clear();
+    let mut changed = reading.changed_since(&before).unwrap();
+    changed.sort();
+    assert_eq!(changed, ["a.txt", "b.two"]);
+    assert_eq!(place.marks(), BTreeSet::new());
+}
+
 const CHILD: &str = "ACZ_TEST_WORKTREE_AT";
 
-/// [`inherited_git_variables_are_not_used`] の子。
+/// [`acz_57_inherited_git_variables_are_not_used`] の子。
 #[test]
 fn child() {
     let Ok(at) = std::env::var(CHILD) else { return };
@@ -195,9 +218,9 @@ fn child() {
     reading.state().unwrap();
 }
 
-/// 引き継いだ `GIT_*` に書いた設定も、別のリポジトリも、使わない
+/// ACZ-57：引き継いだ `GIT_*` に書いた設定も、別のリポジトリも、使わない
 #[test]
-fn inherited_git_variables_are_not_used() {
+fn acz_57_inherited_git_variables_are_not_used() {
     let place = Place::new();
     place.write("repo", ".gitattributes", "*.txt filter=env\n");
     let smudge = format!("sh -c \"{}; cat\"", place.mark("smudge"));

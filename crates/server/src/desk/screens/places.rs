@@ -83,6 +83,7 @@ fn place(desk: &Desk, path: &str, name: Option<String>) -> Result<NewWorkspace, 
         return Err(Refused::blocked("3製品のデータの中は、作業場所にできない"));
     }
     let git = git_place(&desk.here.data.sky().join("push"), &real)?;
+    let git = git.map(|(git, _)| git);
     let folder = real.file_name().unwrap_or(real.as_os_str());
     Ok(NewWorkspace {
         name: name.unwrap_or_else(|| folder.to_string_lossy().into_owned()),
@@ -91,8 +92,11 @@ fn place(desk: &Desk, path: &str, name: Option<String>) -> Result<NewWorkspace, 
     })
 }
 
-/// リポジトリの中なのに読めなければ、登録しない。普通のフォルダとして登録すると、禁止も凍結も効かなくなる。
-pub(in crate::desk) fn git_place(rooms: &Path, place: &Path) -> Result<Option<GitPlace>, Refused> {
+/// Gitの様子と、それを読んだ口。リポジトリの中なのに読めなければ、登録しない。普通のフォルダとして登録すると、禁止も凍結も効かなくなる。
+pub(in crate::desk) fn git_place(
+    rooms: &Path,
+    place: &Path,
+) -> Result<Option<(GitPlace, Reading)>, Refused> {
     // 見られないものは、あるとみなす
     let there = |at: &Path| match at.symlink_metadata() {
         Ok(_) => true,
@@ -107,16 +111,16 @@ pub(in crate::desk) fn git_place(rooms: &Path, place: &Path) -> Result<Option<Gi
     let Some(top) = above.find(|at| there(&at.join(".git")) || bare(at)) else {
         return Ok(None);
     };
-    let roots = Reading::open(rooms, place)
-        .and_then(|reading| reading.roots(&reading.local_tips()?))
-        .map_err(|why| {
-            Refused::blocked(format!("Gitのリポジトリを読めないので、登録しない：{why}"))
-        })?;
-    Ok(Some(GitPlace {
+    let read = |reading: Reading| Ok((reading.roots(&reading.local_tips()?)?, reading));
+    let (roots, reading) = Reading::open(rooms, place).and_then(read).map_err(|why| {
+        Refused::blocked(format!("Gitのリポジトリを読めないので、登録しない：{why}"))
+    })?;
+    let git = GitPlace {
         worktree: is_worktree(&top.join(".git")),
         roots: roots.found.iter().map(Oid::to_string).collect(),
         cut: roots.cut,
-    }))
+    };
+    Ok(Some((git, reading)))
 }
 
 /// `git worktree` で足した場所か。印がファイルで、本体の `worktrees` の中を指す。サブモジュールも印はファイルになる。
