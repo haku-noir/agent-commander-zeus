@@ -443,6 +443,22 @@ pub(super) fn notify(tx: &mut WriteTx<'_>, notice: &Notice) -> Result<bool, Turn
             return Ok(false);
         }
     }
+    // 持ち主が異常に終わった知らせは、同じ会話の同じわけなら、読まれるまで1件にする。
+    // 止めたことは、わけが同じでも、別に知らせる（`body` が違う）
+    if notice.kind == "owner_failed" {
+        let sql = "SELECT EXISTS (SELECT 1 FROM notifications
+                   WHERE read_at IS NULL AND kind = ?1 AND thread_id IS ?2 AND body = ?3)";
+        let who = notice.thread.map(|who| super::names::id(who.0));
+        let told: bool = tx
+            .conn()
+            .prepare_cached(sql)?
+            .query_row(params![notice.kind, who, notice.body.to_string()], |row| {
+                row.get(0)
+            })?;
+        if told {
+            return Ok(false);
+        }
+    }
     let (id, at) = (tx.new_id().map_err(StoreError::from)?.to_string(), tx.now());
     one(
         tx,

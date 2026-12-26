@@ -2,6 +2,7 @@
 
 use super::erased::erase;
 use super::follow::{answering_without, set};
+use super::guarded::{place_of, rule};
 use super::rewind::operation_at;
 use super::values::*;
 use super::*;
@@ -9,7 +10,7 @@ use crate::follow::{self, Known};
 use crate::tests::backup::take;
 use crate::tests::redact::wish;
 use crate::tests::restore::back;
-use crate::{Again, NoteBy};
+use crate::{Again, NoteBy, Opens};
 use crate::{Applied, ChangeError, Operation};
 
 const C: ThreadId = ThreadId(3);
@@ -172,6 +173,28 @@ fn a_fork_is_never_looser_than_its_source() {
         }
     }
     assert_eq!(ran, 24 + 6, "3つ目より後に消す順だけ、3つの後に分岐できる");
+}
+
+/// 元が開いた送らない場所は、写した行にも残る。規則が後から厳しくなれば、分岐先の行と値も厳しくなる
+#[test]
+fn a_fork_follows_the_places_its_source_opened() {
+    let (place, mut writer) = asked_talk();
+    let opens = Opens::Places(vec![place_of("Z:/work/closed", NO_CODEX)]);
+    writer.open_places(B, &opens).unwrap();
+    let forked = fork(&mut writer, B, None).unwrap();
+    let neither = r#"{"all":"allow","except":{"agy":"deny","codex":"deny"}}"#;
+    rule(&place, "Z:/work/closed", neither);
+    assert!(writer.follow_places().unwrap());
+    let copied = format!(
+        "SELECT enforced_ai FROM given_items WHERE section = 'place' AND thread_id = '{}'",
+        name(forked)
+    );
+    assert_eq!(place.one(&copied), neither);
+    let conn = place.direct();
+    for known in [Known::read(&conn), Known::whole(&conn)] {
+        let value = known.unwrap().turn(&name(forked), 3).unwrap();
+        assert!(!value.allows("codex") && !value.allows("agy"));
+    }
 }
 
 /// 分岐する前に元の会話の値で送れなくしていたものは、分岐先の会話の値を緩めても、写したTurnでは送れないまま

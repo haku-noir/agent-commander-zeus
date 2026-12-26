@@ -74,6 +74,19 @@ impl Reopener {
         self.peers.as_ref().is_some_and(linked)
     }
 
+    /// 開いてある送らない場所の値を、今の規則まで厳しくする。どの製品にも尋ねない
+    pub fn follow_places(&self, reader: &Reader) -> Result<bool, TurnError> {
+        if !reader.places_are_behind()? {
+            return Ok(false);
+        }
+        let runner = self.runner.get();
+        let save = |runner: &acz_runner::Runner| runner.save(acz_store::Writer::follow_places);
+        match runner.and_then(|runner| runner.ask(save)) {
+            Some(Ok(saved)) => saved,
+            _ => Err(StoreError::Busy.into()),
+        }
+    }
+
     /// 会話の中身の元を開き直し、厳しくなった分を保存する。`until` までに返る。
     ///
     /// 保存できなければ、確かめられなかったことにはせず、誤りを返す。厳しくなったのを知りながら、前の値で決めないため。
@@ -84,9 +97,13 @@ impl Reopener {
         until: Instant,
     ) -> Result<Reopened, TurnError> {
         let reader = Reader::open(data)?;
+        let mut done = Reopened {
+            tightened: self.follow_places(&reader)?,
+            ..Reopened::default()
+        };
         let all = reader.origins(who)?;
         if all.is_empty() {
-            return Ok(Reopened::default());
+            return Ok(done);
         }
         let by = reader.automation_actor()?;
         drop(reader);
@@ -111,7 +128,6 @@ impl Reopener {
         // 読む間に落ちた。保存できなかったのと同じに、決めない
         let found = found.map_err(|_| TurnError::from(StoreError::Busy))?;
         let mut values = vec![];
-        let mut done = Reopened::default();
         for (name, all) in found {
             let mut unknown = Unconfirmed {
                 product: name.into(),
@@ -137,7 +153,7 @@ impl Reopener {
             let save = |writer: &mut acz_store::Writer| writer.reopened(&values);
             let runner = self.runner.get();
             let saved = runner.and_then(|runner| runner.ask(|runner| runner.save(save)));
-            done.tightened = match saved {
+            done.tightened |= match saved {
                 Some(Ok(saved)) => saved?,
                 _ => return Err(StoreError::Busy.into()),
             };

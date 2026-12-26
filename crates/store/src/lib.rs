@@ -114,7 +114,8 @@ pub use turns::{
     target_ref,
 };
 pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
-pub use turns::{GivenRow, TurnDetail, UsedRow};
+pub use turns::{GivenRow, TurnDetail, UsedRow, WholeTurn};
+pub use turns::{GuardedPlace, Opens};
 pub use turns::{Moved, RewindPreview, RewindRehearsal, RewindSeen, SentPush};
 pub use turns::{SwitchChoice, SwitchSource, SwitchView, Switching, Unconfirmed};
 pub use turns::{Total, Totals};

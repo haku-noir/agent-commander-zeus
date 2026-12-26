@@ -17,7 +17,7 @@ use acz_server::desk::Here;
 use acz_server::desk::gate::RuleGate;
 use acz_store::{
     Answer, Applied, ApprovalKind, Content, DataRoot, GitPlace, NewProfile, NewThread,
-    NewWorkspace, Operation, ProfileContent, Reader, SystemSource, Ulid, With, Writer,
+    NewWorkspace, Opens, Operation, ProfileContent, Reader, SystemSource, Ulid, With, Writer,
 };
 use serde_json::{Value, json};
 
@@ -266,6 +266,25 @@ impl Desk {
     }
 
     fn ruling(&self, call_id: &str, act: &ToolAct, raw: Value) -> Ruling {
+        self.judged(call_id, act, raw).0
+    }
+
+    /// 許したときに中を読む、送らない場所の数。決められなければ `None`
+    pub fn opens(&self, act: &ToolAct) -> Option<usize> {
+        match self.judged("c", act, json!({})).1 {
+            Opens::Places(all) => Some(all.len()),
+            Opens::Unclear => None,
+        }
+    }
+
+    pub fn opens_unasked(&self, act: &ToolAct) -> Option<usize> {
+        match self.gate.unasked(self.who, act, &json!({})) {
+            Opens::Places(all) => Some(all.len()),
+            Opens::Unclear => None,
+        }
+    }
+
+    fn judged(&self, call_id: &str, act: &ToolAct, raw: Value) -> (Ruling, Opens) {
         let ask = Question {
             id: AskId("q".into()),
             of: None,
@@ -275,7 +294,7 @@ impl Desk {
             outside: None,
             raw,
         };
-        self.gate.rule(self.who, &ask)
+        self.gate.judge(self.who, &ask)
     }
 
     pub fn rule_as(&self, call_id: &str, act: &ToolAct) -> Told {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { arrange, banner, loadSeen, read, status, unread } from "./state.ts";
+import { arrange, banner, loadSeen, read, status, stoppable, unread } from "./state.ts";
 import type { Approval, Hold, Talk } from "./types.ts";
 
 const talk = (id: string, part: Partial<Talk> = {}): Talk => ({
@@ -66,7 +66,7 @@ test("返事を読んだかは、このブラウザで覚える", () => {
   for (const broken of [null, "", "{", "{}", '{"since":1}']) assert.deepEqual(loadSeen(broken, "now"), { since: "now", talks: {} });
 });
 
-test("一覧は、あなたの番を上にまとめるか、入力した順の1本にする", () => {
+test("一覧は、あなたの番を上にまとめ、組の中は最後に入力した順", () => {
   const talks = [
     talk("old", { last_at: "2026-01-01T01:00:00Z" }),
     talk("mine", { last_at: "2026-01-01T02:00:00Z", unknown: 1 }),
@@ -75,13 +75,11 @@ test("一覧は、あなたの番を上にまとめるか、入力した順の1�
     talk("put-away", { archived_at: "2026-01-02T00:00:00Z" }),
   ];
   const yours = (one: Talk) => one.unknown > 0;
-  const shown = (narrow: string, shape: "yours_on_top" | "single") =>
-    arrange(talks, narrow, yours, shape).map((group) => [group.heading, group.talks.map((one) => one.id)]);
-  assert.deepEqual(shown("", "yours_on_top"), [["あなたの番", ["mine"]], ["ほかの会話", ["new", "made", "old"]]]);
-  assert.deepEqual(shown("", "single"), [[null, ["new", "made", "mine", "old"]]]);
+  const shown = (narrow: string) => arrange(talks, narrow, yours).map((group) => [group.heading, group.talks.map((one) => one.id)]);
+  assert.deepEqual(shown(""), [["あなたの番", ["mine"]], ["ほかの会話", ["new", "made", "old"]]]);
   // 組の見出しは、分ける相手があるときだけ
-  assert.deepEqual(shown("日付", "yours_on_top"), [[null, ["new"]]]);
-  assert.deepEqual(shown("ない題", "single"), []);
+  assert.deepEqual(shown("日付"), [[null, ["new"]]]);
+  assert.deepEqual(shown("ない題"), []);
 });
 
 test("止めている理由ごとに、次にできることを示す。外せないものには、外すボタンを出さない", () => {
@@ -98,4 +96,23 @@ test("止めている理由ごとに、次にできることを示す。外せ�
   const registering = { name: "n", state: "refused", code: "x", message: "同じ名前がある", trouble: null };
   const refused = banner(talk("a", { registering }), hold("actor_pending"), clock);
   assert.deepEqual([refused.tone, refused.title, refused.detail], ["you", "担当の登録を断られた", "同じ名前がある"]);
+});
+
+test("ある番から後が送れなくなったら、範囲を選び直すか、ほかに替える", () => {
+  const why = "この会話の Turn 9 から後に、claude に送ってよいか確かめられない内容がある。";
+  const found = banner(talk("a"), hold("confirm_send"), clock, { why, inputs: [] });
+  assert.deepEqual([found.tone, found.title], ["you", "今のプロバイダに送れなくなった"]);
+  assert.match(found.detail, /^9番から後/);
+  assert.deepEqual(found.actions.map((one) => one.do === "switch" && one.to), ["same", "other"]);
+  // 番号が分からないときは、確かめ直すことも選べる
+  assert.deepEqual(banner(talk("a"), hold("confirm_send"), clock, { why: "届いたものを送れない", inputs: [] }).actions.map((one) => one.do), ["switch", "switch", "release"]);
+});
+
+test("止めるものがないときは、停止を出さない", () => {
+  assert.equal(stoppable(talk("a"), []), false);
+  assert.equal(stoppable(talk("a"), [{ state: "completed", preparing: false }]), false);
+  for (const part of [{ sent: 1 }, { waiting: 1 }, { holds: [hold("usage_limit")] }, { link: { now: "answering" as const, kept: null, running: 0 } }]) {
+    assert.equal(stoppable(talk("a", part), []), true, JSON.stringify(part));
+  }
+  assert.equal(stoppable(talk("a"), [{ state: "waiting", preparing: true }]), true);
 });

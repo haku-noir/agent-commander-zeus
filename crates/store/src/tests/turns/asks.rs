@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::*;
 use crate::ai::Access;
 use crate::values::Computed;
-use crate::{Again, Applied, ChangeError, Operation, Replied};
+use crate::{Again, Applied, ChangeError, Notice, Operation, Replied};
 
 const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
 const NO_CLAUDE: &str = r#"{"all":"allow","except":{"claude":"deny"}}"#;
@@ -275,4 +275,35 @@ fn acz_24_an_answer_takes_the_value_of_where_it_was_asked() {
     place.direct().execute_batch(&tighten).unwrap();
     let all = Computed::read(&place.direct()).unwrap();
     assert_eq!(all.turn(&id_of(A), 2).of("claude"), Access::Deny);
+}
+
+/// 会話の持ち主が異常に終わった知らせは、同じ会話の同じわけなら、読まれるまで1件にする
+#[test]
+fn an_owner_failure_is_told_once_until_it_is_read() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let mut told = |who: ThreadId, what: &str, stopped: bool| {
+        let notice = Notice {
+            kind: "owner_failed".into(),
+            thread: Some(who),
+            body: json!({ "what": what, "stopped": stopped }),
+            once: None,
+        };
+        writer.tell_user(&notice).unwrap()
+    };
+    assert!(told(A, "甲", false));
+    assert!(!told(A, "甲", false));
+    // 別のわけ、別の会話、止めたことは、別に知らせる
+    assert!(told(A, "乙", false));
+    assert!(told(B, "甲", false));
+    assert!(told(A, "甲", true));
+    assert!(!told(A, "甲", true));
+    writer.read_notices(None).unwrap();
+    let notice = Notice {
+        kind: "owner_failed".into(),
+        thread: Some(A),
+        body: json!({ "what": "甲", "stopped": false }),
+        once: None,
+    };
+    assert!(writer.tell_user(&notice).unwrap());
 }

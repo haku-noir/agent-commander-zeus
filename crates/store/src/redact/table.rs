@@ -1015,7 +1015,7 @@ pub(crate) fn within(key: &str, folder: &str) -> bool {
 
 impl AiValue {
     /// 送れないプロバイダがあるか
-    fn denies(&self) -> bool {
+    pub(crate) fn denies(&self) -> bool {
         self.all() == Access::Deny || self.except().any(|(_, access)| access == Access::Deny)
     }
 }

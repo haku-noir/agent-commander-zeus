@@ -208,6 +208,82 @@ fn closed_places_and_tool_classes_are_read_each_time() {
     assert_eq!(desk.rule(&mcp("mail", "send")), Ask(External));
 }
 
+/// 今のプロバイダに送れて、ほかに送れない場所を読むなら、許したうえで、値を足す場所を返す。断るなら返さない。送れない
+/// 場所を含む検索は尋ね、許したらどうなるかを、わけに添える
+#[test]
+fn a_place_closed_to_another_provider_is_told_when_read() {
+    let mut desk = Desk::new();
+    let closed = desk.work.join("closed");
+    std::fs::create_dir_all(&closed).unwrap();
+    std::fs::write(closed.join("a.txt"), "").unwrap();
+    let place = closed.to_string_lossy().replace('\'', "''");
+    let rule = |provider: &str| {
+        format!(
+            "DELETE FROM path_rules; INSERT INTO path_rules VALUES
+                 ('k', '{place}', '{{\"all\":\"allow\",\"except\":{{\"{provider}\":\"deny\"}}}}', 'x'),
+                 ('o', '{place}-open', '{{\"all\":\"allow\"}}', 'x')"
+        )
+    };
+    let note = read(&closed.join("a.txt"));
+    assert_eq!(
+        (desk.opens(&note), desk.opens_unasked(&note)),
+        (Some(0), Some(0))
+    );
+    desk.sql(&rule("codex"));
+    for act in [
+        note.clone(),
+        search(&desk.work),
+        write(&closed.join("b.txt")),
+        shell("cat closed/a.txt"),
+        shell("cd closed && cat a.txt"),
+        shell("rg word"),
+        shell("git diff"),
+        shell("cat $F"),
+        ToolAct::Many(vec![note.clone()]),
+    ] {
+        assert_eq!(
+            (desk.rule(&act), desk.opens(&act)),
+            (Allow, Some(1)),
+            "{act:?}"
+        );
+        assert_eq!(desk.opens_unasked(&act), Some(1), "{act:?}");
+    }
+    for act in [
+        read(&desk.work.join("a.txt")),
+        search(&desk.work.join("src")),
+        shell("git status"),
+        shell("npm test"),
+        shell("git diff -- ':(exclude)closed'"),
+        ToolAct::Unknown,
+    ] {
+        assert_eq!(desk.opens(&act), Some(0), "{act:?}");
+    }
+
+    desk.sql(&rule("claude"));
+    assert_eq!((desk.rule(&note), desk.opens(&note)), (Deny, Some(0)));
+    // 問い合わせなしで読まれたら、断れない。値は足す
+    assert_eq!(desk.opens_unasked(&note), Some(1));
+    desk.writer.set_approval_mode("full_access").unwrap();
+    for act in [
+        search(&desk.work),
+        shell("rg word"),
+        shell("git diff"),
+        shell("cat */a.txt"),
+    ] {
+        assert_eq!(
+            (desk.rule(&act), desk.opens(&act)),
+            (Ask(Run), Some(1)),
+            "{act:?}"
+        );
+        let why = desk.why(&act);
+        assert!(why.contains("次の応答の前に"), "{why}");
+    }
+    assert!(desk.why(&shell("git diff")).contains(":(exclude)"));
+    // 規則を読めなければ、どこを読むか決められない
+    desk.sql("UPDATE settings SET value = '7' WHERE key = 'approval_mode'");
+    assert_eq!(desk.opens(&note), None);
+}
+
 /// ACZ-28、ACZ-45、ACZ-49、ACZ-53
 #[test]
 fn the_talk_cannot_take_another_name_or_open_the_screen() {

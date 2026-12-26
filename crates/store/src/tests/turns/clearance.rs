@@ -333,3 +333,125 @@ fn acz_24_a_clearance_whose_denials_cannot_be_read_does_not_hold() {
     assert_eq!(blocked(&place), [1]);
     drop(writer);
 }
+
+/// 自分の会話の参照を、値のファイルから読ませる。`told` は、エージェントが使う道具の書く値
+fn reads_itself(writer: &mut Writer, place: &Place, rest: &str, told: &str) {
+    use std::io::Write as _;
+    writer.begin_values(A, None).unwrap().unwrap();
+    let own = Ulid::from_number(A.0);
+    let line = format!("{{\"ref\":\"acz:thread/{own}{rest}\",\"ai\":{told}}}\n");
+    let file = std::fs::File::options()
+        .append(true)
+        .open(crate::value_file(&place.root, A));
+    file.unwrap().write_all(line.as_bytes()).unwrap();
+    writer.take_in(A, true).unwrap();
+}
+
+/// Turn 1と2で送れないものを読み、2だけに `later` を足し、`turns` を許してcodexに替えた会話の、次のTurn
+fn allowed(turns: &[u64]) -> (Place, Writer) {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    place.raw("UPDATE threads SET provider = 'claude'");
+    for (no, denied) in [(1, None), (2, Some("codex")), (3, None)] {
+        let token = answering(&mut writer, "claude", &format!("入力{no}"));
+        read(&mut writer, no, &format!("wmh:doc/{no}@1"), denied);
+        complete(&mut writer, A, token);
+    }
+    allow(&mut writer, &place, 11, turns);
+    answering(&mut writer, "codex", "替えた後");
+    (place, writer)
+}
+
+/// 自分の会話の全部の値を持つもの（題、様子）を読み返しても、許した範囲から来た分では止まらない。どのTurnから
+/// 来たかは、記録に残る
+#[test]
+fn acz_24_reading_itself_again_does_not_undo_what_was_allowed() {
+    for rest in ["", "#turn=2", "#turn=4", "#turn=1-4"] {
+        let (place, mut writer) = allowed(&[2]);
+        reads_itself(&mut writer, &place, rest, &denies("codex"));
+        assert_eq!(blocked(&place), [0u64; 0], "{rest}");
+        // ほかのプロバイダへの許しではない。値は、厳しいまま
+        assert_eq!(found(&place, "agy", &[]).view.blocked, [0u64; 0], "{rest}");
+        let ai = "SELECT ai FROM turns WHERE thread_id = printf('%026d', 1) AND number = 4";
+        assert_eq!(place.one(ai), denies("codex"));
+    }
+    let (place, mut writer) = allowed(&[2]);
+    reads_itself(&mut writer, &place, "", &denies("codex"));
+    let rows =
+        "SELECT group_concat(replace(ref, 'acz:thread/' || thread_id, '') || enforced_ai, ' ')
+                FROM (SELECT * FROM given_items WHERE turn = 4 ORDER BY position)";
+    // 替えた後のTurn 3までが、2の値を引き継いでいる
+    let want = format!("#turn=2-3{} {}", denies("codex"), r#"{"all":"allow"}"#);
+    assert_eq!(place.one(rows), want);
+}
+
+/// 許しのない会話、許していないTurn、許した後に増えたもの、ほかの会話の参照、違うプロバイダでは、今までどおり止まる
+#[test]
+fn acz_24_reading_itself_again_loosens_nothing_else() {
+    let other = |writer: &mut Writer, reference: &str| {
+        read(writer, 4, reference, Some("codex"));
+    };
+    // ほかの会話の、番号のない参照
+    let (place, mut writer) = allowed(&[2]);
+    let of_b = format!("acz:thread/{}", Ulid::from_number(B.0));
+    other(&mut writer, &of_b);
+    assert_eq!(blocked(&place), [4]);
+    // 許した後に、ほかの送れないものを開いた
+    let (place, mut writer) = allowed(&[2]);
+    reads_itself(&mut writer, &place, "", &denies("codex"));
+    other(&mut writer, "wmh:doc/9@1");
+    assert_eq!(blocked(&place), [4]);
+    // 許したTurnの元に、見ていない別の「送れない」が増えた
+    let (place, mut writer) = allowed(&[2]);
+    reads_itself(&mut writer, &place, "", &denies("codex"));
+    read(&mut writer, 2, "wmh:doc/8@1", Some("codex"));
+    assert!(blocked(&place).contains(&2) && blocked(&place).contains(&4));
+    // 違うプロバイダに送れないものは、許していない。答えに入っていたので、読んだTurnも止まる
+    let (place, mut writer) = allowed(&[2]);
+    read(&mut writer, 1, "wmh:doc/7@1", Some("agy"));
+    let both = r#"{"all":"allow","except":{"agy":"deny","codex":"deny"}}"#;
+    reads_itself(&mut writer, &place, "", both);
+    assert_eq!(blocked(&place), [0u64; 0]);
+    assert_eq!(found(&place, "agy", &[]).view.blocked, [1, 2, 3, 4]);
+    // 待っている入力から来た分は、どのTurnにもない。番号のない行に残し、許したことにしない
+    let (place, mut writer) = allowed(&[2]);
+    let with = With {
+        input: Some(Content {
+            body: Some("知らせ".into()),
+            origin: Some("wmh:task/1".into()),
+            value: crate::Checked {
+                source: None,
+                enforced: Some(denies("agy").parse().unwrap()),
+            },
+            ..Content::default()
+        }),
+        ..With::default()
+    };
+    let arrive = |new: &mut crate::Fresh<'_, '_>| Op::Arrive {
+        input: new.input(Source::Wmh),
+        duplicate: false,
+    };
+    writer.turn(A, arrive, &with).unwrap();
+    reads_itself(&mut writer, &place, "", both);
+    let left = "SELECT enforced_ai FROM given_items WHERE turn = 4 AND ref NOT LIKE '%#%'";
+    assert_eq!(place.one(left), denies("agy"));
+    assert_eq!(found(&place, "agy", &[]).view.blocked, [4]);
+}
+
+/// 抜いたTurnのほかにも、自分の理由で送れないTurnがあり、それが返った答えに入っていれば、止まる。許しのない会話も同じ
+#[test]
+fn acz_24_a_turn_that_was_not_allowed_still_stops_the_reader() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    place.raw("UPDATE threads SET provider = 'claude'");
+    let token = answering(&mut writer, "claude", "一");
+    read(&mut writer, 1, "wmh:doc/1@1", Some("codex"));
+    complete(&mut writer, A, token);
+    let token = answering(&mut writer, "claude", "二");
+    reads_itself(&mut writer, &place, "", &denies("codex"));
+    complete(&mut writer, A, token);
+    assert_eq!(blocked(&place), [1, 2]);
+    // 1を許せば、読み返しただけの2も渡せる。2だけを許しても、1は渡せない
+    assert_eq!(found(&place, "codex", &[1]).view.blocked, [0u64; 0]);
+    assert_eq!(found(&place, "codex", &[2]).view.blocked, [1]);
+}

@@ -16,6 +16,8 @@ use crate::{
 };
 use crate::{plain, products, publish};
 
+mod bulk;
+
 /// `bash -c "..."` のような入れ子をたどる深さの上限。超えたら評価不能として確認に回す。
 const MAX_DEPTH: usize = 4;
 
@@ -286,6 +288,7 @@ fn run<R: PathResolver>(
         overrides,
         loose,
         arithmetic: false,
+        listed: None,
     };
     scope.eval_command(command, syntax, 0, hits)
 }
@@ -309,6 +312,8 @@ struct Scope<'a, R: PathResolver> {
     loose: bool,
     /// `$((…))` の中。
     arithmetic: bool,
+    /// 前のコマンドが出した名前の一覧に、守っている場所の中のものが入り得るか。一覧でなければ `None`。
+    listed: Option<bool>,
 }
 
 /// 実行ファイルの名前を、場所と拡張子を落として小文字にする。
@@ -1215,6 +1220,7 @@ impl<R: PathResolver> Scope<'_, R> {
             for (inner, dialect) in nested {
                 local.eval_command(&inner, dialect, depth + 1, hits);
             }
+            scope.listed = local.listed;
             scope.cdpath |= local.cdpath;
             scope.replaced_cd |= local.replaced_cd;
             scope.stable &= matches!(
@@ -1290,7 +1296,10 @@ impl<R: PathResolver> Scope<'_, R> {
     ) {
         if self.overrides.is_some() {
             // 代入の値、台本の中の文字列など、引数の形をしていない場所も見る。
-            let found = segment.iter().find_map(|word| {
+            let all: Vec<&Word> = segment.iter().collect();
+            let read = all.iter().enumerate();
+            let read = read.filter(|(at, _)| !bulk::left_out(&all, *at));
+            let found = read.map(|(_, word)| word).find_map(|word| {
                 self.cwd.known().find_map(|cwd| {
                     self.locator
                         .data_in_word(cwd, &word.text)
@@ -1325,6 +1334,7 @@ impl<R: PathResolver> Scope<'_, R> {
         self.cdpath |= words.iter().any(|w| w.assignment() == Some("CDPATH"));
         let mut uncertain = false;
         let mut rest = check.rest;
+        let mut xargs = false;
         loop {
             let Some(first) = words.first() else { return };
             let name = program_name(&first.text);
@@ -1447,6 +1457,7 @@ impl<R: PathResolver> Scope<'_, R> {
                         }
                     }
                 } else if WRAPPERS.contains(&name.as_str()) {
+                    xargs |= name == "xargs";
                     if name == "xargs" && rest == Rest::None {
                         rest = Rest::Computed;
                     }
@@ -1528,7 +1539,9 @@ impl<R: PathResolver> Scope<'_, R> {
                     | "select-string"
             ) || program == "rg"
                 && !args.iter().any(|arg| arg.text.starts_with("--pre"));
-            self.generic_arg_rules(args, self.tracked && reader, hits);
+            let read = (0..args.len()).filter(|at| !bulk::left_out(&words, at + 1));
+            let read: Vec<&Word> = read.map(|at| args[at]).collect();
+            self.generic_arg_rules(&read, self.tracked && reader, hits);
         }
         if matches!(
             program.as_str(),
@@ -1555,6 +1568,12 @@ impl<R: PathResolver> Scope<'_, R> {
             self.program_rules(&program, args, hits, nested);
             if self.overrides.is_some() {
                 self.ward_rules(&program, args, hits);
+                let feed = bulk::Feed {
+                    piped: check.piped,
+                    xargs,
+                    powershell: check.syntax == Syntax::PowerShell,
+                };
+                self.bulk_rules(&program, args, feed, hits);
                 self.outward_rules(&program, args, rest, check, nested.is_empty(), hits);
             }
         }
@@ -1625,7 +1644,7 @@ impl<R: PathResolver> Scope<'_, R> {
         self.failure = Some(result.failure);
     }
 
-    /// 書かせない場所と、守っている場所を中に含む、まとめての読み取り。
+    /// 書かせない場所。
     fn ward_rules(&self, program: &str, args: &[&Word], hits: &mut Vec<RuleHit>) {
         let texts: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
         let places: Vec<(&str, Vec<Located>)> = texts
@@ -1634,57 +1653,6 @@ impl<R: PathResolver> Scope<'_, R> {
             .map(|t| (*t, self.cwd.locate(self.locator, t, false)))
             .collect();
         hits.extend(self.locator.ward_program(program, &places));
-
-        let has = |flags: &[char], long: &str| {
-            texts.iter().any(|t| {
-                t.eq_ignore_ascii_case(long)
-                    || t.starts_with('-') && !t.starts_with("--") && t.contains(flags)
-            })
-        };
-        let searches = match program {
-            "rg" | "ag" => true,
-            "grep" | "egrep" | "fgrep" => has(&['r', 'R'], "--recursive"),
-            "findstr" | "xcopy" => has(&[], "/s"),
-            _ => false,
-        };
-        let copies = match program {
-            "cp" => has(&['r', 'R', 'a'], "--recursive"),
-            "copy-item" | "cpi" => texts
-                .iter()
-                .any(|t| ps_flag(&t.to_ascii_lowercase(), "-recurse", 2)),
-            "rsync" | "robocopy" | "tar" | "zip" | "7z" => true,
-            _ => false,
-        };
-        if !(searches || copies) {
-            return;
-        }
-        // 検索では、初めの語は探す文字。場所がなければ、現在地から探す。
-        let pattern = searches && !has(&['e', 'f'], "--regexp");
-        let mut from = places;
-        if pattern && !from.is_empty() {
-            from.remove(0);
-        }
-        if from.is_empty() {
-            from.push((".", self.cwd.locate(self.locator, ".", false)));
-        }
-        let excluded: Vec<&str> = texts
-            .iter()
-            .filter_map(|t| {
-                t.strip_prefix('!')
-                    .or(t.split_once("=!").map(|(_, name)| name))
-            })
-            .map(|name| name.trim_matches(['/', '*']))
-            .collect();
-        let overlaps = from.iter().flat_map(|(_, places)| places).any(|place| {
-            let paths = || place.lexical.iter().chain(&place.real);
-            !place.in_data && paths().any(|p| self.locator.reads_guarded(p, &excluded))
-        });
-        if overlaps {
-            hits.push(surely(
-                rule::DATA_ACCESS,
-                "守っている場所を中に含む、まとめての読み取り。場所を絞るか、`rg -g '!<場所>'` で除けば、確認は要らない",
-            ));
-        }
     }
 
     /// 公開と課金。別の道具に渡す文章の中も見る。
@@ -2510,6 +2478,9 @@ impl<R: PathResolver> Scope<'_, R> {
             ));
         }
         self.git_scripts(sub, rest, &args[..index], dodges, hits);
+        if self.overrides.is_some() {
+            self.git_bulk(sub, rest, &repositories, hits);
+        }
         let here = self.cwd.locate(self.locator, ".", false);
         let frozen = repositories
             .iter()

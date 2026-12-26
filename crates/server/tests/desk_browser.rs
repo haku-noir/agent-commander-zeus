@@ -6,9 +6,12 @@ mod edge;
 
 use acz_fake_provider::harness::Script;
 use acz_os_platform::lift_write_ban;
+use acz_server::desk::actors::Answer;
+use acz_server::desk::web::Web;
 use serde_json::json;
 
 use common::live::*;
+use common::wmh::{Wmh, begin_with_web, house, idle};
 use edge::{Edge, web};
 
 /// 文字のまま出るはずのもの。
@@ -86,8 +89,9 @@ fn a_talk_is_led_on_the_screen_and_survives_a_restart() {
         edge.press("作業場所を登録する");
         edge.see("リポジトリ ");
         edge.press("会話");
+        edge.press("新しい会話");
         edge.fill("プロバイダ", kind.name());
-        edge.press("会話を作る");
+        edge.press("作る");
         say(&mut edge, "<i>一番</i>");
         edge.see(MARKUP);
         edge.see("外に影響する操作");
@@ -102,7 +106,7 @@ fn a_talk_is_led_on_the_screen_and_survives_a_restart() {
         say(&mut edge, "二番");
         edge.see("途中");
         edge.press("停止");
-        edge.see("止めている理由：停止した");
+        edge.see("止まっている：停止した");
         edge.see("中断：停止した");
         say(&mut edge, "三番");
         edge.see("三つ目");
@@ -117,7 +121,9 @@ fn a_talk_is_led_on_the_screen_and_survives_a_restart() {
         assert!(!edge.shown().contains("ACZが落ちた"));
         say(&mut edge, "四番");
         edge.see("戻りました");
+        // 添えた文は、畳んで出る
         edge.see("ACZが添えた文（あなたの文ではありません）");
+        edge.eval("document.querySelectorAll('details.added').forEach((one) => (one.open = true))");
         edge.see("ACZが落ちた");
         // 開き直しても、鍵はそのまま使える
         edge.go(&format!("http://127.0.0.1:{}/", house.port()));
@@ -212,9 +218,9 @@ fn a_push_and_a_freeze_are_decided_on_the_screen() {
     edge.see("凍結中");
     edge.see("凍結：終わった");
     edge.press("会話");
-    edge.see("止めている理由：作業場所が凍結された");
+    edge.see("止まっている：作業場所が凍結された");
     say(&mut edge, "二番");
-    edge.see("待ち");
+    edge.see("待っている入力　1件");
     assert_eq!(house.arrivals("二番"), 0);
     edge.press("作業場所");
     edge.press("解除する");
@@ -236,6 +242,322 @@ fn a_push_and_a_freeze_are_decided_on_the_screen() {
     house.until(
         "SELECT count(*) FROM notifications WHERE read_at IS NULL",
         "0",
+    );
+    assert_clean(&house, &edge);
+}
+
+/// キーボードだけで、選び、送り、止める。取り消せないことの前には、何が起きるかが出る。狭い幅では、1枚ずつ出る
+#[test]
+fn a_talk_is_led_by_keys_and_what_is_lost_is_told_first() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let script = kind
+        .begin(Script::new().with(launch(1)))
+        .with(text("途中"))
+        .then("hold");
+    let script = kind
+        .begin(script)
+        .with(json!({ "do": "background", "running": 1 }))
+        .with(text("裏で続ける"))
+        .then("complete");
+    let mut house = House::with(kind, &script, "");
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+
+    edge.see("題のない会話");
+    edge.tab_to("document.activeElement.matches('button.row')");
+    edge.key("Enter", false);
+    edge.wait("document.activeElement.getAttribute('aria-label') === '入力'");
+    edge.typing("一番");
+    edge.key("Enter", true);
+    edge.see("途中");
+    edge.see("次に送る");
+    edge.tab_to("document.activeElement.textContent === '停止'");
+    edge.key("Enter", false);
+    edge.see("止まっている：停止した");
+    assert_eq!(house.arrivals("一番"), 1);
+
+    say(&mut edge, "二番");
+    edge.see("裏の処理 1件");
+    edge.see("裏で続ける");
+    edge.press("CLIを閉じる…");
+    edge.see("失われるもの：裏で動いている処理 1件");
+    // 初めの焦点は「やめる」で、Escでも、何もせずに閉じる
+    edge.wait("document.activeElement.textContent === 'やめる'");
+    edge.key("Escape", false);
+    edge.miss("失われるもの");
+    edge.see("裏の処理 1件");
+    edge.press("CLIを閉じる…");
+    edge.press("処理1件を止めて閉じる");
+    edge.see("CLIは閉じている");
+    edge.miss("裏の処理 1件");
+
+    edge.press("プロバイダを替える");
+    edge.fill("替える先", "codex");
+    edge.see("一度Codexに送った内容は、取り消せません。");
+    edge.press("Codexに替える");
+    edge.wait("document.querySelector('.talk > header').innerText.includes('Codex')");
+    assert_eq!(house.one("SELECT provider FROM threads"), "codex");
+
+    // 送れなくなったときは、止めたときの知らせから、何番から後かを出す
+    house.sql(
+        r#"INSERT INTO thread_holds (thread_id, reason, at) SELECT id, 'confirm_send', 'x' FROM threads;
+        INSERT INTO notifications (id, kind, thread_id, body, at)
+            SELECT '07000000000000000000000001', 'confirm_send', id,
+                '{"why":"この会話の Turn 2 から後に、codex に送ってよいか確かめられない内容がある。","inputs":[]}',
+                '2030-01-01T00:00:00.000Z' FROM threads"#,
+    );
+    edge.go(&format!("http://127.0.0.1:{}/", house.port()));
+    // 題は、最初の入力から付いている
+    edge.press("一番");
+    edge.see("今のプロバイダに送れなくなった");
+    edge.see("2番から後に");
+    edge.press("送る範囲を選び直す");
+    edge.wait("document.querySelector('dialog[open]')");
+    edge.key("Escape", false);
+    edge.wait("!document.querySelector('dialog')");
+
+    edge.width(390);
+    let listed = "document.querySelector('.list').checkVisibility()";
+    edge.wait(&format!("!{listed}"));
+    edge.press("一覧へ");
+    edge.wait(listed);
+    edge.wait("!document.querySelector('.log')");
+    assert_clean(&house, &edge);
+}
+
+/// WMHにつないでいれば、作る窓で担当を選べる。登録を断られたら、帯から選び直す
+#[test]
+fn an_actor_is_chosen_and_chosen_again_on_the_screen() {
+    let Some(web) = web() else { return };
+    let house = house(&idle());
+    let wmh = Wmh::default();
+    wmh.then(&[Answer::Refused {
+        code: "invalid_input".into(),
+        message: "その名前は使えない".into(),
+    }]);
+    let _stage = begin_with_web(&house, &wmh, &["wmh"], Web::read(&web).unwrap());
+    let mut edge = Edge::open();
+    // このプロセスの中のサーバーは `acz open` が使えないので、覚えたブラウザの鍵を、直に置く
+    let at = format!("http://127.0.0.1:{}/", house.port());
+    edge.go(&at);
+    edge.see("端末で acz open を実行すると");
+    edge.eval(&format!(
+        "localStorage.setItem('acz.key', {})",
+        json!(house.key)
+    ));
+    edge.go(&format!("{at}?"));
+    edge.see("つながっている");
+    edge.press("新しい会話");
+    edge.fill("役割", "00000000000000000000000050");
+    edge.fill("プロバイダ", "claude");
+    edge.fill("担当の名前", "断られる名前");
+    edge.press("作る");
+    say(&mut edge, "始めて");
+    edge.see("担当の登録を断られた");
+    edge.see("その名前は使えない");
+    assert_eq!(house.arrivals("始めて"), 0);
+    edge.press("担当を選び直す");
+    edge.fill("担当の名前", "使える名前");
+    edge.press("この担当にする");
+    edge.miss("担当の登録を断られた");
+    edge.see("完了");
+    assert_eq!(house.arrivals("始めて"), 1);
+    let names: Vec<String> = wmh.calls().into_iter().map(|one| one.name).collect();
+    assert_eq!(names, ["断られる名前", "使える名前"]);
+}
+
+/// 返事のMarkdown。外へ取りに行くものは出さない
+const MARKDOWN: &str = "**強い**言葉\n\n![外の図](https://example.invalid/a.png) [先へ](https://example.invalid/)\n\n<img src=x onerror=alert(1)>";
+
+/// 3つの応答のある会話を開く。
+#[track_caller]
+fn three_turns(house: &House, edge: &mut Edge) {
+    enter(house, edge);
+    edge.press("題のない会話");
+    for (words, reply) in [("一番", "一つ目"), ("二番", "言葉"), ("三番", "三つ目")] {
+        say(edge, words);
+        edge.see(reply);
+        house.settle();
+    }
+}
+
+fn three_replies(web: &std::path::Path) -> (House, Kind) {
+    let kind = Kind::Claude;
+    let script = Script::new().with(launch(1));
+    let script = kind.begin(script).with(text("一つ目")).then("complete");
+    let script = kind.begin(script).with(text(MARKDOWN)).then("complete");
+    let script = kind.begin(script).with(text("三つ目")).then("complete");
+    let mut house = House::with(kind, &script, "");
+    house.web = Some(web.to_path_buf());
+    (house, kind)
+}
+
+fn click(edge: &mut Edge, found: &str) {
+    edge.wait(&format!("({found}) && (({found}).click(), true)"));
+}
+
+/// くわしく、Markdown、現在地の読み書き、送れる先。狭い幅では、右の欄は「現在地」で開く
+#[test]
+fn a_turn_is_read_in_full_and_the_note_is_written_beside_the_talk() {
+    let Some(web) = web() else { return };
+    let (house, _) = three_replies(&web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    edge.width(1280);
+    three_turns(&house, &mut edge);
+    // 止めるものがなければ、停止は出さない
+    edge.wait(
+        "![...document.querySelectorAll('button')].some((one) => one.textContent === '停止')",
+    );
+
+    edge.see("画像: 外の図");
+    edge.see("<img src=x onerror=alert(1)>");
+    let drawn = "[document.querySelectorAll('.md strong').length, document.querySelectorAll('img').length, \
+        [...document.querySelectorAll('.md a')].map((one) => [one.href, one.rel, one.target])]";
+    assert_eq!(
+        edge.eval(drawn),
+        json!([
+            1,
+            0,
+            [["https://example.invalid/", "noopener noreferrer", "_blank"]]
+        ])
+    );
+
+    edge.press("2番をくわしく");
+    edge.see("受け取りを確認");
+    edge.see("渡したもの");
+    click(
+        &mut edge,
+        "document.querySelector('.detail input[type=checkbox]')",
+    );
+    edge.see("**強い**言葉");
+    edge.press("2番をくわしく");
+    edge.miss("受け取りを確認");
+
+    edge.see("まだ書いていない");
+    edge.see("Codexに送れる");
+    edge.see("WMHにつないでいない");
+    edge.press("目的を足す");
+    edge.fill("目的の文", "撮影日で並べる");
+    edge.press("保存");
+    edge.see("第1版 ・ あなたが直した");
+    edge.press("決まったことを足す");
+    edge.fill("決まったことの文", "日付は日本の時刻");
+    edge.press("保存");
+    edge.see("未記録の決定 1件");
+    edge.press("「撮影日で並べる」を直す");
+    edge.fill("目的の文", "日付で並べる");
+    edge.press("保存");
+    edge.see("日付で並べる");
+    edge.miss("撮影日で並べる");
+
+    // 書いている間に、ほかで直された。今の内容を見てから、置き換える
+    edge.press("「日付は日本の時刻」を直す");
+    edge.fill("決まったことの文", "画面で直した");
+    let note = house.get(&house.thread("note"));
+    let other = house.change(
+        "PATCH",
+        &house.thread(&format!("note/items/{}", note["items"]["decided"][0]["id"])),
+        &json!({ "operation": new_operation(), "seen": note["seen"], "text": "ほかで直した" }),
+    );
+    assert_eq!(other.status, 200, "{other:?}");
+    edge.see("書いている間に変わった。今は「ほかで直した」");
+    edge.press("今の内容を置き換えて保存");
+    edge.see("画面で直した");
+    edge.miss("書いている間に変わった");
+    edge.press("「画面で直した」を外す");
+    edge.miss("画面で直した");
+    edge.miss("未記録の決定");
+
+    let shown = |edge: &mut Edge, part: &str| {
+        let script = format!("!!document.querySelector('{part}')?.checkVisibility()");
+        edge.eval(&script) == json!(true)
+    };
+    for width in [900, 390] {
+        edge.width(width);
+        edge.wait("!document.querySelector('.side')?.checkVisibility()");
+        edge.press("現在地");
+        edge.wait("document.querySelector('.side').checkVisibility()");
+        assert!(!shown(&mut edge, ".log"), "{width}");
+        assert_eq!(shown(&mut edge, ".list"), width == 900, "{width}");
+        edge.press("会話へ戻る");
+        edge.wait("document.querySelector('.log').checkVisibility()");
+        assert!(!shown(&mut edge, ".side"), "{width}");
+    }
+
+    // 会話を替えても、前の会話の欄は残らない
+    edge.width(1280);
+    edge.press("新しい会話");
+    edge.press("作る");
+    let columns =
+        "JSON.stringify([...document.querySelector('.cols').children].map((one) => one.tagName))";
+    let three = r#"'["ASIDE","MAIN","ASIDE"]'"#;
+    edge.wait(&format!("{columns} === {three}"));
+    edge.see("まだ書いていない");
+    edge.press("一番");
+    edge.see("三つ目");
+    edge.wait(&format!("{columns} === {three}"));
+    assert_clean(&house, &edge);
+}
+
+/// 送れないものがあるプロバイダへは、番号を開いて見て、渡すものを選んで替えられる。押す前に、何が渡るかが出る
+#[test]
+fn turns_that_cannot_be_sent_are_opened_and_picked() {
+    let Some(web) = web() else { return };
+    let (house, _) = three_replies(&web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    edge.width(1280);
+    three_turns(&house, &mut edge);
+    house.sql(
+        r#"INSERT INTO given_items (thread_id, turn, position, how, ref, title, enforced_ai)
+        SELECT t.id, 2, ifnull(max(g.position), 0) + 1, 'given', 'wmh:task/1', '取引先の一覧',
+            '{"all":"allow","except":{"codex":"deny"}}'
+        FROM threads AS t LEFT JOIN given_items AS g ON g.thread_id = t.id AND g.turn = 2"#,
+    );
+
+    edge.press("プロバイダを替える");
+    edge.fill("替える先", "codex");
+    edge.see("2番から後に、Codexに送ってよいか確かめられない内容があります。");
+    edge.see("2番　渡した「取引先の一覧」");
+    edge.see("1番までと、その時点の現在地だけで続ける（推奨）");
+    edge.see("1番までの会話を、Codexに渡す。2番から後は、渡さない。");
+    edge.see("一度Codexに送った内容は、取り消せません。");
+    edge.wait("document.activeElement.textContent === 'やめる'");
+    click(&mut edge, "document.querySelectorAll('input[name=how]')[1]");
+    click(
+        &mut edge,
+        "[...document.querySelectorAll('summary')].find((one) => one.textContent === '2番の中身を開く')",
+    );
+    edge.wait("document.querySelector('dialog .inside')?.innerText.includes('二番')");
+    // 前の番号から順にしか選べない
+    let boxes = "[...document.querySelectorAll('.pick input[type=checkbox]')].map((one) => [one.checked, one.disabled])";
+    edge.wait(&format!(
+        "JSON.stringify({boxes}) === '[[false,false],[false,true]]'"
+    ));
+    click(
+        &mut edge,
+        "document.querySelector('.pick input[type=checkbox]')",
+    );
+    edge.see("許す番号：2番");
+    edge.see("これまでの会話を、Codexに渡す。");
+    assert_eq!(
+        house.one("SELECT count(*) FROM clearances"),
+        "0",
+        "押す前は、何も残さない"
+    );
+    edge.press("2番を許して、Codexに替える");
+    edge.wait("document.querySelector('.talk > header').innerText.includes('Codex')");
+    assert_eq!(
+        house.one("SELECT provider || (SELECT turns FROM clearances) FROM threads"),
+        "codex[[2,2]]"
     );
     assert_clean(&house, &edge);
 }

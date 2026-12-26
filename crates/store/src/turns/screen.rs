@@ -14,7 +14,7 @@ use super::names::{self, id};
 use super::places::{APPROVAL_MODE, pass_names};
 use super::read::{self, Depth, rows};
 use super::with::{ADDED, IN_FIELD, ON_CHANGE, RULES};
-use super::{Together, TurnError, Want, limit, send_why_words};
+use super::{GuardedPlace, Together, TurnError, Want, guarded, limit, send_why_words};
 use crate::ai::{Access, AiValue};
 use crate::db::Reader;
 use crate::{StoreError, Ulid};
@@ -266,6 +266,8 @@ pub struct GateFacts {
     pub approval_mode: Option<String>,
     /// 今のプロバイダに送れない場所（`path_rules`）
     pub guarded: Vec<String>,
+    /// 送らないプロバイダのある場所のすべて。今のプロバイダに送れる場所も入る
+    pub places: Vec<GuardedPlace>,
     /// 外へ出さないリポジトリの作業場所
     pub no_push: Vec<String>,
     /// 凍結したリポジトリの作業場所
@@ -373,6 +375,42 @@ pub(super) fn setting(conn: &Connection, key: &str) -> Result<Option<String>, Tu
     let sql = "SELECT value FROM settings WHERE key = ?1";
     let mut read = conn.prepare_cached(sql)?;
     Ok(read.query_row([key], |row| row.get(0)).optional()?)
+}
+
+/// 記録の行を読む。`sql` の列は、seq、id、turn、kind、at、text、data、result_head、result_tail、result_size の順
+pub(super) fn event_rows(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<EventRow>, TurnError> {
+    let read = |row: &Row<'_>| {
+        let size: Option<i64> = row.get(9)?;
+        let result = match size {
+            None => None,
+            Some(size) => Some(CutResult {
+                head: row.get(7)?,
+                tail: row.get(8)?,
+                size: size.cast_unsigned(),
+            }),
+        };
+        let event = EventRow {
+            seq: row.get(0)?,
+            id: row.get(1)?,
+            turn: count(row, 2)?,
+            kind: row.get(3)?,
+            at: row.get(4)?,
+            text: row.get(5)?,
+            data: None,
+            result,
+        };
+        Ok((event, row.get::<_, Option<String>>(6)?))
+    };
+    let found = rows(conn, sql, params, read)?;
+    let found = found.into_iter().map(|(event, data)| {
+        let data = data.as_deref().map(json).transpose()?;
+        Ok(EventRow { data, ..event })
+    });
+    found.collect()
 }
 
 impl Reader {
@@ -643,34 +681,8 @@ impl Reader {
                  WHERE thread_id = ?1 AND {part} LIMIT ?3) ORDER BY seq {way}"
         );
         let most = limit as i64 + 1;
-        let read = |row: &Row<'_>| {
-            let size: Option<i64> = row.get(9)?;
-            let result = match size {
-                None => None,
-                Some(size) => Some(CutResult {
-                    head: row.get(7)?,
-                    tail: row.get(8)?,
-                    size: size.cast_unsigned(),
-                }),
-            };
-            let event = EventRow {
-                seq: row.get(0)?,
-                id: row.get(1)?,
-                turn: count(row, 2)?,
-                kind: row.get(3)?,
-                at: row.get(4)?,
-                text: row.get(5)?,
-                data: None,
-                result,
-            };
-            Ok((event, row.get::<_, Option<String>>(6)?))
-        };
-        let found = rows(&self.conn, &sql, params![id(who.0), at, most], read)?;
-        let found = found.into_iter().map(|(event, data)| {
-            let data = data.as_deref().map(json).transpose()?;
-            Ok(EventRow { data, ..event })
-        });
-        Ok(cut(found.collect::<Result<_, TurnError>>()?, limit, back))
+        let found = event_rows(&self.conn, &sql, params![id(who.0), at, most])?;
+        Ok(cut(found, limit, back))
     }
 
     /// 許可と確認を、新しい順に。`waiting` が真なら、答えを待っているものだけ
@@ -861,14 +873,13 @@ impl Reader {
             return Ok(None);
         };
         let provider: Option<String> = provider;
-        let sql = "SELECT path, ai FROM path_rules";
-        let rules: Vec<(String, AiValue)> =
-            rows(&self.conn, sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let guarding = guarded::places(&self.conn)?;
         let denied = |ai: &AiValue| match &provider {
             Some(provider) => ai.of(provider) == Access::Deny,
             None => true,
         };
-        let guarded = rules.into_iter().filter(|(_, ai)| denied(ai));
+        let denying = guarding.iter().filter(|place| denied(&place.ai));
+        let guarded = denying.map(|place| place.path.clone()).collect();
         let places = |which: &str| -> Result<Vec<String>, TurnError> {
             let sql = format!(
                 "SELECT path FROM workspaces JOIN repositories AS r ON r.id = repository_id WHERE {which}"
@@ -878,7 +889,8 @@ impl Reader {
         Ok(Some(GateFacts {
             place,
             approval_mode: approval_mode(&self.conn)?,
-            guarded: guarded.map(|(path, _)| path).collect(),
+            guarded,
+            places: guarding,
             no_push: places("r.push_policy = 'deny' OR r.audience = 'local'")?,
             frozen: places("r.frozen_at IS NOT NULL")?,
             provider,

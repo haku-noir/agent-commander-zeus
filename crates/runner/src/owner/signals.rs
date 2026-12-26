@@ -7,13 +7,13 @@ use std::time::Instant;
 
 use acz_provider_traits::CompactionPhase;
 use acz_provider_traits::link::{
-    Ask, AskId, Break, Item, Signal, SteerAnswer, Token, ToolAct, Verdict,
+    Ask, AskId, Break, Item, Permission, Signal, SteerAnswer, Token, ToolAct, Verdict,
 };
 use acz_rules::{Cause, InputId, Op, Refusal, SteerResult, Time};
 use acz_store::{NewApproval, SendWith, SessionChange, Standing, With};
 use serde_json::{Value, json};
 
-use super::{Asked, Done, Gone, Owner};
+use super::{Asked, Call, Done, Gone, NOT_KEPT, Owner};
 use crate::db::End;
 use crate::linked::Running;
 use crate::quota;
@@ -220,6 +220,7 @@ impl Owner {
             .now
             .as_ref()
             .is_some_and(|now| read.iter().any(|t| now.has(*t)));
+        self.settle_calls()?;
         let first = read.first().copied();
         // 分岐するときに渡す位置
         let data = json!({ "point": point, "ours": ours });
@@ -295,6 +296,7 @@ impl Owner {
             Break::Failed { message } => (Cause::Failed, message),
         };
         let note = note.map(|note| self.env.redact(&note));
+        self.settle_calls()?;
         self.interrupt(token, cause, note, vec![])?;
         self.shared.gate.hear(self.who, Heard::AnswerEnded);
         self.ended(|running| running.broken(token));
@@ -340,6 +342,7 @@ impl Owner {
     fn output(&mut self, of: Option<Token>, item: Item) -> Result<(), End> {
         if matches!(item, Item::ToolCall { .. } | Item::ToolResult { .. }) {
             self.shared.gate.hear(self.who, Heard::Tool(&item));
+            self.follow_call(&item)?;
         }
         // 送ったことのない会話の出力は、付ける所がない
         let Some(turn) = self.turn_of(of) else {
@@ -359,6 +362,57 @@ impl Owner {
             .item(turn, item, &provider, &self.env, &self.shared.results)
             .map_err(|error| End::Fatal(error.to_string()))?;
         self.show(turn, shown);
+        Ok(())
+    }
+
+    /// 問い合わせなしで動いた道具が読んだ場所を、結果を記録する前に残す。
+    fn follow_call(&mut self, item: &Item) -> Result<(), End> {
+        match item {
+            // 番号がなければ、結果と結び付けられない。読んだとみなす
+            Item::ToolCall {
+                call_id,
+                act,
+                input,
+                ..
+            } if call_id.is_empty() => self.read_unasked(act, input),
+            Item::ToolCall {
+                call_id,
+                act,
+                input,
+                ..
+            } => {
+                // 問い合わせの方が先に届くこともある
+                let seen = || Call::Seen(act.clone(), input.clone());
+                self.calls.entry(call_id.clone()).or_insert_with(seen);
+                Ok(())
+            }
+            Item::ToolResult {
+                call_id,
+                permission,
+                ..
+            } => match (self.calls.remove(call_id), permission) {
+                (Some(Call::Seen(act, input)), Permission::NeverAsked) => {
+                    self.read_unasked(&act, &input)
+                }
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// もう動いた後なので、値のファイルに足せなくても、止められない。Turnの値は厳しくなる。
+    fn read_unasked(&self, act: &ToolAct, input: &Value) -> Result<(), End> {
+        let opens = self.shared.gate.unasked(self.who, act, input);
+        self.keep_opens(&opens).map(|_| ())
+    }
+
+    /// 応答が終わったのに、結果の届かない道具。問い合わせも来ていなければ、読んだとみなす。
+    pub(super) fn settle_calls(&mut self) -> Result<(), End> {
+        for (_, call) in std::mem::take(&mut self.calls) {
+            if let Call::Seen(act, input) = call {
+                self.read_unasked(&act, &input)?;
+            }
+        }
         Ok(())
     }
 
@@ -396,7 +450,11 @@ impl Owner {
             self.refuse_for_good(&ask.id);
             return Ok(());
         }
-        let verdict = match self.shared.gate.rule(self.who, &ask) {
+        if !ask.call_id.is_empty() {
+            self.calls.insert(ask.call_id.clone(), Call::Asked);
+        }
+        let (ruling, opens) = self.shared.gate.judge(self.who, &ask);
+        let verdict = match ruling {
             Ruling::AskPerson { kind, reasons } => {
                 if self.pending.is_for_another(turn) {
                     self.flush(true)?;
@@ -419,12 +477,20 @@ impl Owner {
                     self.refuse_for_good(&ask.id);
                     return Ok(());
                 };
-                self.asks.insert(ask.id, Asked { approval, turn });
+                let asked = Asked {
+                    approval,
+                    turn,
+                    opens,
+                };
+                self.asks.insert(ask.id, asked);
                 let thread = self.who;
                 (self.shared.news)(News::Asked { thread, approval });
                 return Ok(());
             }
-            Ruling::Allow => Verdict::Allow,
+            Ruling::Allow if self.keep_opens(&opens)? => Verdict::Allow,
+            Ruling::Allow => Verdict::Deny {
+                reason: NOT_KEPT.into(),
+            },
             Ruling::Deny { reason } => Verdict::Deny { reason },
         };
         let (answer, reason) = match &verdict {

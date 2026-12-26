@@ -55,9 +55,11 @@ pub fn web() -> Option<PathBuf> {
     Some(web.join("dist"))
 }
 
-/// 見えているボタンを、書いてある言葉の初めで探して押す。
-const PRESS: &str = "((name) => { const all = [...document.querySelectorAll('button')];
-    const found = all.find((one) => !one.disabled && one.textContent.trim().startsWith(name));
+/// 見えているボタンを、書いてある言葉か読み上げの名前で探して押す。同じものがなければ、初めが同じもの。
+const PRESS: &str = "((name) => { const all = [...document.querySelectorAll('button')].filter((one) => !one.disabled);
+    const words = (one) => one.textContent.trim();
+    const found = all.find((one) => words(one) === name) ?? all.find((one) => one.ariaLabel === name)
+        ?? all.find((one) => words(one).startsWith(name));
     found?.click(); return !!found; })";
 /// 欄に書くか、選ぶ。
 const FILL: &str = "((label, value) => { const found = document.querySelector(`[aria-label='${label}']`);
@@ -163,6 +165,58 @@ impl Edge {
     pub fn eval(&mut self, script: &str) -> Value {
         let ask = json!({ "expression": script, "returnByValue": true, "awaitPromise": true });
         self.ask("Runtime.evaluate", ask)["result"]["value"].take()
+    }
+
+    /// キーを一つ押す。`ctrl` は、Ctrlを押しながら。
+    pub fn key(&mut self, key: &str, ctrl: bool) {
+        let code = match key {
+            "Tab" => 9,
+            "Enter" => 13,
+            "Escape" => 27,
+            _ => panic!("知らないキー: {key}"),
+        };
+        let held = if ctrl { 2 } else { 0 };
+        let mut down = json!({ "type": "keyDown", "key": key, "code": key,
+                               "windowsVirtualKeyCode": code, "modifiers": held });
+        // ボタンは、文字の入るEnterで押される
+        if key == "Enter" && !ctrl {
+            down["text"] = json!("\r");
+        }
+        self.ask("Input.dispatchKeyEvent", down);
+        let up = json!({ "type": "keyUp", "key": key, "code": key,
+                         "windowsVirtualKeyCode": code, "modifiers": held });
+        self.ask("Input.dispatchKeyEvent", up);
+    }
+
+    /// 焦点のある欄に、打つ。
+    pub fn typing(&mut self, words: &str) {
+        self.ask("Input.insertText", json!({ "text": words }));
+    }
+
+    /// Tabだけで、`found` が真になる所まで進む。
+    #[track_caller]
+    pub fn tab_to(&mut self, found: &str) {
+        let script = format!("!!(({found}))");
+        for _ in 0..100 {
+            if self.eval(&script) == json!(true) {
+                return;
+            }
+            self.key("Tab", false);
+        }
+        panic!("Tabで届かない: {found}\n{}", self.shown());
+    }
+
+    /// 画面の幅を変える。
+    pub fn width(&mut self, width: u32) {
+        let size =
+            json!({ "width": width, "height": 800, "deviceScaleFactor": 1, "mobile": false });
+        self.ask("Emulation.setDeviceMetricsOverride", size);
+    }
+
+    /// `script` が真になるまで待つ。
+    #[track_caller]
+    pub fn wait(&mut self, script: &str) {
+        self.until(script, &format!("!!(({script}))"));
     }
 
     /// 画面に見えている文の全部。

@@ -1,8 +1,9 @@
-//! 道具の許可を決める口。判断の規則（10章）は、まだない。
+//! 道具の許可を決める口。判断の規則（10章）は、サーバーが渡す。
 
-use acz_provider_traits::link::{Ask, Item};
+use acz_provider_traits::link::{Ask, Item, ToolAct};
 use acz_rules::ThreadId;
-use acz_store::ApprovalKind;
+use acz_store::{ApprovalKind, Opens};
+use serde_json::Value;
 
 use crate::OpenAs;
 
@@ -37,6 +38,16 @@ pub enum Heard<'a> {
 /// 問い合わせのたびに、会話の持ち主のスレッドで呼ぶ。待たずに答える。
 pub trait Gate: Send + Sync {
     fn rule(&self, who: ThreadId, ask: &Ask) -> Ruling;
+
+    /// [`Gate::rule`] と、許したときに中を読む、送らない場所。許すと答える前に残す。
+    fn judge(&self, who: ThreadId, ask: &Ask) -> (Ruling, Opens) {
+        (self.rule(who, ask), Opens::default())
+    }
+
+    /// 問い合わせなしで動いた道具が読んだかもしれない、送らない場所。
+    fn unasked(&self, _who: ThreadId, _act: &ToolAct, _input: &Value) -> Opens {
+        Opens::default()
+    }
 
     /// 届いた順に、[`Gate::rule`] と同じスレッドで呼ぶ。待たずに返す。
     fn hear(&self, _who: ThreadId, _heard: Heard<'_>) {}

@@ -782,3 +782,74 @@ fn acz_24_a_note_the_user_allowed_is_read_only_where_it_was_allowed() {
         assert!(!one.to_string().contains("架空の目的"), "{one}");
     }
 }
+
+/// 許して替えた会話が、自分の現在地、会話、様子、今の仕事を、替える前と後に読み返しても、次の応答は止まらない（9章）
+#[test]
+fn acz_24_an_allowed_talk_may_read_itself_again_and_go_on() {
+    let (from, to) = (Kind::Claude, Kind::Codex);
+    let talk = |calls: &[&str]| {
+        let house = House::new(from, &Script::new());
+        let own = Ulid::from_number(house.who.0).to_string();
+        let run = |script: Script, call: &str| {
+            let call = format!("acz {call} --json").replace("OWN", &format!("acz:thread/{own}"));
+            script.with(json!({ "do": "run", "argv": call.split(' ').collect::<Vec<_>>() }))
+        };
+        let read = |script: Script| calls.iter().fold(script, |script, one| run(script, one));
+        let secret = json!({ "do": "tool", "command": "cat closed/a.txt", "output": "x" });
+        let script = from.begin(Script::new().with(launch(1))).with(secret);
+        let script = script.with(json!({ "do": "wait", "file": "go" }));
+        let script = run(
+            script,
+            "note add --kind goal --body 架空の目的 --expect <seen",
+        );
+        let script = read(from.begin(script.then("complete"))).then("complete");
+        let script = read(to.begin(script.with(launch(2)))).then("complete");
+        house.set_script(&to.begin(script).then("complete"));
+        // 最初の応答は、Codexに送らない場所を読む
+        let place = acz_os_platform::real_place(&house.at("work")).unwrap();
+        let place = place.join("closed").to_string_lossy().into_owned();
+        let key = acz_os_platform::workspace_path_key(&place);
+        let deny = r#"{"all":"allow","except":{"codex":"deny"}}"#;
+        house.sql(&format!(
+            "INSERT INTO path_rules VALUES ('{key}', '{place}', '{deny}', 'x')"
+        ));
+        let _live = house.start();
+        house.say("一番の依頼");
+        house.wait_do("wait");
+        let seen = house.get(&house.thread("note"))["seen"].clone();
+        std::fs::write(house.at("work").join("seen"), seen.as_str().unwrap()).unwrap();
+        house.go("go");
+        done(&house, 1);
+        house.say("二番の依頼");
+        done(&house, 2);
+        if calls.iter().all(|call| call.starts_with("no")) {
+            // 現在地は、書いたTurnだけを読んだものとして残る
+            let whole =
+                "SELECT count(*) FROM given_items WHERE how = 'opened' AND ref NOT LIKE '%#turn=1'";
+            assert_eq!(house.one(whole), "0", "{calls:?}");
+        }
+        let path = format!("{}?provider=codex&allow=1", house.thread("switch"));
+        let seen = house.get(&path);
+        assert_eq!(seen["blocked"], json!([]), "{calls:?} {seen}");
+        let body = json!({ "operation": new_operation(), "provider": "codex",
+                           "check": seen["check"], "answer": "go", "allow": [1] });
+        let told = house.change("POST", &house.thread("switch"), &body);
+        assert_eq!(told.status, 200, "{told:?}");
+        for (turns, words) in [(3, "三番の依頼"), (4, "四番の依頼")] {
+            house.say(words);
+            done(&house, turns);
+        }
+    };
+    let calls = [
+        "note show",
+        "now",
+        "thread read OWN",
+        "thread status OWN",
+        "resolve OWN",
+    ];
+    std::thread::scope(|scope| {
+        for calls in calls.chunks(1).chain([&calls[..]]) {
+            scope.spawn(|| talk(calls));
+        }
+    });
+}
