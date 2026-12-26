@@ -7,6 +7,7 @@ mod leaving;
 mod orders;
 mod pour;
 mod prepare;
+mod remind;
 mod signals;
 
 use std::collections::{HashMap, VecDeque};
@@ -33,7 +34,8 @@ use crate::records::{Pending, said};
 use crate::runner::Answered;
 use crate::shared::Shared;
 use crate::{
-    Heard, LinkState, Linked, News, NotClosed, OpenAs, PrepareError, Ready, Request, Steered,
+    Heard, LinkState, Linked, News, NotClosed, OpenAs, PrepareError, Ready, Reminder, Request,
+    Steered,
 };
 pub(crate) use orders::Steer;
 pub(crate) use pour::Told;
@@ -93,6 +95,11 @@ pub(crate) enum Msg {
     Signal { live: u64, signal: Signal },
     /// 合図の列が閉じた。
     Over { live: u64 },
+    /// 圧縮の後に差し込むものができた。`no` は、何度目に頼んだものか。
+    Reminder {
+        no: u64,
+        result: Result<Box<Reminder>, String>,
+    },
     /// 秘密を消すので、メモリに持っているものを書き出す。
     Pour {
         /// DBから、もう消した。前に読んだものを使わない。
@@ -118,6 +125,8 @@ struct Live {
     given_by: Option<Token>,
     /// 圧縮した回数。
     squeezed: u64,
+    /// 圧縮の後に差し込んだ番号。利用者の入力ではないので、規則は知らない。
+    reinjected: Vec<Token>,
     /// これまでの会話を引き継いだ。最初に送るTurnに、わけを残す。
     why_new: Option<String>,
     /// 最後に渡した「守ること」の、Profileの版。自分から始まる応答にも、これを残す。
@@ -233,6 +242,8 @@ pub(crate) struct Owner {
     leaving: Option<Instant>,
     /// 切替で会話から抜いてあるTurn。自分から始まる応答にも同じものを使う。
     left_out: TurnSet,
+    /// 圧縮の後に差し込むものを、作っている途中。
+    reminding: remind::Reminding,
 }
 
 impl Owner {
@@ -255,6 +266,7 @@ impl Owner {
             letting_go: false,
             leaving: None,
             left_out: TurnSet::default(),
+            reminding: remind::Reminding::default(),
         }
     }
 
@@ -309,6 +321,7 @@ impl Owner {
                 Msg::Signal { live, signal } if self.is_live(live) => self.on_signal(signal)?,
                 Msg::Over { live } if self.is_live(live) => self.force_exit()?,
                 Msg::Signal { .. } | Msg::Over { .. } => {}
+                Msg::Reminder { no, result } => self.on_reminder(no, result)?,
                 Msg::Pour { erased, reply } => {
                     let told = self.on_pour(erased)?;
                     let _ = reply.send((self.who, told));
@@ -615,6 +628,7 @@ impl Owner {
 
     fn record(&self, turn: TurnNo, records: &Records) -> Result<(), End> {
         let nothing = records.events.is_empty()
+            && records.given.is_empty()
             && records.usage.is_empty()
             && records.actual_model.is_none()
             && records.files.is_empty();

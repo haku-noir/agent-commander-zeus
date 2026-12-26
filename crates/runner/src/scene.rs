@@ -78,6 +78,27 @@ pub enum PrepareError {
     CannotStart(String),
 }
 
+/// 応答の途中で圧縮された会話。
+#[derive(Debug, Clone, Copy)]
+pub struct Remind<'a> {
+    pub thread: ThreadId,
+    /// 応答しているTurn。
+    pub turn: TurnNo,
+    pub provider: &'a str,
+    pub session: Ulid,
+}
+
+/// 圧縮の後に、応答の途中で渡し直すもの。
+#[derive(Debug, Clone, Default)]
+pub struct Reminder {
+    /// 差し込む文章。渡せるものがなければ `None`。
+    pub input: Option<TurnInput>,
+    /// 差し込むときに、渡したものとして足す。
+    pub given: Vec<GivenItem>,
+    /// 会話の記録に残す、利用者向けの文章。プロバイダには渡さない。
+    pub note: Option<String>,
+}
+
 /// 一度開く間だけ使えるもの。[`OpenAs`] に入れないので、替わっても開き直さない。
 #[derive(Default)]
 pub struct Opening {
@@ -106,6 +127,12 @@ pub trait Scene: Send + Sync {
     /// 探す係が呼ぶので、時間がかかってよい。DBの鍵は持っていない。
     fn switch_check(&self, _who: ThreadId, _to: &str) -> Option<Switching> {
         None
+    }
+
+    /// 応答の途中で圧縮されたら呼ぶ。失われたもののうち、今の仕事に要るものを組み立てる。送ってよいかは、ここで確かめる。
+    /// 専用のスレッドで呼ぶので、時間がかかってよい。
+    fn remind(&self, _to: Remind<'_>) -> Result<Reminder, String> {
+        Ok(Reminder::default())
     }
 
     /// 会話のためでない起動（利用枠を読む）の、場所と環境変数。会話の鍵は入れない。`None` なら、読みに行かない。

@@ -195,6 +195,10 @@ const NO_SECRET: &[(&str, &[&str])] = &[
             "settings.key",
         ],
     ),
+    (
+        "指示欄に入れた版。ACZが作る番号と版の数だけ",
+        &["sessions.opened"],
+    ),
     ("乱数の鍵の照合値", &["browsers.key_digest"]),
 ];
 

@@ -170,7 +170,7 @@ impl Owner {
 
     /// 別のスレッドで行い、結果を自分の受け箱に入れる。受け箱がもうなければ、結果は捨てられる
     /// （開いた接続は、捨てると閉じる）。
-    fn away(&self, name: &str, work: impl FnOnce() -> Msg + Send + 'static) {
+    pub(super) fn away(&self, name: &str, work: impl FnOnce() -> Msg + Send + 'static) {
         let me = self.me.clone();
         let run = move || drop(me.send(work()));
         let made = std::thread::Builder::new().name(name.into()).spawn(run);
@@ -479,6 +479,13 @@ impl Owner {
                 started: process.started,
             };
             writer.change_session(id, &change)?;
+            // 圧縮されると、指示の欄は、この起動の版になる（8章）
+            let opened = SessionChange::Opened {
+                profile: ready.profile,
+                shared: ready.shared,
+                local: ready.local,
+            };
+            writer.change_session(id, &opened)?;
             Ok(id)
         })?;
         let number = self.shared.number();
@@ -491,6 +498,7 @@ impl Owner {
             needs_context: session.as_ref().is_none_or(|s| s.needs_context),
             given_by: None,
             squeezed: 0,
+            reinjected: vec![],
             why_new: ready.why_new.clone().filter(|_| session.is_none()),
             profile: ready.profile,
             model: None,

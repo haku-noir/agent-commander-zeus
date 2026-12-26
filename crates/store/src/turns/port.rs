@@ -366,6 +366,17 @@ impl Writer {
         Ok(None)
     }
 
+    /// 規則を通さずに書く入力（圧縮の後の差し込み）の番号
+    pub fn new_token(&mut self) -> Result<Token, TurnError> {
+        self.change(|tx| Ok(Token(tx.new_id().map_err(StoreError::from)?.number())))
+    }
+
+    /// 秘密を消した回数。前に読んだ文章を、書いてよいかを決める
+    pub fn erasures(&mut self) -> Result<i64, TurnError> {
+        let sql = "SELECT count(*) FROM erasures";
+        Ok(self.conn.query_row(sql, [], |row| row.get(0))?)
+    }
+
     /// 記録だけを足す。状態を読まず、変えない。足した `events` のIDを返す
     pub fn record(
         &mut self,

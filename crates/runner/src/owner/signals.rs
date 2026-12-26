@@ -121,6 +121,10 @@ impl Owner {
     fn began(&mut self, token: Token) -> Result<(), End> {
         self.flush(true)?;
         self.shared.was_read(self.who);
+        let reinjected = |live: &super::Live| live.reinjected.contains(&token);
+        if self.live.as_ref().is_some_and(reinjected) {
+            return self.reinjection_read(token);
+        }
         let mut with = With::default();
         if let Some(live) = &mut self.live {
             live.running.began(token);
@@ -137,7 +141,7 @@ impl Owner {
     }
 
     /// T14。送信済みのTurnがあれば（行き違い）、新しいTurnは作らず、出力をそのTurnに付ける。
-    fn self_began(&mut self, token: Token) -> Result<(), End> {
+    pub(super) fn self_began(&mut self, token: Token) -> Result<(), End> {
         self.flush(true)?;
         let Some(live) = &mut self.live else {
             return Ok(());
@@ -318,6 +322,9 @@ impl Owner {
         );
         self.note(Some(token), event)?;
         self.flush(true)?;
+        if matches!(answer, SteerAnswer::Refused(_)) {
+            self.reinjection_refused(token)?;
+        }
         let Some(input) = self.steer(token) else {
             return Ok(());
         };
@@ -366,7 +373,9 @@ impl Owner {
         live.given_by = None;
         live.squeezed += 1;
         let (session, needs) = (live.session, SessionChange::NeedsContext(true));
-        self.change_session(session, &needs)
+        self.change_session(session, &needs)?;
+        // 応答が続くなら、次のTurnを待たずに渡し直す
+        self.remind()
     }
 
     // ── 許可 ──

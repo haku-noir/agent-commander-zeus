@@ -220,6 +220,12 @@ pub enum SessionChange {
     Stopped,
     /// Contextを渡し直す必要があるか
     NeedsContext(bool),
+    /// CLIを開いた時に、指示欄へ入れた版
+    Opened {
+        profile: Option<(Ulid, i64)>,
+        shared: Option<i64>,
+        local: Option<(Ulid, i64)>,
+    },
     /// 終わった。もう続けられない
     Ended(String),
 }
@@ -515,6 +521,17 @@ pub(super) fn change_session(
         SessionChange::Stopped => {
             let sql = "UPDATE sessions SET pid = NULL, pid_started = NULL WHERE id = ?1";
             one(tx, what, sql, [me])
+        }
+        SessionChange::Opened {
+            profile,
+            shared,
+            local,
+        } => {
+            let named =
+                |one: Option<(Ulid, i64)>| one.map(|(of, version)| (of.to_string(), version));
+            let opened = json!([named(*profile), shared, named(*local)]).to_string();
+            let sql = "UPDATE sessions SET opened = ?2 WHERE id = ?1";
+            one(tx, what, sql, params![me, opened])
         }
         SessionChange::NeedsContext(needs) => {
             let sql = "UPDATE sessions SET needs_context = ?2 WHERE id = ?1";

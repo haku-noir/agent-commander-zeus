@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{Provider, Reader as For, ThreadId, TurnNo, wanted};
-use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
+use acz_runner::{OpenAs, Opening, PrepareError, Ready, Remind, Reminder, Scene, ToPrepare};
 use acz_store::{
     Again, CutTurn, Programs, Reader, SentLetter, Session, SharedRow, Switching, TurnError, Ulid,
 };
@@ -20,6 +20,8 @@ use super::handover::{self, Dropped, Work};
 use super::rules::{self, Now, Opened};
 use super::sources::{Ask, LIMIT};
 use super::{Here, Keys, asks, letters, succeed};
+
+mod remind;
 
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
 #[derive(Clone)]
@@ -328,6 +330,10 @@ impl Scene for TalkScene {
             shared,
             local,
         })
+    }
+
+    fn remind(&self, to: Remind<'_>) -> Result<Reminder, String> {
+        self.reminder(to)
     }
 
     fn switch_check(&self, who: ThreadId, to: &str) -> Option<Switching> {
