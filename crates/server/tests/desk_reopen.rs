@@ -409,13 +409,18 @@ fn sent(house: &House, words: &str) -> bool {
 /// 止まる。その間も、利用者が厳しくした値は、すぐに効く
 #[test]
 fn acz_24_nothing_is_sent_after_a_restore_until_every_value_is_read() {
-    let (house, _live) = restored(&[]);
+    let (house, live) = restored(&[]);
     house.say("三番の依頼");
     house.until(HELD, "materials");
     house.until(
         "SELECT count(*) || (body ->> 'product') FROM notifications WHERE kind = 'restored_unread'",
         "1kbp",
     );
+    // 落ちて始め直しても、読み終えたことにはならない
+    live.kill();
+    house.sql("UPDATE meta SET crashed_at = NULL; UPDATE thread_holds SET until = '2020-01-01T00:00:00.000Z'");
+    let _live = house.start();
+    house.until("SELECT max(tries) FROM thread_holds", "2");
     assert!(!sent(&house, "三番の依頼"));
 
     let deny = json!({ "all": "allow", "except": { "codex": "deny" } });

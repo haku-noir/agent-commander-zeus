@@ -1,7 +1,7 @@
 //! 控えから戻した後の値の読み直しと、WMHとKBPで消された対象の写し（docs/DETAIL.md 11章）。
 
 use super::super::backup::take;
-use super::super::restore::back;
+use super::super::restore::{back, break_db};
 use super::*;
 use crate::{Rereading, base_of};
 
@@ -123,4 +123,22 @@ fn acz_46_copies_of_what_a_product_erased_are_erased_for_good() {
         (base_of("wmh:doc/1@2"), base_of("kbp:knowledge/1")),
         ("wmh:doc/1", "kbp:knowledge/1")
     );
+}
+
+/// 戻す前のDBが壊れていても、印から当て直す。`redacted` の変化も、続きに書く
+#[test]
+fn acz_46_the_marks_alone_keep_the_copies_erased() {
+    let (place, mut writer) = told();
+    let info = take(&mut writer);
+    assert!(writer.erase_copies(&format!("{DOC}@1"), None).unwrap());
+    drop(writer);
+    break_db(&place);
+    back(&place, &info).unwrap();
+    let titles =
+        "SELECT group_concat(title, ' ') FROM (SELECT * FROM given_items ORDER BY position)";
+    assert_eq!(place.one(titles), "［消去］ 後の題 ほかの題");
+    let changes =
+        "SELECT group_concat(type || first_turn, ' ') FROM changes WHERE type = 'redacted'";
+    assert_eq!(place.one(changes), "redacted1");
+    assert_eq!(place.one("SELECT count(*) FROM erasures"), "1");
 }

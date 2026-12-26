@@ -8,7 +8,7 @@ use rusqlite::params;
 use serde_json::json;
 
 use crate::db::Writer;
-use crate::marks::{Redaction, note_erasure, note_redaction};
+use crate::marks::{Redaction, note_redaction};
 use crate::reapply::SIGN;
 use crate::turns::base_of;
 use crate::{StoreError, TurnError};
@@ -62,7 +62,6 @@ impl Writer {
         let talks: Vec<(String, Option<i64>)> = talks.collect::<Result<_, _>>()?;
         drop(read);
         let (op, at) = (tx.new_id().map_err(StoreError::from)?.to_string(), tx.now());
-        note_erasure(tx.conn(), &op)?;
         let redaction = Redaction {
             op: op.clone(),
             asked: false,
