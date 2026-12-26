@@ -5,9 +5,8 @@ import { settle } from "./api.ts";
 import { pick, useView } from "./live.ts";
 import { Fold, Pick, useAct } from "./parts.tsx";
 import { Audience, Works } from "./Places.tsx";
-import { nameOf } from "./Talk.tsx";
 import type { Approval } from "./types.ts";
-import { approvalWords, audienceWords, findingWords, json, kindWords, sendWords, stepWords, time } from "./words.ts";
+import { approvalWords, audienceWords, findingWords, json, kindWords, nameOf, sendWords, stepWords, time } from "./words.ts";
 
 /** 送り終えていないpushは、決めた後も出しておく。 */
 const isOpen = (one: Approval) => one.state === "waiting" || ["sending", "unknown"].includes(one.push?.send_state ?? "");
@@ -24,7 +23,7 @@ export function Permits({ onTalk }: { onTalk: () => void }) {
       {grants.map((one) => (
         <div className="card" key={one.id}>
           <p>{one.remote} の {one.branch}　{time(one.expires_at)}まで　{one.thread ? nameOf(talks.find((talk) => talk.id === one.thread)) : "どの会話からでも"}</p>
-          {one.pushes.map((push) => <p className="note" key={push.approval}>{time(push.at)}　{sendWords(push.send_state)}</p>)}
+          {one.pushes.map((push) => <p className="muted" key={push.approval}>{time(push.at)}　{sendWords(push.send_state)}</p>)}
           <button disabled={busy} onClick={() => act(() => settle(`/api/v1/push-grants/${one.id}/revoke`, {}))}>取り消す</button>
         </div>
       ))}
@@ -39,7 +38,7 @@ export function Permits({ onTalk }: { onTalk: () => void }) {
       ))}
       {ended.length > 0 && <h2>終わったpush</h2>}
       {ended.map((one) => (
-        <p className="note" key={one.id}>{time(one.created_at)}　{one.push?.remote}　{one.subject.refs?.map((ref) => ref.name).join("、")}　{one.push?.send_state ? sendWords(one.push.send_state) : approvalWords(one.state)}　{one.push?.send_words}</p>
+        <p className="muted" key={one.id}>{time(one.created_at)}　{one.push?.remote}　{one.subject.refs?.map((ref) => ref.name).join("、")}　{one.push?.send_state ? sendWords(one.push.send_state) : approvalWords(one.state)}　{one.push?.send_words}</p>
       ))}
     </section>
   );
@@ -66,7 +65,7 @@ function Question({ permit: { id, state, answer, subject } }: { permit: Approval
             <button disabled={busy} title="エージェントには、何も届きません" onClick={() => act(() => settle(`${at}/dismiss`, {}))}>答えずに閉じる</button>
           </p>
         </>
-      ) : <p className="note">{answer ?? "答えずに閉じた"}</p>}
+      ) : <p className="muted">{answer ?? "答えずに閉じた"}</p>}
       {said}
     </div>
   );
@@ -97,8 +96,8 @@ function Confirm({ permit }: { permit: Approval }) {
 const Act = ({ permit: { subject } }: { permit: Approval }) => (
   <>
     <pre>{json(subject.act)}</pre>
-    {subject.reasons?.map((one) => <p className="note" key={one}>{one}</p>)}
-    {subject.outside != null && <p className="note">囲いの外で動かしたいわけ：{json(subject.outside)}</p>}
+    {subject.reasons?.map((one) => <p className="muted" key={one}>{one}</p>)}
+    {subject.outside != null && <p className="muted">囲いの外で動かしたいわけ：{json(subject.outside)}</p>}
     <Fold title="届いたままの中身">{json(subject.raw)}</Fold>
   </>
 );
@@ -118,10 +117,10 @@ function Push({ permit: { id, state, subject, push } }: { permit: Approval }) {
   return (
     <>
       <p>{places.filter((one) => one.repository === push.repository).map((one) => one.name).join("、") || `リポジトリ ${push.repository.slice(0, 10)}`} から {push.remote} へ　公開の区分：{audienceWords(repository?.audience)}</p>
-      {subject.first_host && <p className="ask">初めてのホストです。送り先の今の番号は、まだ確かめていません。</p>}
+      {subject.first_host && <p className="warn">初めてのホストです。送り先の今の番号は、まだ確かめていません。</p>}
       {subject.refs?.map((ref) => <p key={ref.name}>{ref.name}：{stepWords(ref.step)}　{ref.before?.slice(0, 10) ?? "なし"} → {ref.after?.slice(0, 10) ?? "なし"}</p>)}
       <Fold title={`送るコミット　${push.commits?.length ?? 0}件`}>{push.commits?.join("\n")}</Fold>
-      {!push.findings && <p className="ask">調べています。終わるまで許せません。</p>}
+      {!push.findings && <p className="warn">調べています。終わるまで許せません。</p>}
       {push.findings?.length === 0 && <p>見つけたものはありません。</p>}
       {push.findings?.map((one, n) => (
         <label className="finding" key={n}>

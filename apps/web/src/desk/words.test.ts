@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { clock, noticeText, noticeWords, readable, toolWords } from "./words.ts";
+
+test("知らせは、内部の名前を出さず、知らない種類でも壊れない", () => {
+  const kinds = [
+    "turn_ended", "push_ended", "push_not_scanned", "process_remains", "mismatch", "limit_not_resumed", "cannot_start", "too_large",
+    "confirm_send", "agent", "left_behind", "rescued", "self_stopped", "value_file_unread", "owner_failed", "repository_replaced",
+    "freeze_incomplete", "freeze_left", "worktree_left", "round_trip", "cycle", "restored", "provider_switched", "provider_not_switched",
+    "actor_refused", "actor_free", "backup_failed", "backup_unusable", "backup_broken",
+  ];
+  const body = { turn: 9, from: "claude", to: "codex", why: "in_a_row", text: "読んでください", backup_at: "2026-01-01T00:00:00Z", unsure: {} };
+  for (const kind of [...kinds, "something_new", "toString"]) {
+    // 起動できないわけなどは、サーバーが文で書く。ほかの `why` は記号
+    const sentence = ["cannot_start", "too_large", "confirm_send"].includes(kind);
+    const said = `${noticeWords(kind)} ${noticeText(kind, sentence ? { why: "codex の Turn 3 を送れない" } : body) ?? ""}`;
+    assert.doesNotMatch(said, /[a-z]+_[a-z]|claude|codex/, `${kind}: ${said}`);
+    assert.equal(noticeWords(kind).includes("知らない種類"), !kinds.includes(kind), kind);
+    for (const broken of [null, "文字", { turn: "x", why: 1 }]) assert.doesNotThrow(() => noticeText(kind, broken));
+  }
+  assert.equal(noticeText("provider_switched", body), "9番でClaudeの利用上限に達したので、Codexに替えて続けた。");
+  assert.equal(readable("この会話の Turn 9 から後に、codex に送れない（Turn 2〜4）"), "この会話の9番から後に、Codexに送れない（2〜4番）");
+});
+
+test("時刻は、今日と昨日を短く書き、読めなければそう書く", () => {
+  const now = new Date(2026, 0, 3, 12, 0);
+  assert.equal(clock(new Date(2026, 0, 3, 9, 5).toISOString(), now), "09:05");
+  assert.equal(clock(new Date(2026, 0, 2, 23, 59).toISOString(), now), "昨日");
+  assert.equal(clock(new Date(2026, 0, 1, 0, 0).toISOString(), now), "1/1");
+  for (const none of [null, undefined, "", "x"]) assert.equal(clock(none, now), "時刻は取得できない");
+});
+
+test("道具の呼び出しは、種類ごとに数える", () => {
+  assert.equal(toolWords(["Read", "Grep", "Edit", "Bash", "apply_patch", "mcp__x__y"]), "道具を6回使った（読む 2、書き換え 2、コマンド 1、そのほか 1）");
+});

@@ -1,7 +1,8 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { Silent } from "./api.ts";
 import { checkKey } from "./live.ts";
+import type { Tone } from "./state.ts";
 
 /** 押したものが終わるまで待ち、断られたわけを出す。 */
 export function useAct() {
@@ -36,3 +37,34 @@ export function Pick({ value, from, words, label, onPick }: {
 export const Fold = ({ title, children }: { title: string; children: ReactNode }) => (
   <details><summary>{title}</summary><pre>{children}</pre></details>
 );
+
+const SHAPES: Record<Exclude<Tone, "none">, ReactNode> = {
+  you: <circle cx="5" cy="5" r="4.5" />,
+  stop: <><rect x="1.5" y="1" width="2.6" height="8" /><rect x="6" y="1" width="2.6" height="8" /></>,
+  run: <path d="M2 1l7 4-7 4z" />,
+};
+
+/** 色だけで伝えないための印。言葉と一緒に使う。 */
+export const Mark = ({ tone }: { tone: Tone }) =>
+  tone === "none" ? null : <svg className="mark" viewBox="0 0 10 10" aria-hidden="true">{SHAPES[tone]}</svg>;
+
+/** キーボードを使う広い画面。狭い画面で欄に焦点を移すと、画面のキーボードが出る。 */
+export const atDesk = () => matchMedia("(min-width: 720px) and (pointer: fine)").matches;
+
+/** 後ろを押せなくする窓。Escで閉じる。初めの焦点は `data-first` のもの。 */
+export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const shown = box.current!;
+    shown.showModal();
+    shown.querySelector<HTMLElement>("[data-first]")?.focus();
+    // 閉じると、焦点は開く前の所に戻る
+    return () => shown.close();
+  }, []);
+  return (
+    <dialog ref={box} aria-label={title} onCancel={(e) => (e.preventDefault(), onClose())}>
+      <h2>{title}</h2>
+      {children}
+    </dialog>
+  );
+}
