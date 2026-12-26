@@ -3,6 +3,9 @@
 //! 枠が空いているか分からなければ、一度だけ、プロバイダに読みに行く。読むのは専用のスレッドで、DBの鍵も
 //! `Shared` も持たない。結果は探す係に届き、**その時のDBから、初めから決め直す**ので、読んでいる間に、止める
 //! 理由、設定、会話が変わっていても、古い状態では動かない。
+//!
+//! 解除を待つ間は、Profileの代わりの候補を順に確かめ、送れないものが一つもない候補があれば、そちらで続ける。
+//! 元の上限が解けても、自動では戻さない。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -10,12 +13,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::ProviderQuotaSnapshot;
-use acz_rules::{AfterLimit, NoResume, Op, ThreadId, Time, TurnNo, after_limit_is_lifted};
+use acz_rules::{
+    AfterLimit, NoResume, Op, ThreadId, Time, TurnNo, after_limit_is_lifted, may_switch, used_up,
+};
 use acz_store::{Limited, Notice, Startable, TurnError, With, Writer};
 use serde_json::json;
 
 use crate::News;
-use crate::owner::LIMIT_MARGIN;
+use crate::db::Fault;
+use crate::owner::{LIMIT_MARGIN, Msg};
 use crate::quota::{self, Quotas};
 use crate::shared::{Shared, Wake};
 
@@ -45,6 +51,12 @@ pub(crate) struct Limits {
     waiting: HashSet<Limit>,
     /// これから読みに行く。
     wanted: BTreeSet<String>,
+    /// 代わりの候補を、もう確かめた上限。
+    tried: HashSet<Limit>,
+    /// これから確かめる候補。
+    switches: Vec<(Limit, Vec<String>)>,
+    /// 最後に探した時刻。
+    looked: Option<Time>,
 }
 
 enum Unsure {
@@ -65,6 +77,7 @@ impl Limits {
         while writer.tend()? {}
         let now = writer.now()?;
         self.go_on(writer, quotas, now)?;
+        self.looked = Some(now);
         writer.startable_at(now)
     }
 
@@ -76,10 +89,76 @@ impl Limits {
         };
         let still: HashSet<Limit> = limited.iter().map(|one| (one.thread, one.turn)).collect();
         self.waiting.retain(|limit| still.contains(limit));
+        self.tried.retain(|limit| still.contains(limit));
         for one in &limited {
+            self.look_for_another(writer, one, quotas, now)?;
             self.decide(writer, one, quotas, now)?;
         }
         Ok(())
+    }
+
+    /// 解除を待つ間だけ、代わりの候補を選ぶ。使い切っている候補は外し、続けて上限になっていれば替えない。
+    fn look_for_another(
+        &mut self,
+        writer: &mut Writer,
+        one: &Limited,
+        quotas: &Quotas,
+        now: Time,
+    ) -> Result<(), TurnError> {
+        let limit = (one.thread, one.turn);
+        if !may_switch(one.until, one.in_a_row, now) || self.tried.contains(&limit) {
+            return Ok(());
+        }
+        let mut others = writer.fallbacks(one.thread)?;
+        others.retain(|to| !used_up(&quota::merged(None, quotas.of(to)), now));
+        // 今はどれも使えなければ、次に探すときにもう一度見る
+        if !others.is_empty() {
+            self.tried.insert(limit);
+            self.switches.push((limit, others));
+        }
+        Ok(())
+    }
+
+    /// 選んだ候補を確かめて、替える。値の計算は長いので、DBの鍵を放してから呼ぶ。替えた会話があれば、始めてよい
+    /// 会話を見直すための時刻（[`Limits::look`] で使ったもの）を返す。
+    pub fn switch_wanted(&mut self, shared: &Arc<Shared>) -> Result<Option<Time>, Fault> {
+        let mut switched = None;
+        for (limit, others) in std::mem::take(&mut self.switches) {
+            let (who, turn) = limit;
+            let mut unsendable = false;
+            for to in others
+                .iter()
+                .filter(|to| shared.connectors.contains_key(*to))
+            {
+                let Some(found) = shared.scene.switch_check(who, to) else {
+                    continue;
+                };
+                if !found.goes() {
+                    unsendable = true;
+                    continue;
+                }
+                if !shared
+                    .db
+                    .ask(|writer| writer.switch_for_limit(who, turn, &found))?
+                {
+                    // 確かめる間に変わった。次に探すときに、もう一度
+                    self.tried.remove(&limit);
+                } else {
+                    switched = self.looked;
+                    // 前のプロバイダのCLIを閉じる。次を始める合図より先に届く
+                    if shared.seated().contains(&who) {
+                        shared.tell(who, Msg::Switch(Box::new(|_| true)));
+                    }
+                }
+                unsendable = false;
+                break;
+            }
+            if unsendable {
+                let notice = not_switched(who, turn);
+                shared.db.ask(|writer| writer.tell_user(&notice))?;
+            }
+        }
+        Ok(switched)
     }
 
     /// 時刻は、毎回、今の時計と比べる。PCが眠っていても、起きて次に探すときに動く。続きを作ると止める理由が
@@ -223,6 +302,16 @@ impl Limits {
             }
         };
         self.reads.insert(provider, state);
+    }
+}
+
+/// 代わりの候補に、送れないものがあるので替えない知らせ。一つの上限では一度だけ。
+fn not_switched(who: ThreadId, turn: TurnNo) -> Notice {
+    Notice {
+        kind: "provider_not_switched".into(),
+        thread: Some(who),
+        body: json!({ "turn": turn.0, "why": "unsendable" }),
+        once: Some(format!("provider_not_switched:{:032x}/{}", who.0, turn.0)),
     }
 }
 

@@ -3,6 +3,7 @@
 //! 変更の口は、画面が作る操作ID（`operation`）を受ける。返事がなければ、同じ操作IDで送り直す。二度は行わない。
 
 mod actors;
+mod backups;
 mod checks;
 mod given;
 mod notes;
@@ -42,6 +43,7 @@ const MOST: usize = 500;
 
 pub fn router(hub: Hub) -> Router<Hub> {
     Router::new()
+        .merge(backups::router())
         .merge(settings::router())
         .merge(notices::router())
         .merge(places::router())

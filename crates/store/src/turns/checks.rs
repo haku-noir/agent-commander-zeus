@@ -28,7 +28,7 @@ pub enum CheckList {
 }
 
 impl CheckList {
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Addresses => "allowed_addresses",
             Self::Hosts => "push_hosts",

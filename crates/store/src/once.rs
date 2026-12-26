@@ -10,11 +10,11 @@ use serde_json::json;
 
 use crate::config::DataRoot;
 use crate::db::generation;
-use crate::restore::{RestoreFrom, Restoring};
+use crate::restore::{RestoreFrom, Restored, Restoring};
 use crate::sealed::{self, Found};
 use crate::{StoreError, digest};
 
-/// 前に済ませた、同じ操作IDの戻す操作。当て直したものなどは、戻したDBの知らせ（`RESTORED`）にある
+/// 前に済ませた、同じ操作IDの戻す操作
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoredBefore {
     pub op: String,
@@ -24,6 +24,9 @@ pub struct RestoredBefore {
     pub generation: String,
     pub position: u64,
     pub at: String,
+    /// そのときの結果。送り直しに、同じものを返す
+    #[serde(default)]
+    pub result: Option<Box<Restored>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use acz_provider_traits::TurnInput;
 use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{InputId, ThreadId, TurnNo, TurnSet};
-use acz_store::{GivenItem, InputText, Session, Ulid};
+use acz_store::{GivenItem, InputText, Session, Switching, Ulid, Writer};
 
 #[derive(Debug, Clone)]
 pub struct ToPrepare {
@@ -90,6 +90,9 @@ pub trait Scene: Send + Sync {
     /// 専用のスレッドで呼ぶので、時間がかかってよい。DBの鍵は持っていない。
     fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError>;
 
+    /// Turnを準備する前に呼ぶ。DBの鍵を持って呼ぶので、待たずに返す。何があっても、準備は進む。
+    fn before_turn(&self, _writer: &mut Writer) {}
+
     /// CLIを開く直前に、開くたびに呼ぶ。会話の鍵を作る。持ち主のスレッドで呼ぶので、待たずに返す。
     fn opening(&self, _who: ThreadId) -> Opening {
         Opening::default()
@@ -99,6 +102,12 @@ pub trait Scene: Send + Sync {
     /// 専用のスレッドで呼ぶので、時間がかかってよい。
     fn changed(&self, _who: ThreadId, _turn: TurnNo) -> Vec<String> {
         vec![]
+    }
+
+    /// 利用上限の後に、利用者に尋ねずに `to` に替えられるかを確かめる。確かめられなければ `None`。
+    /// 探す係が呼ぶので、時間がかかってよい。DBの鍵は持っていない。
+    fn switch_check(&self, _who: ThreadId, _to: &str) -> Option<Switching> {
+        None
     }
 
     /// 会話のためでない起動（利用枠を読む）の、場所と環境変数。会話の鍵は入れない。`None` なら、読みに行かない。

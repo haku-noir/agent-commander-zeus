@@ -1,6 +1,6 @@
 //! 実行係（`acz-runner`）と保存（`acz-store`）で動くサーバー。
 //!
-//! - `run`：始める順、始め直し、止める順。
+//! - `run`：始める順、始め直し、止める順。`daily`：日ごとの控え。
 //! - `env`：エージェントのプロセスに渡す環境変数。
 //! - `scene`：会話の開き方。`handover`：渡す文章の材料。`sources`：WMHとKBPから読む口。`materials`：その中身。`now`：今の仕事を取り直す口。`rules`：「守ること」の組み立て。`first`：初めのProfile。`keys`：会話の鍵。
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
@@ -14,6 +14,8 @@ pub mod actors;
 pub mod agents;
 mod asks;
 pub mod changes;
+pub mod daily;
+mod data;
 pub mod env;
 pub mod first;
 pub mod gate;
@@ -61,6 +63,7 @@ use acz_workspace_git::UserConfig;
 
 use actors::{Actors, Registrar};
 use changes::Changes;
+use daily::Daily;
 use gate::RuleGate;
 use keys::Keys;
 use peers::{Connected, Peers};
@@ -178,6 +181,7 @@ pub struct Desk {
     pub links: open::Codes,
     pub tickets: open::Codes,
     pub changes: Changes,
+    pub daily: Daily,
     pub works: Works,
     /// 凍結で、会話の応答とCLIが終わるのを待つ上限。
     pub halting: Duration,
@@ -209,10 +213,12 @@ impl Desk {
         settled.map_err(|error| format!("作りかけの作業場所を片付けられない: {error}"))?;
         let read = || Reader::open(&here.data).map_err(|error| error.to_string());
         let keys = Keys::default();
+        let changes = Changes::default();
+        let daily = Daily::new(changes.clone(), Arc::new(acz_store::local_day));
         let scene = TalkScene::new(here.clone(), shared.clone(), read()?, keys.clone());
+        let scene = scene.with_daily(daily.clone());
         let gate = RuleGate::new(here.clone(), read()?);
         let reader = Mutex::new(read()?);
-        let changes = Changes::default();
         let telling = changes.clone();
         let told = move |one: News| {
             telling.hear(&one);
@@ -228,6 +234,7 @@ impl Desk {
         let started = Runner::start(writer, parts).map_err(|error| error.to_string());
         let (runner, started) = started?;
         let talks = Talks::new(runner, changes.clone());
+        daily.attach(talks.users());
         // つないでいなければ、待っている登録もない。動いている間につなぐこともある
         let actors = Actors::start(here.registrar.clone(), talks.clone(), read()?)?;
         let broker = Broker::new(acz_broker::Parts {
@@ -251,6 +258,7 @@ impl Desk {
             tickets: open::Codes::tickets(),
             works: Works::new(changes.clone()),
             changes,
+            daily,
             halting: {
                 let process = &settings.process;
                 process.stop_limit + process.keep_after_answer + process.exit_limit + OPENING

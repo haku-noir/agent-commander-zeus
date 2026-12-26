@@ -7,7 +7,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx};
 
 use crate::{FsKind, PlatformError};
 
@@ -61,6 +63,34 @@ pub(crate) fn kill_process_tree(pid: u32) -> Result<(), PlatformError> {
     } else {
         Err(PlatformError::CommandFailed(format!("taskkill: {status}")))
     }
+}
+
+pub(crate) fn local_date(seconds: i64) -> Option<(i32, u8, u8)> {
+    // 1601年から、100ナノ秒の数
+    let ticks = u64::try_from(seconds.checked_add(11_644_473_600)?)
+        .ok()?
+        .checked_mul(10_000_000)?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let empty = SYSTEMTIME {
+        wYear: 0,
+        wMonth: 0,
+        wDayOfWeek: 0,
+        wDay: 0,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    let (mut utc, mut local) = (empty, empty);
+    // SAFETY: どれも、この関数が持つ値への参照。時間帯の空は、PCの今の時間帯
+    let done = unsafe {
+        FileTimeToSystemTime(&file, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut local) != 0
+    };
+    done.then_some((i32::from(local.wYear), local.wMonth as u8, local.wDay as u8))
 }
 
 pub(crate) fn cosmos_bases() -> (Option<PathBuf>, Option<PathBuf>) {

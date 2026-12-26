@@ -50,6 +50,39 @@ pub enum CarriedOf {
     Turns(TurnSet),
 }
 
+/// 読んだもの一つの、後から動かない名前。呼ぶ側が、記録の行から決める。
+///
+/// 何番目に読んだかは、応答中の差し込みや、入力の取り下げで動く。許したときの「送れないわけ」
+/// （[`Denial`]）を、後で計算したものと比べるのに、番号は使えない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Name {
+    pub kind: u8,
+    pub row: u128,
+    pub part: u32,
+}
+
+impl Name {
+    /// 名前を付けていないもの。何番目かが、そのまま名前になる。
+    fn at(index: usize) -> Self {
+        Self {
+            kind: u8::MAX,
+            row: index as u128,
+            part: 0,
+        }
+    }
+}
+
+/// 送れない元。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Denial {
+    /// このThreadの値。
+    Thread(ThreadId),
+    /// このTurnで渡したものか、開いたものか、保存した値。
+    Item(ThreadId, TurnNo, Name),
+    /// このTurnの、記録が足りない。
+    Unrecorded(ThreadId, TurnNo),
+}
+
 /// 送ったことのあるTurnの、値に関わるもの。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnFlow {
@@ -58,6 +91,8 @@ pub struct TurnFlow {
     pub sending: Sending,
     /// 渡した順、開いた順。
     pub items: Vec<Item>,
+    /// `items` と同じ並びの名前。足りない分は、何番目かが名前になる。
+    pub names: Vec<Name>,
     /// 巻き戻しで取り消した。値の計算には使わない。もう渡さないものを、切替の確認から外すだけ。
     pub undone: bool,
 }
@@ -69,6 +104,7 @@ impl TurnFlow {
             no: turn.no,
             sending: turn.sending.clone()?,
             items,
+            names: Vec::new(),
             undone: turn.undone,
         })
     }
@@ -106,11 +142,16 @@ impl ThreadFlow {
 }
 
 /// 利用者が見て、このプロバイダに渡してよいと許したTurn。そのThreadの中だけで効く。
+///
+/// 効くのは、そのTurnの今の「送れないわけ」が、許したときのわけに収まる間だけ。利用者が見て許したときに
+/// なかったわけがあれば、効かない。間の値が前から送れなかったときも、元の資料までたどって見る。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clearance {
     pub thread: ThreadId,
     pub provider: Provider,
     pub turns: TurnSet,
+    /// 許したときの「送れないわけ」（[`Values::reasons`]）。`None` は、利用者が今の値を見ているところ。
+    pub seen: Option<BTreeSet<Denial>>,
 }
 
 /// 計算できない、つながりの形。
@@ -124,7 +165,7 @@ pub enum BrokenFlow {
     ContextFromLater(ThreadId, TurnNo),
 }
 
-/// 計算した値と、今も効く許し。許しは中に持つので、古い許しを新しい値に当てることはできない。
+/// 計算した値と、今も効く許し。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Values {
     threads: BTreeMap<ThreadId, Thread>,
@@ -135,7 +176,7 @@ pub struct Values {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recomputed {
     pub values: Values,
-    /// 効かなくなった許し。もう一度確かめてもらう。
+    /// 効かなくなった許し。
     pub expired: Vec<Clearance>,
     /// 値が変わったThreadと、変わったTurnのうち最も小さい番号（`acz changes` に出す）。
     pub changed: Vec<(ThreadId, TurnNo)>,
@@ -153,6 +194,7 @@ struct Thread {
 struct Node {
     undone: bool,
     source: Vec<Item>,
+    names: Vec<Name>,
     /// 会話に入っていた前のTurn。
     context: TurnSet,
     /// 値を引き継ぐTurn。`context` のほかのTurnの値は、これらが含んでいる。
@@ -274,14 +316,13 @@ impl Node {
 
 /// つながりをたどって、すべてのTurnの値を計算する。**起動したときにだけ使う。**
 ///
-/// `cleared` は、保存してある許し。前に計算してから値が変わっていないものとして、そのまま使う。
-/// 値が変わった後は [`Values::recompute`] を使う。使わないと、効かないはずの許しが残る。
+/// `cleared` は、保存してある許し。今の「送れないわけ」が、許したときのわけに収まらないものは外す。
 /// 控えから戻すときは、許しをすべて終わらせてから、ここで計算する。
 /// 厳しくなる向きにしか動かないので、つながりが輪になっていても止まる。
 pub fn compute(threads: &[ThreadFlow], cleared: &[Clearance]) -> Result<Values, BrokenFlow> {
     let mut values = Values {
         threads: BTreeMap::new(),
-        cleared: cleared.to_vec(),
+        cleared: Vec::new(),
     };
     for flow in threads {
         if values.threads.insert(flow.id, start(flow)?).is_some() {
@@ -307,9 +348,16 @@ pub fn compute(threads: &[ThreadFlow], cleared: &[Clearance]) -> Result<Values, 
             }
         }
         if !moved {
-            return Ok(values);
+            break;
         }
     }
+    // わけは値だけから決まるので、値を計算し終えてから比べる
+    let holds = |c: &&Clearance| {
+        let now = || values.reasons(c.thread, &c.turns, &c.provider);
+        c.seen.as_ref().is_none_or(|seen| now().is_subset(seen))
+    };
+    values.cleared = cleared.iter().filter(holds).cloned().collect();
+    Ok(values)
 }
 
 fn start(flow: &ThreadFlow) -> Result<Thread, BrokenFlow> {
@@ -343,6 +391,7 @@ fn start(flow: &ThreadFlow) -> Result<Thread, BrokenFlow> {
         let node = Node {
             undone: turn.undone,
             source: turn.items.clone(),
+            names: turn.names.clone(),
             after: extra.minus(&unknown).iter().collect(),
             missing: !unknown.is_empty(),
             context,
@@ -426,18 +475,19 @@ impl Values {
 
     /// 元の値、Threadの値、Turnが変わった後に計算し直す。効かなくなった許しは、ここで外れる。
     ///
-    /// 許した後に、その範囲の内容の元が新しく送れなくなったら、許しは効かない。利用者が見て許したときとは、
-    /// 理由が違うため。間の値が前から送れなかったときも、元の資料までたどって見る。
+    /// わけを持たない許しは、この値を見て許したものとする。
     pub fn recompute(&self, threads: &[ThreadFlow]) -> Result<Recomputed, BrokenFlow> {
-        let mut values = compute(threads, &[])?;
-        let (expired, cleared) = self.cleared.iter().cloned().partition(|c| {
-            c.turns.iter().any(|no| {
-                let old = self.reasons(c.thread, no, &c.provider);
-                let now = values.reasons(c.thread, no, &c.provider);
-                !now.is_subset(&old)
-            })
-        });
-        values.cleared = cleared;
+        let seen = |c: &Clearance| {
+            let mut c = c.clone();
+            let now = || self.reasons(c.thread, &c.turns, &c.provider);
+            c.seen = Some(c.seen.take().unwrap_or_else(now));
+            c
+        };
+        let cleared: Vec<Clearance> = self.cleared.iter().map(seen).collect();
+        let values = compute(threads, &cleared)?;
+        let gone = |(_, c): &(&Clearance, &Clearance)| !values.cleared.contains(c);
+        let expired = self.cleared.iter().zip(&cleared).filter(gone);
+        let expired = expired.map(|(old, _)| old.clone()).collect();
         let mut changed = Vec::new();
         for (id, thread) in &values.threads {
             let first = thread.turns.iter().find(|(no, node)| {
@@ -453,22 +503,24 @@ impl Values {
         })
     }
 
-    /// このTurnの内容を、このプロバイダに送れない元。
-    fn reasons(&self, thread: ThreadId, no: TurnNo, to: &Provider) -> BTreeSet<Reason> {
+    /// これらのTurnの内容を、このプロバイダに送れない元。元の資料まで、たどれるだけたどる。
+    ///
+    /// 値だけから決まり、許しには依らない。
+    pub fn reasons(&self, thread: ThreadId, turns: &TurnSet, to: &Provider) -> BTreeSet<Denial> {
         let mut found = BTreeSet::new();
         let mut seen = BTreeSet::new();
-        let reads = self.node(thread, no).map_or(0, |n| n.source.len());
-        let mut next = alloc::vec![Written {
+        let whole = |no: TurnNo| Written {
             thread,
             turn: no,
-            reads,
-        }];
+            reads: self.node(thread, no).map_or(0, |n| n.source.len()),
+        };
+        let mut next: Vec<Written> = turns.iter().map(whole).collect();
         while let Some(at) = next.pop() {
             if !seen.insert(at) {
                 continue;
             }
             let Some(node) = self.node(at.thread, at.turn) else {
-                found.insert(Reason::Unrecorded(at));
+                found.insert(Denial::Unrecorded(at.thread, at.turn));
                 continue;
             };
             if self
@@ -476,10 +528,10 @@ impl Values {
                 .get(&at.thread)
                 .is_some_and(|t| !t.value.allows(to))
             {
-                found.insert(Reason::Thread(at.thread));
+                found.insert(Denial::Thread(at.thread));
             }
             if node.missing || at.reads > node.source.len() {
-                found.insert(Reason::Unrecorded(at));
+                found.insert(Denial::Unrecorded(at.thread, at.turn));
             }
             next.extend(node.after.iter().filter_map(|no| {
                 let reads = self.node(at.thread, *no)?.source.len();
@@ -495,7 +547,8 @@ impl Values {
                         next.push(*from);
                     }
                     item if !self.item(item).value.allows(to) => {
-                        found.insert(Reason::Item(at.thread, at.turn, i));
+                        let name = node.names.get(i).copied().unwrap_or_else(|| Name::at(i));
+                        found.insert(Denial::Item(at.thread, at.turn, name));
                     }
                     _ => {}
                 }
@@ -680,16 +733,6 @@ pub enum CanGive {
     No,
     /// 読んだものの記録が足りず、確かめられない。利用者が許しても渡さない。
     Unverified,
-}
-
-/// 送れない元。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Reason {
-    Thread(ThreadId),
-    /// 渡したものの、何番目か。
-    Item(ThreadId, TurnNo, usize),
-    /// 記録が足りない。
-    Unrecorded(Written),
 }
 
 /// 切替の確認の答え。

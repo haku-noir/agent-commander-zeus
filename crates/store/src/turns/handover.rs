@@ -36,8 +36,10 @@ pub struct Before {
     /// このTurnの依頼、質問、返信、連絡と、問いへの答えのうち、このプロバイダに渡してはいけないもの。送れないものと、
     /// 確かめられないものの両方（ACZ-23、ACZ-24）
     pub unsendable: Vec<InputId>,
-    /// この会話は、このプロバイダに送れない設定になっている
+    /// この会話は、このプロバイダに送れない設定になっている。続けるSessionでは、送れないTurnがあるときも
     pub denied: bool,
+    /// 続けるSessionで、送れない最初のTurn。あれば、次を始めずに止める（9章「今のプロバイダに送れなくなったとき」）
+    pub blocked_from: Option<TurnNo>,
     /// 会話から抜いてあるTurn。送るとき（T3）に渡す
     pub left_out: TurnSet,
     pub note: Option<NoteToGive>,
@@ -211,7 +213,11 @@ impl Reader {
         // 利用者が直した版も、元が別のプロバイダのTurnのことがあるので、確かめてから添える
         let edited = notes::changed_by_user(&tx, me)?;
         let inputs = !letters.is_empty() || !answers.is_empty();
-        let nothing = !inputs && again == Again::Changed && !back && edited.is_none();
+        // 応答したTurnがあれば、毎回確かめる。渡した後に、元が厳しくなっているかもしれない
+        let nothing =
+            answered.is_empty() && !inputs && again == Again::Changed && !back && edited.is_none();
+        // 会話の値は、計算しなくても分かる。応答したTurnがない会話も、送れない設定なら始めない
+        before.denied = !own(&tx, me)?.allows(provider);
         let all = match nothing {
             true => None,
             false => Some(Computed::read(&tx)?),
@@ -230,25 +236,22 @@ impl Reader {
         }
         if let Some(all) = &all {
             let check = all.check(who, provider, &before.left_out);
-            // 何も渡し直さない続きでは、会話の値は、まだ見ない
-            if again != Again::Changed || back {
-                before.denied = check.as_ref().is_none_or(|check| check.thread_denied());
-            }
-            if again == Again::All
-                && let Some(check) = &check
-            {
-                // 「ここまでで続ける」と同じ。送れないTurnの後は、その内容を読んで応答している
-                // 値の計算には、これから送るTurnも入っている
-                let after = answered
-                    .iter()
-                    .filter(|no| check.leave_out().contains(**no));
-                before.left_out = after.copied().collect();
-            }
-            // 戻る先は、選んで替えた後。その後に送れなくなったものがあれば、黙って抜かずに、利用者に確かめる
-            if back {
-                before.denied |= check
-                    .as_ref()
-                    .is_none_or(|check| check.blocked().iter().any(|no| answered.contains(no)));
+            // 記録を読めない会話は、確かめられないので、送らない
+            before.denied |= check.as_ref().is_none_or(|check| check.thread_denied());
+            if let Some(check) = &check {
+                if again == Again::All {
+                    // 「ここまでで続ける」と同じ。送れないTurnの後は、その内容を読んで応答している
+                    // 値の計算には、これから送るTurnも入っている
+                    let after = answered
+                        .iter()
+                        .filter(|no| check.leave_out().contains(**no));
+                    before.left_out = after.copied().collect();
+                } else {
+                    // 続けるSessionは、前の内容を読み直す。黙って抜けないので、利用者に確かめる
+                    let mut blocked = check.blocked().iter();
+                    before.blocked_from = blocked.find(|no| answered.contains(no)).copied();
+                    before.denied |= before.blocked_from.is_some();
+                }
             }
             // 渡し直すのは、今の版。同じ続きでは利用者が直したもの、戻ったときは離れていた間に変わったもの
             let wanted = match again {
@@ -311,6 +314,15 @@ impl From<notes::Newest> for NoteToGive {
             from: found.origin,
         }
     }
+}
+
+/// 利用者が決めた、会話の値。読めなければ、どこにも送れない
+fn own(conn: &Connection, me: &str) -> Result<AiValue, TurnError> {
+    let sql = "SELECT ai FROM threads WHERE id = ?1";
+    let mut read = conn.prepare_cached(sql)?;
+    let found: Option<Option<String>> = read.query_row([me], |row| row.get(0)).optional()?;
+    let found = found.flatten().and_then(|text| text.parse().ok());
+    Ok(found.unwrap_or_else(AiValue::closed))
 }
 
 /// 替えるときに抜くと決めたTurn。決めていなければ `None`

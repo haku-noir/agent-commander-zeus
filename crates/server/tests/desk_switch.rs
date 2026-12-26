@@ -311,7 +311,8 @@ fn what_the_user_saw_and_allowed_is_handed_over() {
     read_secret_as(&house, 2, to, "wmh:task/2");
     house.sql("UPDATE meta SET crashed_at = NULL");
     let _live = house.start();
-    assert_eq!(house.one(cleared), "0");
+    // 行は残るが、効かない
+    assert_eq!(house.one(cleared), "1");
     let seen = check(&house, to);
     assert_eq!(seen["blocked"], json!([2, 3, 4, 5]), "{seen}");
     let refused = switch(&house, to, &seen, "go", &new_operation());
@@ -456,4 +457,204 @@ fn files_changed_in_a_turn_are_kept_and_shown_before_switching() {
         }
         assert!(!seen.to_string().contains("秘密の置き場"), "{seen}");
     });
+}
+
+/// 今のプロバイダに送れなくなったら、次のTurnを始めずに止める。選び直すと、止めが外れて続く
+#[test]
+fn a_talk_that_can_no_longer_be_sent_stops_before_the_next_turn() {
+    let kind = Kind::Claude;
+    let script = answers(&[
+        (kind, &["一番の返答", "秘密の返答"]),
+        (kind, &["三番の返答"]),
+    ]);
+    let house = House::new(kind, &script);
+    let live = house.start();
+    house.say("一番の依頼");
+    done(&house, 1);
+    house.say("秘密の依頼");
+    done(&house, 2);
+    live.kill();
+    // 渡した後に、元が厳しくなった
+    read_secret(&house, 2, kind);
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    let _live = house.start();
+
+    house.say("三番の依頼");
+    let held = "SELECT group_concat(reason) FROM thread_holds";
+    house.until(held, "confirm_send");
+    assert_eq!(house.one(STATES), "completed completed waiting");
+    let sent = json!(house.records.of("stdin")).to_string();
+    assert!(!sent.contains("三番の依頼"), "{sent}");
+    let why = "SELECT body ->> 'why' FROM notifications WHERE kind = 'confirm_send'";
+    assert!(house.one(why).contains("Turn 2"), "{}", house.one(why));
+
+    let seen = check(&house, kind);
+    assert_eq!(seen["blocked"], json!([2]), "{seen}");
+    // やめると選んだら、止めたまま
+    let told = switch(&house, kind, &seen, "stay", &new_operation());
+    assert_eq!(told.status, 200, "{told:?}");
+    assert_eq!(house.one(held), "confirm_send");
+
+    let told = switch(&house, kind, &seen, "cut", &new_operation());
+    assert_eq!(told.status, 200, "{told:?}");
+    done(&house, 3);
+    let input = input_with(&house, "三番の依頼");
+    assert!(
+        input.contains("一番の依頼") && !input.contains("秘密"),
+        "{input}"
+    );
+}
+
+/// 見て許すと、同じSessionのまま続く
+#[test]
+fn allowing_what_stopped_the_talk_keeps_the_session() {
+    let kind = Kind::Claude;
+    let script = answers(&[(kind, &["一番の返答"]), (kind, &["二番の返答"])]);
+    let house = House::new(kind, &script);
+    let live = house.start();
+    house.say("秘密の依頼");
+    done(&house, 1);
+    live.kill();
+    read_secret(&house, 1, kind);
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    let _live = house.start();
+
+    house.say("二番の依頼");
+    let held = "SELECT group_concat(reason) FROM thread_holds";
+    house.until(held, "confirm_send");
+    let path = format!(
+        "{}?provider={}&allow=1",
+        house.thread("switch"),
+        kind.name()
+    );
+    let seen = house.get(&path);
+    assert_eq!(seen["blocked"], json!([]), "{seen}");
+    let body = json!({ "operation": new_operation(), "provider": kind.name(),
+                       "check": seen["check"], "answer": "go", "allow": [1] });
+    let told = house.change("POST", &house.thread("switch"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    done(&house, 2);
+    assert_eq!(house.one("SELECT count(*) FROM sessions"), "1");
+}
+
+/// Profileに、代わりの候補を足す
+fn others(house: &House, to: Kind) {
+    set_others(house, &format!(r#"[{{"provider":"{}"}}]"#, to.name()));
+}
+
+fn set_others(house: &House, run: &str) {
+    house.sql(&format!(
+        "INSERT INTO profile_versions
+         SELECT profile_id, version + 1, instructions, with_kbp,
+                json_set(run, '$.others', json('{run}')), permissions, skills, context, at
+         FROM profile_versions AS p
+         WHERE version = (SELECT max(version) FROM profile_versions WHERE profile_id = p.profile_id)"
+    ));
+}
+
+/// 上限の後の、解除までが遠い時刻（秒）
+const FAR: i64 = 4_000_000_000;
+
+const NOTICES: &str = "SELECT ifnull(group_concat(kind), '') FROM notifications
+                       WHERE kind LIKE 'provider%'";
+
+/// 利用上限で中断したら、代わりの候補で続ける
+#[test]
+fn a_usage_limit_moves_the_talk_to_the_next_provider() {
+    let (from, to) = (Kind::Claude, Kind::Codex);
+    let script = answering(Script::new(), from, 1, &["一番の返答"]);
+    let script = from
+        .begin(script)
+        .with(json!({ "do": "limit", "resets_at": FAR }));
+    let script = answering(script, to, 2, &["続きの返答"]);
+    let house = House::new(from, &script);
+    others(&house, to);
+    let _live = house.start();
+    house.say("一番の依頼");
+    done(&house, 1);
+    house.say("二番の依頼");
+
+    house.until(STATES, "completed interrupted:usage_limit completed");
+    assert_eq!(house.one("SELECT provider FROM threads"), to.name());
+    assert_eq!(house.one(NOTICES), "provider_switched");
+    let told = "SELECT body ->> 'from' || ' ' || (body ->> 'to') || ' ' || (body ->> 'why')
+                FROM notifications WHERE kind = 'provider_switched'";
+    assert_eq!(house.one(told), "claude codex usage_limit");
+    let input = input_with(&house, "二番の依頼");
+    assert!(input.contains("一番の依頼"), "{input}");
+}
+
+/// 候補に送れないものがあれば、替えずに知らせて、解除を待つ
+#[test]
+fn a_usage_limit_does_not_move_a_talk_with_something_unsendable() {
+    let (from, to) = (Kind::Claude, Kind::Codex);
+    let script = answering(Script::new(), from, 1, &["一番の返答"]);
+    let script = script.with(launch(2));
+    let script = from
+        .begin(script)
+        .with(json!({ "do": "limit", "resets_at": FAR }));
+    let house = House::new(from, &script);
+    others(&house, to);
+    let live = house.start();
+    house.say("秘密の依頼");
+    done(&house, 1);
+    live.kill();
+    read_secret(&house, 1, to);
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    let _live = house.start();
+    house.say("二番の依頼");
+
+    house.until(NOTICES, "provider_not_switched");
+    assert_eq!(house.one(STATES), "completed interrupted:usage_limit");
+    assert_eq!(house.one("SELECT provider FROM threads"), from.name());
+    assert_eq!(
+        house.one("SELECT group_concat(reason) FROM thread_holds"),
+        "usage_limit"
+    );
+}
+
+/// 替えた先も上限になったら、使い切っている元のプロバイダには戻さず、解除を待つ
+#[test]
+fn a_usage_limit_does_not_move_a_talk_back_to_a_spent_provider() {
+    let (from, to) = (Kind::Claude, Kind::Codex);
+    let limit = json!({ "do": "limit", "resets_at": FAR });
+    let script = answering(Script::new(), from, 1, &["一番の返答"]);
+    let script = from.begin(script).with(limit.clone());
+    let script = to.begin(script.with(launch(2))).with(limit);
+    let script = answering(script, from, 3, &["別の会話の返答"]);
+    let house = House::new(from, &script);
+    let run = format!(
+        r#"[{{"provider":"{}"}},{{"provider":"{}"}}]"#,
+        to.name(),
+        from.name()
+    );
+    set_others(&house, &run);
+    let _live = house.start();
+    house.say("一番の依頼");
+    done(&house, 1);
+    house.say("二番の依頼");
+    let states = "completed interrupted:usage_limit interrupted:usage_limit";
+    house.until(STATES, states);
+
+    // 別の会話の応答が終われば、上限の会話を見直す回も終わっている
+    let place = house.get("/api/v1/workspaces")["workspaces"][0]["id"].clone();
+    let new = json!({ "operation": new_operation(), "workspace": place, "provider": from.name() });
+    let told = house.change("POST", "/api/v1/threads", &new);
+    assert_eq!(told.status, 200, "{told:?}");
+    let other = told.body["items"][0]["ref"].as_str().unwrap();
+    let other = other.rsplit('/').next().unwrap();
+    let body = json!({ "operation": new_operation(), "text": "別の依頼" });
+    let told = house.change("POST", &format!("/api/v1/threads/{other}/inputs"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    let answered = format!("SELECT state FROM turns WHERE thread_id = '{other}'");
+    house.until(&answered, "completed");
+
+    assert_eq!(
+        house.one(&format!(
+            "SELECT provider FROM threads WHERE id = '{}'",
+            Ulid::from_number(house.who.0)
+        )),
+        to.name()
+    );
+    assert_eq!(house.one(NOTICES), "provider_switched");
 }

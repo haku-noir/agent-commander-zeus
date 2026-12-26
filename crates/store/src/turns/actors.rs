@@ -619,6 +619,13 @@ fn is_seated(conn: &Connection, me: &str, actor: &str) -> Result<bool, TurnError
     Ok(conn.prepare_cached(sql)?.exists([me, actor])?)
 }
 
+impl Writer {
+    /// ACZ自身の、自動処理の担当。控えの作り手にする
+    pub fn automation_actor(&mut self) -> Result<Option<String>, TurnError> {
+        actor_setting(&self.conn, AUTOMATION)
+    }
+}
+
 impl Reader {
     /// 利用者がつないだ製品の名前（`wmh`、`kbp`）
     pub fn linked_products(&self) -> Result<Vec<String>, TurnError> {

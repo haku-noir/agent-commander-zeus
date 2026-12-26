@@ -375,12 +375,12 @@ fn an_export_goes_only_to_a_new_folder_outside() {
     );
     let to = side(&place.root);
     fs::create_dir(&to).unwrap();
-    assert_eq!(code(&to), "blocked");
+    assert_eq!(code(&to), "invalid_input");
     fs::remove_dir(&to).unwrap();
     // 書きかけに見えても、ACZが書いたと分からなければ、消さない
     let part = crate::sealed::unfinished(&to);
     fs::create_dir(&part).unwrap();
-    assert_eq!(code(&to), "blocked");
+    assert_eq!(code(&to), "invalid_input");
     assert!(part.exists() && !place.root.exports().exists());
 }
 
@@ -399,7 +399,10 @@ fn a_folder_of_someone_else_is_never_removed() {
         make();
     };
     mine(&|| ());
-    assert_eq!(export(&mut writer, &to).unwrap_err().code(), "blocked");
+    assert_eq!(
+        export(&mut writer, &to).unwrap_err().code(),
+        "invalid_input"
+    );
     assert!(part.join("mine.txt").exists());
     fs::remove_dir_all(&part).unwrap();
     drop(writer);
@@ -413,7 +416,7 @@ fn a_folder_of_someone_else_is_never_removed() {
         fs::write(part.join("acz.jsonl"), other).unwrap();
         assert_eq!(
             export(&mut writer, &to).unwrap_err().code(),
-            "blocked",
+            "invalid_input",
             "{other}"
         );
         assert!(part.exists());

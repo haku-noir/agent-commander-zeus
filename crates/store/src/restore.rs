@@ -108,9 +108,18 @@ pub struct Unsure {
     pub marks: MarksLack,
 }
 
+/// 戻す前の、今のDBの様子
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Database {
+    Readable,
+    Broken,
+    Missing,
+}
+
 /// 戻した結果。利用者に示すものを、すべて持つ。同じ中身を、戻したDBの `notifications` にも残す
-/// （[`RestoreNote`]）
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// （[`RestoreNote`]）。試したとき（[`rehearse_restore`]）は、`generation` が空で、`previous` は `None`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Restored {
     pub backup: BackupInfo,
     /// 新しい世代と、`acz changes` の位置
@@ -124,6 +133,10 @@ pub struct Restored {
     pub repositories: Vec<String>,
     /// 失われた番号。使わないまま飛ばしたものも含む
     pub lost_turns: Vec<LostTurns>,
+    /// 控えの後に作った会話。戻すと残らない。今のDBが読めなければ、分からないので空
+    pub lost_threads: Vec<String>,
+    /// 戻す前のDB
+    pub database: Database,
     /// 全文のファイルが欠けている、ツールの結果
     pub lost_results: Vec<LostResult>,
     /// 番号を、前のDBから引き継げず、上限か、時刻から決めた数の先まで飛ばした
@@ -136,6 +149,20 @@ pub struct Restored {
     pub previous: Previous,
     /// 戻す前のDBにあった、動いているはずのプロセスの番号と開始時刻。戻したDBには残らない
     pub processes: Vec<(u32, i64)>,
+}
+
+impl Restored {
+    /// DBの外の記録に残す形。消した行のキーには、場所などの文章が入ることがあり、そこには秘密の消去が
+    /// 届かないので、残さない
+    pub(crate) fn to_record(&self) -> Self {
+        let mut kept = self.clone();
+        for one in &mut kept.reapplied {
+            if let Reapplied::Erased { row, .. } = one {
+                row.clear();
+            }
+        }
+        kept
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,7 +179,7 @@ pub struct LostResult {
     pub event: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Previous {
     /// 取っておいた控えの番号
@@ -180,12 +207,19 @@ pub(crate) fn is_going(root: &DataRoot) -> bool {
     unpacked(root).exists()
 }
 
+/// 試すときに広げる写し。名前を分けて、読む口に「戻している途中」と言わせない
+fn tried(root: &DataRoot) -> PathBuf {
+    root.sky().join(format!("try-restore.{UNFINISHED}"))
+}
+
 /// 途中で止まって残った、広げた写しを消す。鍵を取った後に呼ぶ
 pub(crate) fn clear_unfinished(root: &DataRoot) -> Result<(), StoreError> {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        match fs::remove_file(beside(&unpacked(root), suffix)) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
+    for plain in [unpacked(root), tried(root)] {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            match fs::remove_file(beside(&plain, suffix)) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+                _ => {}
+            }
         }
     }
     Ok(())
@@ -196,6 +230,25 @@ pub fn restore(
     root: &DataRoot,
     source: impl Source + Send + 'static,
     wish: &Restoring<'_>,
+) -> Result<RestoreDone, StoreError> {
+    carry_out(root, source, wish, false)
+}
+
+/// 戻すと何が起きるかを、何も変えずに調べる。分からないことがあっても断らず、`unsure` に示す。
+/// 同じ操作IDで戻し終えていれば、[`RestoreDone::Again`]
+pub fn rehearse_restore(
+    root: &DataRoot,
+    source: impl Source + Send + 'static,
+    wish: &Restoring<'_>,
+) -> Result<RestoreDone, StoreError> {
+    carry_out(root, source, wish, true)
+}
+
+fn carry_out(
+    root: &DataRoot,
+    source: impl Source + Send + 'static,
+    wish: &Restoring<'_>,
+    dry: bool,
 ) -> Result<RestoreDone, StoreError> {
     let Restoring {
         op,
@@ -227,7 +280,7 @@ pub fn restore(
         return Err(StoreError::TooNew { found, known });
     }
     let results = ResultStore::open(root, lock)?;
-    let plain = Plain(unpacked(root));
+    let plain = Plain(if dry { tried(root) } else { unpacked(root) });
     files.unpack(&info, &plain.0)?;
     #[cfg(test)]
     crate::stop::at("restore:unpacked");
@@ -276,7 +329,7 @@ pub fn restore(
         Current::Readable(_) => DataLack::RestoredSince,
     };
     let unsure = lack.filter(|_| !direct).map(|marks| Unsure { data, marks });
-    if let Some(unsure) = unsure.filter(|_| !accept_loss) {
+    if let Some(unsure) = unsure.filter(|_| !accept_loss && !dry) {
         return Err(StoreError::LossNotAccepted(unsure));
     }
     let marks = outside.marks(&info);
@@ -317,7 +370,37 @@ pub fn restore(
         Numbering::extend(&mut numbering.ceilings.numbers, last)?;
     }
     let (ceilings, skipped) = (numbering.ceilings, numbering.skipped);
-    let fixed = fix.fixed;
+    let mut fixed = fix.fixed;
+    let mut restored = Restored {
+        backup: info,
+        generation: String::new(),
+        position,
+        reapplied: std::mem::take(&mut fixed.reapplied).into_iter().collect(),
+        changed: std::mem::take(&mut fixed.changed).into_iter().collect(),
+        repositories: std::mem::take(&mut fixed.repositories)
+            .into_iter()
+            .collect(),
+        lost_turns: lost_turns(&tx, &at)?,
+        lost_threads: match current {
+            Current::Readable(_) => lost_threads(&tx)?,
+            _ => vec![],
+        },
+        database: match current {
+            Current::Readable(_) => Database::Readable,
+            Current::Unreadable => Database::Broken,
+            Current::None => Database::Missing,
+        },
+        lost_results: lost_results(&tx, results.files())?,
+        skipped,
+        accepted_loss: unsure.is_some() && !dry,
+        unsure,
+        previous: Previous::None,
+        processes,
+    };
+    if dry {
+        drop(tx);
+        return Ok(RestoreDone::First(Box::new(restored)));
+    }
 
     let (mut ledger, conn) = match current {
         Current::Readable(open) => (open.1, Some(open.0)),
@@ -345,21 +428,7 @@ pub fn restore(
         ceilings,
     };
     saved.write(&tx)?;
-    let mut restored = Restored {
-        backup: info,
-        generation,
-        position,
-        reapplied: fixed.reapplied.into_iter().collect(),
-        changed: fixed.changed.into_iter().collect(),
-        repositories: fixed.repositories.into_iter().collect(),
-        lost_turns: lost_turns(&tx, &at)?,
-        lost_results: lost_results(&tx, results.files())?,
-        skipped,
-        accepted_loss: unsure.is_some(),
-        unsure,
-        previous: Previous::None,
-        processes,
-    };
+    restored.generation = generation;
     // 返事が届く前に止まっても、分からないまま戻したことなどを、後で示せるようにする
     tx.execute(
         "INSERT INTO notifications (id, kind, body, once, at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -399,12 +468,20 @@ pub fn restore(
     crate::stop::at("restore:kept");
 
     // 5
+    // 壊れたファイルを移す先は、記録に残せるように、先に決める
+    let moved = ids.next()?;
+    restored.previous = match &previous {
+        Some(previous) => previous.clone(),
+        None if has_files(root)? => Previous::Broken(moved.to_string()),
+        None => Previous::None,
+    };
     let record = RestoredBefore {
         op: op.to_string(),
         backup: restored.backup.id.clone(),
         generation: restored.generation.clone(),
         position: restored.position,
         at: at.clone(),
+        result: Some(Box::new(restored.to_record())),
     };
     once::begin(root, wish, record)?;
     ledger.before_restore(outside, &planned, ceilings, missing, &at)?;
@@ -418,7 +495,7 @@ pub fn restore(
             write_back(root, &plain)?;
             previous
         }
-        (None, _) => replace(root, &plain, ids.next()?)?,
+        (None, _) => replace(root, &plain, moved)?,
     };
     #[cfg(test)]
     crate::stop::at("restore:done");
@@ -427,6 +504,25 @@ pub fn restore(
     // 書けなくても、戻し終えている。終わったことは、次に開いたときに、世代から分かる
     let _ = once::finish(root, &restored.generation);
     Ok(RestoreDone::First(Box::new(restored)))
+}
+
+/// DBのファイルが、一つでもあるか
+fn has_files(root: &DataRoot) -> Result<bool, StoreError> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        if beside(&root.db(), suffix).try_exists()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 今のDBにあって、控えにない会話
+fn lost_threads(conn: &Connection) -> Result<Vec<String>, StoreError> {
+    let sql =
+        "SELECT id FROM now.threads WHERE id NOT IN (SELECT id FROM main.threads) ORDER BY id";
+    let mut read = conn.prepare(sql)?;
+    let found = read.query_map([], |row| row.get(0))?;
+    Ok(found.collect::<Result<_, _>>()?)
 }
 
 /// 今のDBを開く。壊れているものは、開けないものとして扱う。ほかの製品のDBなら、触らずに断る

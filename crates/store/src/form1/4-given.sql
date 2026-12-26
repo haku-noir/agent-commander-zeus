@@ -113,13 +113,15 @@ BEGIN SELECT RAISE(ABORT, '消した会話に、中身は足せない'); END;
 
 -- 送れないものを含むTurnのうち、利用者が見て、このプロバイダに渡してよいとしたもの。turns は、
 -- turns.included と同じ書き方の、番号の範囲の列。見ていないTurnが間にあれば、範囲を分ける。
--- 許した後に新しく送れなくなったら、行は残し、ended_at と理由を付けて外す
+-- denials は、許したときの「送れないわけ」の列（会話、Turn、記録の行の番号だけ）。今のわけがこれに収まらない
+-- 間は、効かない。効くかは計算で決め、行は書き換えない。ended_at と理由は、控えから戻したときに付く
 CREATE TABLE clearances (
     id         TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
     thread_id  TEXT NOT NULL REFERENCES threads (id),
     provider   TEXT NOT NULL,
     turns      TEXT NOT NULL CHECK (json_valid(turns) AND json_type(turns) = 'array'
                    AND json_array_length(turns) >= 1),
+    denials    TEXT NOT NULL CHECK (json_valid(denials) AND json_type(denials) = 'array'),
     actor      TEXT NOT NULL,
     at         TEXT NOT NULL,
     ended_at   TEXT,
@@ -152,18 +154,9 @@ WHEN EXISTS (
             END)
 BEGIN SELECT RAISE(ABORT, 'clearances: turns は、送ったことのあるTurnの番号の範囲だけ'); END;
 
--- 会話の値を利用者が厳しくしたら、新しく送れなくなるプロバイダの許しは終える。緩めただけでは終えない
-CREATE TRIGGER clearances_end_with_thread_value AFTER UPDATE OF ai ON threads
-BEGIN
-    UPDATE clearances SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), end_reason = '会話の値が厳しくなった'
-    WHERE thread_id = NEW.id AND ended_at IS NULL
-        AND ifnull(json_extract(OLD.ai, '$.except."' || provider || '"'), json_extract(OLD.ai, '$.all')) = 'allow'
-        AND ifnull(json_extract(NEW.ai, '$.except."' || provider || '"'), json_extract(NEW.ai, '$.all')) IS NOT 'allow';
-END;
-
 CREATE TRIGGER clearances_only_end BEFORE UPDATE ON clearances
-WHEN (NEW.id, NEW.thread_id, NEW.provider, NEW.turns, NEW.actor, NEW.at)
-        IS NOT (OLD.id, OLD.thread_id, OLD.provider, OLD.turns, OLD.actor, OLD.at)
+WHEN (NEW.id, NEW.thread_id, NEW.provider, NEW.turns, NEW.denials, NEW.actor, NEW.at)
+        IS NOT (OLD.id, OLD.thread_id, OLD.provider, OLD.turns, OLD.denials, OLD.actor, OLD.at)
      OR (OLD.ended_at IS NOT NULL AND (NEW.ended_at IS NOT OLD.ended_at OR NOT EXISTS (SELECT 1 FROM erase_gate)))
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 許した範囲は変えられず、外したら戻せない'); END;
 

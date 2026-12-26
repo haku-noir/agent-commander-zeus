@@ -44,6 +44,7 @@ export const noticeWords = table({
   rescued: "固まっていたものを片付けた", self_stopped: "停止中に始まった応答を止めた", value_file_unread: "会話で何を開いたかの記録を読めない。今のプロバイダのほかには送れない", owner_failed: "会話の受け持ちが、異常に終わった",
   repository_replaced: "作業場所が、別のリポジトリに替わった", freeze_incomplete: "凍結を、一部の場所に付けられない", freeze_left: "凍結の設定が、解除した場所に残っている", worktree_left: "作業場所を作る途中で止まり、作りかけのフォルダとブランチが残っている",
   round_trip: "往復が上限に達した", cycle: "依頼が、輪になって待っている",
+  backup_failed: "今日の控えを作れなかった", backup_unusable: "使えない控えがある（自動では消さない）", backup_broken: "壊れて移したDBが残っている（自動では消さない）",
 });
 export const workWords = table({ look: "凍結の前の調べ", freeze: "凍結", thaw: "解除", check: "凍結の確かめ", push: "pushの確かめ直し" });
 export const workStepWords = table({ stopping: "会話が終わるのを待っている", banning: "OSの設定を付けている" });

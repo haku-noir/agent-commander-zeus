@@ -11,10 +11,12 @@ use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{Provider, Reader as For, ThreadId, TurnNo, wanted};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
 use acz_store::{
-    Again, CutTurn, Programs, Reader, SentLetter, Session, SharedRow, TurnError, Ulid,
+    Again, CutTurn, Programs, Reader, SentLetter, Session, SharedRow, Switching, TurnError, Ulid,
+    Writer,
 };
 use acz_workspace_git::{Reading, Snapshot};
 
+use super::daily::Daily;
 use super::env::pick;
 use super::handover::{self, Dropped, Work};
 use super::rules::{self, Now, Opened};
@@ -68,6 +70,8 @@ pub struct TalkScene {
     shared: Shared,
     reader: Mutex<Reader>,
     keys: Keys,
+    /// 日ごとの控え。なければ、作らない
+    daily: Option<Daily>,
     /// 送る前の作業フォルダの様子。Turnが終わったら、比べて捨てる
     watched: Mutex<HashMap<(ThreadId, TurnNo), (Reading, Snapshot)>>,
 }
@@ -85,8 +89,14 @@ impl TalkScene {
             shared,
             reader: Mutex::new(reader),
             keys,
+            daily: None,
             watched: Mutex::default(),
         }
+    }
+
+    pub fn with_daily(mut self, daily: Daily) -> Self {
+        self.daily = Some(daily);
+        self
     }
 
     fn read<T>(&self, read: impl FnOnce(&Reader) -> Result<T, TurnError>) -> Result<T, String> {
@@ -123,6 +133,12 @@ impl TalkScene {
 }
 
 impl Scene for TalkScene {
+    fn before_turn(&self, writer: &mut Writer) {
+        if let Some(daily) = &self.daily {
+            daily.before_turn(writer);
+        }
+    }
+
     fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError> {
         let who = turn.thread;
         let cannot = |why: &str| PrepareError::CannotStart(why.into());
@@ -171,7 +187,14 @@ impl Scene for TalkScene {
                 true => "この会話を",
                 false => "届いたものか、問いへの答えを",
             };
-            let why = format!("{what}、{provider} に送ってよいか確かめられない");
+            let why = match before.blocked_from {
+                Some(turn) if before.unsendable.is_empty() => format!(
+                    "この会話の Turn {} から後に、{provider} に送ってよいか確かめられない内容がある。\
+                     送る範囲を選び直すか、ほかのプロバイダに替える",
+                    turn.0
+                ),
+                _ => format!("{what}、{provider} に送ってよいか確かめられない"),
+            };
             let inputs = before.unsendable;
             return Err(PrepareError::ConfirmSend { why, inputs });
         }
@@ -322,6 +345,12 @@ impl Scene for TalkScene {
             shared,
             local,
         })
+    }
+
+    fn switch_check(&self, who: ThreadId, to: &str) -> Option<Switching> {
+        self.read(|reader| reader.switch_unasked(who, to))
+            .ok()
+            .flatten()
     }
 
     fn changed(&self, who: ThreadId, turn: TurnNo) -> Vec<String> {

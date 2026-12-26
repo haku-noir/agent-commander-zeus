@@ -12,7 +12,7 @@ pub const RESTORED: &str = "restored";
 pub const NOTE_ITEMS: usize = 20;
 
 /// 数と、初めのいくつか
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counted<T> {
     pub count: u64,
     pub first: Vec<T>,
@@ -41,6 +41,9 @@ pub struct RestoreNote {
     pub changed: Vec<String>,
     pub repositories: Counted<String>,
     pub lost_turns: Counted<LostTurns>,
+    /// 控えの後に作ったので、残っていない会話
+    #[serde(default)]
+    pub lost_threads: Counted<String>,
     pub lost_results: Counted<LostResult>,
 }
 
@@ -62,6 +65,7 @@ impl RestoreNote {
             changed: restored.changed.clone(),
             repositories: Counted::new(&restored.repositories),
             lost_turns: Counted::new(&restored.lost_turns),
+            lost_threads: Counted::new(&restored.lost_threads),
             lost_results: Counted::new(&restored.lost_results),
         }
     }

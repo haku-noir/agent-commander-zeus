@@ -49,6 +49,13 @@ impl Talks {
 pub struct Users(Weak<RwLock<Option<Runner>>>);
 
 impl Users {
+    /// [`Talks::ask`] と同じ。持ち続けずに、呼ぶ間だけ使う
+    pub fn ask<T>(&self, work: impl FnOnce(&Runner) -> T) -> Option<T> {
+        let runner = self.0.upgrade()?;
+        let runner = runner.read().unwrap_or_else(PoisonError::into_inner);
+        runner.as_ref().map(work)
+    }
+
     pub fn are_gone(&self) -> bool {
         self.0.strong_count() == 0
     }

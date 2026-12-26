@@ -39,6 +39,7 @@ fn clear(thread: ThreadId, provider: &str, turns: &[u64]) -> Clearance {
         thread,
         provider: p(provider),
         turns: set(turns),
+        seen: None,
     }
 }
 
@@ -51,6 +52,7 @@ fn thread(id: ThreadId, turns: Vec<Vec<Item>>) -> ThreadFlow {
             context: None,
         },
         items,
+        names: Vec::new(),
         undone: false,
     });
     ThreadFlow {

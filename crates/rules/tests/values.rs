@@ -286,6 +286,7 @@ fn turn(n: u64, items: Vec<Item>) -> TurnFlow {
         no: TurnNo(n),
         sending: Sending { order: n, context },
         items,
+        names: Vec::new(),
         undone: false,
     }
 }
@@ -326,6 +327,7 @@ fn clear(thread: ThreadId, turns: TurnSet) -> Clearance {
         thread,
         provider,
         turns,
+        seen: None,
     }
 }
 
@@ -536,7 +538,7 @@ fn expired(before: &[ThreadFlow], after: &[ThreadFlow], cleared: Clearance) -> u
     let now = old.recompute(after).unwrap();
     assert_eq!(now.expired.len() + now.values.cleared().len(), 1);
     let kept = now.values.cleared().iter().chain(&now.expired);
-    assert!(kept.eq([&cleared]));
+    assert!(kept.map(|c| &c.turns).eq([&cleared.turns]));
     now.expired.len()
 }
 
@@ -580,6 +582,49 @@ fn acz_24_clearance_expires_behind_a_value_that_was_already_denied() {
         expired(&early(Visibility::open()), &early(no("codex")), seen),
         0
     );
+}
+
+/// 許したときの「送れないわけ」を持たせた許し。
+fn allowed(threads: &[ThreadFlow], mut cleared: Clearance) -> Clearance {
+    let now = values(threads);
+    let seen = now.reasons(cleared.thread, &cleared.turns, &cleared.provider);
+    cleared.seen = Some(seen);
+    cleared
+}
+
+#[test]
+fn acz_24_a_clearance_holds_only_while_the_denials_were_seen() {
+    let name = |row| Name {
+        kind: 1,
+        row,
+        part: 0,
+    };
+    let mut flow = restricted();
+    flow.turns[11].names = vec![name(1), name(2)];
+    let seen = allowed(&[flow.clone()], clear(A, range(12, 15)));
+    let held = |flow: &ThreadFlow| {
+        let v = compute(std::slice::from_ref(flow), std::slice::from_ref(&seen)).unwrap();
+        !v.cleared().is_empty()
+    };
+    assert!(held(&flow));
+    // 先に読んだものが増えて、何番目かがずれても、名前が同じなら同じもの
+    let mut shifted = flow.clone();
+    shifted.turns[11]
+        .items
+        .insert(0, source(Visibility::open()));
+    shifted.turns[11].names.insert(0, name(3));
+    assert!(held(&shifted));
+    // 前から送れないTurnでも、別の送れないものが増えたら、効かない
+    let mut more = flow.clone();
+    more.turns[11].items.push(source(no("codex")));
+    more.turns[11].names.push(name(4));
+    assert!(!held(&more));
+    // 会話の値で止まっている間は効かない。緩め直して、見たときのわけに戻れば、また効く
+    let mut denied = flow.clone();
+    denied.value = no("codex");
+    assert!(!held(&denied));
+    denied.value = Visibility::open();
+    assert!(held(&denied));
 }
 
 #[test]
@@ -753,6 +798,7 @@ fn flows() -> impl Strategy<Value = Vec<ThreadFlow>> {
                         context,
                     },
                     items,
+                    names: Vec::new(),
                     undone,
                 }
             });

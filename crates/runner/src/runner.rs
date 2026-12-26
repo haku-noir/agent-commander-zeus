@@ -373,10 +373,16 @@ fn looking(shared: &Arc<Shared>, waking: &Receiver<Wake>) -> Result<(), End> {
 /// 催促（M3、M4、M7）もここで行う。Turnの終わりだけで見ると、後から待ちが取り下げられたときに漏れる。
 ///
 /// 上限の続きを、次のTurnより先に見る。後にすると、待っている入力が先に送られ、続きを作れなくなる。
-fn find(shared: &Shared, limits: &mut Limits) -> Result<Startable, End> {
+fn find(shared: &Arc<Shared>, limits: &mut Limits) -> Result<Startable, End> {
     // 鍵を二つ同時に持たないよう、先に写す
     let quotas = shared.quotas();
     let found = shared.db.ask(|writer| limits.look(writer, &quotas));
+    // 代わりの候補への切替は、鍵を放して確かめる。替えた会話は、ここで始められるようになる。
+    // 時計は読み直さず、探したときと同じ時刻で見直す
+    let found = found.and_then(|found| match limits.switch_wanted(shared)? {
+        Some(now) => shared.db.ask(|writer| writer.startable_at(now)),
+        None => Ok(found),
+    });
     limits.read_wanted(shared);
     match found {
         Ok(mut found) => {
