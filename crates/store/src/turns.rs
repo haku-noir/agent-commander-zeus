@@ -25,6 +25,7 @@ mod restart;
 mod save;
 mod screen;
 mod session;
+mod switch;
 mod time;
 mod view;
 mod with;
@@ -75,6 +76,7 @@ pub use screen::{
     WorkspaceRow,
 };
 pub use session::Session;
+pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching};
 pub use view::{About, InputText, Standing, Watched};
 pub(crate) use with::ADDED;
 pub use with::{

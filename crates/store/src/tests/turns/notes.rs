@@ -431,7 +431,7 @@ fn acz_24_the_note_is_given_only_if_it_can_be() {
 
     let read = |who, provider| {
         let reader = Reader::open(&place.root).unwrap();
-        let before = reader.before_sending(who, TurnNo(0), provider, Again::Note);
+        let before = reader.before_sending(who, TurnNo(0), provider, Again::Note, None);
         let before = before.unwrap();
         let value = before.note.and_then(|note| note.value);
         (value.map(|ai| ai.to_string()), before.note_withheld)

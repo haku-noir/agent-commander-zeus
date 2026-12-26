@@ -99,7 +99,7 @@ impl<'a, 'w> Fresh<'a, 'w> {
     }
 }
 
-fn run(
+pub(super) fn run(
     tx: &mut WriteTx<'_>,
     ask: impl FnOnce(&mut Fresh<'_, '_>) -> Ask,
     with: &With,

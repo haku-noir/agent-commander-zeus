@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 
 use acz_rules::{
     BoardSave, Ending, Hold, Input, InputId, Message, MessageId, MessageKind, Nudge, Opening, Own,
-    Save, Sending, Source, Stage, SteerFate, ThreadId, Time, Token, TurnNo, UserNotice, Why,
+    Save, Sending, Source, Stage, SteerFate, ThreadId, Time, Token, TurnNo, TurnSet, UserNotice,
+    Why,
 };
 use rusqlite::{OptionalExtension, Params, params};
 use serde_json::json;
@@ -185,6 +186,13 @@ impl Saver<'_, '_> {
                     )?;
                 }
                 let left: Vec<Token> = rest.iter().map(|s| s.token).collect();
+                // 替えた先で読まれた。抜いたTurnは、このTurnの記録から分かる
+                self.run(
+                    "UPDATE threads SET left_out = NULL WHERE id = ?1 AND left_out IS NOT NULL
+                     AND provider = (SELECT s.provider FROM turns AS t JOIN sessions AS s ON s.id = t.session_id
+                                     WHERE t.thread_id = ?1 AND t.number = ?2)",
+                    params![me, no(turn)],
+                )?;
                 self.one(
                     "受領したTurn",
                     "UPDATE turns SET received_at = ?3, tokens = (
@@ -765,7 +773,11 @@ fn tokens(all: &[Token]) -> String {
 
 /// 会話に入っている、前のTurnの範囲
 fn included(sending: &Sending) -> Option<String> {
-    let ranges = sending.context.as_ref()?.ranges().iter();
-    let ranges: Vec<_> = ranges.map(|(a, b)| [a.0, b.0]).collect();
-    Some(json!(ranges).to_string())
+    sending.context.as_ref().map(ranges_text)
+}
+
+/// 番号の範囲の列（`turns.included` と `threads.left_out` の書き方）
+pub(super) fn ranges_text(turns: &TurnSet) -> String {
+    let ranges: Vec<_> = turns.ranges().iter().map(|(a, b)| [a.0, b.0]).collect();
+    json!(ranges).to_string()
 }

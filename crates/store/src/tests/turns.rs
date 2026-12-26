@@ -27,6 +27,7 @@ mod restored;
 mod running;
 mod same;
 mod status;
+mod switch;
 mod values;
 
 pub(super) use actors::{answer as answer_actor, make as make_actor};

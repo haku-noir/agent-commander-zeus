@@ -48,6 +48,8 @@ const WITHDRAWN: &str = "もう答えを待っていないので、取り下げ�
 
 pub(crate) type Opened = (Arc<dyn Link>, Receiver<Signal>);
 
+pub(crate) type SwitchWork = Box<dyn FnOnce(&mut acz_store::Writer) -> bool + Send>;
+
 pub(crate) enum Msg {
     /// 始めてよい。
     Start,
@@ -73,6 +75,8 @@ pub(crate) enum Msg {
         request: Request,
         reply: Sender<Result<Applied, NotClosed>>,
     },
+    /// 会話のプロバイダを替える保存。返すのは、開いているCLIを閉じるか。
+    Switch(SwitchWork),
     /// 文章と開き方の準備が終わった。
     Ready {
         prep: acz_rules::PrepId,
@@ -292,6 +296,7 @@ impl Owner {
                     let steered = self.on_steer(*steer, &request)?;
                     let _ = reply.send(steered);
                 }
+                Msg::Switch(work) => self.on_switch(work)?,
                 Msg::CloseLink { request, reply } => {
                     let closed = self.on_close_link(&request)?;
                     let _ = reply.send(closed);
@@ -479,6 +484,7 @@ impl Owner {
             Hold::Stopped(by) => Some(*by),
             _ => None,
         });
+        let sent_before = self.now.as_ref().map(|now| now.no);
         self.now = thread.as_ref().and_then(|t| t.sent()).map(|(no, sent)| {
             let mut now = Now {
                 no,
@@ -504,6 +510,11 @@ impl Owner {
             }
             now
         });
+        if let Some(ended) = sent_before
+            && self.now.as_ref().map(|now| now.no) != Some(ended)
+        {
+            self.note_changed_files(ended);
+        }
         let turns = thread.iter().flat_map(|t| t.turns());
         let sent = turns.filter_map(|t| Some((t.sending.as_ref()?.order, t.no)));
         self.last = sent.max().map(|(_, no)| no);
@@ -549,6 +560,28 @@ impl Owner {
         Ok(Done::Changed(mine.map(|(_, act)| act).collect()))
     }
 
+    /// 終わったTurnで変わったファイルを、別のスレッドで調べて残す。次のTurnを待たせない
+    fn note_changed_files(&self, turn: TurnNo) {
+        let (shared, who, env) = (self.shared.clone(), self.who, self.env.clone());
+        let look = move || {
+            let found = shared.scene.changed(who, turn);
+            if found.is_empty() {
+                return;
+            }
+            let files = found.iter().map(|path| env.redact(path)).collect();
+            let records = Records {
+                files,
+                ..Records::default()
+            };
+            // 会話を消した後などで残せなければ、そのまま
+            let _ = shared.db.raw(|writer| writer.record(who, turn, &records));
+        };
+        let made = std::thread::Builder::new()
+            .name("acz-files".into())
+            .spawn(look);
+        drop(made);
+    }
+
     /// ためた出力を保存する。**状態を変えるか、利用者に見せる保存の前に、必ず呼ぶ。**
     fn flush(&mut self, all: bool) -> Result<(), End> {
         let Some((turn, records, shown)) = self.pending.take(all, &self.env) else {
@@ -559,8 +592,10 @@ impl Owner {
     }
 
     fn record(&self, turn: TurnNo, records: &Records) -> Result<(), End> {
-        let nothing =
-            records.events.is_empty() && records.usage.is_empty() && records.actual_model.is_none();
+        let nothing = records.events.is_empty()
+            && records.usage.is_empty()
+            && records.actual_model.is_none()
+            && records.files.is_empty();
         if nothing {
             return Ok(());
         }

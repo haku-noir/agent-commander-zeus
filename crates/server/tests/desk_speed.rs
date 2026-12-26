@@ -115,7 +115,7 @@ fn reading_stays_quick_with_many_talks() {
         "届いたものを送ってよいか（準備のたび）",
         || {
             let again = Again::Changed;
-            let held = reader.before_sending(who, TurnNo(100), "claude", again);
+            let held = reader.before_sending(who, TurnNo(100), "claude", again, None);
             assert_eq!(held.unwrap().unsendable, []);
         },
     );

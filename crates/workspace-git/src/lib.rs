@@ -4,6 +4,7 @@
 //! worktree の作成やコピーオンライトでの複製は、まだ無い。
 
 mod bounded;
+mod changed;
 mod origin;
 mod outgoing;
 mod parse;
@@ -18,6 +19,7 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 pub use acz_os_platform::{FsCapabilities, detect_capabilities};
+pub use changed::Snapshot;
 pub use origin::{Roots, is_ref_name};
 pub use outgoing::{Change, Changes, ObjectKind, Objects, Oid, ReadError, Reading};
 pub use parse::{parse_status, parse_worktree_list};

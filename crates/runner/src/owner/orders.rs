@@ -10,7 +10,7 @@ use acz_store::{Answer, Applied, Content, Fresh, Notice, Once, Records, TurnErro
 use serde_json::json;
 
 use super::prepare::Prep;
-use super::{Done, Live, Owner};
+use super::{Done, Live, Owner, SwitchWork};
 use crate::News;
 use crate::db::End;
 use crate::records::said;
@@ -198,6 +198,25 @@ impl Owner {
             }
             Err(why) => Err(NotClosed::Store(why)),
         })
+    }
+
+    // ── 切替 ──
+
+    /// プロバイダを替える保存を、この会話の順番の中で行う。準備と送る保存と、行き違わないように。
+    ///
+    /// 替えたら、前のCLIは閉じる。開いたままだと、前のプロバイダが自分から応答を始めて、前の会話のまま記録される。
+    /// 会話は終わりにしないので、戻ったときに続きから開く。
+    pub(super) fn on_switch(&mut self, work: SwitchWork) -> Result<(), End> {
+        self.flush(true)?;
+        let Some(close) = self.shared.db.raw(work) else {
+            return Err(End::Fatal("DBを使っている間に落ちた".into()));
+        };
+        if close && self.live.is_some() {
+            self.letting_go = true;
+            self.show_link();
+        }
+        self.shared.poke();
+        Ok(())
     }
 
     // ── 差し込み ──

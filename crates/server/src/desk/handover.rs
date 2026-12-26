@@ -26,12 +26,23 @@ pub fn again(session: Option<&Session>, was_read: bool) -> Again {
     }
 }
 
+/// 続けられるSessionがあるのに、続けないわけ。
+pub enum Dropped {
+    /// 作業場所を移った
+    Moved,
+    /// 抜くと決めたTurnを覚えている
+    LeftOut,
+}
+
 /// これまでの会話があるのに、新しいSessionで始めるわけ。
 /// 送れないTurnを抜いたなら、そのことも書く。利用者に見せるもので、プロバイダには渡さない。
-pub fn why_new(turn: &ToPrepare, moved: bool, before: &Before) -> Option<String> {
+pub fn why_new(turn: &ToPrepare, dropped: Option<Dropped>, before: &Before) -> Option<String> {
     before.talk.as_ref()?;
-    let moved = moved.then(|| "作業場所を移った".into());
-    let why = turn.lost.clone().or(moved).or(before.last_end.clone());
+    let dropped = dropped.map(|dropped| match dropped {
+        Dropped::Moved => "作業場所を移った".into(),
+        Dropped::LeftOut => "渡さないと決めたTurnを、前のSessionが覚えている".into(),
+    });
+    let why = turn.lost.clone().or(dropped).or(before.last_end.clone());
     let mut why = why.unwrap_or_else(|| "続けられるSessionがない".into());
     if !before.left_out.is_empty() {
         let turns = turn_words(&before.left_out);
@@ -44,6 +55,9 @@ pub fn why_new(turn: &ToPrepare, moved: bool, before: &Before) -> Option<String>
 
 /// どの場面か。集める材料は、規則（[`wanted`]）が決める。
 pub fn scene(before: &Before, again: Again, goes_on: bool) -> Scene {
+    if before.back {
+        return Scene::Back;
+    }
     match (before.talk.is_some(), again) {
         (true, _) => Scene::Fresh,
         (false, Again::Note) => Scene::Compacted,
@@ -268,7 +282,7 @@ pub fn text(before: Before, around: Around<'_>) -> Result<(String, Vec<GivenItem
             .talk
             .is_some()
             .then(|| folder(around.rooms, around.place)),
-        again: matches!(scene, Scene::Continue | Scene::Compacted),
+        again: matches!(scene, Scene::Continue | Scene::Compacted | Scene::Back),
         talk: before.talk,
         notices: notices.into_iter().flatten().cloned().collect(),
         request,

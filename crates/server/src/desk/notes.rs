@@ -60,7 +60,7 @@ pub(super) fn readable(
             return Ok::<_, TurnError>(Some((note, None)));
         }
         // 入力の確かめではないので、どのTurnでもない番号を渡す
-        let before = reader.before_sending(me, TurnNo(0), provider, Again::Note)?;
+        let before = reader.before_sending(me, TurnNo(0), provider, Again::Note, None)?;
         let fine = |given: &NoteToGive| {
             let value = given.value.as_ref();
             given.version == note.version && value.is_some_and(|value| may(value, provider, narrow))

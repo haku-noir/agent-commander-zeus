@@ -32,6 +32,8 @@ const LIMITS: [&str; 6] = [
     "total",
 ];
 const LIMIT_RANGE: std::ops::RangeInclusive<u64> = 1024..=1024 * 1024;
+/// 「守ること」は、CLIを起動する引数に入る。Windowsの引数の上限（約3万2千字）に当たらない大きさにする。
+const RULES_MOST: u64 = 24 * 1024;
 
 pub(super) fn router() -> Router<Hub> {
     Router::new()
@@ -202,8 +204,11 @@ fn context(asked: ContextPolicy) -> Result<ContextPolicy, Refused> {
             let say = format!("上限を決められるのは、{}", LIMITS.join("、"));
             return Err(Refused::invalid(say));
         }
-        if !LIMIT_RANGE.contains(bytes) {
-            let (least, most) = (LIMIT_RANGE.start(), LIMIT_RANGE.end());
+        let (least, mut most) = (*LIMIT_RANGE.start(), *LIMIT_RANGE.end());
+        if name == LIMIT_NAME {
+            most = RULES_MOST;
+        }
+        if !(least..=most).contains(bytes) {
             let say = format!("{name} の上限は、{least}から{most}まで");
             return Err(Refused::invalid(say));
         }

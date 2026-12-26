@@ -248,7 +248,7 @@ fn acz_24_an_answer_takes_the_value_of_where_it_was_asked() {
 
     let reader = Reader::open(&place.root).unwrap();
     let held = |provider| {
-        let before = reader.before_sending(A, TurnNo(2), provider, Again::Changed);
+        let before = reader.before_sending(A, TurnNo(2), provider, Again::Changed, None);
         before.unwrap().unsendable.len()
     };
     assert_eq!((held("codex"), held("claude"), held("agy")), (1, 0, 0));

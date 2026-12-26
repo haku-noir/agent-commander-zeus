@@ -54,7 +54,7 @@ fn work(
         let profile = row.and_then(|row| row.profile.parse::<Ulid>().ok());
         let profile = profile.map(|id| reader.profile(id)).transpose()?.flatten();
         // 入力の確かめではないので、どのTurnでもない番号を渡す
-        let before = reader.before_sending(me, TurnNo(0), provider, Again::Note)?;
+        let before = reader.before_sending(me, TurnNo(0), provider, Again::Note, None)?;
         Ok::<_, TurnError>((profile, before, reader.value_now(me)?))
     });
     let (profile, mut before, own) = found?;
