@@ -410,14 +410,25 @@ impl<'a, R: PathResolver> Locator<'a, R> {
             .any(|root| is_within(root, path) || is_within(path, root))
     }
 
-    /// `path` から下をまとめて読むと、守っている場所の中身が入るか。`excluded` は、除いた名前。
-    pub fn reads_guarded(&self, path: &Path, excluded: &[&str]) -> bool {
-        self.data_roots.iter().any(|root| {
-            let below = root.strip_prefix(path).unwrap_or(root).to_string_lossy();
-            let below = below.replace('\\', "/");
-            let name = below.rsplit('/').next().unwrap_or_default();
-            is_within(path, root) && !excluded.iter().any(|e| *e == below || *e == name)
-        })
+    /// 作業フォルダが、守っている場所と重なるか。
+    pub fn is_near_data(&self) -> bool {
+        let near = |root: &PathBuf| is_within(root, &self.root) || is_within(&self.root, root);
+        self.data_roots.iter().any(near)
+    }
+
+    pub fn is_directory(&self, path: &Path) -> bool {
+        self.resolver.is_directory(path)
+    }
+
+    pub fn exists(&self, path: &Path) -> bool {
+        self.resolver.canonicalize(path).is_ok()
+    }
+
+    /// `path` のあるリポジトリの根。見つからなければ `path`。
+    pub fn repository(&self, path: &Path) -> PathBuf {
+        let mut all = path.ancestors();
+        let found = all.find(|dir| self.exists(&dir.join(".git")));
+        normalize(found.unwrap_or(path))
     }
 
     pub fn search_overlaps_no_push(&self, path: &Path) -> bool {

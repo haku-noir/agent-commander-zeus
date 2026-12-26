@@ -78,6 +78,12 @@ impl GivenItem {
 }
 
 impl NoteToGive {
+    /// 値のファイルに書く参照。書いたTurnを指す。番号がないと、会話の全部を読んだことになる
+    pub fn source(&self, who: ThreadId) -> String {
+        let reference = self.given(who).reference;
+        reference.unwrap_or_else(|| format!("acz:thread/{}", id(who.0)))
+    }
+
     /// 渡したものの一覧に残す行。値は、元のTurnから決まる
     pub fn given(&self, who: ThreadId) -> GivenItem {
         let mut item = GivenItem::from_acz(self.note.words());

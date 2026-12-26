@@ -14,7 +14,7 @@ use super::names::{self, id};
 use super::places::{APPROVAL_MODE, pass_names};
 use super::read::{self, Depth, rows};
 use super::with::{ADDED, IN_FIELD, ON_CHANGE, RULES};
-use super::{Together, TurnError, Want, limit, send_why_words};
+use super::{GuardedPlace, Together, TurnError, Want, guarded, limit, send_why_words};
 use crate::ai::{Access, AiValue};
 use crate::db::Reader;
 use crate::{StoreError, Ulid};
@@ -266,6 +266,8 @@ pub struct GateFacts {
     pub approval_mode: Option<String>,
     /// 今のプロバイダに送れない場所（`path_rules`）
     pub guarded: Vec<String>,
+    /// 送らないプロバイダのある場所のすべて。今のプロバイダに送れる場所も入る
+    pub places: Vec<GuardedPlace>,
     /// 外へ出さないリポジトリの作業場所
     pub no_push: Vec<String>,
     /// 凍結したリポジトリの作業場所
@@ -871,14 +873,13 @@ impl Reader {
             return Ok(None);
         };
         let provider: Option<String> = provider;
-        let sql = "SELECT path, ai FROM path_rules";
-        let rules: Vec<(String, AiValue)> =
-            rows(&self.conn, sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let guarding = guarded::places(&self.conn)?;
         let denied = |ai: &AiValue| match &provider {
             Some(provider) => ai.of(provider) == Access::Deny,
             None => true,
         };
-        let guarded = rules.into_iter().filter(|(_, ai)| denied(ai));
+        let denying = guarding.iter().filter(|place| denied(&place.ai));
+        let guarded = denying.map(|place| place.path.clone()).collect();
         let places = |which: &str| -> Result<Vec<String>, TurnError> {
             let sql = format!(
                 "SELECT path FROM workspaces JOIN repositories AS r ON r.id = repository_id WHERE {which}"
@@ -888,7 +889,8 @@ impl Reader {
         Ok(Some(GateFacts {
             place,
             approval_mode: approval_mode(&self.conn)?,
-            guarded: guarded.map(|(path, _)| path).collect(),
+            guarded,
+            places: guarding,
             no_push: places("r.push_policy = 'deny' OR r.audience = 'local'")?,
             frozen: places("r.frozen_at IS NOT NULL")?,
             provider,

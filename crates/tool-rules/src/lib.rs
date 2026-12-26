@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use cwd::{Cwds, ShellTransition, shell_after};
-pub use judge::{AskKind, Facts, Judged, McpClass, Origin, judge, judge_ask, mcp_key};
+pub use judge::{AskKind, Facts, Judged, McpClass, Origin, judge, judge_ask, mcp_key, touched};
 pub use mode::{AUTO_RULES, ApprovalMode, verdict_under};
 pub use overrides::{OverrideError, PathOverride, RuleOverrides, ShellOverride};
 pub use paths::{FsPathResolver, PathResolver};
@@ -89,6 +89,8 @@ pub mod rule {
     pub const WRITE_OUTSIDE_WORKTREE: &str = "write_outside_worktree";
     pub const PROTECTED_FILE: &str = "protected_file";
     pub const DATA_ACCESS: &str = "data_access";
+    /// 守っている場所の中を読むか、文字では分からない。それだけでは確認しない。値を足すかだけに使う。
+    pub const GUARDED_UNCLEAR: &str = "guarded_unclear";
     /// 3製品の設定ファイルへの書き込み。
     pub const SETTINGS_WRITE: &str = "settings_write";
     /// 凍結したリポジトリへの書き込み。
