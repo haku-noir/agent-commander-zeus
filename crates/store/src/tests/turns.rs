@@ -14,6 +14,7 @@ use crate::{
 mod actors;
 mod agents;
 mod asks;
+mod attached;
 mod checks;
 mod clearance;
 mod detail;

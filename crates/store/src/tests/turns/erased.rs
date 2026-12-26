@@ -9,6 +9,7 @@ use crate::{
 
 const PERSON: &str = "wmh:actor/1";
 const FILE: &str = "00000000000000000000000AT1";
+const KEPT: &str = "00000000000000000000000AT1.txt";
 
 fn ulid(who: ThreadId) -> Ulid {
     Ulid::from_number(who.0)
@@ -57,7 +58,7 @@ fn b_has_words() -> (Place, Writer) {
     ));
     let folder = place.root.sky().join("attachments");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(FILE), "ひみつの添付").unwrap();
+    std::fs::write(folder.join(KEPT), "ひみつの添付").unwrap();
     (place, writer)
 }
 
@@ -77,7 +78,7 @@ fn gone(place: &Place) {
     let change = "SELECT group_concat(type || (thread_id = printf('%026d', 2)) || ifnull(first_turn, '-') || actor)
                   FROM changes";
     assert_eq!(place.one(change), format!("lost1-{PERSON}"));
-    assert!(!place.root.sky().join("attachments").join(FILE).exists());
+    assert!(!place.root.sky().join("attachments").join(KEPT).exists());
     // DBのファイルにも、空いた所にも残らない
     for name in ["acz.sqlite3", "acz.sqlite3-wal"] {
         let bytes = std::fs::read(place.root.sky().join(name)).unwrap_or_default();
@@ -159,7 +160,7 @@ fn an_erasure_of_a_talk_cut_off_by_a_kill_is_whole_or_nothing() {
                 drop(writer);
                 drop(stopped(&place, "erase-talk", point));
                 let mut writer = place.open().unwrap();
-                let file = place.root.sky().join("attachments").join(FILE);
+                let file = place.root.sky().join("attachments").join(KEPT);
                 assert_eq!(file.exists(), !saved, "{point}");
                 let done = erase(&mut writer, B, 1).unwrap();
                 assert_eq!(matches!(done, Once::Again(_)), saved, "{point}");
@@ -262,7 +263,7 @@ fn an_attachment_used_by_another_talk_stays() {
          INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, created_at)
              VALUES (printf('%026d', 98), printf('%026d', 3), 1, 'user', 'これを見て', '[\"{FILE}\"]', 'x')"
     ));
-    let file = place.root.sky().join("attachments").join(FILE);
+    let file = place.root.sky().join("attachments").join(KEPT);
     erase(&mut writer, B, 1).unwrap();
     assert!(file.exists() && place.one("SELECT count(*) FROM attachments") == "1");
     erase(&mut writer, ThreadId(3), 2).unwrap();

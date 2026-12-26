@@ -326,6 +326,14 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("GET", one("turns/1/given")),
         ("GET", one("results/00000000000000000000000001")),
         ("POST", one("inputs")),
+        (
+            "POST",
+            one("attachments?operation=00000000000000000000000001&name=a"),
+        ),
+        (
+            "GET",
+            "/api/v1/attachments/00000000000000000000000001".into(),
+        ),
         ("POST", one("inputs/00000000000000000000000001/withdraw")),
         ("POST", one("inputs/00000000000000000000000001/withhold")),
         ("POST", one("stop")),

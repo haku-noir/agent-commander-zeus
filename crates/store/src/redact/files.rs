@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use super::needle::Secrets;
 use super::table::{Finder, Paper, Place, Swap, Swaps};
+use crate::attachments::owner;
 use crate::config::DataRoot;
 use crate::id::{ms_of, rfc3339};
 use crate::results::ResultStore;
@@ -119,7 +120,7 @@ pub(super) fn look_at_attachments(
     for file in files {
         let path = file?.path();
         let name = path.file_name().and_then(|name| name.to_str());
-        let Some(id) = name.and_then(|name| name.parse::<Ulid>().ok()) else {
+        let Some(id) = name.and_then(owner) else {
             continue;
         };
         let bytes = fs::read(&path).map_err(StoreError::CannotRead)?;
