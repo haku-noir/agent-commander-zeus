@@ -6,7 +6,7 @@
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
 //! - `shell`：Claudeのシェルの現在地。
 //! - `http`：受け付けの入口。`agents`：会話からの操作の入口。`letters`：会話の間のやり取り。`others`：ほかの会話の起動、停止、様子。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。`redact`：秘密を消す、端末の口。
-//! - `actors`：担当の登録を呼ぶ係。
+//! - `actors`：担当の登録を呼ぶ係。`succeed`：担当を続ける、替える。
 //! - `changes`：画面への、変わったことの知らせ。`works`：長くかかる仕事の様子。
 //! - `talks`：実行係を使う、ただ一つの口。`web`：画面のファイル。
 
@@ -33,6 +33,7 @@ pub mod scene;
 mod screens;
 mod shell;
 pub mod sources;
+mod succeed;
 pub mod talks;
 pub mod web;
 mod works;

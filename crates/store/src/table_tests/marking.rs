@@ -113,7 +113,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "現在地。追記だけで、版は外から指されない",
         "notes",
-        "thread_id version content author written_turn written_reads reflected at",
+        "thread_id version content author written_thread written_turn written_reads reflected at",
     ),
     ("渡した文。追記だけ", "given_texts", "id digest text at"),
     (

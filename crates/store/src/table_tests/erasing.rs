@@ -453,7 +453,7 @@ fn a_full_text_can_still_lose_its_secret() {
     let sized = |bytes: usize| format!("{}pw", "a".repeat(bytes - 2));
     let note = format!("{{\"x\":\"{}\"}}", sized(32_768 - 8));
     db.accept(&format!(
-        "INSERT INTO notes VALUES ('#a', 1, '{note}', 'agent', 1, 0, 0, '@5')"
+        "INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at) VALUES ('#a', 1, '{note}', 'agent', 1, 0, 0, '@5')"
     ));
     let event = "INSERT INTO events (id, thread_id, turn, kind, at, text)";
     let full = sized(16_384);
@@ -610,7 +610,7 @@ fn nothing_is_added_to_an_erased_talk() {
         ),
         (
             "notes",
-            "VALUES ('#a', 1, '{}', 'user', NULL, NULL, 0, '@5')",
+            "VALUES ('#a', 1, '{}', 'user', NULL, NULL, NULL, 0, '@5')",
         ),
         (
             "given_items",

@@ -27,11 +27,13 @@ mod restored;
 mod running;
 mod same;
 mod status;
+mod succeed;
 mod values;
 
 pub(super) use actors::{answer as answer_actor, make as make_actor};
 pub(super) use erased::erase_b;
 pub(super) use pushed::{allow as allow_push, end as end_push};
+pub(super) use succeed::keep as keep_actor;
 
 const A: ThreadId = ThreadId(1);
 const B: ThreadId = ThreadId(2);

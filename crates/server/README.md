@@ -10,6 +10,7 @@
 | `gate.rs`、`shell.rs` | 道具の許可の判断、シェルの現在地 |
 | `agents.rs` | 会話からの操作の入口。鍵、名乗り、送り直し、権限、保存の順 |
 | `actors.rs` | 担当の登録。`wmh actor add` を呼ぶ口の約束と、答えが分かるまで呼び直す係 |
+| `succeed.rs` | 担当を続ける、替える。止めて、CLIが終わるのを待ち、移す順と、続きの会話に添える文 |
 | `letters.rs` | 会話の間のやり取りの口と、届いた依頼や返信を会話に渡す文 |
 | `others.rs` | 会話から、ほかの会話を起動する、止める、様子を見る口 |
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
@@ -49,6 +50,7 @@
 | `GET /api/v1/threads/{会話}` | | 会話の行と、CLIの様子（`link`） |
 | `PATCH /api/v1/threads/{会話}` | `title`、`provider`、`model`、`effort` | 書いたものだけを変える。`model` と `effort` は、この会話だけの値。`null` は、Profileの値（なければ、プロバイダの初めの値）に戻す |
 | `POST …/actor` | `actor`、`actor_name` | 担当なしの会話に、後から付ける。登録を断られた会話で、選び直すときにも使う |
+| `POST …/continue`、`…/replace` | `accept`、`title`、`workspace`、`profile`、`provider`、`model`、`effort`。`replace` には `actor`、`actor_name` も | 会話を止め、同じ担当か、別の担当で、新しい会話が続ける。CLIの終わりを待つので、25秒ほど返らないことがある |
 | `GET /api/v1/actors` | `profile` | 今は使われていない担当（`actors`。最後に使ったものが先）と、新しい担当の初めの名前（`name`） |
 | `GET …/turns`、`…/events` | `before`、`after`、`limit` | 応答と、記録。何も書かなければ、終わりの方から100件。待ちの応答の `line` は、何番目に送るか（1から）。送り直したものが先になるので、番号の順とは違うことがある |
 | `GET …/results/{記録}` | | 大きな結果の全文 |
@@ -115,6 +117,8 @@
 - 会話の答えの `actor`（`ref`、`name`）は今の担当、`registering` は登録の様子（`name`、`state`、`code`、`message`、`at`、`trouble`）。`state` が `pending` なら答えを待っていて、`trouble` は最後に呼んだときに分からなかったわけ。`refused` なら断られていて、`code` と `message` がそのわけ。
 - 登録を待つ間は、`holds` に `actor_pending` が出る。「担当なしで始める」は、`POST …/release` で、この理由を外す。
 - **WMHにつないでいなければ、`actor` と `registering` は、欄ごと返さない。** `/actors` と `…/actor`、`none` のほかの `actor` は `unsupported` で断る。
+- **続ける、替える**：残るものと失われるものがあれば、会話を止める前に `blocked` で断り、`needs` に `accept`、`detail` に `inputs`（前の会話に残る利用者の入力の数）、`unrecorded`（替えるときの、未記録の決定の数）、`background`（裏の処理が失われるか）を入れる。`accept` を真にして、同じ操作IDで行える。答えの `items` の初めが新しい会話で、`inputs_left` が残した入力の数。
+- CLIが終わるのが間に合わなければ `unavailable`。前の会話は止まっていて、担当は移っていない。同じ操作IDで、続きから行える。
 - 利用者の担当を結んでいなければ `needs` に `user_actor`。知らせの種類は、`actor_refused`（断られた。`code`）と `actor_free`（待つのをやめた後に登録できた。`actor`）。
 
 ### 会話からの操作
@@ -130,7 +134,7 @@
 | `POST /agent/v1/send` | `to`、`kind`（`request`、`question`、`notice`）、`confirm`、`body` | ほかの会話に送る |
 | `POST /agent/v1/reply` | `message`、`as`（`accept`、`question`、`answer`、`decline`、`result`）、`body` | 依頼か質問に返す。`body` が空でよいのは `accept` だけ |
 | `POST /agent/v1/withdraw` | `message` | 送ったものを取り下げる |
-| `POST /agent/v1/thread/start` | `profile`（名前）、`workspace`、`provider`、`title`、`actor`、`actor_name`、`confirm`、`body` | 起動して、最初の依頼を送る。担当の登録を待つなら、`warnings` に `actor_pending` |
+| `POST /agent/v1/thread/start` | `profile`（名前）、`workspace`、`provider`、`title`、`actor`、`actor_name`、`confirm`、`continues`、`replaces`、`accept`、`body` | 起動して、最初の依頼を送る。`continues` か `replaces` に会話を書くと、その会話の担当を続けるか、替える。担当の登録を待つなら、`warnings` に `actor_pending` |
 | `POST /agent/v1/thread/start-without-actor` | `thread` | 起動した会話を、登録を待たずに、担当なしで始める |
 | `POST /agent/v1/thread/stop` | `thread` | 止める。応答の終わりは待たない |
 | `POST /agent/v1/thread/status` | `thread`、`limit`、`after`、`untold` | ほかの会話の様子。読む口なので、`operation` はない |

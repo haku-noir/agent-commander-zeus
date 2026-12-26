@@ -210,7 +210,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "notes",
         "note",
         Belongs::Turn("thread_id", "written_turn"),
-        "thread_id version content author written_turn written_reads reflected at",
+        "thread_id version content author written_thread written_turn written_reads reflected at",
         "thread_id, version",
     ),
     kind(
@@ -866,7 +866,8 @@ impl Belongs {
                     turn,
                     number("reflected").and(number("written_reads")),
                 ) {
-                    *value = values.all.written(&id, turn, Some(reads));
+                    let from = text("written_thread").unwrap_or_else(|| id.clone());
+                    *value = values.all.written(&from, turn, Some(reads));
                 }
                 // 省いた資料と、取り下げた入力は、Turnの値に入っていない
                 if let Some(value) = &mut ai {

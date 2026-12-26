@@ -420,6 +420,8 @@ impl From<ActorRefusal> for Refused {
             | ActorRefusal::InUse
             | ActorRefusal::AlreadyBound
             | ActorRefusal::Unsettled
+            | ActorRefusal::NoActor
+            | ActorRefusal::Continued
             | ActorRefusal::NotOffered => Self::blocked(say),
         }
     }

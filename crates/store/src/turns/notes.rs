@@ -94,8 +94,24 @@ pub fn note_kind_named(name: &str) -> Option<NoteKind> {
 /// 渡したものの一覧での、現在地の `section`
 pub(super) const GIVEN: &str = "note";
 
-/// 値の元。Turnと、それまでに読んだものの数
-pub(crate) type Origin = Option<(i64, i64)>;
+/// 値の元。書いた所
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Point {
+    /// 前の会話から写した版なら、書いた会話。この会話なら `None`
+    pub thread: Option<String>,
+    pub turn: i64,
+    /// それまでに読んだものの数
+    pub reads: i64,
+}
+
+impl Point {
+    /// 書いた会話。`me` は、この版のある会話
+    pub fn thread<'a>(&'a self, me: &'a str) -> &'a str {
+        self.thread.as_deref().unwrap_or(me)
+    }
+}
+
+pub(crate) type Origin = Option<Point>;
 
 struct Stored {
     version: i64,
@@ -186,7 +202,8 @@ fn read(content: &str) -> serde_json::Result<Note> {
     Ok(Note::new(items, last.unwrap_or_default()))
 }
 
-const COLUMNS: &str = "version, author, at, written_turn, written_reads, reflected, content";
+const COLUMNS: &str =
+    "version, author, at, written_turn, written_reads, reflected, content, written_thread";
 
 /// 今の版。巻き戻したときに、どの版を今のものとするかも、ここだけで決める
 fn current(conn: &Connection, me: &str) -> Result<Stored, TurnError> {
@@ -214,25 +231,25 @@ impl From<Stored> for Newest {
     }
 }
 
-/// 渡してよい版のうち、最も新しいもの。`may` は、書いたTurnと読んだ数から答える。元のない版は、利用者だけが書いた
+/// 渡してよい版のうち、最も新しいもの。`may` は、書いた所から答える。元のない版は、利用者だけが書いた
 pub(super) fn newest(
     conn: &Connection,
     me: &str,
-    may: impl Fn(i64, i64) -> bool,
+    may: impl Fn(&Point) -> bool,
 ) -> Result<Option<Newest>, TurnError> {
     let mut before = i64::MAX;
     // 続く版は、元が同じことが多い
-    let mut known: Option<((i64, i64), bool)> = None;
+    let mut known: Option<(Point, bool)> = None;
     loop {
         let which = "thread_id = ?1 AND version < ?2 ORDER BY version DESC LIMIT 1";
         let Some(found) = one(conn, which, params![me, before])? else {
             return Ok(None);
         };
-        let fine = found.origin.is_none_or(|origin| match known {
-            Some((same, fine)) if same == origin => fine,
+        let fine = found.origin.as_ref().is_none_or(|origin| match &known {
+            Some((same, fine)) if same == origin => *fine,
             _ => {
-                let fine = may(origin.0, origin.1);
-                known = Some((origin, fine));
+                let fine = may(origin);
+                known = Some((origin.clone(), fine));
                 fine
             }
         });
@@ -241,6 +258,32 @@ pub(super) fn newest(
         }
         before = found.version;
     }
+}
+
+/// 続きをする会話へ、今の版を写す。書いた人、反映した位置、値の元も引き継ぐ。元を空けると、送れない内容が、送れる
+/// ものに見える（ACZ-24）
+pub(super) fn inherit(tx: &WriteTx<'_>, from: &str, to: &str) -> Result<(), TurnError> {
+    let sql = "INSERT INTO notes (thread_id, version, content, author, written_thread, written_turn,
+                   written_reads, reflected, at)
+               SELECT ?2, 1, content, author, iif(written_turn IS NULL, NULL, ifnull(written_thread, ?1)),
+                   written_turn, written_reads, reflected, at
+               FROM notes WHERE thread_id = ?1 ORDER BY version DESC LIMIT 1";
+    tx.conn().execute(sql, [from, to])?;
+    Ok(())
+}
+
+/// 今の版が、前の会話から写したものか、元のない写しで、まだ何も書き足していないか
+pub(super) fn is_inherited(conn: &Connection, me: &str) -> Result<bool, TurnError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM threads WHERE continued_by = ?1)
+               AND EXISTS (SELECT 1 FROM notes WHERE thread_id = ?1)";
+    Ok(conn
+        .prepare_cached(sql)?
+        .query_row([me], |row| row.get(0))?)
+}
+
+/// 記録先のない、決まったことの数
+pub(super) fn unrecorded(conn: &Connection, me: &str) -> Result<usize, TurnError> {
+    Ok(current(conn, me)?.note.unrecorded().count())
 }
 
 pub(super) fn exists(conn: &Connection, me: &str) -> Result<bool, TurnError> {
@@ -275,7 +318,14 @@ fn one(
             version: row.get(0)?,
             author: row.get(1)?,
             at: row.get(2)?,
-            origin: turn.zip(reads),
+            origin: match turn.zip(reads) {
+                Some((turn, reads)) => Some(Point {
+                    thread: row.get(7)?,
+                    turn,
+                    reads,
+                }),
+                None => None,
+            },
             reflected: row.get(5)?,
             content: row.get(6)?,
             note: Note::default(),
@@ -342,17 +392,23 @@ fn agent_origin(
     let me = id(who.0);
     let seat = seat(tx.conn(), &me)?.ok_or(ChangeError::NotAnswering)?;
     let mut lost = vec![];
-    if let Some((turn, _)) = before
-        && !seat.covers(turn)?
+    // 前の会話のTurnは、この会話には入っていない
+    if let Some(from) = before
+        && (from.thread.is_some() || !seat.covers(from.turn)?)
     {
-        lost.push(turn);
+        lost.push(turn_ref(from.thread(&me), from.turn));
     }
     if !seat.received {
         let last = last_received(tx.conn(), &me)?;
+        let last = last.map(|turn| turn_ref(&me, turn));
         lost.extend(last.filter(|turn| !lost.contains(turn)));
     }
     let reads = read_with(tx, who, seat.turn, &lost, GIVEN)?;
-    Ok(Some((seat.turn, reads)))
+    Ok(Some(Point {
+        thread: None,
+        turn: seat.turn,
+        reads,
+    }))
 }
 
 /// 最後に受領したTurn。受領する前のTurnで何かを書いたのは、このTurnの、裏の処理かもしれない。そこで読んだものも、
@@ -364,12 +420,16 @@ pub(super) fn last_received(conn: &Connection, me: &str) -> Result<Option<i64>, 
     Ok(read.query_row([me], |row| row.get(0)).optional()?)
 }
 
-/// `before` のTurnも、`turn` で読んだものとして残す。返すのは、`turn` でそれまでに読んだものの数
+pub(super) fn turn_ref(thread: &str, turn: i64) -> String {
+    format!("acz:thread/{thread}#turn={turn}")
+}
+
+/// `before` のTurn（[`turn_ref`]）も、`turn` で読んだものとして残す。返すのは、`turn` でそれまでに読んだものの数
 pub(super) fn read_with(
     tx: &mut WriteTx<'_>,
     who: ThreadId,
     turn: i64,
-    before: &[i64],
+    before: &[String],
     section: &str,
 ) -> Result<i64, TurnError> {
     let me = id(who.0);
@@ -377,7 +437,7 @@ pub(super) fn read_with(
         .iter()
         .map(|turn| GivenItem {
             section: Some(section.into()),
-            reference: Some(format!("acz:thread/{me}#turn={turn}")),
+            reference: Some(turn.clone()),
             ..GivenItem::new(How::Opened)
         })
         .collect();
@@ -455,9 +515,9 @@ fn add(
 ) -> Result<i64, ChangeError> {
     let me = id(who.0);
     let (author, origin, reflected) = match by {
-        NoteBy::User => ("user", was.origin, was.reflected),
+        NoteBy::User => ("user", was.origin.clone(), was.reflected),
         NoteBy::Agent => {
-            let origin = agent_origin(tx, who, was.origin)?;
+            let origin = agent_origin(tx, who, was.origin.clone())?;
             let sql = "SELECT ifnull(max(seq), 0) FROM events WHERE thread_id = ?1";
             let mut read = tx.conn().prepare_cached(sql)?;
             let end: i64 = read.query_row([&me], |row| row.get(0))?;
@@ -466,17 +526,19 @@ fn add(
     };
     let at = tx.now();
     // 今の版でないものが、後にあることもある
-    let sql = "INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at)
-               SELECT ?1, ifnull(max(version), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7 FROM notes WHERE thread_id = ?1
+    let sql = "INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at,
+                   written_thread)
+               SELECT ?1, ifnull(max(version), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM notes WHERE thread_id = ?1
                RETURNING version";
     let row = params![
         me,
         write(new)?,
         author,
-        origin.map(|origin| origin.0),
-        origin.map(|origin| origin.1),
+        origin.as_ref().map(|origin| origin.turn),
+        origin.as_ref().map(|origin| origin.reads),
         reflected,
-        at
+        at,
+        origin.as_ref().and_then(|origin| origin.thread.as_ref())
     ];
     Ok(tx.conn().query_row(sql, row, |row| row.get(0))?)
 }

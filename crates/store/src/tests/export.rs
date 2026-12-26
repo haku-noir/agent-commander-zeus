@@ -125,7 +125,7 @@ fn each_line_has_the_value_of_its_turn() {
                  VALUES ('#3', '{THREAD}', 3, 'wmh', 'x', 'wmh:question/1', 'x');
              INSERT INTO given_texts VALUES ('#4', zeroblob(32), '引き継ぎ', 'x');
              INSERT INTO given_items (thread_id, turn, position, how, text_id) VALUES ('{THREAD}', 2, 1, 'given', '#4');
-             INSERT INTO notes VALUES ('{THREAD}', 1, '{{}}', 'user', NULL, NULL, 0, 'x');
+             INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at) VALUES ('{THREAD}', 1, '{{}}', 'user', NULL, NULL, 0, 'x');
              INSERT INTO threads (id, workspace_id, profile_id, ai, created_at, deleted_at)
                  SELECT '#D', workspace_id, profile_id, ai, 'x', 'x' FROM threads",
             ai("deny")
@@ -212,7 +212,7 @@ fn no_line_is_looser_than_what_it_came_from() {
              INSERT INTO turns (thread_id, number, state, created_at) VALUES ('{other}', 1, 'waiting', 'x'), ('{other}', 2, 'waiting', 'x');
              INSERT INTO turn_inputs (id, thread_id, turn, kind, from_thread, message_id, written_turn, written_reads, created_at)
                  VALUES ('#71', '{other}', 1, 'request', '{THREAD}', '#M1', 3, 1, 'x'), ('#72', '{other}', 2, 'question', '{THREAD}', '#M2', 3, 2, 'x');
-             INSERT INTO notes VALUES ('{THREAD}', 1, '{{}}', 'agent', 3, 1, 0, 'x'), ('{THREAD}', 2, '{{}}', 'agent', 3, 2, 0, 'x');"
+             INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at) VALUES ('{THREAD}', 1, '{{}}', 'agent', 3, 1, 0, 'x'), ('{THREAD}', 2, '{{}}', 'agent', 3, 2, 0, 'x');"
         ),
     );
     // 行ごとの、codexに送ってよいか

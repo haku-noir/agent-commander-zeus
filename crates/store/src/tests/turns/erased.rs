@@ -52,7 +52,7 @@ fn b_has_words() -> (Place, Writer) {
          DELETE FROM erase_gate; COMMIT;
          INSERT INTO events (id, thread_id, turn, kind, at, text)
              VALUES (printf('%026d', 8), printf('%026d', 2), 1, 'agent', 'x', 'ひみつの発言');
-         INSERT INTO notes VALUES (printf('%026d', 2), 1, '{{\"x\":\"ひみつの現在地\"}}', 'agent', 1, 0, 0, 'x');
+         INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at) VALUES (printf('%026d', 2), 1, '{{\"x\":\"ひみつの現在地\"}}', 'agent', 1, 0, 0, 'x');
          INSERT INTO attachments VALUES ('{FILE}', printf('%026d', 2), '図', 'text/plain', 3, zeroblob(32), 'x');"
     ));
     let folder = place.root.sky().join("attachments");

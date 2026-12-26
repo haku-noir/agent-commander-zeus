@@ -203,12 +203,6 @@ impl Computed {
         self.values
             .check_switch(who, &Provider(to.into()), left_out)
     }
-
-    /// `rows` 個を読んだ所で書いた現在地を、同じ会話で、このプロバイダに渡してよいか
-    pub(crate) fn can_give_note(&self, who: ThreadId, turn: i64, rows: i64, to: &str) -> bool {
-        let from = resolve(&self.upto, (who, number(turn)), Some(rows.cast_unsigned()));
-        self.values.can_give(from, who, &Provider(to.into())) == CanGive::Yes
-    }
 }
 
 fn closed() -> Visibility {
@@ -281,7 +275,8 @@ fn inputs(
 ) -> Result<BTreeMap<At, Reads>, StoreError> {
     let sql =
         "SELECT i.thread_id, i.turn, i.message_id, i.kind IN ('request', 'question', 'reply', 'notice'),
-                      i.origin_ref IS NOT NULL, i.source_ai, i.enforced_ai, q.turn, q.subject ->> '$.reads'
+                      i.origin_ref IS NOT NULL, i.source_ai, i.enforced_ai, q.turn, q.subject ->> '$.reads',
+                      q.thread_id
                FROM turn_inputs AS i
                LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
                WHERE i.withdrawn_at IS NULL ORDER BY i.id";
@@ -303,10 +298,10 @@ fn inputs(
         if row.get(4)? {
             reads.all.push(Read::Source(kept(row, 5)?));
         }
-        // 問いへの答えは、尋ねた所まで読んで書かれたものとする
+        // 問いへの答えは、尋ねた所まで読んで書かれたものとする。尋ねたのは、続きをする前の会話のこともある
         if let Some(asked) = row.get::<_, Option<i64>>(7)? {
             reads.all.push(Read::Written {
-                at: (at.0, number(asked)),
+                at: (thread_id(&row.get::<_, String>(9)?), number(asked)),
                 rows: row.get::<_, Option<i64>>(8)?.map(i64::cast_unsigned),
                 last: None,
             });
@@ -518,7 +513,8 @@ pub(crate) fn sent(conn: &Connection, thread: &str, turn: i64) -> Result<(), Sto
 
     let sql =
         "SELECT i.message_id, i.kind IN ('request', 'question', 'reply', 'notice'),
-                      i.origin_ref IS NOT NULL, i.source_ai, i.enforced_ai, q.turn, q.subject ->> '$.reads'
+                      i.origin_ref IS NOT NULL, i.source_ai, i.enforced_ai, q.turn, q.subject ->> '$.reads',
+                      q.thread_id
                FROM turn_inputs AS i
                LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
                WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL";
@@ -535,7 +531,8 @@ pub(crate) fn sent(conn: &Connection, thread: &str, turn: i64) -> Result<(), Sto
             parts.push(kept(row, 3)?.usable());
         }
         if let Some(asked) = row.get::<_, Option<i64>>(5)? {
-            parts.push(written_at(conn, thread, asked, row.get(6)?)?);
+            let asker: String = row.get(7)?;
+            parts.push(written_at(conn, &asker, asked, row.get(6)?)?);
         }
     }
     let start = combine(&parts);

@@ -3,15 +3,15 @@
 use super::*;
 use crate::{ActorRefusal, ActorWish, Applied, ChangeError, Choosing, NewThread, Registered};
 
-const LEAD: &str = "wmh:actor/0000000000000000000000000A";
+pub(super) const LEAD: &str = "wmh:actor/0000000000000000000000000A";
 const ME: &str = "wmh:actor/0000000000000000000000000B";
-const X: &str = "wmh:actor/0000000000000000000000000X";
+pub(super) const X: &str = "wmh:actor/0000000000000000000000000X";
 const Y: &str = "wmh:actor/0000000000000000000000000Y";
 /// 試験の会話のうち、担当なしのもの
 const C: ThreadId = ThreadId(3);
 
 /// 利用者の担当を結んである。会話1（リード）には担当があり、起動もできる
-fn seated() -> Place {
+pub(super) fn seated() -> Place {
     let place = talk();
     place.raw(&format!(
         "INSERT INTO settings VALUES ('user_actor', '\"{ME}\"', 'x');
@@ -37,7 +37,7 @@ fn new_thread(profile: u128) -> NewThread {
     }
 }
 
-fn choosing(wish: Option<ActorWish>) -> Choosing {
+pub(super) fn choosing(wish: Option<ActorWish>) -> Choosing {
     Choosing {
         connected: true,
         wish,
@@ -48,11 +48,11 @@ fn new() -> Option<ActorWish> {
     Some(ActorWish::New { name: None })
 }
 
-fn existing(actor: &str) -> Option<ActorWish> {
+pub(super) fn existing(actor: &str) -> Option<ActorWish> {
     Some(ActorWish::Existing(actor.into()))
 }
 
-fn asked(number: u128) -> crate::Operation<'static> {
+pub(super) fn asked(number: u128) -> crate::Operation<'static> {
     static INPUT: serde_json::Value = serde_json::Value::Null;
     crate::Operation {
         id: Ulid::from_number(number),

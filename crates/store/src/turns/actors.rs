@@ -77,6 +77,10 @@ pub enum ActorRefusal {
     AlreadyBound,
     #[error("前の登録の結果が、まだ分からない。待つか、別の担当か、担当なしを選ぶ")]
     Unsettled,
+    #[error("前の会話に、担当がない。同じ担当では続けられないので、担当を替える")]
+    NoActor,
+    #[error("もう、別の会話が続きをしている")]
+    Continued,
     #[error("この場面では、その担当は選べない")]
     NotOffered,
 }
@@ -204,11 +208,12 @@ fn known(conn: &Connection) -> Result<Vec<Known>, TurnError> {
 }
 
 /// 規則に渡す、会話と担当の結び付き。`by` が会話なら、起動したかを、続きもたどって求める。`of` は、選ぼうとしている
-/// 担当で、起動したかは、それを使ったことのある会話についてだけ見る
+/// 担当、`from` は、続けるか替える前の会話で、起動したかは、それに関わる会話についてだけ見る
 fn seats(
     conn: &Connection,
     by: Chooser,
     of: Option<ActorId>,
+    from: Option<ThreadId>,
 ) -> Result<Vec<Attachment>, TurnError> {
     let known = known(conn)?;
     // 一つの会話に付ける担当は一人。外した後も、その会話のもの
@@ -232,12 +237,13 @@ fn seats(
         let seat = bound.get(thread.as_str());
         let actor = seat.and_then(|one| actor_id(&one.actor));
         let started_by = read(started_by)?;
+        let who = ThreadId(number(&thread)?);
         seats.push(Attachment {
-            thread: ThreadId(number(&thread)?),
+            thread: who,
             actor,
             current: seat.is_none_or(|one| one.used),
             gone,
-            started_by: match actor.is_some() && actor == of {
+            started_by: match (actor.is_some() && actor == of) || from == Some(who) {
                 true => mine(&thread, started_by)?,
                 false => started_by,
             },
@@ -325,10 +331,10 @@ fn refused(why: BindRefusal, by: Chooser, yours: bool) -> ActorRefusal {
         BindRefusal::InUse(_) if by != Chooser::User && !yours => ActorRefusal::NotYours,
         BindRefusal::InUse(_) => ActorRefusal::InUse,
         BindRefusal::AlreadyBound => ActorRefusal::AlreadyBound,
-        BindRefusal::NoSuchThread
-        | BindRefusal::WrongChooser
-        | BindRefusal::NotOffered
-        | BindRefusal::AlreadyContinued(_) => ActorRefusal::NotOffered,
+        BindRefusal::NoSuchThread | BindRefusal::WrongChooser | BindRefusal::NotOffered => {
+            ActorRefusal::NotOffered
+        }
+        BindRefusal::AlreadyContinued(_) => ActorRefusal::Continued,
     }
 }
 
@@ -343,8 +349,10 @@ pub(super) fn choose(
     let me = &id(who.0);
     let wish = match (&choosing.wish, choosing.connected) {
         (Some(wish), _) => wish.clone(),
-        // 後から付けるときに、担当なしは選べない
-        (None, false) if !matches!(scene, BindScene::AttachLater { .. }) => ActorWish::Without,
+        // 後から付けるときと、替えるときに、担当なしは選べない
+        (None, false) if matches!(scene, BindScene::UserCreates | BindScene::AgentStarts) => {
+            ActorWish::Without
+        }
         (None, _) => ActorWish::New { name: None },
     };
     if !choosing.connected && wish != ActorWish::Without {
@@ -362,7 +370,11 @@ pub(super) fn choose(
             (ActorChoice::Existing(of), Some(of))
         }
     };
-    let seats = seats(tx.conn(), by, of)?;
+    let from = match scene {
+        BindScene::Continue { from } | BindScene::Replace { from } => Some(from),
+        _ => None,
+    };
+    let seats = seats(tx.conn(), by, of, from)?;
     let used = |seat: &&Attachment| of.is_some() && seat.actor == of;
     if of.is_some() && !seats.iter().any(|seat| used(&seat)) {
         return Err(unknown.into());
@@ -374,6 +386,11 @@ pub(super) fn choose(
     let yours = seats.iter().filter(used).any(mine);
     let bound = bind_actor(scene, by, choice, &seats, choosing.connected);
     let bound = bound.map_err(|why| refused(why, by, yours))?;
+    if let Some(from) = bound.detach {
+        let sql = "UPDATE thread_actors SET detached_at = ?2 WHERE thread_id = ?1 AND detached_at IS NULL";
+        let at = tx.now();
+        tx.conn().execute(sql, [id(from.0), at])?;
+    }
     match (wish, bound.register) {
         (ActorWish::Existing(actor), _) => {
             let at = tx.now();

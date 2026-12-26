@@ -55,8 +55,8 @@ pub struct NoteToGive {
     /// 中身の値。計算したときだけ
     pub value: Option<AiValue>,
     reflected: i64,
-    /// 値の元のTurn
-    from: Option<i64>,
+    /// 値の元。書いた会話が別なら、その番号も
+    from: Option<notes::Point>,
 }
 
 /// 現在地の更新を頼んだ文の印。渡したものの一覧の `reason` に入れる
@@ -76,9 +76,10 @@ impl NoteToGive {
     /// 渡したものの一覧に残す行。値は、元のTurnから決まる
     pub fn given(&self, who: ThreadId) -> GivenItem {
         let mut item = GivenItem::from_acz(self.note.words());
-        if let Some(turn) = self.from {
+        if let Some(from) = &self.from {
+            let me = id(who.0);
             item = GivenItem::new(How::Given);
-            item.reference = Some(format!("acz:thread/{}#turn={turn}", id(who.0)));
+            item.reference = Some(notes::turn_ref(from.thread(&me), from.turn));
             item.bytes = Some(self.note.bytes() as u64);
         }
         item.section = Some(notes::GIVEN.into());
@@ -93,7 +94,11 @@ const WAS_READ: &str = "(t.received_at IS NOT NULL OR (t.why IS 'decided' AND NO
     WHERE i.thread_id = t.thread_id AND i.turn = t.number)))";
 
 /// 読まれたTurnがあるか。`session` があれば、そのSessionの中で
-fn was_read(conn: &Connection, me: &str, session: Option<String>) -> Result<bool, TurnError> {
+pub(super) fn was_read(
+    conn: &Connection,
+    me: &str,
+    session: Option<String>,
+) -> Result<bool, TurnError> {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM turns AS t
          WHERE thread_id = ?1 AND ifnull(session_id = ?2, ?2 IS NULL) AND undone = 0 AND {WAS_READ})"
@@ -169,16 +174,17 @@ impl Reader {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
         // 答えは利用者の言葉でも、問いを書いたときに読んだものが混ざる。問いの値を引き継ぐ
-        let sql = "SELECT i.id, q.turn, q.subject ->> '$.reads' FROM turn_inputs AS i
+        let sql = "SELECT i.id, q.turn, q.subject ->> '$.reads', q.thread_id FROM turn_inputs AS i
                    JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
                    WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL ORDER BY i.id";
-        let answers: Vec<(String, i64, Option<i64>)> =
+        let answers: Vec<(String, i64, Option<i64>, String)> =
             rows(&tx, sql, params![me, turn.0.cast_signed()], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?;
         let (answered, left_out) = answered(&tx, me)?;
-        // 何も読まれていなければ、引き継ぐものもない
+        // 何も読まれていなければ、これまでの会話はない。担当を続けた会話なら、前の会話から写した現在地だけがある
         let again = match again == Again::All && !was_read(&tx, me, None)? {
+            true if notes::is_inherited(&tx, me)? => Again::Note,
             true => Again::Changed,
             false => again,
         };
@@ -197,8 +203,8 @@ impl Reader {
                     before.unsendable.push(InputId(number(input)?));
                 }
             }
-            for (input, asked, reads) in &answers {
-                if all.can_give_written(me, *asked, *reads, who, provider) != CanGive::Yes {
+            for (input, asked, reads, asker) in &answers {
+                if all.can_give_written(asker, *asked, *reads, who, provider) != CanGive::Yes {
                     before.unsendable.push(InputId(number(input)?));
                 }
             }
@@ -220,14 +226,19 @@ impl Reader {
                         .filter(|no| check.leave_out().contains(**no));
                     before.left_out = after.copied().collect();
                 }
-                before.note = notes::newest(&tx, me, |turn, reads| {
+                before.note = notes::newest(&tx, me, |from| {
+                    let (turn, reads) = (from.turn, from.reads);
                     // 抜いたTurnで書いたものは、たどらなくても渡せない
-                    !before.left_out.contains(TurnNo(turn.cast_unsigned()))
-                        && all.can_give_note(who, turn, reads, provider)
+                    let left_out = from.thread.is_none()
+                        && before.left_out.contains(TurnNo(turn.cast_unsigned()));
+                    let thread = from.thread(me);
+                    let given = all.can_give_written(thread, turn, Some(reads), who, provider);
+                    !left_out && given == CanGive::Yes
                 })?
                 .map(|found| {
-                    let origin = found.origin;
-                    let value = origin.map(|(turn, reads)| all.written(me, turn, Some(reads)));
+                    let value = found.origin.as_ref();
+                    let value =
+                        value.map(|from| all.written(from.thread(me), from.turn, Some(from.reads)));
                     NoteToGive {
                         value: Some(value.unwrap_or_else(AiValue::open)),
                         ..found.into()
@@ -259,7 +270,7 @@ impl From<notes::Newest> for NoteToGive {
             version: found.version,
             value: None,
             reflected: found.reflected,
-            from: found.origin.map(|(turn, _)| turn),
+            from: found.origin,
         }
     }
 }

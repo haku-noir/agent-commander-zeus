@@ -69,6 +69,8 @@ pub(crate) enum Msg {
         request: Request,
         reply: Sender<Result<Steered, TurnError>>,
     },
+    /// 止めた会話のCLIを、終わりしだい閉じる。
+    LetGo,
     CloseLink {
         request: Request,
         reply: Sender<Result<Applied, NotClosed>>,
@@ -296,6 +298,7 @@ impl Owner {
                     let closed = self.on_close_link(&request)?;
                     let _ = reply.send(closed);
                 }
+                Msg::LetGo => self.on_let_go(),
                 Msg::Ready { prep, result } => self.on_ready(prep, result)?,
                 Msg::Opened { prep, result } => self.on_opened(prep, result)?,
                 Msg::Signal { live, signal } if self.is_live(live) => self.on_signal(signal)?,

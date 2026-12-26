@@ -1059,15 +1059,8 @@ impl Fix<'_> {
         }
         self.open_turn(thread, number)?;
         for from in inputs {
-            self.copy.execute(
-                "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, from_thread,
-                     message_id, about_turn, approval_id, origin_ref, source_ai, source_checked_at,
-                     enforced_ai, written_turn, written_reads, resent_from, moved_from, created_at)
-                 SELECT ?1, thread_id, ?2, kind, body, attachments, from_thread, message_id, about_turn,
-                     approval_id, origin_ref, source_ai, source_checked_at, enforced_ai, written_turn, written_reads,
-                     resent_from, id, created_at FROM turn_inputs WHERE id = ?3",
-                params![self.ids.next()?.to_string(), number as i64, from],
-            )?;
+            let new = self.ids.next()?.to_string();
+            copy_input(self.copy, &new, thread, number as i64, &from)?;
         }
         Ok(true)
     }
@@ -1108,6 +1101,26 @@ impl Fix<'_> {
         )?;
         Ok(())
     }
+}
+
+/// 取り下げた入力 `from` を、同じ中身のまま、別の待ちのTurnへ移す。移した行が、元を指す
+pub(crate) fn copy_input(
+    conn: &Connection,
+    new: &str,
+    thread: &str,
+    turn: i64,
+    from: &str,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, from_thread,
+             message_id, about_turn, approval_id, origin_ref, source_ai, source_checked_at,
+             enforced_ai, written_turn, written_reads, resent_from, moved_from, created_at)
+         SELECT ?1, ?2, ?3, kind, body, attachments, from_thread, message_id, about_turn,
+             approval_id, origin_ref, source_ai, source_checked_at, enforced_ai, written_turn, written_reads,
+             resent_from, id, created_at FROM turn_inputs WHERE id = ?4",
+        params![new, thread, turn, from],
+    )?;
+    Ok(())
 }
 
 /// 会話を消すと空にする表。消した後は、表の制約（`*_not_erased`）が、行を足させない。添付は、ほかの会話の
@@ -1151,8 +1164,18 @@ pub(crate) fn erase_talk(
             "UPDATE turn_inputs SET {column} = NULL WHERE thread_id = ?1 AND {column} IS NOT NULL"
         ))?;
     }
+    // 続きをする会話へ届けた答えが指す問いは、尋ねた所（値の元）だけを残す
+    let answered = "id IN (SELECT approval_id FROM turn_inputs WHERE thread_id <> ?1 AND approval_id NOT NULL)";
+    run(&format!(
+        "UPDATE approvals SET subject = json_object('reads', subject ->> '$.reads'), answer = NULL
+         WHERE thread_id = ?1 AND {answered}"
+    ))?;
     for table in EMPTIED {
-        run(&format!("DELETE FROM {table} WHERE thread_id = ?1"))?;
+        let kept = match table {
+            "approvals" => format!("AND NOT ({answered})"),
+            _ => String::new(),
+        };
+        run(&format!("DELETE FROM {table} WHERE thread_id = ?1 {kept}"))?;
     }
     for file in lone_attachments(conn, thread)? {
         conn.execute("DELETE FROM attachments WHERE id = ?1", [file])?;

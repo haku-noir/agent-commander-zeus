@@ -1,16 +1,16 @@
-//! 担当の口（7章）。空いた担当を見る、担当なしの会話に付ける。WMHにつないでいなければ、どれも断る。
+//! 担当の口（7章）。空いた担当を見る、担当なしの会話に付ける、担当を続ける、替える。WMHにつないでいなければ、どれも断る。
 //!
 //! 「担当なしで始める」は、止めている理由（`actor_pending`）を外す口で決める。
 
-use acz_rules::ThreadId;
-use acz_store::{ActorRow, Operation, Reader, Ulid};
+use acz_rules::{Chooser, ThreadId};
+use acz_store::{ActorRow, Operation, Reader, Role, Succeeding, Ulid};
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Done, number};
+use super::{Done, number, provider, short};
 use crate::desk::Desk;
 use crate::desk::actors::wish;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
@@ -19,6 +19,8 @@ pub(super) fn router() -> Router<Hub> {
     Router::new()
         .route("/api/v1/actors", get(free))
         .route("/api/v1/threads/{thread}/actor", post(attach))
+        .route("/api/v1/threads/{thread}/continue", post(keep))
+        .route("/api/v1/threads/{thread}/replace", post(replace))
 }
 
 /// 会話の担当の欄。WMHにつないでいるときだけ返す。
@@ -132,6 +134,105 @@ async fn attach(
             .save(|writer| writer.attach_actor(&operation, who, &choosing))?;
         screen.desk.chosen(who);
         Ok(Json(done.into()))
+    };
+    blocking(work).await?
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Next {
+    #[serde(skip_serializing)]
+    operation: String,
+    /// 替えるときの、新しい会話の担当。`new` か、`wmh:actor/<ID>`。書かなければ、新しい担当。
+    actor: Option<String>,
+    actor_name: Option<String>,
+    title: Option<String>,
+    /// 書かなければ、どれも、前の会話と同じ。
+    workspace: Option<String>,
+    profile: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    /// 失われるものと残るもの（断る答えの `detail`）を、承知した。
+    #[serde(default)]
+    accept: bool,
+}
+
+#[derive(Serialize)]
+struct Followed {
+    #[serde(flatten)]
+    done: Done,
+    /// 前の会話に残した、まだ送っていない利用者の入力の数
+    inputs_left: u64,
+}
+
+async fn keep(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Body(next): Body<Next>,
+) -> Result<Json<Followed>, Refused> {
+    if next.actor.is_some() || next.actor_name.is_some() {
+        let say = "続けるときは、担当を選べない。前の会話の担当が続ける";
+        return Err(Refused::invalid(say));
+    }
+    follow(screen, thread, next, true).await
+}
+
+async fn replace(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Body(next): Body<Next>,
+) -> Result<Json<Followed>, Refused> {
+    follow(screen, thread, next, false).await
+}
+
+/// 前の会話を止め、CLIが終わるのを待って、新しい会話へ移す。長ければ25秒ほど返らない。
+async fn follow(
+    screen: Screen,
+    thread: String,
+    next: Next,
+    keep: bool,
+) -> Result<Json<Followed>, Refused> {
+    let from = ThreadId(number(&thread, "会話")?.number());
+    let id = number(&next.operation, "操作")?;
+    let wish = wish(next.actor.as_deref(), next.actor_name.as_deref())?;
+    let one = |text: &Option<String>, what| {
+        let id = text.as_deref().map(|id| number(id, what));
+        id.transpose()
+    };
+    let ask = Succeeding {
+        from,
+        keep,
+        by: Chooser::User,
+        choosing: screen.desk.choosing(wish),
+        title: short(next.title.as_deref(), "題")?,
+        workspace: one(&next.workspace, "作業場所")?,
+        profile: one(&next.profile, "Profile")?.map(Role::Id),
+        provider: next.provider.clone().map(provider).transpose()?,
+        model: short(next.model.as_deref(), "モデル")?,
+        effort: short(next.effort.as_deref(), "努力度")?,
+        request: None,
+    };
+    let accept = next.accept;
+    // 承知したかは、操作の中身ではない。断られた後に、同じ操作IDで付けられる
+    let mut input = serde_json::to_value(&next).map_err(|_| Refused::internal())?;
+    input["thread"] = json!(thread);
+    if let Some(all) = input.as_object_mut() {
+        all.remove("accept");
+    }
+    let work = move || {
+        let caller = screen.caller();
+        let operation = Operation {
+            id,
+            name: if keep { "continue" } else { "replace" },
+            caller: &caller,
+            input: &input,
+        };
+        let done = screen.desk.succeed(&operation, &ask, accept)?;
+        Ok(Json(Followed {
+            done: done.done,
+            inputs_left: done.inputs,
+        }))
     };
     blocking(work).await?
 }
