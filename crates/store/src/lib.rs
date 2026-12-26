@@ -66,7 +66,7 @@ pub use db::{Reader, WriteTx, Writer, data_form};
 pub use error::StoreError;
 pub use export::{EXPORT_NOTICE, ExportError, ExportPlace, Exported, Exporting, Written};
 pub use id::{IdError, Source, SystemSource, Ulid};
-pub use keep::Day;
+pub use keep::{Day, local_day};
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
 pub use once::RestoredBefore;
 pub use open::{

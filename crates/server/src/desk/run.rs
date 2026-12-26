@@ -183,7 +183,10 @@ fn serve(places: Places, settings: &Settings, web: Web) -> Result<(), String> {
             Err(_) => return Err("利用者の求めを受けられない".into()),
         };
         eprintln!("保存できないので、実行係を止めた: {why}");
+        let daily = desk.daily.clone();
         let users = server.close(desk);
+        // 控えを写している途中は、鍵が外れない
+        daily.wait();
         let (within, most) = OFTEN;
         failed.retain(|at| at.elapsed() < within);
         failed.push(Instant::now());

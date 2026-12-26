@@ -177,7 +177,7 @@ fn create(
     holder: &mut impl Holder,
 ) -> Result<Reply, Why> {
     let op = who(operation, by, user)?;
-    let asked = holder.writer(|writer| writer.backup_asked(op, by));
+    let asked = holder.writer(|writer| writer.backup_asked(op, Some(by)));
     let info = match asked.ok_or(Why::Stopping)?? {
         BackupAsked::New(backup) => backup.finish()?,
         BackupAsked::Before(info) => *info,

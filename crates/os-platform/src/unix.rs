@@ -72,6 +72,18 @@ pub(crate) fn kill_process_tree(pid: u32) -> Result<(), PlatformError> {
     }
 }
 
+pub(crate) fn local_date(seconds: i64) -> Option<(i32, u8, u8)> {
+    let at = libc::time_t::try_from(seconds).ok()?;
+    // SAFETY: `tm` は、0で埋めてよい構造体
+    let mut found: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: どちらも、この関数が持つ値への参照
+    if unsafe { libc::localtime_r(&at, &mut found) }.is_null() {
+        return None;
+    }
+    let (month, day) = (u8::try_from(found.tm_mon + 1), u8::try_from(found.tm_mday));
+    Some((found.tm_year + 1900, month.ok()?, day.ok()?))
+}
+
 pub(crate) fn cosmos_bases() -> (Option<PathBuf>, Option<PathBuf>) {
     let home = |rest: &str| crate::home_root().map(|home| home.join(rest));
     if cfg!(target_os = "macos") {

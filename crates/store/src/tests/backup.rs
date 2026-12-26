@@ -55,6 +55,15 @@ fn opened(place: &Place, info: &BackupInfo) -> (TempDir, Connection) {
     (dir, conn)
 }
 
+/// PCの暦の日は、記録にある時刻の日か、その隣
+#[test]
+fn a_written_time_has_a_day_on_this_pc() {
+    let near = [day("2026-07-14"), day("2026-07-15"), day("2026-07-16")];
+    let found = crate::local_day("2026-07-15T12:00:00.000Z");
+    assert!(near[1..].contains(&found), "{found:?}");
+    assert!(near.contains(&crate::local_day("2026-07-15T00:00:00.000Z")));
+}
+
 #[test]
 fn a_backup_is_made_listed_and_verified() {
     let place = talk();
@@ -95,6 +104,27 @@ fn a_backup_is_made_listed_and_verified() {
         .pragma_query_value(None, "journal_mode", |r| r.get(0))
         .unwrap();
     assert_eq!((version(&conn), mode.as_str()), (1, "delete"));
+}
+
+/// 今日の分は、暦の日が替わるまで一つ。日ごとのものと「今すぐ取る」を数え、戻す前のものは数えない
+#[test]
+fn todays_backup_is_due_once_a_day() {
+    let place = talk();
+    // 日の決め方は、渡す。ここでは、時刻にある日
+    let due = |writer: &mut Writer| writer.daily_due(day).unwrap();
+    let mut writer = open_on(&place, 0);
+    assert!(due(&mut writer));
+    let before = writer.start_backup(None, BackupReason::BeforeRestore);
+    before.unwrap().finish().unwrap();
+    assert!(due(&mut writer));
+    take(&mut writer);
+    assert!(!due(&mut writer));
+    drop(writer);
+    let mut writer = open_on(&place, 1);
+    assert!(due(&mut writer));
+    let asked = writer.start_backup(None, BackupReason::Asked);
+    asked.unwrap().finish().unwrap();
+    assert!(!due(&mut writer));
 }
 
 /// 写している間も書ける。写し始めた後の変更は、値も印も入らない
@@ -149,9 +179,28 @@ fn a_backup_cut_off_by_a_kill_is_whole_or_nothing() {
         for one in listed {
             writer.backups().verify(one.id).unwrap();
         }
+        // 途中のものは数えないので、同じ日の分を、もう一度作る
+        let taken = day(&writer.stamp());
+        assert_eq!(writer.daily_due(|_| taken).unwrap(), made == 0, "{point}");
         let next = take(&mut writer);
         writer.backups().verify(id(&next)).unwrap();
     }
+}
+
+/// 置けなかった控えは、書きかけを残さない
+#[test]
+fn a_backup_that_cannot_be_placed_leaves_nothing() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let started = writer.start_backup(None, BackupReason::Daily).unwrap();
+    // 記録を置く先を、フォルダでふさぐ
+    let blocked = path(&place, started.id(), "json");
+    fs::create_dir(&blocked).unwrap();
+    started.finish().unwrap_err();
+    assert_eq!(
+        left(&place),
+        [blocked.file_name().unwrap().to_str().unwrap()]
+    );
 }
 
 /// 記録を書き終え、本体の名前を変える前に落ちた。本体がないので、控えには数えない

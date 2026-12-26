@@ -47,6 +47,12 @@ pub enum PlatformError {
     LockHeld,
 }
 
+/// 1970年からの秒を、このPCの時刻の暦の日（年、月、日）にする。夏時間も、その日の決まりで数える。
+/// 決められなければ `None`。
+pub fn local_date(seconds: i64) -> Option<(i32, u8, u8)> {
+    imp::local_date(seconds)
+}
+
 /// パスが載っているファイルシステムの種類を調べる。分からなければ `Unknown`。
 pub fn detect_fs_kind(path: &Path) -> FsKind {
     imp::detect_fs_kind(path)
@@ -159,6 +165,17 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// PCの暦の日は、UTCの日から、一日より多くは離れない
+    #[test]
+    fn local_date_is_near_the_utc_date() {
+        // 2026-07-15T12:00:00Z。どの時間帯でも、15日か16日
+        let found = super::local_date(1_784_116_800).unwrap();
+        assert!(matches!(found, (2026, 7, 15 | 16)), "{found:?}");
+        // 2026-12-31T23:30:00Z は、東の時間帯では次の年
+        let turn = super::local_date(1_798_759_800).unwrap();
+        assert!(matches!(turn, (2026, 12, 31) | (2027, 1, 1)), "{turn:?}");
+    }
+
     use super::*;
 
     #[test]

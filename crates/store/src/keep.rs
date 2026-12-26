@@ -21,6 +21,13 @@ pub struct Day {
     day: u8,
 }
 
+/// `2030-01-09` の形
+impl std::fmt::Display for Day {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
+
 impl Day {
     /// 暦にない日なら `None`
     pub fn new(year: i32, month: u8, day: u8) -> Option<Self> {
@@ -54,6 +61,25 @@ impl Day {
     fn month(self) -> i64 {
         i64::from(self.year) * 12 + i64::from(self.month)
     }
+}
+
+/// 記録にある時刻（UTC）の、PCの時刻の暦の日。OSが決められなければ、UTCの日
+pub fn local_day(at: &str) -> Day {
+    let seconds = crate::id::ms_of(at).map(|ms| (ms / 1000) as i64);
+    let found = seconds.and_then(acz_os_platform::local_date);
+    let found = found.and_then(|(year, month, day)| Day::new(year, month, day));
+    let written = || {
+        let number = |from: usize, to: usize| at.get(from..to)?.parse::<u16>().ok();
+        let (month, day) = (number(5, 7)?, number(8, 10)?);
+        Day::new(number(0, 4)?.into(), month as u8, day as u8)
+    };
+    // 読めない時刻は、いつの今日とも合わない日
+    let never = Day {
+        year: 0,
+        month: 1,
+        day: 1,
+    };
+    found.or_else(written).unwrap_or(never)
 }
 
 /// 残し方を決めるための、一つの控え。読めるものだけを渡す

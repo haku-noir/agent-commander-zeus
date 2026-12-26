@@ -426,19 +426,35 @@ impl Writer {
         begin(&results, place, id, at, by, reason)
     }
 
-    /// 頼まれた控え。同じ操作IDの送り直しには、前に作ったものを返す
-    pub fn backup_asked(&mut self, op: Ulid, by: &str) -> Result<BackupAsked, StoreError> {
+    /// 今の時刻。控えの記録に書くのと同じ形
+    pub fn stamp(&mut self) -> String {
+        self.ids.now()
+    }
+
+    /// 今日の控え（組にするもの）が、まだない。`day_of` は、記録にある時刻を、PCの暦の日にする
+    pub fn daily_due(&mut self, day_of: impl Fn(&str) -> Day) -> Result<bool, StoreError> {
+        let today = day_of(&self.stamp());
+        let root = self.result_store().root().clone();
+        let mut kept = Files::new(&root).records()?.into_iter();
+        Ok(!kept.any(|one| {
+            matches!(one.reason, BackupReason::Daily | BackupReason::Asked)
+                && day_of(&one.at) == today
+        }))
+    }
+
+    /// 頼まれた控え。同じ操作IDの送り直しには、前に作ったものを返す。作り手の担当がなければ `None`
+    pub fn backup_asked(&mut self, op: Ulid, by: Option<&str>) -> Result<BackupAsked, StoreError> {
         self.unused_by_requests(op)?;
         let root = self.result_store().root().clone();
         let kept = Files::new(&root).records()?;
         let op = op.to_string();
         if let Some(before) = kept.into_iter().find(|one| one.op.as_ref() == Some(&op)) {
-            if before.by.as_deref() != Some(by) {
+            if before.by.as_deref() != by {
                 return Err(StoreError::OpMismatch);
             }
             return Ok(BackupAsked::Before(Box::new(before)));
         }
-        let mut backup = self.start_backup(Some(by), BackupReason::Asked)?;
+        let mut backup = self.start_backup(by, BackupReason::Asked)?;
         backup.info.op = Some(op);
         Ok(BackupAsked::New(Box::new(backup)))
     }
@@ -587,8 +603,38 @@ impl Drop for Plain {
 }
 
 impl Backup {
-    /// 写し終えて、確かめ、控えとして数えられる形で置く
+    /// これから作る控えの番号。試験で、置く先をふさぐ
+    #[cfg(test)]
+    pub(crate) fn id(&self) -> &str {
+        &self.info.id
+    }
+
+    /// 写し終えて、確かめ、控えとして数えられる形で置く。作れなければ、書きかけを残さない。
+    /// 残すと、空きが足りないときに、試すたびに増える
     pub fn finish(mut self) -> Result<BackupInfo, StoreError> {
+        let made = self.place();
+        if made.is_err() {
+            self.throw_away();
+        }
+        made
+    }
+
+    /// 記録の名前が付いていれば、控えとしてそろっているので、残す。消せないものは、次に開いたときに消える
+    fn throw_away(&self) {
+        let (body, record) = (
+            self.files.of(&self.info.id, BODY),
+            self.files.of(&self.info.id, RECORD),
+        );
+        if record.is_file() {
+            return;
+        }
+        let parts = [sealed::unfinished(&body), sealed::unfinished(&record)];
+        for one in parts.iter().chain([&body]) {
+            let _ = fs::remove_file(one);
+        }
+    }
+
+    fn place(&mut self) -> Result<BackupInfo, StoreError> {
         let id = self.info.id.clone();
         let plain = Plain(self.files.of(&id, UNFINISHED));
         self.copy(&plain.0)?;
@@ -610,7 +656,7 @@ impl Backup {
         crate::stop::at("backup:placed");
         fs::rename(ready, &record)?;
         self.files.sync()?;
-        Ok(self.info)
+        Ok(self.info.clone())
     }
 
     /// 一つのファイルに写し、開けることを確かめ、件数などを数える

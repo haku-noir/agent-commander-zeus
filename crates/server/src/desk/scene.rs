@@ -11,10 +11,11 @@ use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{Provider, Reader as For, ThreadId, TurnNo, wanted};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
 use acz_store::{
-    Again, CutTurn, Programs, Reader, SentLetter, Session, SharedRow, TurnError, Ulid,
+    Again, CutTurn, Programs, Reader, SentLetter, Session, SharedRow, TurnError, Ulid, Writer,
 };
 use acz_workspace_git::{Reading, Snapshot};
 
+use super::daily::Daily;
 use super::env::pick;
 use super::handover::{self, Dropped, Work};
 use super::rules::{self, Now, Opened};
@@ -68,6 +69,8 @@ pub struct TalkScene {
     shared: Shared,
     reader: Mutex<Reader>,
     keys: Keys,
+    /// 日ごとの控え。なければ、作らない
+    daily: Option<Daily>,
     /// 送る前の作業フォルダの様子。Turnが終わったら、比べて捨てる
     watched: Mutex<HashMap<(ThreadId, TurnNo), (Reading, Snapshot)>>,
 }
@@ -85,8 +88,14 @@ impl TalkScene {
             shared,
             reader: Mutex::new(reader),
             keys,
+            daily: None,
             watched: Mutex::default(),
         }
+    }
+
+    pub fn with_daily(mut self, daily: Daily) -> Self {
+        self.daily = Some(daily);
+        self
     }
 
     fn read<T>(&self, read: impl FnOnce(&Reader) -> Result<T, TurnError>) -> Result<T, String> {
@@ -123,6 +132,12 @@ impl TalkScene {
 }
 
 impl Scene for TalkScene {
+    fn before_turn(&self, writer: &mut Writer) {
+        if let Some(daily) = &self.daily {
+            daily.before_turn(writer);
+        }
+    }
+
     fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError> {
         let who = turn.thread;
         let cannot = |why: &str| PrepareError::CannotStart(why.into());

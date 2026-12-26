@@ -167,7 +167,7 @@ fn acz_44_allowed_lists_keep_only_what_both_have() {
 fn a_backup_asked_again_is_the_same_one() {
     let place = talk();
     let mut writer = place.open().unwrap();
-    let by = "wmh:actor/1";
+    let by = Some("wmh:actor/1");
     let BackupAsked::New(backup) = writer.backup_asked(op(3), by).unwrap() else {
         panic!("初めてなのに、ある")
     };
@@ -177,7 +177,7 @@ fn a_backup_asked_again_is_the_same_one() {
     };
     assert_eq!(*found, made);
     assert_eq!(backups(&place.root).unwrap().len(), 1);
-    let other = writer.backup_asked(op(3), "wmh:actor/2");
+    let other = writer.backup_asked(op(3), Some("wmh:actor/2"));
     assert_eq!(code(other.map(drop)), "op_mismatch");
     let used = format!(
         "INSERT INTO requests (op_id, operation, digest, result, at)

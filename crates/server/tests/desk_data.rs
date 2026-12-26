@@ -2,7 +2,10 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use acz_fake_provider::harness::Script;
+use acz_store::backups;
 use serde_json::Value;
 
 use common::live::*;
@@ -46,6 +49,16 @@ fn a_running_server_makes_backups_and_exports() {
     let live = house.start();
     house.say("一番");
     house.until(STATES, "completed");
+    // その日の最初のTurnの前の控えは、裏で書き終える
+    let end = Instant::now() + LIMIT;
+    while backups(&house.root)
+        .unwrap()
+        .iter()
+        .all(|one| one.info.is_err())
+    {
+        assert!(Instant::now() < end, "{}", house.picture());
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     let op = new_operation();
     let create = ["backup", "create", "--as", USER, "--op", &op];
@@ -54,7 +67,9 @@ fn a_running_server_makes_backups_and_exports() {
     let number = made["backup"]["id"].as_str().unwrap().to_owned();
     assert_eq!(made["backup"]["turns"], 1);
     let listed = done(&house, &["backup", "list"]);
-    assert_eq!(listed["backups"].as_array().map(Vec::len), Some(1));
+    // ほかに、その日の最初のTurnの前の一つがある
+    let count = listed["backups"].as_array().map(Vec::len);
+    assert_eq!(count, Some(2), "{listed}");
     let checked = done(&house, &["backup", "verify", &number]);
     assert_eq!(checked["good"], true, "{checked}");
 

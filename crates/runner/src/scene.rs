@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use acz_provider_traits::TurnInput;
 use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{InputId, ThreadId, TurnNo, TurnSet};
-use acz_store::{GivenItem, InputText, Session, Ulid};
+use acz_store::{GivenItem, InputText, Session, Ulid, Writer};
 
 #[derive(Debug, Clone)]
 pub struct ToPrepare {
@@ -89,6 +89,9 @@ pub struct Opening {
 pub trait Scene: Send + Sync {
     /// 専用のスレッドで呼ぶので、時間がかかってよい。DBの鍵は持っていない。
     fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError>;
+
+    /// Turnを準備する前に呼ぶ。DBの鍵を持って呼ぶので、待たずに返す。何があっても、準備は進む。
+    fn before_turn(&self, _writer: &mut Writer) {}
 
     /// CLIを開く直前に、開くたびに呼ぶ。会話の鍵を作る。持ち主のスレッドで呼ぶので、待たずに返す。
     fn opening(&self, _who: ThreadId) -> Opening {
