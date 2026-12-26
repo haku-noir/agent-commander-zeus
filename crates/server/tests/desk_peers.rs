@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use acz_fake_provider::binary;
 use acz_fake_provider::harness::{Folder, Script};
 use acz_fake_provider::peer::{calls, script};
-use acz_os_platform::is_process_alive;
+use acz_os_platform::{end_children_with_me, is_process_alive};
 use acz_server::desk::actors::{Answer, Registry};
 use acz_server::desk::peers::{Call, Failed, Peers, Product, Setup, Version};
 use acz_store::{DataRoot, Programs, Registration, Ulid};
@@ -20,6 +20,16 @@ use common::wmh::USER;
 
 const AUTOMATION: &str = "wmh:actor/00000000000000000000000009";
 
+/// サーバーが引き継いだ、前の名乗り。
+const LEFT: [&str; 6] = [
+    "WMH_ACTOR",
+    "WMH_AI",
+    "WMH_FOR",
+    "WMH_SOURCE",
+    "KBP_ACTOR",
+    "ACZ_AI",
+];
+
 /// 偽の `wmh` と `kbp` だけがある所。
 struct Place {
     folder: Folder,
@@ -28,6 +38,9 @@ struct Place {
 
 impl Place {
     fn new(limit: Duration, linked: &[Product], wmh: &Value) -> Self {
+        // サーバーと同じく、起動の途中でこのプロセスが終わっても、子を残さない
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| end_children_with_me().unwrap());
         let folder = Folder::new();
         let at = |name: &str| folder.path().join(name);
         for name in ["cosmos", "conf"] {
@@ -155,13 +168,23 @@ fn a_call_that_does_not_end_is_stopped_with_its_children() {
     let limit = Duration::from_secs(5);
     let slow = json!({ "list": { "hang": true }, "find": { "flood": 17 << 20 } });
     let place = Place::new(limit, &[], &slow);
-    let began = Instant::now();
-    let Err(Failed::Unknown(why)) = place.call(&["list"]) else {
-        panic!("返らないはず");
+    let end = Instant::now() + LIMIT;
+    // 混んでいて、上限までに子を作れなかったら、もう一度呼ぶ
+    let child = loop {
+        let began = Instant::now();
+        let got = place.call(&["list"]);
+        assert!(began.elapsed() < limit + Duration::from_secs(20));
+        let child = std::fs::read_to_string(place.conf().join("fake-wmh.child"));
+        match (got, child) {
+            (Err(Failed::Unknown(why)), Ok(child)) if !child.is_empty() => {
+                assert!(why.contains("決めた時間"), "{why}");
+                break child;
+            }
+            (Err(Failed::Unknown(_) | Failed::NotCalled(_)), _) => {}
+            (got, _) => panic!("返らないはず: {got:?}"),
+        }
+        assert!(Instant::now() < end, "子ができない");
     };
-    assert!(why.contains("決めた時間"), "{why}");
-    assert!(began.elapsed() < limit + Duration::from_secs(20));
-    let child = std::fs::read_to_string(place.conf().join("fake-wmh.child")).unwrap();
     let child: u32 = child.parse().unwrap();
     let end = Instant::now() + LIMIT;
     while is_process_alive(child) {
@@ -248,7 +271,11 @@ fn list(automation: bool) -> Value {
 
 /// 偽の `wmh` と `kbp` を設定に書いた、本物のサーバー。
 fn house(wmh: &Value, kbp: &Value) -> House {
-    let house = House::new(Kind::Claude, &idle());
+    let mut house = House::new(Kind::Claude, &idle());
+    // エージェントのプロセスから、サーバーを起動した
+    for name in LEFT {
+        house.env.push((name.into(), "残っている".into()));
+    }
     let rest = std::fs::read_to_string(house.at("conf/rest.toml")).unwrap();
     let programs = ["wmh", "kbp"].map(|name| {
         let program = binary(&format!("fake-{name}"));
@@ -343,6 +370,10 @@ fn a_person_links_the_products_and_the_agents_get_their_names() {
     assert_eq!(all["user_actor"], USER);
     assert_eq!(all["automation_actor"], format!("wmh:actor/{op}"));
     let added = calls(&house.at("conf"), "wmh");
+    for call in &added {
+        let env = call["env"].as_object().unwrap();
+        assert!(LEFT.iter().all(|name| !env.contains_key(*name)), "{env:?}");
+    }
     let added: Vec<_> = added
         .iter()
         .filter(|call| call["operation"] == "actor add")

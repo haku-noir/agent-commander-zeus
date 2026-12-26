@@ -49,6 +49,16 @@ pub fn spawn_agent(command: &mut Command) -> Result<AgentProcess, PlatformError>
     })
 }
 
+/// すぐに終わる補助のプログラムを、子孫ごと止められる形で起動する。もう終わっていれば、組は `None`。
+///
+/// [`spawn_agent`] は、動かす前に組へ入れるために、PC の全部のスレッドの一覧を取るので、混むと数秒かかる。こちらは、
+/// 動かしてから組に入れる。入れる前に生まれた子は外れるので、長く動くものには使わない。持ち主が落ちたときに止めるのは、
+/// [`end_children_with_me`] に任せる。
+pub fn spawn_helper(command: &mut Command) -> Result<(Child, Option<AgentGroup>), PlatformError> {
+    let (child, group) = imp::spawn_helper(command)?;
+    Ok((child, group.map(AgentGroup)))
+}
+
 /// このプロセスが落ちたら、これから起動するプロセスも、すべて OS に止めさせる。サーバーを始めるときに一度呼ぶ。
 ///
 /// Windows だけで働く。[`spawn_agent`] の組だけでは、起動してから組に入れるまでに落ちたとき、止めた状態の
@@ -210,6 +220,16 @@ mod tests {
         agent.child.wait().unwrap();
         assert_all_gone(dir.path());
         agent.group.stop().unwrap();
+    }
+
+    #[test]
+    fn a_helper_is_stopped_with_its_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut child, group) = spawn_helper(&mut member(dir.path(), 2)).unwrap();
+        until("孫まで動くの", || pids(dir.path()).len() == 3);
+        group.unwrap().stop().unwrap();
+        child.wait().unwrap();
+        assert_all_gone(dir.path());
     }
 
     #[test]

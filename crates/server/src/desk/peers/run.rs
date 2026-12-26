@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-use acz_os_platform::{AgentProcess, spawn_agent};
+use acz_os_platform::spawn_helper;
 use serde_json::Value;
 
 use super::link::Program;
@@ -68,13 +68,10 @@ pub(super) fn run(
             "{name} を呼ぶ時間が残っていない"
         )));
     }
-    let started = spawn_agent(&mut command(setup, program, call));
+    let started = spawn_helper(&mut command(setup, program, call));
     // わけに場所が入るので、種類だけを出す
     let started = started.map_err(|_| Failed::NotCalled(format!("{name} を起動できない")))?;
-    // 捨てると、子孫ごと止まる
-    let AgentProcess {
-        mut child, group, ..
-    } = started;
+    let (mut child, group) = started;
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     // 読まずに終わる相手に書くと、待たされることがある
     std::thread::spawn(move || {
@@ -101,7 +98,9 @@ pub(super) fn run(
             }
         }
     }
-    let _ = group.stop();
+    if let Some(group) = group {
+        let _ = group.stop();
+    }
     let _ = child.wait();
     let unknown = |why: &str| Failed::Unknown(format!("{name} の返事{why}"));
     let all = heard.map_err(|_| unknown("が、決めた時間に届かない"))?;

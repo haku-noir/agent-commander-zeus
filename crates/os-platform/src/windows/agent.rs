@@ -108,6 +108,24 @@ pub(crate) fn spawn_agent(
     }
 }
 
+pub(crate) fn spawn_helper(command: &mut Command) -> Result<(Child, Option<Group>), PlatformError> {
+    let group = Group::new()?;
+    let mut child = command.creation_flags(CREATE_NO_WINDOW).spawn()?;
+    // SAFETY: どちらのハンドルも、この関数の間は有効。
+    let put =
+        check(unsafe { AssignProcessToJobObject(group.0.as_raw_handle(), child.as_raw_handle()) });
+    match put {
+        Ok(()) => Ok((child, Some(group))),
+        // 終わったプロセスは、入れられない
+        Err(_) if matches!(child.try_wait(), Ok(Some(_))) => Ok((child, None)),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
+        }
+    }
+}
+
 /// 止めた状態で起動したプロセスを動かす。まだ動いていないので、スレッドは最初の一つだけ。
 fn resume(pid: u32) -> Result<(), PlatformError> {
     // SAFETY: 大きさを入れた、この関数の中の値だけを渡す。開いたハンドルは必ず閉じる。

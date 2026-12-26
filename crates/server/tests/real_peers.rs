@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use acz_fake_provider::harness::Script;
-use acz_os_platform::configure_background;
+use acz_os_platform::{configure_background, end_children_with_me};
 use acz_server::desk::actors::{Answer, Registry};
 use acz_server::desk::peers::{Peers, Product, Setup, Version};
 use acz_store::{Programs, Registration, Ulid};
@@ -156,6 +156,7 @@ fn the_real_wmh_registers_one_actor_for_one_operation() {
         path: std::env::var_os("PATH").unwrap(),
         limit: Duration::from_secs(10),
     };
+    end_children_with_me().unwrap();
     let peers = Peers::start(setup, &Product::ALL).unwrap();
     for product in Product::ALL {
         let state = peers.state(product);

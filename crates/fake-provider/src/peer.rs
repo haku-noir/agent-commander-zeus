@@ -103,12 +103,13 @@ pub fn run(name: &str) {
     if say["hang"] == true {
         // 標準出力を持ったままの子が残る
         let own = std::env::current_exe().unwrap();
-        let child = std::process::Command::new(own)
+        let mut child = std::process::Command::new(own)
             .arg(HANGING)
             .spawn()
             .unwrap();
         let file = config.join(format!("fake-{name}.child"));
         std::fs::write(file, child.id().to_string()).unwrap();
+        let _ = child.wait();
         hang();
     }
     let contract = say["contract"].as_str().unwrap_or("0.9");
