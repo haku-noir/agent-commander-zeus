@@ -17,7 +17,7 @@ use acz_guard::Finder;
 use acz_provider_traits::link::EnvVars;
 use acz_rules::{NOTE_LIMIT, NoteEdit, NoteLine, NoteRefusal, ThreadId, TurnNo};
 use acz_store::{
-    Again, ChangeError, How, NoteBy, NoteRow, NoteToGive, Reader, TurnError, Ulid, note_kind_name,
+    Again, ChangeError, How, NoteBy, NoteRow, NoteToGive, Reader, TurnError, note_kind_name,
     note_kind_named,
 };
 use axum::Router;
@@ -78,8 +78,7 @@ async fn show(agent: Agent, Quiet(look): Quiet<Look<Show>>) -> Result<Json<Noted
         let data = serde_json::to_value(&note).map_err(|_| Refused::internal())?;
         let (mut shown, mut given) = (vec![], vec![]);
         if let Some(from) = from {
-            let own = format!("acz:thread/{}", Ulid::from_number(me.0));
-            shown.extend(from.value.clone().map(|value| (own, value)));
+            shown.extend(from.value.clone().map(|value| (from.source(me), value)));
             let mut item = from.given(me);
             item.how = How::Opened;
             given.push(item);

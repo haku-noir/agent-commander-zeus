@@ -22,6 +22,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::names::id;
+use super::read::rows;
 use super::with::{self, Checked, GivenItem, How, Notice, Records};
 use super::{TurnError, guarded, handover, notes, time};
 use crate::db::{WriteTx, Writer};
@@ -35,6 +36,8 @@ const SOURCE: &str = "source";
 const NEW: &str = "ai.jsonl.new";
 /// 参照の長さの上限（バイト）
 const LONGEST: usize = 4096;
+/// 一つの参照で指すTurnの数の上限。これより広いと、元をたどれない（`values`）
+const WIDEST: i64 = 1000;
 /// 読めなかった印の、`given_items.section`
 const UNREAD: &str = "value_file";
 
@@ -408,11 +411,17 @@ fn keep(tx: &mut WriteTx<'_>, who: ThreadId, told: Told) -> Result<(), TurnError
     let known = known(tx.conn(), &me, turn)?;
     let now = time::read(&tx.now())?;
     let mut given = vec![];
+    let mut opened = vec![];
     for (reference, ai) in told.opened {
-        let ai = match values::read_of_own(tx.conn(), &me, &reference)? {
-            Some(read) => denied_by_both(&ai, &from_rules(&read)),
-            None => ai,
-        };
+        match values::read_of_own(tx.conn(), &me, &reference)? {
+            Some(read) => {
+                let ai = denied_by_both(&ai, &from_rules(&read));
+                opened.extend(by_turn(tx.conn(), &me, turn, reference, ai)?);
+            }
+            None => opened.push((reference, ai)),
+        }
+    }
+    for (reference, ai) in opened {
         if known
             .get(&reference)
             .is_some_and(|known| to_rules(&known.strictest(&ai)) == to_rules(known))
@@ -460,9 +469,18 @@ fn keep(tx: &mut WriteTx<'_>, who: ThreadId, told: Told) -> Result<(), TurnError
 /// 自分の会話を読むと、返された値には、会話自身の値も入っている。それを読んだものの値として残すと、利用者が会話の値を
 /// 緩めても戻らない。読んだTurnの値にもあるものだけを残す。抜いたTurnを読んだ分は、残る
 fn denied_by_both(told: &AiValue, read: &AiValue) -> AiValue {
-    let both = |a, b| match (a, b) {
-        (Access::Deny, Access::Deny) => Access::Deny,
-        _ => Access::Allow,
+    denied_where(told, read, Access::Deny)
+}
+
+/// `told` が送れないとし、`found` は送れるとするプロバイダだけに、送れない値
+fn denied_only(told: &AiValue, found: &AiValue) -> AiValue {
+    denied_where(told, found, Access::Allow)
+}
+
+fn denied_where(told: &AiValue, read: &AiValue, is: Access) -> AiValue {
+    let both = |a, b| match a == Access::Deny && b == is {
+        true => Access::Deny,
+        false => Access::Allow,
     };
     let names = told.except().chain(read.except()).map(|(name, _)| name);
     let except: BTreeMap<_, _> = names
@@ -471,6 +489,52 @@ fn denied_by_both(told: &AiValue, read: &AiValue) -> AiValue {
     let all = both(told.all(), read.all());
     let except = except.into_iter().filter(|(_, access)| *access != all);
     AiValue::new(all, except).unwrap_or_else(|_| AiValue::closed())
+}
+
+/// 番号のない、自分の会話の参照（題や様子を読んだ）を、「送れない」の元になったTurnごとの行に分ける。`now` は、読んで
+/// いるTurn。どのTurnから来たかが残らないと、利用者がそのTurnを許しても、外れない。
+///
+/// どのTurnにもない「送れない」（待っている入力など）は、番号のない行に残す。
+fn by_turn(
+    conn: &Connection,
+    me: &str,
+    now: i64,
+    reference: String,
+    told: AiValue,
+) -> Result<Vec<(String, AiValue)>, TurnError> {
+    if reference.strip_prefix("acz:thread/") != Some(me) {
+        return Ok(vec![(reference, told)]);
+    }
+    let sql = "SELECT number, ai FROM turns
+               WHERE thread_id = ?1 AND number <> ?2 AND answer_order IS NOT NULL ORDER BY number";
+    let all: Vec<(i64, Option<String>)> = rows(conn, sql, params![me, now], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    let mut parts: Vec<(i64, i64, AiValue)> = vec![];
+    let mut found = AiValue::open();
+    for (no, ai) in all {
+        let ai = ai.and_then(|ai| ai.parse().ok());
+        let ai = denied_by_both(&told, &ai.unwrap_or_else(AiValue::closed));
+        if !ai.denies() {
+            continue;
+        }
+        found = found.strictest(&ai);
+        match parts.last_mut() {
+            Some((first, last, sum)) if *last + 1 == no && no - *first < WIDEST => {
+                (*last, *sum) = (no, sum.strictest(&ai));
+            }
+            _ => parts.push((no, no, ai)),
+        }
+    }
+    let mut split: Vec<(String, AiValue)> = parts
+        .into_iter()
+        .map(|(first, last, ai)| match first == last {
+            true => (notes::turn_ref(me, first), ai),
+            false => (format!("{}-{last}", notes::turn_ref(me, first)), ai),
+        })
+        .collect();
+    split.push((reference, denied_only(&told, &found)));
+    Ok(split)
 }
 
 fn is_marked(conn: &Connection, me: &str, turn: i64) -> Result<bool, TurnError> {
