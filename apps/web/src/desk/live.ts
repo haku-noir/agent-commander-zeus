@@ -24,6 +24,10 @@ export interface View {
   unread: number;
   /** このブラウザで、どこまで読んだか。 */
   seen: Seen;
+  /** 開いている画面。 */
+  page: Page;
+  /** 会話の一覧を、一度は読んだ。 */
+  listed: boolean;
   /** 開いている会話。 */
   picked: string | null;
   turns: Turn[];
@@ -34,10 +38,12 @@ export interface View {
   writing: { turn: number; text: string } | null;
 }
 
+export type Page = "talks" | "permits" | "places" | "notices" | "settings";
+
 const nothingOpen = { turns: [], events: [], older: { turns: false, events: false }, writing: null };
 let view: View = {
   phase: "opening", why: "", joined: false, server: null, places: [], profiles: [], repositories: [], talks: [], approvals: [],
-  grants: [], works: [], notices: [], unread: 0, seen: { since: "", talks: {} }, picked: null, ...nothingOpen,
+  grants: [], works: [], notices: [], unread: 0, seen: { since: "", talks: {} }, page: "talks", listed: false, picked: null, ...nothingOpen,
 };
 const listeners = new Set<() => void>();
 const listen = (tell: () => void) => (listeners.add(tell), () => listeners.delete(tell));
@@ -100,7 +106,7 @@ const readNotices = reader(async () => set(await get<Pick<View, "notices" | "unr
 const touched = new Set<string>();
 const readTalks = reader(async () => {
   touched.clear();
-  set({ talks: byLast((await get<{ threads: Talk[] }>("threads")).threads) });
+  set({ talks: byLast((await get<{ threads: Talk[] }>("threads")).threads), listed: true });
   noted();
   touched.forEach((id) => void readTalk(id));
 });
@@ -186,12 +192,22 @@ let next: number | undefined;
 
 const watch = () => line?.readyState === WebSocket.OPEN && line.send(JSON.stringify({ watch: view.picked }));
 
+export const go = (page: Page) => set({ page });
+
+/** 会話を開く。`null` は、一覧に戻る。 */
 export function pick(id: string | null) {
+  if (id !== null) go("talks");
   if (id === view.picked) return;
   set({ picked: id, ...nothingOpen });
   noted();
   watch();
   void readPicked();
+}
+
+/** 作ったばかりの会話は、一覧の知らせを待たずに、読んでから開く。 */
+export async function open(id: string) {
+  await readTalk(id);
+  pick(id);
 }
 
 type Change =

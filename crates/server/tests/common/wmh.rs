@@ -83,6 +83,11 @@ pub struct Stage {
 }
 
 pub fn begin(house: &House, wmh: &Wmh, connected: &[&'static str]) -> Stage {
+    begin_with_web(house, wmh, connected, Web::default())
+}
+
+/// 画面も配る。
+pub fn begin_with_web(house: &House, wmh: &Wmh, connected: &[&'static str], web: Web) -> Stage {
     let runtime = Runtime::new().unwrap();
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
     let listener = listener.unwrap();
@@ -114,7 +119,7 @@ pub fn begin(house: &House, wmh: &Wmh, connected: &[&'static str]) -> Stage {
     let desk = Arc::new(desk);
     let hub = Hub::default();
     hub.show(Some(desk.clone()));
-    let app = http::local(hub, Arc::new(Web::default()));
+    let app = http::local(hub, Arc::new(web));
     runtime.spawn(async move { axum::serve(listener, app).await });
     Stage {
         desk,
