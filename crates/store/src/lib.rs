@@ -106,4 +106,5 @@ pub use turns::{
     TurnError, UNFIT, Unscanned, Usage, Watched, With,
 };
 pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
+pub use turns::{GivenRow, TurnDetail, UsedRow};
 pub use turns::{SwitchChoice, SwitchSource, SwitchView, Switching};

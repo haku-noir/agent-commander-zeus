@@ -4,6 +4,7 @@
 
 mod actors;
 mod checks;
+mod given;
 mod notes;
 mod notices;
 mod permits;
@@ -51,6 +52,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(pushes::router())
         .merge(repositories::router())
         .merge(checks::router())
+        .merge(given::router())
         .route_layer(middleware::from_fn_with_state(hub, known_screen))
 }
 

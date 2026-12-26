@@ -1,4 +1,5 @@
-//! 会話500、応答5万、記録50万行のときの、読む速さを測る。普段は流さない。製品と同じに、最適化して組み立てる。
+//! 会話500、応答5万、記録50万行のときと、応答が1,000ある会話の、読む速さを測る。普段は流さない。製品と同じに、
+//! 最適化して組み立てる。
 //!
 //! ```sh
 //! cargo test --release -p acz-server --test desk_speed -- --ignored --nocapture
@@ -46,6 +47,31 @@ const MANY: &str = "
         SELECT printf('06%024d', 1), to_thread, 100, 'notice', from_thread, id, 100, 0, 'x', created_at
         FROM messages;";
 
+/// 3番目に足した会話を、応答1,000にする。終わりに、待ちを一つ置き、止めておく（待ちがあると、送る順を読むため）。
+const LONG: &str = "
+    INSERT INTO turns (thread_id, number, state, tokens, created_at, sent_at, received_at, ended_at,
+            answer_order, ai)
+        SELECT t.id, value + 100, 'completed', json_array(printf('07%024d', value)),
+            '2030-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z',
+            '2030-01-01T00:00:00.000Z', value + 100, t.ai
+        FROM threads AS t, generate_series(1, 900) WHERE t.id = printf('01%024d', 3);
+    INSERT INTO turn_inputs (id, thread_id, turn, kind, body, token, created_at)
+        SELECT printf('08%024d', number), thread_id, number, 'user', '架空の頼み ' || hex(zeroblob(100)),
+            tokens ->> 0, created_at
+        FROM turns WHERE thread_id = printf('01%024d', 3) AND number > 100;
+    INSERT INTO events (id, thread_id, turn, kind, at, text)
+        SELECT printf('09%012d%012d', number, value), thread_id, number, 'agent', created_at,
+            '架空の返事 ' || hex(zeroblob(200))
+        FROM turns, generate_series(1, 10)
+        WHERE thread_id = printf('01%024d', 3) AND number > 100 ORDER BY number;
+    INSERT INTO turns (thread_id, number, state, created_at)
+        VALUES (printf('01%024d', 3), 1001, 'waiting', '2030-01-01T00:00:00.000Z');
+    INSERT INTO turn_inputs (id, thread_id, turn, kind, body, created_at)
+        VALUES (printf('10%024d', 1), printf('01%024d', 3), 1001, 'user', '待っている頼み',
+            '2030-01-01T00:00:00.000Z');
+    INSERT INTO thread_holds (thread_id, reason, at)
+        VALUES (printf('01%024d', 3), 'stopped', '2030-01-01T00:00:00.000Z');";
+
 fn fill(house: &House) {
     let conn = house.db(OpenFlags::SQLITE_OPEN_READ_WRITE);
     // 正しい順に一つずつ作る代わりに、終わった形で入れる。トリガーは、後で戻す
@@ -77,6 +103,7 @@ fn fill(house: &House) {
         conn.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
     }
     conn.execute_batch(&values(MANY)).unwrap();
+    conn.execute_batch(&values(LONG)).unwrap();
     for (_, sql) in &all {
         conn.execute_batch(sql).unwrap();
     }
@@ -150,14 +177,35 @@ fn reading_stays_quick_with_many_talks() {
         "記録、前の500",
         &format!("{mine}/events?before={before}&limit=500"),
     );
+    let long = format!("/api/v1/threads/01{:024}", 3);
+    reads("応答1,000の会話：行", &long);
+    reads(
+        "応答1,000の会話：応答、終わりの100",
+        &format!("{long}/turns"),
+    );
+    reads(
+        "応答1,000の会話：記録、終わりの100",
+        &format!("{long}/events"),
+    );
+    reads(
+        "応答1,000の会話：渡したもの",
+        &format!("{long}/turns/1000/given"),
+    );
+    // 全部のTurnをたどるので、ほかより長い。画面は、頼まれたときだけ呼ぶ
+    let path = format!("{long}/switch?provider=codex");
+    let took = measure("応答1,000の会話：送れる先の確かめ", || {
+        drop(house.get(&path));
+    });
+    slow.extend((took > Duration::from_secs(2)).then(|| "送れる先の確かめ".to_string()));
     let mut count = 0;
     measure("入力の保存", || {
         count += 1;
         house.say(&format!("入力{count}番"));
     });
+    // 止めて待たせた1件のほかは、全部が終わる
     house.until(
         "SELECT count(*) FROM turns WHERE state IN ('waiting', 'sent')",
-        "0",
+        "1",
     );
     assert!(slow.is_empty(), "遅い: {slow:?}");
 }
