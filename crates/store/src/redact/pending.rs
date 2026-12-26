@@ -13,15 +13,16 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use serde::{Deserialize, Serialize};
 
 use super::told::Told;
+use crate::attachments::{files_of, owner};
 use crate::backup::{Files, broken_dbs};
 use crate::config::DataRoot;
 use crate::db::connect;
 use crate::id::{Ids, SystemSource};
-use crate::sealed::{self, Found, UNFINISHED};
-use crate::{StoreError, Ulid, digest};
+use crate::sealed::{self, Found, UNFINISHED, unfinished as unfinished_name};
+use crate::{StoreError, digest};
 
 /// 会話と一緒に消す添付の印。DBから消えていれば、ファイルも消す
-const GONE: &str = "gone";
+pub(crate) const GONE: &str = "gone";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -281,7 +282,7 @@ fn empty_wal(conn: &Connection) -> Result<bool, StoreError> {
 pub(crate) fn mark_attachments(root: &DataRoot, ids: &[String]) -> Result<(), StoreError> {
     let folder = root.attachments();
     for id in ids {
-        if folder.join(id).try_exists()? {
+        if !files_of(root, id)?.is_empty() {
             fs::File::create(folder.join(format!("{id}.{GONE}")))?.sync_all()?;
         }
     }
@@ -294,15 +295,15 @@ pub(crate) fn mark_attachments(root: &DataRoot, ids: &[String]) -> Result<(), St
 /// 今のDBに行のない添付を消す。前の控えから戻すと、行だけがなくなる。控えが指していれば、消した後の中身に
 /// 置き換え、どこからも指されていなければ、ファイルごと消す
 pub(super) fn settle_rowless(root: &DataRoot, id: &str, keep: bool) -> Result<(), StoreError> {
-    let folder = root.attachments();
-    let (path, ready) = (folder.join(id), folder.join(format!("{id}.{UNFINISHED}")));
-    if keep {
-        fs::rename(ready, path)?;
-    } else {
-        remove(&path)?;
-        remove(&ready)?;
+    for path in files_of(root, id)? {
+        if keep {
+            fs::rename(unfinished_name(&path), path)?;
+        } else {
+            remove(&path)?;
+            remove(&unfinished_name(&path))?;
+        }
     }
-    Ok(acz_os_platform::sync_dir(&folder)?)
+    Ok(acz_os_platform::sync_dir(&root.attachments())?)
 }
 
 /// 書きかけの添付は、DBがもうそちらを指していれば置き、そうでなければ捨てる。消した会話の添付を消す
@@ -316,19 +317,22 @@ pub(crate) fn settle_attachments(root: &DataRoot, conn: &Connection) -> Result<(
     for file in files {
         let path = file?.path();
         let name = path.file_name().and_then(|name| name.to_str());
-        let Some((id, kind)) = name.and_then(|name| name.split_once('.')) else {
+        let Some((stem, kind)) = name.and_then(|name| name.rsplit_once('.')) else {
             continue;
         };
-        if id.parse::<Ulid>().is_err() || ![UNFINISHED, GONE].contains(&kind) {
+        let Some(id) = owner(stem).filter(|_| [UNFINISHED, GONE].contains(&kind)) else {
             continue;
-        }
+        };
+        let id = id.to_string();
         let sql = "SELECT digest FROM attachments WHERE id = ?1";
-        let wanted: Option<[u8; 32]> = conn.query_row(sql, [id], |row| row.get(0)).optional()?;
+        let wanted: Option<[u8; 32]> = conn.query_row(sql, [&id], |row| row.get(0)).optional()?;
         if kind == UNFINISHED && wanted == Some(digest::of(&fs::read(&path)?)) {
-            fs::rename(&path, folder.join(id))?;
+            fs::rename(&path, folder.join(stem))?;
         } else {
             if kind == GONE && wanted.is_none() {
-                remove(&folder.join(id))?;
+                for file in files_of(root, &id)? {
+                    remove(&file)?;
+                }
             }
             fs::remove_file(&path)?;
         }

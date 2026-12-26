@@ -21,6 +21,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::attachments::used_attachments;
 use crate::config::DataRoot;
 use crate::db::{APPLICATION, Writer, bring_up, connect, connect_to_read, forms, generation, lock};
 use crate::digest;
@@ -71,6 +72,9 @@ pub struct BackupInfo {
     pub digest: String,
     /// DBの外に置いた、使っている結果の照合値
     pub results: BTreeSet<String>,
+    /// 行のある添付の番号。ファイルは控えに写さず、控えが指す間は消さない
+    #[serde(default)]
+    pub attachments: BTreeSet<String>,
     /// 作った場所の番号と、その時の上限。ほかの場所へ写した控えから戻すときに使う
     pub(crate) place: String,
     pub(crate) ceilings: Ceilings,
@@ -263,6 +267,7 @@ impl Files {
         info.form = form(&conn)?;
         info.counts = counts(&conn)?;
         info.results = used_results(&conn)?;
+        info.attachments = used_attachments(&conn)?;
         conn.close().map_err(|(_, error)| error)?;
         #[cfg(test)]
         crate::stop::at("rewrite:changed");
@@ -500,6 +505,7 @@ pub(crate) fn begin(
         bytes: 0,
         digest: String::new(),
         results: BTreeSet::new(),
+        attachments: BTreeSet::new(),
         place,
         ceilings,
         series: saved.series,
@@ -677,6 +683,7 @@ impl Backup {
         }
         self.info.counts = counts(&copy)?;
         self.info.results = used_results(&copy)?;
+        self.info.attachments = used_attachments(&copy)?;
         copy.close().map_err(|(_, error)| error)?;
         Ok(())
     }

@@ -55,6 +55,20 @@ use crate::db::WriteTx;
 use crate::error::{bare, rule_in};
 use crate::talk::Unsettled;
 
+/// 会話の行のID
+pub(crate) fn thread_key(who: ThreadId) -> String {
+    names::id(who.0)
+}
+
+/// 中身を足せる、開いている会話か
+pub(crate) fn open_thread(conn: &rusqlite::Connection, me: &str) -> Result<(), ChangeError> {
+    match with::standing(conn, me)? {
+        Standing::Open => Ok(()),
+        Standing::Archived => Err(ChangeError::Closed),
+        Standing::Erased => Err(ChangeError::NotThere("会話")),
+    }
+}
+
 pub use actors::{
     ACTOR_NAME, ActorRefusal, ActorRow, ActorWish, Choosing, Registered, RegisteringRow,
     Registration, is_actor,

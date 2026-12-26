@@ -1275,8 +1275,12 @@ fn attachments_are_erased_or_shown() {
         ("4", "image/png", b"\x89PNG\0\0".to_vec()),
     ];
     let id = |name: &str| fill(&format!("#{name}"));
+    let file = |name: &str| match name {
+        "1" | "2" => folder.join(format!("{}.txt", id(name))),
+        _ => folder.join(format!("{}.png", id(name))),
+    };
     for (name, kind, bytes) in &all {
-        fs::write(folder.join(id(name)), bytes).unwrap();
+        fs::write(file(name), bytes).unwrap();
         let sql = "INSERT INTO attachments VALUES (?1, ?2, '図', ?3, ?4, ?5, 'x')";
         let row = (
             id(name),
@@ -1306,12 +1310,9 @@ fn attachments_are_erased_or_shown() {
         .collect();
     assert_eq!(others, [(id("3"), true), (id("4"), false)]);
     let left: Vec<_> = done.left.iter().map(|left| left.place.clone()).collect();
-    assert_eq!(left, [format!("attachments/{}", id("3"))]);
+    assert_eq!(left, [format!("attachments/{}.png", id("3"))]);
     assert_eq!(one::<i64>(&place, "SELECT first_turn FROM changes"), 1);
-    assert_eq!(
-        fs::read_to_string(folder.join(id("1"))).unwrap(),
-        "a ［消去］ b"
-    );
+    assert_eq!(fs::read_to_string(file("1")).unwrap(), "a ［消去］ b");
 
     let next = Wish {
         continues: Some(done.op.parse().unwrap()),
@@ -1320,7 +1321,7 @@ fn attachments_are_erased_or_shown() {
     };
     let done = writer.redact(next).unwrap().done();
     assert!(!done.pending && done.left.is_empty(), "{done:?}");
-    assert_eq!(fs::read(folder.join(id("3"))).unwrap(), b"");
+    assert_eq!(fs::read(file("3")).unwrap(), b"");
     // 控えの中の、大きさと照合値も合う
     drop(writer);
     let from = RestoreFrom::Here(backups(&place.root).unwrap()[0].id);
@@ -1334,7 +1335,8 @@ fn attachments_are_erased_or_shown() {
         .unwrap();
     for row in rows {
         let (id, bytes, digest): (String, i64, [u8; 32]) = row.unwrap();
-        let now = fs::read(folder.join(&id)).unwrap();
+        let kept = crate::attachments::files_of(&place.root, &id).unwrap();
+        let now = fs::read(&kept[0]).unwrap();
         assert_eq!(
             (now.len() as i64, crate::digest::of(&now)),
             (bytes, digest),

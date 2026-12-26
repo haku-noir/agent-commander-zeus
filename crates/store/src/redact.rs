@@ -34,6 +34,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::json;
 
+use crate::attachments::owner;
 use crate::backup::{BackupFault, BackupInfo, BrokenDb, Files, Plain, broken_dbs, open_plain};
 use crate::db::{Writer, connect_to_read, forms};
 use crate::export::{self, ExportPlace};
@@ -58,6 +59,7 @@ use files::{
     Check, Walk, can_look_at_bytes, in_file, in_use, is_db, look_at_attachments, look_at_results,
     lost, not_known, proof,
 };
+pub(crate) use pending::GONE;
 use pending::{
     Entry, Packed, Stage, compact, keep_told, set, settle_rowless, stored, wait_to_empty_wal,
 };
@@ -357,7 +359,8 @@ impl Redactor {
         let (in_db, named, marked) = (!found.is_empty(), named > 0, marked);
         let (elsewhere, more) = walk.run(|inside| {
             let paper = inside.strip_prefix("attachments/");
-            let paper = paper.and_then(|id| papers.get(id));
+            let paper = paper.and_then(owner);
+            let paper = paper.and_then(|id| papers.get(&id.to_string()));
             // 列で見つかったもの、別に広げて見るもの、使えないと示すもの
             (in_db && is_db(inside))
                 || (named && inside == "exports.json")

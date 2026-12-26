@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::ai::AiValue;
+use crate::attachments::files_of;
 use crate::backup::position;
 use crate::config::DataRoot;
 use crate::db::{Writer, connect_to_read, forms, generation};
@@ -834,8 +835,7 @@ impl Exporting {
                     let id = data["id"].as_str().unwrap_or_default().to_owned();
                     let name = format!("attachments/{id}");
                     // 名前にするので、番号の形でないものは使わない
-                    let from = id.parse::<Ulid>().ok();
-                    let from = from.map(|_| self.store.root().attachments().join(&id));
+                    let from = files_of(self.store.root(), &id)?.into_iter().next();
                     let there = match from.map(fs::read) {
                         Some(Ok(bytes)) => {
                             place(&part.join(&name), &bytes)?;

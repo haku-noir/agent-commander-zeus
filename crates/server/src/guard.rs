@@ -205,13 +205,13 @@ pub fn check_remote(
 /// どちらの口でも付ける応答ヘッダ。UI が外部の資源を読み込めないようにする。
 fn harden(mut response: Response) -> Response {
     let headers = response.headers_mut();
-    headers.insert(
-        "content-security-policy",
-        HeaderValue::from_static(
+    // 添付の答えのように、もっと狭く決めた口は、そのまま
+    headers
+        .entry("content-security-policy")
+        .or_insert(HeaderValue::from_static(
             "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
              connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-        ),
-    );
+        ));
     headers.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
