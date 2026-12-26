@@ -6,6 +6,7 @@ mod actors;
 mod archive;
 mod backups;
 mod checks;
+mod diffs;
 mod folders;
 mod given;
 mod notes;
@@ -49,6 +50,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
     Router::new()
         .merge(archive::router())
         .merge(backups::router())
+        .merge(diffs::router())
         .merge(folders::router())
         .merge(settings::router())
         .merge(notices::router())
