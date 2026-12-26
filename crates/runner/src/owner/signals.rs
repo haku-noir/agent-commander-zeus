@@ -257,6 +257,10 @@ impl Owner {
                 Done::Changed(_) | Done::Recorded => break,
             }
         }
+        if !left.is_empty() {
+            // 読まれなかった差し込みで、準備を通らずに、次の応答が始まった
+            self.renew_values()?;
+        }
         if ours {
             self.shared.went_well(self.who);
         }

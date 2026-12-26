@@ -8,9 +8,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use acz_provider_traits::link::{Token, Unwritten, Wrote};
+use acz_provider_traits::TurnInput;
+use acz_provider_traits::link::{Signal, Token, Unwritten, Wrote};
 use acz_rules::{Op, Source, ThreadId};
-use acz_store::{AiValue, Checked, Content, DataRoot, With, source_file, value_file};
+use acz_runner::{Request, Steered};
+use acz_store::{AiValue, Checked, Content, DataRoot, Ulid, With, source_file, value_file};
 
 use common::play::*;
 use common::puppet::exited;
@@ -109,7 +111,7 @@ fn acz_40_what_the_background_opened_reaches_the_answer_it_begins() {
     play.until_states("completed");
     open(&play.place, "1");
     let own = Token(77);
-    stage.tell(acz_provider_traits::link::Signal::SelfBegan { token: own });
+    stage.tell(Signal::SelfBegan { token: own });
     play.until_states("completed sent");
     assert_eq!(play.place.one(CODEX), "1deny 2deny");
     // 発端も、始まったTurnに替わる。出力より先に替える
@@ -122,6 +124,53 @@ fn acz_40_what_the_background_opened_reaches_the_answer_it_begins() {
     play.until_states("completed completed");
     assert_eq!(play.place.one(OPENED), "1wmh:report/1");
     play.finish();
+}
+
+/// 差し込んだ発言は、応答中のTurnのもの。読まれずに、続けて次の応答になれば、発端も値のファイルも、そのTurnに替わる
+#[test]
+fn a_steer_belongs_to_the_turn_that_reads_it() {
+    for read in [true, false] {
+        let play = play();
+        let (stage, first) = play.answering();
+        open(&play.place, "1");
+        let content = Content {
+            body: Some("差".into()),
+            ..Content::default()
+        };
+        let request = Request {
+            id: Ulid::from_number(1 << 100),
+            name: "x".into(),
+            caller: "wmh:actor/1".into(),
+            input: serde_json::json!({}),
+        };
+        let input = TurnInput::text("差");
+        let steered = play.runner.steer(A, Source::User, content, input, request);
+        assert!(matches!(steered, Ok(Ok(Steered::Written(_)))));
+        let more = stage.steered("差");
+        assert_eq!(origin(&play.place), "1");
+        let last = if read {
+            stage.began(more);
+            stage.completed_with(vec![first, more], None);
+            play.until_states("completed");
+            assert_eq!(origin(&play.place), "1");
+            say(&play.runner, A, "二");
+            stage.sent("二")
+        } else {
+            stage.unread(first, more);
+            stage.began(more);
+            more
+        };
+        stage.text(last, "次の返事。");
+        let words = "SELECT count(*) FROM events WHERE turn = 2 AND kind = 'agent'";
+        play.place.until(words, "1");
+        assert_eq!(origin(&play.place), "2", "{read}");
+        assert_eq!(play.place.one(CODEX), "1deny 2deny");
+        open(&play.place, "2");
+        stage.completed(last);
+        play.until_states("completed completed");
+        assert_eq!(play.place.one(OPENED), "1wmh:report/1 2wmh:report/2");
+        play.finish();
+    }
 }
 
 /// 送れずに待ちに戻したTurnの中身を、前のTurnで読んだことにしない
