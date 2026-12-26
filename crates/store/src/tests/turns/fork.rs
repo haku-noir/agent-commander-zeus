@@ -608,6 +608,11 @@ fn a_secret_erased_after_a_fork_is_erased_from_the_copy() {
     say(&mut writer, forked, "続き");
     let said = carried(&place, forked, &name(forked)).1;
     assert_eq!(said, "鍵は ［消去］ ［消去］ を覚えた");
+    // 秘密を消した後の会話からも分岐でき、消した形が写る
+    let later = fork(&mut writer, A, None).unwrap();
+    assert_eq!(counted(&place, held), "0");
+    say(&mut writer, later, "続き");
+    assert_eq!(carried(&place, later, &name(later)).1, said);
 }
 
 /// 送り直した入力は、送り直した方だけを写す。止めたTurnは、分岐先では続きを始めないものになる
