@@ -1,0 +1,913 @@
+//! `acz backup` と `acz export`（docs/DETAIL.md 11章「控え、復元、書き出し」）。
+//!
+//! 控え、確かめ、書き出しは、サーバーが止まっていれば鍵を取って直に行い、動いていれば頼む。**断りの文と知らせは、
+//! どちらも [`carry_out`] で作る。** 戻すのは、サーバーを止めてから、この端末で行う。一覧は、読むだけなので、鍵を取らない。
+//!
+//! どれも、利用者本人の操作。エージェントの環境からは `needs_person` で断る。
+
+use std::io::{BufRead, IsTerminal, Read};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use acz_os_platform::is_process_alive;
+use acz_store::{
+    BackupAsked, BackupFault, BackupInfo, Backups, DataRoot, Database, EXPORT_NOTICE, ExportError,
+    Exported, Previous, Reader, Reapplied, RestoreDone, RestoreFrom, Restored, Restoring,
+    StoreError, SystemSource, Ulid, Writer, backups, backups_apart, data_form,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::ENV_TOKEN;
+use crate::args::Args;
+use crate::ask::{Warning, given_op, knows_space, symbol};
+use crate::reply::{SPACE, contract, done, no_more};
+use crate::terminal::{Refused, Unanswered, places, post};
+
+/// 控えと書き出しを頼む口。`sky/local.key` の鍵で呼ぶ。
+pub const DATA_PATH: &str = "/terminal/v1/data";
+/// 大きなDBでも、写し終えるまで待つ。
+const LIMIT: Duration = Duration::from_secs(60 * 60);
+/// `--input` で受け取る大きさ。
+const LONGEST: u64 = 64 * 1024;
+
+const USAGE: &str = "使い方:
+  acz backup create --as <担当の参照> [--op <操作ID>]
+  acz backup list
+  acz backup verify <控えの番号>
+  acz backup restore <控えの番号> --as <担当の参照> [--dry-run] [--accept-loss] [--op <操作ID>] [--only acz]
+  acz backup restore --place <控えの本体のファイル> --as <担当の参照> …   ほかの場所へ写した控えから戻す
+  acz export --to <まだないフォルダ> --as <担当の参照> [--op <操作ID>]
+どれにも [--space main] [--data <データの根元>] [--json] を付けられる。
+`--input <ファイル>` か `--input -` で、`to`、`backup`、`place`、`accept_loss` をJSONで渡すこともできる。
+  --dry-run       戻さずに、何が起きるかを見る
+  --accept-loss   控えの後に消したものと、送れなくしたものが、すべては分からないまま戻す
+戻すのは、サーバーを止めてから行う。";
+
+/// サーバーに頼む中身。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "what", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Ask {
+    Create {
+        operation: String,
+        by: String,
+    },
+    Verify {
+        backup: String,
+    },
+    Export {
+        operation: String,
+        by: String,
+        to: PathBuf,
+    },
+}
+
+/// 答え。断るときも、この形で返す。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply {
+    Done {
+        data: Value,
+        warnings: Vec<Warning>,
+    },
+    Refused {
+        code: String,
+        message: String,
+        /// 足りないか、直す項目の名前。
+        missing: Vec<String>,
+        /// 続けて行うとよい操作。
+        next: Vec<String>,
+    },
+}
+
+fn refused(code: &str, message: impl Into<String>) -> Reply {
+    Reply::Refused {
+        code: code.into(),
+        message: message.into(),
+        missing: vec![],
+        next: vec![],
+    }
+}
+
+fn told(data: Value) -> Reply {
+    Reply::Done {
+        data,
+        warnings: vec![],
+    }
+}
+
+/// 書き込みの口を使う所。サーバーでは実行係、止まっていれば自分で開いた口。
+pub trait Holder {
+    /// `None` なら、サーバーを始めているか、止めている途中。
+    fn writer<T>(&mut self, work: impl FnOnce(&mut Writer) -> T) -> Option<T>;
+}
+
+impl Holder for Writer {
+    fn writer<T>(&mut self, work: impl FnOnce(&mut Writer) -> T) -> Option<T> {
+        Some(work(self))
+    }
+}
+
+/// 頼まれたことを行う。`user` は、設定に結んである利用者の担当。`fault` は、保存の失敗を記録する口。
+/// 写すのは、書き込みの口を放してから行うので、その間も会話は続けられる。
+pub fn carry_out(
+    ask: Ask,
+    user: Option<&str>,
+    holder: &mut impl Holder,
+    fault: &dyn Fn(&StoreError),
+) -> Reply {
+    let done = match ask {
+        Ask::Create { operation, by } => create(&operation, &by, user, holder),
+        Ask::Verify { backup } => verify(&backup, holder),
+        Ask::Export { operation, by, to } => export(&operation, &by, &to, user, holder),
+    };
+    answered(done, fault)
+}
+
+fn answered(done: Result<Reply, Why>, fault: &dyn Fn(&StoreError)) -> Reply {
+    done.unwrap_or_else(|why| match why {
+        Why::Say(reply) => reply,
+        Why::Store(error) => {
+            fault(&error);
+            refused(error.code(), stored(&error))
+        }
+        Why::Stopping => refused("unavailable", "サーバーを始めているか、止めている途中"),
+    })
+}
+
+enum Why {
+    Say(Reply),
+    Store(StoreError),
+    Stopping,
+}
+
+impl From<StoreError> for Why {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+/// 操作IDと、操作する人。
+fn who(operation: &str, by: &str, user: Option<&str>) -> Result<Ulid, Why> {
+    let op = operation
+        .parse()
+        .map_err(|_| Why::Say(refused("invalid_input", "`--op` は、26文字のULIDで書く")))?;
+    actor(by, user).map_err(|why| Why::Say(refused(why.0, why.1)))?;
+    Ok(op)
+}
+
+fn actor(by: &str, user: Option<&str>) -> Result<(), Refused> {
+    let named = by.strip_prefix("wmh:actor/");
+    if named.and_then(|id| id.parse::<Ulid>().ok()).is_none() {
+        let say = "`--as` は、`wmh:actor/<26文字のULID>` の形で書く";
+        return Err(Refused("invalid_input", say.into()));
+    }
+    if user.is_some_and(|user| user != by) {
+        let say = "行えるのは、設定に結んである利用者だけ。`--as` に、その担当を書く";
+        return Err(Refused("not_permitted", say.into()));
+    }
+    Ok(())
+}
+
+fn create(
+    operation: &str,
+    by: &str,
+    user: Option<&str>,
+    holder: &mut impl Holder,
+) -> Result<Reply, Why> {
+    let op = who(operation, by, user)?;
+    let asked = holder.writer(|writer| writer.backup_asked(op, by));
+    let info = match asked.ok_or(Why::Stopping)?? {
+        BackupAsked::New(backup) => backup.finish()?,
+        BackupAsked::Before(info) => *info,
+    };
+    Ok(told(json!({ "backup": shown(&info) })))
+}
+
+fn verify(id: &str, holder: &mut impl Holder) -> Result<Reply, Why> {
+    let checker = holder.writer(|writer| writer.backups());
+    check(id, &checker.ok_or(Why::Stopping)?)
+}
+
+fn check(id: &str, checker: &Backups) -> Result<Reply, Why> {
+    let number = id
+        .parse::<Ulid>()
+        .map_err(|_| Why::Say(refused("invalid_input", "控えの番号は、26文字のULIDで書く")))?;
+    let problems = match checker.verify(number) {
+        Ok(0) => Ok(vec![]),
+        // 欠けている結果があっても、控えからは戻せる
+        Ok(lost) => Ok(vec![format!(
+            "大きなツールの結果の全文が{lost}件、欠けているか壊れている"
+        )]),
+        Err(StoreError::BackupUnusable(fault)) => Err(fault),
+        Err(StoreError::NoBackup) => {
+            return Err(Why::Say(refused("not_found", "この番号の控えはない")));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let listed = checker.list()?.into_iter().find(|one| one.id == number);
+    let backup = match listed.map(|one| one.info) {
+        Some(Ok(info)) => shown(&info),
+        _ => json!({ "id": id, "place": place_of(id) }),
+    };
+    let good = problems.is_ok();
+    let problems = problems.unwrap_or_else(|fault: BackupFault| vec![fault.to_string()]);
+    Ok(told(
+        json!({ "backup": backup, "good": good, "problems": problems }),
+    ))
+}
+
+fn export(
+    operation: &str,
+    by: &str,
+    to: &Path,
+    user: Option<&str>,
+    holder: &mut impl Holder,
+) -> Result<Reply, Why> {
+    let op = who(operation, by, user)?;
+    let refuse = |error: ExportError| match error {
+        ExportError::Store(error) => Why::Store(error),
+        error => Why::Say(Reply::Refused {
+            code: error.code().into(),
+            message: error.to_string(),
+            missing: vec!["to".into()],
+            next: vec![],
+        }),
+    };
+    let started = holder.writer(|writer| {
+        if let Some(before) = writer.exported_before(op, to)? {
+            return Ok(Err(before));
+        }
+        writer.start_export(to).map(Ok)
+    });
+    let done = match started.ok_or(Why::Stopping)?.map_err(refuse)? {
+        Ok(exporting) => exporting.for_op(op).finish().map_err(refuse)?,
+        Err(before) => before,
+    };
+    Ok(told(written(&done)))
+}
+
+fn written(done: &Exported) -> Value {
+    json!({
+        "place": done.place,
+        "at": done.at,
+        "schema": data_form(),
+        "objects": done.counts.values().sum::<u64>(),
+        // ACZの書き出しはフォルダなので、大きさと照合値は、中の `acz.jsonl` のもの
+        "bytes": done.bytes,
+        "sha256": done.sha256,
+        "counts": done.counts,
+        "results": done.results,
+        "attachments": done.attachments,
+        "lost": done.lost,
+        "notice": EXPORT_NOTICE,
+    })
+}
+
+fn place_of(id: &str) -> String {
+    format!("backup/{id}.sqlite3.gz")
+}
+
+/// 控えの一件。場所は、データの根元の `sky/` から見たもの。
+fn shown(info: &BackupInfo) -> Value {
+    let count = |table: &str| info.counts.get(table).copied().unwrap_or(0);
+    json!({
+        "id": info.id,
+        "at": info.at,
+        "by": info.by,
+        "place": place_of(&info.id),
+        "schema": info.form,
+        "position": format!("{}:{}", info.generation, info.position),
+        "objects": info.counts.values().sum::<u64>(),
+        "reason": info.reason,
+        "threads": count("threads"),
+        "turns": count("turns"),
+    })
+}
+
+/// 控えの一覧。新しい順。
+fn list(root: &DataRoot) -> Result<Value, StoreError> {
+    let (mut good, mut unusable) = (vec![], vec![]);
+    for one in backups(root)?.into_iter().rev() {
+        match one.info {
+            Ok(info) => good.push(shown(&info)),
+            Err(fault) => {
+                let id = one.id.to_string();
+                let place = place_of(&id);
+                unusable.push(json!({ "id": id, "place": place, "problem": fault.to_string() }));
+            }
+        }
+    }
+    Ok(json!({ "backups": good, "unusable": unusable }))
+}
+
+/// DBの誤りの文には、場所や中身が入り得るので、決まった文の誤りのほかは、記号ごとの文にする。
+fn stored(error: &StoreError) -> String {
+    use StoreError as E;
+    match error {
+        E::Busy => "ほかの操作がデータを使っている。時間を置いて、もう一度行う".into(),
+        E::Restoring
+        | E::Missing
+        | E::Damaged
+        | E::NotAcz
+        | E::TooNew { .. }
+        | E::OldForm
+        | E::OpMismatch
+        | E::NumbersUsedUp
+        | E::ClockBehind
+        | E::BackupRunning
+        | E::NoBackup
+        | E::BackupUnusable(_)
+        | E::InUse
+        | E::LossNotAccepted(_)
+        | E::NotRestored(_) => error.to_string(),
+        _ => match error.code() {
+            "unavailable" => "データを開けない。データの根元の指定を確かめる".into(),
+            _ => "終えられなかった。データの置き場所の空きと権限を確かめる".into(),
+        },
+    }
+}
+
+/// `acz backup` か `acz export` の呼び出しなら、行う。
+pub fn run(args: &[String]) -> Option<ExitCode> {
+    let args = Args::split(args);
+    let operation = match args.words.first() {
+        Some(&"backup") => args.words.get(1).copied().unwrap_or_default(),
+        Some(&"export") => "export",
+        _ => return None,
+    };
+    if args.has("--help") || args.has("-h") {
+        println!("{USAGE}");
+        return Some(ExitCode::SUCCESS);
+    }
+    let mut op = None;
+    let answer = asked(&args, operation, &mut op).unwrap_or_else(|why| refused(why.0, why.1));
+    Some(show(&args, operation, op, answer))
+}
+
+fn invalid(say: &str) -> Refused {
+    Refused("invalid_input", format!("{say}\n{USAGE}"))
+}
+
+/// `op` には、変える操作の操作IDが決まったら入れる。断るときにも返すため。
+fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Reply, Refused> {
+    let given = args.value("--op").map(|_| given_op(args)).transpose()?;
+    *op = given;
+    if !knows_space(args) {
+        return Err(Refused("unsupported", "領域は `main` だけを扱う".into()));
+    }
+    let reader = std::env::var_os("ACZ_FOR").filter(|value| !value.is_empty());
+    if std::env::var_os(ENV_TOKEN).is_some() || reader.is_some_and(|reader| reader != "human") {
+        let say = "控え、復元、書き出しは、利用者だけが行えます。自分の端末から行ってください";
+        return Err(Refused("needs_person", say.into()));
+    }
+    let (own, words): (&[&str], usize) = match operation {
+        "create" => (&["--as", "--op", "--input"], 2),
+        "list" => (&[], 2),
+        "verify" => (&[], 3),
+        "restore" => (
+            &[
+                "--as",
+                "--op",
+                "--input",
+                "--dry-run",
+                "--accept-loss",
+                "--place",
+                "--only",
+            ],
+            3,
+        ),
+        "export" => (&["--as", "--op", "--input", "--to"], 1),
+        _ => return Err(invalid("`backup` の後は、create、list、verify、restore")),
+    };
+    if args.has("--dry-run") && operation != "restore" {
+        let say = "`--dry-run` は、`backup restore` だけで使える";
+        return Err(Refused("unsupported", say.into()));
+    }
+    let known = [own, &["--space", "--data", "--json"]].concat();
+    args.check(&known, USAGE)?;
+    if args.words.len() > words {
+        return Err(invalid("余分な語がある"));
+    }
+    let input = input(args)?;
+    let data = args.value("--data").map(PathBuf::from);
+    let by = || {
+        args.value("--as")
+            .ok_or_else(|| invalid("`--as` で、操作する人の担当を書く"))
+    };
+    let mut change = || -> Result<Ulid, Refused> {
+        let found = match given {
+            Some(found) => found,
+            None => given_op(args)?,
+        };
+        eprintln!("op: {found}");
+        *op = Some(found);
+        Ok(found)
+    };
+    match operation {
+        "list" => {
+            let root = places(data)?.data.at;
+            let listed = list(&root).map_err(|error| Refused(error.code(), stored(&error)))?;
+            Ok(told(listed))
+        }
+        "verify" => {
+            let backup = args.words.get(2);
+            let backup = backup.ok_or_else(|| invalid("控えの番号を書く"))?;
+            let ask = Ask::Verify {
+                backup: (*backup).into(),
+            };
+            carry(data, ask)
+        }
+        "create" => {
+            let by = by()?.into();
+            let operation = change()?.to_string();
+            carry(data, Ask::Create { operation, by })
+        }
+        "export" => {
+            let to = args.value("--to").map(str::to_owned).or(input.to);
+            let to = to.ok_or_else(|| invalid("`--to` で、書き出し先を書く"))?;
+            // 頼む先は、別のフォルダで動いている
+            let to = std::path::absolute(to).map_err(|_| invalid("`--to` を読めない"))?;
+            let by = by()?.into();
+            let operation = change()?.to_string();
+            carry(data, Ask::Export { operation, by, to })
+        }
+        _ => {
+            if args.value("--only").is_some_and(|only| only != "acz") {
+                let say = "この版で戻せるのは、ACZだけ";
+                return Err(Refused("unsupported", say.into()));
+            }
+            let place = args.value("--place").map(str::to_owned).or(input.place);
+            let number = args
+                .words
+                .get(2)
+                .map(|id| (*id).to_owned())
+                .or(input.backup);
+            let from = from(number, place)?;
+            let by = by()?;
+            let dry = args.has("--dry-run");
+            let loss = args.has("--accept-loss") || input.accept_loss;
+            let op = if dry {
+                match given {
+                    Some(found) => found,
+                    None => given_op(args)?,
+                }
+            } else {
+                change()?
+            };
+            let wish = Restoring {
+                op,
+                from: &from,
+                by: Some(by),
+                accept_loss: loss,
+            };
+            restore(data, &wish, dry, args.has("--json"))
+        }
+    }
+}
+
+/// `--input` の中身。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Input {
+    to: Option<String>,
+    backup: Option<String>,
+    place: Option<String>,
+    accept_loss: bool,
+}
+
+fn input(args: &Args<'_>) -> Result<Input, Refused> {
+    let Some(from) = args.value("--input") else {
+        return Ok(Input::default());
+    };
+    let mut text = String::new();
+    let read = match from {
+        "-" => std::io::stdin()
+            .lock()
+            .take(LONGEST)
+            .read_to_string(&mut text),
+        file => {
+            std::fs::File::open(file).and_then(|file| file.take(LONGEST).read_to_string(&mut text))
+        }
+    };
+    read.map_err(|_| invalid("`--input` を読めない"))?;
+    let text = text.trim_start_matches('\u{feff}');
+    serde_json::from_str(text).map_err(|_| invalid("`--input` の形が違う"))
+}
+
+/// どの控えから戻すか。番号か、ほかの場所の本体のファイルの、どちらか一方。
+fn from(number: Option<String>, place: Option<String>) -> Result<RestoreFrom, Refused> {
+    let id = |text: &str| {
+        text.parse::<Ulid>()
+            .map_err(|_| invalid("控えの番号は、26文字のULIDで書く"))
+    };
+    match (number, place) {
+        (Some(number), None) => Ok(RestoreFrom::Here(id(&number)?)),
+        (None, Some(place)) => {
+            let place = std::path::absolute(place).map_err(|_| invalid("`--place` を読めない"))?;
+            let name = place.file_name().and_then(|name| name.to_str());
+            let number = name.and_then(|name| name.strip_suffix(".sqlite3.gz"));
+            let number = number.ok_or_else(|| {
+                invalid("`--place` には、控えの本体（`<番号>.sqlite3.gz`）を書く")
+            })?;
+            let folder = place.parent().map(Path::to_owned).unwrap_or_default();
+            Ok(RestoreFrom::Folder(folder, id(number)?))
+        }
+        _ => Err(invalid("控えの番号か `--place` の、どちらか一方を書く")),
+    }
+}
+
+/// 鍵が取れれば直に行い、取れなければ、動いているサーバーに頼む。
+fn carry(data: Option<PathBuf>, ask: Ask) -> Result<Reply, Refused> {
+    let places = places(data)?;
+    let root = &places.data.at;
+    let here = match &ask {
+        // 控えの確かめは、DBを開かない。DBが壊れているときにこそ要る
+        Ask::Verify { backup } => {
+            backups_apart(root).map(|checker| answered(check(backup, &checker), &|_| {}))
+        }
+        _ => match Writer::open(root, SystemSource) {
+            Ok(mut writer) => {
+                let user = user(root).map_err(|error| Refused(error.code(), stored(&error)))?;
+                let ask = ask.clone();
+                Ok(carry_out(ask, user.as_deref(), &mut writer, &|_| {}))
+            }
+            Err(error) => Err(error),
+        },
+    };
+    match here {
+        Ok(reply) => Ok(reply),
+        // サーバーか、ほかの操作が、鍵を持っている
+        Err(StoreError::Busy) => post(&places, DATA_PATH, Some(&ask), LIMIT).map_err(|why| {
+            let say = match why {
+                Unanswered::Said(why) => return why,
+                Unanswered::NotRunning => return Refused("busy", stored(&StoreError::Busy)),
+                Unanswered::Silent => "サーバーの返事が届かない。行われたか分からない",
+            };
+            let say = format!("{say}。同じ指定と同じ `--op` で、もう一度行う");
+            Refused("unavailable", say)
+        }),
+        Err(error) => Err(Refused(error.code(), stored(&error))),
+    }
+}
+
+/// 設定に結んである、利用者の担当。
+fn user(root: &DataRoot) -> Result<Option<String>, StoreError> {
+    let read = Reader::open(root).map_err(acz_store::OpenError::from);
+    match read.and_then(|reader| reader.user_actor()) {
+        Ok(user) => Ok(user),
+        Err(acz_store::OpenError::Store(error)) => Err(error),
+        Err(_) => Err(StoreError::Damaged),
+    }
+}
+
+fn restore(
+    data: Option<PathBuf>,
+    wish: &Restoring<'_>,
+    dry: bool,
+    json: bool,
+) -> Result<Reply, Refused> {
+    let root = places(data)?.data.at;
+    // DBが壊れていても戻せるように、読めないときは確かめない
+    let user = user(&root).ok().flatten();
+    actor(wish.by.unwrap_or_default(), user.as_deref())?;
+    let rehearse = || acz_store::rehearse_restore(&root, SystemSource, wish);
+    let refuse = |error: StoreError| match error {
+        StoreError::Busy => refused(
+            "busy",
+            "サーバーが動いているか、ほかの操作がデータを使っているので、戻せない。サーバーを起動した端末で Ctrl+C を押して止めてから、もう一度行う",
+        ),
+        StoreError::LossNotAccepted(_) => Reply::Refused {
+            code: error.code().into(),
+            message: stored(&error),
+            missing: vec![],
+            next: vec!["backup restore --accept-loss".into()],
+        },
+        // 選んだ控えが使えないのは、内部の異常ではない
+        StoreError::BackupUnusable(_) => refused("blocked", stored(&error)),
+        error => refused(error.code(), stored(&error)),
+    };
+    let answer = |done: RestoreDone| match done {
+        RestoreDone::First(found) => restored(&found, dry),
+        RestoreDone::Again(before) => match before.result {
+            Some(found) => restored(&found, false),
+            None => told(json!({
+                "backup": { "id": before.backup },
+                "position": format!("{}:{}", before.generation, before.position),
+            })),
+        },
+    };
+    if dry {
+        return Ok(rehearse().map_or_else(refuse, answer));
+    }
+    // 端末で行っているときは、何が起きるかを見せてから、確かめる。済んだ操作の送り直しには、聞かない
+    if !json && std::io::stdin().is_terminal() {
+        match rehearse() {
+            Ok(done @ RestoreDone::Again(_)) => return Ok(answer(done)),
+            Ok(RestoreDone::First(found)) => {
+                if let Reply::Done { data, .. } = restored(&found, true) {
+                    eprintln!("{}", about_restore(&data, true));
+                }
+                eprint!("戻すなら yes と入れる: ");
+                if !confirmed(&mut std::io::stdin().lock()) {
+                    return Ok(refused("blocked", "戻さなかった。何も変えていない"));
+                }
+            }
+            Err(error) => return Ok(refuse(error)),
+        }
+    }
+    Ok(acz_store::restore(&root, SystemSource, wish).map_or_else(refuse, answer))
+}
+
+/// `yes` と入れたときだけ進める。
+fn confirmed(input: &mut impl BufRead) -> bool {
+    let mut line = String::new();
+    input.read_line(&mut line).is_ok() && line.trim() == "yes"
+}
+
+/// 戻した結果。`dry` なら、戻すと起きること。
+fn restored(found: &Restored, dry: bool) -> Reply {
+    let thread = |id: &String| format!("acz:thread/{id}");
+    let count = |of: fn(&Reapplied) -> u64| found.reapplied.iter().map(of).sum::<u64>();
+    let reapplied = json!({
+        "visibility": count(|one| u64::from(matches!(one, Reapplied::Value { .. }))),
+        "redacted": count(|one| {
+            u64::from(matches!(one, Reapplied::Erased { .. } | Reapplied::Talk { .. }))
+        }),
+        "frozen": count(|one| u64::from(matches!(one, Reapplied::Frozen { .. }))),
+        "push_denied": count(|one| u64::from(matches!(one, Reapplied::PushDenied { .. }))),
+        "browsers": count(|one| u64::from(matches!(one, Reapplied::Browser { .. }))),
+        "settings": count(|one| match one {
+            Reapplied::Settings { count, .. } => *count,
+            _ => 0,
+        }),
+        "actors": count(|one| u64::from(matches!(one, Reapplied::Actor { .. }))),
+    });
+    let previous = match &found.previous {
+        Previous::Backup(id) => Some(place_of(id)),
+        Previous::Broken(id) => Some(format!("broken-{id}")),
+        Previous::None => None,
+    };
+    let position = (!dry).then(|| format!("{}:{}", found.generation, found.position));
+    let turns = found
+        .lost_turns
+        .iter()
+        .map(|one| json!({ "thread": thread(&one.thread), "first": one.first, "last": one.last }));
+    let mut data = json!({
+        "backup": shown(&found.backup),
+        "position": position,
+        "numbers": if found.skipped { "skipped" } else { "carried" },
+        "reapplied": reapplied,
+        "previous_place": previous,
+        "complete": found.unsure.is_none(),
+        "lost_threads": found.lost_threads.iter().map(thread).collect::<Vec<_>>(),
+        "lost_turns": turns.collect::<Vec<_>>(),
+        "lost_results": found.lost_results.len(),
+        "changed": found.changed,
+        "repositories": found.repositories,
+        "unsure": found.unsure.map(|one| one.to_string()),
+    });
+    if dry {
+        data["database"] = json!(found.database);
+        data["resync"] = json!(true);
+    } else {
+        // 戻したDBには残らないので、ここで示す。番号は、別のプロセスに使い回されていることもある
+        let alive = found.processes.iter().map(|one| one.0);
+        let alive = alive.filter(|pid| is_process_alive(*pid));
+        data["processes_left"] = json!(alive.collect::<Vec<_>>());
+    }
+    let mut warnings = vec![];
+    if found.database != Database::Readable {
+        warnings.push(Warning {
+            code: "restore_may_miss".into(),
+            message: "今のDBが読めない。控えの場所の記録に書けなかったことがあれば、当て直せない"
+                .into(),
+            reference: None,
+        });
+    }
+    Reply::Done { data, warnings }
+}
+
+/// 端末に出す、戻すときの説明。
+fn about_restore(data: &Value, dry: bool) -> String {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let list = |key: &str| data[key].as_array().cloned().unwrap_or_default();
+    let backup = &data["backup"];
+    let head = match dry {
+        true => "次の控えから戻すと、こうなる（まだ何も変えていない）",
+        false => "次の控えから戻した",
+    };
+    let mut lines = vec![format!(
+        "{head}: {}（{} に作成）",
+        text(&backup["id"]),
+        text(&backup["at"])
+    )];
+    let threads = list("lost_threads");
+    if !threads.is_empty() {
+        lines.push(format!(
+            "残らない会話（控えの後に作った）: {}件",
+            threads.len()
+        ));
+        lines.extend(threads.iter().map(|one| format!("  {}", text(one))));
+    }
+    let turns = list("lost_turns");
+    if !turns.is_empty() {
+        lines.push("失われる応答の番号:".into());
+        lines.extend(turns.iter().map(|one| {
+            format!(
+                "  {} の {}番から{}番",
+                text(&one["thread"]),
+                one["first"],
+                one["last"]
+            )
+        }));
+    }
+    let count = |key: &str| data["reapplied"][key].as_u64().unwrap_or(0);
+    let again: Vec<String> = [
+        ("visibility", "送れる先を厳しくしたもの"),
+        ("redacted", "消した会話と文"),
+        ("frozen", "凍結"),
+        ("push_denied", "pushの禁止"),
+        ("browsers", "外したブラウザ"),
+        ("settings", "守りの設定"),
+        ("actors", "担当"),
+    ]
+    .into_iter()
+    .filter(|(key, _)| count(key) > 0)
+    .map(|(key, name)| format!("{name} {}件", count(key)))
+    .collect();
+    if !again.is_empty() {
+        lines.push(format!("当て直すもの: {}", again.join("、")));
+    }
+    let changed: Vec<String> = list("changed")
+        .iter()
+        .map(|one| table_name(&text(one)).to_owned())
+        .collect();
+    if !changed.is_empty() {
+        lines.push(format!(
+            "控えの後に変わっていた設定（控えの時点に戻るので、見直す）: {}",
+            changed.join("、")
+        ));
+    }
+    let repositories = list("repositories").len();
+    if repositories > 0 {
+        lines.push(format!(
+            "公開の区分とpushの方針を、選び直すリポジトリ: {repositories}件"
+        ));
+    }
+    if let Some(results) = data["lost_results"].as_u64().filter(|n| *n > 0) {
+        lines.push(format!("全文が欠けている、ツールの結果: {results}件"));
+    }
+    lines.push(match data["numbers"].as_str() {
+        Some("skipped") => "番号: 使い回さないように、先へ飛ぶ".into(),
+        _ => "番号: 今の続きになる".into(),
+    });
+    if let Some(unsure) = data["unsure"].as_str() {
+        lines.push(format!(
+            "控えの後に消したものと、送れなくしたものは、すべては分からない（{unsure}）"
+        ));
+        if dry {
+            lines.push("承知の上で戻すなら、`--accept-loss` を付ける".into());
+        }
+    }
+    let left = list("processes_left");
+    if !left.is_empty() {
+        let numbers: Vec<_> = left.iter().map(Value::to_string).collect();
+        lines.push(format!(
+            "戻す前に動いていたプロセスが、残っているかもしれない（番号 {}）。終わっているか確かめる",
+            numbers.join("、")
+        ));
+    }
+    if let Some(previous) = data["previous_place"].as_str() {
+        lines.push(format!("戻す前の内容: {previous}"));
+    }
+    if !dry {
+        lines.push("会話はすべて止めてある。サーバーを起動して、画面で確かめて続ける".into());
+    }
+    lines.join("\n")
+}
+
+/// 表の名前を、利用者の言葉にする。
+fn table_name(table: &str) -> &'static str {
+    match table {
+        "scan_words" => "検査で探す語",
+        "tool_classes" => "道具の分類",
+        "path_rules" => "送らない場所",
+        "profile_versions" => "役割の権限",
+        "settings" => "全体の設定",
+        "thread_actors" => "担当の結び付き",
+        _ => "そのほかの設定",
+    }
+}
+
+/// `--json` を付けないときの、人向けの出力。
+fn words(operation: &str, data: &Value, dry: bool) -> String {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let list = |key: &str| data[key].as_array().cloned().unwrap_or_default();
+    let line = |one: &Value| {
+        format!(
+            "{}  {}  会話{}  応答{}",
+            text(&one["id"]),
+            text(&one["at"]),
+            one["threads"],
+            one["turns"]
+        )
+    };
+    match operation {
+        "create" => format!("控えを作った: {}", line(&data["backup"])),
+        "list" => {
+            let mut lines: Vec<String> = list("backups").iter().map(line).collect();
+            lines.extend(
+                list("unusable").iter().map(|one| {
+                    format!("{}  使えない: {}", text(&one["id"]), text(&one["problem"]))
+                }),
+            );
+            match lines.is_empty() {
+                true => "控えはない".into(),
+                false => lines.join("\n"),
+            }
+        }
+        "verify" => {
+            let head = match data["good"].as_bool() {
+                Some(true) => "この控えは使える",
+                _ => "この控えは使えない",
+            };
+            let problems = list("problems").iter().map(&text).collect::<Vec<_>>();
+            [vec![head.to_owned()], problems].concat().join("\n")
+        }
+        "export" => {
+            let mut lines = vec![
+                format!(
+                    "書き出した: {}（{}件）",
+                    text(&data["place"]),
+                    data["objects"]
+                ),
+                text(&data["notice"]),
+            ];
+            let lost = list("lost").len();
+            if lost > 0 {
+                lines.push(format!("失われたか壊れていて、写せなかったもの: {lost}件"));
+            }
+            lines.join("\n")
+        }
+        _ => about_restore(data, dry),
+    }
+}
+
+fn show(args: &Args<'_>, operation: &str, op: Option<Ulid>, reply: Reply) -> ExitCode {
+    let json = args.has("--json");
+    match reply {
+        Reply::Done { data, warnings } => {
+            if json {
+                println!("{}", done(op, &data, &warnings, &no_more()));
+                return ExitCode::SUCCESS;
+            }
+            println!("{}", words(operation, &data, args.has("--dry-run")));
+            for one in &warnings {
+                eprintln!("{}: {}", one.code, one.message);
+            }
+            ExitCode::SUCCESS
+        }
+        Reply::Refused {
+            code,
+            message,
+            missing,
+            next,
+        } => {
+            let why = Refused(symbol(&code), message);
+            if json {
+                let answer = json!({
+                    "contract": contract(), "ok": false,
+                    "space": knows_space(args).then_some(SPACE),
+                    "op": op.map(|op| op.to_string()),
+                    "error": {
+                        "code": why.0, "message": why.1, "rule": Value::Null,
+                        "refs": [], "missing": missing, "next": next,
+                    },
+                });
+                println!("{answer}");
+            } else {
+                eprintln!("{}: {}", why.0, why.1);
+            }
+            why.exit().into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_yes_goes_on() {
+        for (typed, goes) in [
+            ("yes\n", true),
+            (" yes \r\n", true),
+            ("y\n", false),
+            ("", false),
+        ] {
+            assert_eq!(confirmed(&mut typed.as_bytes()), goes, "{typed:?}");
+        }
+    }
+}

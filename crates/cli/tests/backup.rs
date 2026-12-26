@@ -1,0 +1,270 @@
+//! `acz backup` と `acz export` を、本物の `acz` を起こして確かめる。サーバーは動いていない。会話は架空。
+
+mod world;
+
+use std::fs;
+use std::process::{Command, Stdio};
+
+use acz_store::{SystemSource, Writer};
+use serde_json::{Value, json};
+use world::{ALLOW, LEAD, World, at, id};
+
+const USER: &str = "wmh:actor/01QAP30VM0M9AH7HZ0YVNAG2HK";
+const OTHER: &str = "wmh:actor/01QAP386009DMAPE27ZVD7TV32";
+const OP: &str = "01QAP8QZ00M6V3H9Q2E7J5S0YD";
+const BACK: &str = "01QAP8QZ008RD88JRDCYAPSZCP";
+
+struct Said {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+
+impl Said {
+    #[track_caller]
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.out).unwrap_or_else(|_| panic!("{} {}", self.out, self.err))
+    }
+
+    #[track_caller]
+    fn data(&self) -> Value {
+        let answer = self.json();
+        assert_eq!(answer["ok"], true, "{answer} {}", self.err);
+        answer["data"].clone()
+    }
+
+    #[track_caller]
+    fn error(&self) -> (String, i32) {
+        let answer = self.json();
+        let code = answer["error"]["code"].as_str();
+        let code = code.unwrap_or_else(|| panic!("{answer}"));
+        (code.into(), self.code.unwrap())
+    }
+}
+
+fn run(world: &World, env: &[(&str, &str)], args: &[&str]) -> Said {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_acz"));
+    command.args(args).current_dir(world.path());
+    for name in ["ACZ_FOR", "ACZ_AI", "ACZ_TOKEN", "ACZ_URL"] {
+        command.env_remove(name);
+    }
+    command
+        .env("ACZ_DATA", world.root.path())
+        .env("ACZ_CONFIG", world.path())
+        .envs(env.iter().copied())
+        .stdin(Stdio::null());
+    let out = command.output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    Said {
+        code: out.status.code(),
+        out: text(out.stdout),
+        err: text(out.stderr),
+    }
+}
+
+#[track_caller]
+fn acz(world: &World, args: &[&str]) -> Said {
+    run(world, &[], &[args, &["--json"]].concat())
+}
+
+fn create(world: &World, more: &[&str]) -> Value {
+    let args = [&["backup", "create", "--as", USER], more].concat();
+    acz(world, &args).data()["backup"].clone()
+}
+
+/// 控えの後に作った会話
+fn added(world: &World) -> String {
+    let new = id(7001);
+    world.run(&format!(
+        "INSERT INTO threads (id, title, workspace_id, profile_id, ai, created_at)
+             SELECT '{new}', '控えの後', workspace_id, profile_id, '{ALLOW}', '{0}' FROM threads
+             WHERE id = '{LEAD}'",
+        at(11, 0)
+    ));
+    new
+}
+
+fn threads(world: &World) -> i64 {
+    let conn = rusqlite::Connection::open(world.root.sky().join("acz.sqlite3")).unwrap();
+    let sql = "SELECT count(*) FROM threads";
+    conn.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+#[test]
+fn a_backup_is_made_once_listed_and_checked() {
+    let world = World::new();
+    let made = acz(&world, &["backup", "create", "--as", USER, "--op", OP]);
+    assert!(made.err.contains(&format!("op: {OP}")), "{}", made.err);
+    let backup = made.data()["backup"].clone();
+    let number = backup["id"].as_str().unwrap().to_owned();
+    assert_eq!(backup["by"], USER);
+    assert_eq!(backup["reason"], "asked");
+    assert_eq!(backup["place"], format!("backup/{number}.sqlite3.gz"));
+    assert_eq!(backup["threads"].as_i64(), Some(threads(&world)));
+    // 同じ操作IDの送り直しは、同じ控え
+    assert_eq!(create(&world, &["--op", OP]), backup);
+    let other = acz(&world, &["backup", "create", "--as", OTHER, "--op", OP]);
+    // 設定に利用者の担当があるので、ほかの担当は受けない
+    assert_eq!(other.error(), ("not_permitted".into(), 1));
+
+    let list = acz(&world, &["backup", "list"]).data();
+    assert_eq!(list["backups"], json!([backup]));
+    let checked = acz(&world, &["backup", "verify", &number]).data();
+    assert_eq!(
+        (&checked["good"], &checked["problems"]),
+        (&json!(true), &json!([]))
+    );
+    let shown = run(&world, &[], &["backup", "list"]);
+    assert!(
+        shown.out.contains(&number) && shown.out.contains("会話"),
+        "{}",
+        shown.out
+    );
+    let none = acz(&world, &["backup", "verify", &id(1)]);
+    assert_eq!(none.error(), ("not_found".into(), 1));
+
+    // DBが壊れていても、一覧と確かめはできる
+    fs::write(world.root.sky().join("acz.sqlite3"), "壊れている").unwrap();
+    let list = acz(&world, &["backup", "list"]).data();
+    assert_eq!(list["backups"][0]["id"], number.as_str());
+    let checked = acz(&world, &["backup", "verify", &number]).data();
+    assert_eq!(checked["good"], true);
+    // 控えの本体が変われば、使えないと答える
+    let body = world
+        .root
+        .sky()
+        .join("backup")
+        .join(format!("{number}.sqlite3.gz"));
+    let mut bytes = fs::read(&body).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    fs::write(&body, bytes).unwrap();
+    let checked = acz(&world, &["backup", "verify", &number]).data();
+    assert_eq!(checked["good"], false, "{checked}");
+    assert_eq!(checked["problems"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn a_restore_is_tried_first_and_done_once() {
+    let world = World::new();
+    let number = create(&world, &[])["id"].as_str().unwrap().to_owned();
+    let new = added(&world);
+    let before = threads(&world);
+
+    let base = ["backup", "restore", &number, "--as", USER, "--op", BACK];
+    let tried = acz(&world, &[&base[..], &["--dry-run"]].concat()).data();
+    assert_eq!(threads(&world), before);
+    assert_eq!(tried["database"], "readable");
+    assert_eq!(tried["resync"], true);
+    assert_eq!(tried["complete"], true);
+    assert_eq!(
+        (&tried["position"], &tried["previous_place"]),
+        (&Value::Null, &Value::Null)
+    );
+    let thread = format!("acz:thread/{new}");
+    assert_eq!(tried["lost_threads"], json!([thread]));
+    let shown = run(&world, &[], &[&base[..], &["--dry-run"]].concat());
+    assert!(shown.out.contains("まだ何も変えていない"), "{}", shown.out);
+    assert!(shown.out.contains(&thread), "{}", shown.out);
+
+    let done = acz(&world, &base).data();
+    assert_eq!(threads(&world), before - 1);
+    assert_eq!(done["lost_threads"], tried["lost_threads"]);
+    assert!(done["position"].is_string() && done["previous_place"].is_string());
+    assert!(done.get("database").is_none());
+    // 送り直しは、戻し直さずに、同じ結果を返す
+    added(&world);
+    assert_eq!(acz(&world, &base).data(), done);
+    assert_eq!(threads(&world), before);
+    let only = acz(
+        &world,
+        &["backup", "restore", &number, "--as", USER, "--only", "wmh"],
+    );
+    assert_eq!(only.error(), ("unsupported".into(), 2));
+}
+
+/// ほかの場所へ写した控えからも戻せる。`--input` でも渡せる
+#[test]
+fn a_backup_copied_elsewhere_can_be_given() {
+    let world = World::new();
+    let number = create(&world, &[])["id"].as_str().unwrap().to_owned();
+    let away = world.path().join("away");
+    fs::create_dir(&away).unwrap();
+    for kind in ["sqlite3.gz", "json"] {
+        let name = format!("{number}.{kind}");
+        fs::rename(
+            world.root.sky().join("backup").join(&name),
+            away.join(&name),
+        )
+        .unwrap();
+    }
+    let place = format!("away/{number}.sqlite3.gz");
+    let input = world.path().join("in.json");
+    fs::write(&input, json!({ "place": place }).to_string()).unwrap();
+    let base = ["backup", "restore", "--as", USER];
+    // 移したので、ここにはない
+    let here = acz(&world, &[&base[..], &[&number]].concat());
+    assert_eq!(here.error(), ("not_found".into(), 1));
+    let both = acz(&world, &[&base[..], &[&number, "--place", &place]].concat());
+    assert_eq!(both.error(), ("invalid_input".into(), 2));
+    let done = acz(&world, &[&base[..], &["--input", "in.json"]].concat()).data();
+    assert_eq!(done["backup"]["id"], number.as_str());
+}
+
+#[test]
+fn an_export_goes_to_a_new_folder_and_is_answered_again() {
+    let world = World::new();
+    let base = ["export", "--to", "out", "--as", USER, "--op", OP];
+    let done = acz(&world, &base).data();
+    let folder = world.path().join("out");
+    let lines = fs::read(folder.join("acz.jsonl")).unwrap();
+    assert_eq!(done["bytes"].as_u64(), Some(lines.len() as u64));
+    assert_eq!(done["sha256"].as_str().map(str::len), Some(64));
+    assert!(done["objects"].as_u64() > Some(0));
+    assert_eq!(acz(&world, &base).data(), done);
+
+    let again = acz(&world, &["export", "--to", "out", "--as", USER]);
+    assert_eq!(again.error(), ("invalid_input".into(), 2));
+    assert_eq!(again.json()["error"]["missing"], json!(["to"]));
+    let inside = world.root.path().join("out").to_string_lossy().into_owned();
+    let inside = acz(&world, &["export", "--to", &inside, "--as", USER]);
+    assert_eq!(inside.error(), ("invalid_input".into(), 2));
+}
+
+/// どれも利用者だけ。`--dry-run` は、戻すときだけ。サーバーがないのに、ほかが鍵を持っていれば、断る
+#[test]
+fn who_may_ask_and_when() {
+    let world = World::new();
+    let number = create(&world, &[])["id"].as_str().unwrap().to_owned();
+    let all: [&[&str]; 5] = [
+        &["backup", "create", "--as", USER],
+        &["backup", "list"],
+        &["backup", "verify", &number],
+        &["backup", "restore", &number, "--as", USER],
+        &["export", "--to", "out", "--as", USER],
+    ];
+    for args in all {
+        let args = [args, &["--json"]].concat();
+        for env in [("ACZ_TOKEN", "x"), ("ACZ_FOR", "ai:claude")] {
+            let got = run(&world, &[env], &args);
+            assert_eq!(got.error(), ("needs_person".into(), 1), "{args:?} {env:?}");
+        }
+    }
+    assert!(!world.path().join("out").exists());
+    for args in [all[0], all[1], all[4]] {
+        let got = acz(&world, &[args, &["--dry-run"]].concat());
+        assert_eq!(got.error(), ("unsupported".into(), 2), "{args:?}");
+    }
+    let nameless = acz(&world, &["backup", "create"]);
+    assert_eq!(nameless.error(), ("invalid_input".into(), 2));
+
+    let held = Writer::open(&world.root, SystemSource).unwrap();
+    for args in [all[0], all[2], all[3], all[4]] {
+        let got = acz(&world, args);
+        assert_eq!(got.error(), ("busy".into(), 3), "{args:?} {}", got.out);
+    }
+    let told = acz(&world, all[3]).json()["error"]["message"].clone();
+    assert!(told.as_str().unwrap().contains("Ctrl+C"), "{told}");
+    acz(&world, all[1]).data();
+    drop(held);
+}

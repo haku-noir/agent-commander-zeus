@@ -54,6 +54,18 @@ target/release/acz open
 - データの場所は `--data <場所>` か環境変数 `ACZ_DATA` で、設定のフォルダは `ACZ_CONFIG` で変えられる。設定の例は [acz.example.toml](acz.example.toml)。
 - `--create` は開発のための入口で、初めの設定の画面ができるまでの間だけ使う。
 
+## 控えと書き出し
+
+```sh
+target/release/acz backup create --as wmh:actor/<ID>        # 控えを作る
+target/release/acz backup list                              # 控えの一覧
+target/release/acz backup verify <控えの番号>               # 使えるかを確かめる
+target/release/acz backup restore <控えの番号> --as wmh:actor/<ID> --dry-run   # 戻すと何が起きるか
+target/release/acz export --to <まだないフォルダ> --as wmh:actor/<ID>          # 全部の会話を書き出す
+```
+
+戻すときは、サーバーを止めてから、`--dry-run` を外して行う。くわしくは `acz backup --help`。
+
 ## 文書
 
 | 文書 | 内容 |

@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use acz_cli::{
-    asks, fault, letters, note, now, read, redact, terminal, threads, version, workspaces,
+    asks, backup, fault, letters, note, now, read, redact, terminal, threads, version, workspaces,
 };
 
 const USAGE: &str = "使い方:
@@ -13,6 +13,8 @@ const USAGE: &str = "使い方:
   acz thread read <会話の参照>                 発言を読む
   acz changes [--after <位置>]                 公開範囲、消去、削除の変化を読む
   acz redact --match - --as <担当> …           書いてしまった鍵などを消す。文字列は標準入力で渡す
+  acz backup create・list・verify・restore …    控えを作り、確かめ、戻す
+  acz export --to <フォルダ> --as <担当>          全部の会話を書き出す
 会話の中から:
   acz send --to <会話> --kind request|question|notice …   ほかの会話に送る
   acz reply <メッセージ> --as <返信の種類> …              依頼か質問に返す
@@ -44,6 +46,7 @@ fn run(args: &[String]) -> ExitCode {
         .or_else(|| threads::run(args))
         .or_else(|| workspaces::run(args))
         .or_else(|| redact::run(args))
+        .or_else(|| backup::run(args))
         .or_else(|| now::run(args))
     {
         return done;

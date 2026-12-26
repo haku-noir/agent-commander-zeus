@@ -22,7 +22,7 @@ pub use axum::Json;
 
 use super::web::Web;
 use super::{
-    Desk, asks, changes, keys, letters, now, open, others, places, pushes, redact, screens,
+    Desk, asks, changes, data, keys, letters, now, open, others, places, pushes, redact, screens,
 };
 use crate::guard;
 
@@ -87,6 +87,7 @@ pub fn local(hub: Hub, web: Arc<Web>) -> Router {
         .merge(others::router().merge(places::router()))
         .merge(now::router());
     let more = more.merge(open::terminal()).merge(redact::router());
+    let more = more.merge(data::router());
     let guard = middleware::from_fn(guard::local_guard);
     screen_router(&hub, web, more)
         .layer(guard)

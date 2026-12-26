@@ -16,6 +16,7 @@
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
 | `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵）、札 |
 | `redact.rs` | 秘密を消す、端末の口。答えは `acz-cli` の `redact` が作る |
+| `data.rs` | 控えと書き出しの、端末の口。答えは `acz-cli` の `backup` が作る |
 | `changes.rs` | 変わったことの知らせ（WebSocket） |
 | `screens/` | 画面の口 |
 | `works.rs` | 長くかかる仕事の様子（凍結、解除、確かめ） |
@@ -31,6 +32,7 @@
 |---|---|---|
 | `POST /terminal/v1/links` | `sky/local.key` | 60秒の間に一度だけ使えるリンクを作る。`acz open` が呼ぶ |
 | `POST /terminal/v1/redact` | `sky/local.key` | 秘密を消す。`acz redact` が呼ぶ。終わるまで返らない。本文に消す文字列が入るので、読めない本文のわけを返さない |
+| `POST /terminal/v1/data` | `sky/local.key` | 控えを作る、確かめる、書き出す。`acz backup` と `acz export` が、サーバーが鍵を持っているときに呼ぶ。終わるまで返らないが、写す間も会話は続けられる |
 | `POST /api/v1/browsers` | なし | リンクの符号（`code`）と名前（`name`）を渡し、ブラウザの鍵を受け取る |
 | `POST /agent/v1/push/list`、`offer` | 会話の鍵 | `git-remote-acz` が呼ぶ |
 
