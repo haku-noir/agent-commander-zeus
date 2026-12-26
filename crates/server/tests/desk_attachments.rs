@@ -166,6 +166,15 @@ fn what_cannot_be_put_is_refused() {
     let large = vec![b'a'; MOST_ATTACHMENT + 1];
     assert_eq!(put(&large), (413, "invalid_input".into()));
     assert_eq!(put(&large[1..]).0, 200);
+    // 鍵が正しくなければ、大きさを見る前に断る。本文は読み捨てるので、答えは届く
+    let path = format!(
+        "{}?operation={}&name=a",
+        house.thread("attachments"),
+        new_operation()
+    );
+    for key in ["", "made-up"] {
+        assert_eq!(send(&house, "POST", &path, key, &large).status, 401);
+    }
     // ほかの口の上限は、変わらない。大きく超えると接続が切れることがあるので、1バイトだけ超える
     let over = vec![b' '; (2 << 20) + 1];
     let inputs = send(&house, "POST", &house.thread("inputs"), &house.key, &over);
