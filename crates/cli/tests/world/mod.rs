@@ -27,29 +27,14 @@ const USER: &str = "wmh:actor/01QAP30VM0M9AH7HZ0YVNAG2HK";
 pub const ALLOW: &str = r#"{"all":"allow"}"#;
 pub const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
 
-/// 約束の例のうち、`op` が `wanted` のもの。写しの束がまだ `0.9-r11` なので、次の束で変わる例と、足される例は、
-/// `tests/r12/` のものを使う：`resolve.mixed`、`resolve.title-hidden`、`thread-read.withheld-turn`、
-/// `thread-read.index-title-hidden`、`thread-read.sender-hidden`、`redact.look`、`redact.ok`、`redact.outside-threads`。
-/// 束 `0.9-r12` を写したら、`tests/r12/` を消す
+/// 約束の例のうち、`op` が `wanted` のもの
 pub fn examples(wanted: impl Fn(&str) -> bool) -> Vec<Value> {
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |folder: &str| -> BTreeMap<String, Value> {
-        let files = fs::read_dir(here.join(folder)).into_iter().flatten();
-        let read = |file: std::io::Result<fs::DirEntry>| {
-            let text = fs::read_to_string(file.unwrap().path()).unwrap();
-            let example: Value = serde_json::from_str(&text).unwrap();
-            (example["name"].as_str().unwrap().to_owned(), example)
-        };
-        files.map(read).collect()
-    };
-    let mut all = read("../../contracts/acz-io/examples");
-    for (name, next) in read("tests/r12") {
-        let before = all.insert(name.clone(), next.clone());
-        assert_ne!(
-            before,
-            Some(next),
-            "{name} は、もう写しにある。tests/r12/ を消す"
-        );
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/acz-io/examples");
+    let mut all = BTreeMap::new();
+    for file in fs::read_dir(here).unwrap() {
+        let text = fs::read_to_string(file.unwrap().path()).unwrap();
+        let example: Value = serde_json::from_str(&text).unwrap();
+        all.insert(example["name"].as_str().unwrap().to_owned(), example);
     }
     all.retain(|_, one| wanted(one["op"].as_str().unwrap()));
     all.into_values().collect()
