@@ -2,7 +2,9 @@
 
 use std::process::ExitCode;
 
-use acz_cli::{asks, fault, letters, note, now, read, redact, terminal, threads, version};
+use acz_cli::{
+    asks, fault, letters, note, now, read, redact, terminal, threads, version, workspaces,
+};
 
 const USAGE: &str = "使い方:
   acz open [--data <データの根元>] [--print]   画面を開く。--print なら、リンクだけを出す
@@ -18,6 +20,7 @@ const USAGE: &str = "使い方:
   acz thread start --profile <名前> …                     別の会話を起動して、依頼する
   acz thread stop <会話>                                  ほかの会話を止める
   acz thread status [<会話>]                              ほかの会話の様子を見る
+  acz workspace create <名前>                             今のリポジトリから、worktreeを作る
   acz ask --body <文> [--choice <答え>]…                  利用者に尋ねる
   acz notify --body <文>                                  利用者に知らせる
   acz note show・add・change・done・set …               この会話の現在地を読み、直す
@@ -38,6 +41,7 @@ fn run(args: &[String]) -> ExitCode {
         .or_else(|| asks::run(args))
         .or_else(|| note::run(args))
         .or_else(|| threads::run(args))
+        .or_else(|| workspaces::run(args))
         .or_else(|| redact::run(args))
         .or_else(|| now::run(args))
     {

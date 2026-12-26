@@ -70,6 +70,7 @@ fn values_stay_in_their_range() {
         ("repositories", "push_policy", word),
         ("repositories", "push_refs", object),
         ("workspaces", "kind", word),
+        ("workspaces", "making", word),
         ("profiles", "name", empty),
         ("profile_versions", "version", zero),
         ("profile_versions", "run", list),

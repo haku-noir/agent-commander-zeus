@@ -23,7 +23,8 @@ WHEN NEW.id <> OLD.id OR EXISTS (
         SELECT 1 FROM repositories WHERE id <> OLD.id AND root_commit = NEW.root_commit)
 BEGIN SELECT RAISE(ABORT, 'ACZ-25: リポジトリの設定は置き換えられない'); END;
 
--- made_from は、worktreeの元の作業場所。path_key は、書き方の違いをそろえた照合キー
+-- made_from は、worktreeの元の作業場所。making は、会話がworktreeを作っている間（now）と、作りかけが残ったとき（left）。
+-- 使えるようになるまで、片付けた形にしておく。path_key は、書き方の違いをそろえた照合キー
 CREATE TABLE workspaces (
     id            TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
     name          TEXT NOT NULL,
@@ -35,6 +36,8 @@ CREATE TABLE workspaces (
     rev           INTEGER NOT NULL DEFAULT 1,
     created_at    TEXT NOT NULL,
     archived_at   TEXT,
+    making        TEXT CHECK (making IN ('now', 'left')),
+    CONSTRAINT made_before_use CHECK (making IS NULL OR archived_at IS NOT NULL),
     CONSTRAINT git_has_repository CHECK ((kind = 'folder') = (repository_id IS NULL))
 ) STRICT, WITHOUT ROWID;
 

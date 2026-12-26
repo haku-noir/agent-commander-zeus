@@ -106,6 +106,7 @@ fn stage() -> (Stage, [String; 3]) {
         push_broker: false,
         push_hook: false,
         push_grant: Duration::from_secs(3600),
+        worktrees: None,
         connected: vec![],
         sources: Default::default(),
         registrar: Default::default(),

@@ -167,6 +167,10 @@ fn dealings(permissions: &Permissions, wmh: bool) -> Vec<String> {
         ),
         (
             true,
+            "`acz workspace create`：変更を、今の作業場所と分けたいとき。新しいブランチのworktreeを作る。".into(),
+        ),
+        (
+            true,
             format!("`acz ask`：進めるのに、利用者の判断が要るとき。{decision}"),
         ),
         (
@@ -393,6 +397,7 @@ mod tests {
             "返事や答えを待つ操作はない",
             "`acz thread status`",
             "`acz reply`",
+            "`acz workspace create`",
             "`acz ask`",
             "`acz notify`",
             "`acz note`",

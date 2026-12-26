@@ -100,6 +100,7 @@ pub fn begin(house: &House, wmh: &Wmh, connected: &[&'static str]) -> Stage {
         push_broker: false,
         push_hook: false,
         push_grant: Duration::from_secs(3600),
+        worktrees: None,
         connected: connected.to_vec(),
         sources: Default::default(),
         registrar: Registrar::new(wmh.clone()),

@@ -30,6 +30,7 @@ mod status;
 mod succeed;
 mod switch;
 mod values;
+mod worktrees;
 
 pub(super) use actors::{answer as answer_actor, make as make_actor};
 pub(super) use erased::erase_b;

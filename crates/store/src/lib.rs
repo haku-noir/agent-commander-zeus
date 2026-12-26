@@ -58,7 +58,7 @@ pub use backup::{
 };
 pub use config::{
     ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places, Process,
-    Programs, Push, Remote, Settings, locate, settings,
+    Programs, Push, Remote, Settings, Worktrees, locate, settings,
 };
 pub use db::{Reader, WriteTx, Writer, data_form};
 pub use error::StoreError;
@@ -99,10 +99,10 @@ pub use turns::{
 };
 pub use turns::{
     About, Again, Answer, Approval, ApprovalKind, Asked, Before, Checked, Content, Event, Found,
-    Fresh, GivenItem, Handed, How, InputText, KnownRepository, Letter, Limited, Mismatch,
-    NewApproval, NewPush, NewSession, NoteToGive, Notice, Once, PushFrom, Records, Removal,
-    ScanSettings, SendWith, Session, SessionChange, Standing, Startable, Started, TurnError,
-    Unscanned, Usage, Watched, With,
+    Fresh, GivenItem, Handed, How, InputText, KnownRepository, Letter, Limited, Making, Mismatch,
+    NewApproval, NewPush, NewSession, NewWorktree, NoteToGive, Notice, Once, PushFrom, Records,
+    Removal, ScanSettings, SendWith, Session, SessionChange, Standing, Startable, Started,
+    TurnError, UNFIT, Unscanned, Usage, Watched, With,
 };
 pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
 pub use turns::{SwitchChoice, SwitchSource, SwitchView, Switching};

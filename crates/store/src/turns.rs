@@ -30,6 +30,7 @@ mod switch;
 mod time;
 mod view;
 mod with;
+mod worktrees;
 
 use acz_rules::{
     Board, BoardChange, BoardSave, Broken, BrokenBoard, Decision, InputId, MessageId, MessageOp,
@@ -85,6 +86,7 @@ pub use with::{
     Checked, Content, Event, GivenItem, How, Letter, NewSession, Notice, Records, Removal,
     SendWith, SessionChange, Usage, With,
 };
+pub use worktrees::{Making, NewWorktree, UNFIT};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TurnError {

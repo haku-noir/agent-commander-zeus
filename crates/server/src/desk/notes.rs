@@ -152,6 +152,7 @@ async fn save<T: Serialize + Send + 'static>(
             again: done.again,
             warnings: vec![],
             seen,
+            place: None,
         })
     });
     done.await.map(Json)

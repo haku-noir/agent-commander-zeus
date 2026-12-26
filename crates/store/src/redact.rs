@@ -24,6 +24,8 @@ mod table;
 mod told;
 mod workspace;
 
+pub(crate) use table::within;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
