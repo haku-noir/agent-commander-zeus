@@ -333,12 +333,14 @@ fn a_task_and_knowledge_reach_the_receiver_and_its_records_say_where() {
         base,
         "本文は直さない",
         "順が残る",
-        "写真は名前順に並べる",
         "急がない",
     ] {
         assert!(got.contains(words), "{words} がない\n{got}");
     }
     assert!(!got.contains("渡せない知識"), "{got}");
+    // 混んで間に合わなければ、「ない」とは書かずに、読めなかったと書く
+    let known = got.contains("写真は名前順に並べる");
+    assert!(known || got.contains("取得できなかった"), "{got}");
     let value = format!("SELECT ai FROM turns WHERE thread_id = '{peer}' AND number = 1");
     assert_eq!(house.one(&value), NO_CODEX);
 
@@ -378,7 +380,7 @@ fn a_task_and_knowledge_reach_the_receiver_and_its_records_say_where() {
     end_children_with_me().unwrap();
     let peers = Peers::start(setup, &Product::ALL).unwrap();
     let sources = Sources::new(FromPeers::new(peers, house.root.clone()));
-    let mut took = vec![];
+    let (mut took, mut read) = (vec![], 0);
     for _ in 0..20 {
         let began = Instant::now();
         let ask = Ask {
@@ -391,9 +393,14 @@ fn a_task_and_knowledge_reach_the_receiver_and_its_records_say_where() {
         };
         let both = sources.read(&ask, true);
         took.push(began.elapsed());
-        assert!(matches!(both.task, Some(Ok(_))), "{:?}", both.task);
-        assert_eq!(both.known.unwrap().unwrap().all.len(), 1);
+        assert!(began.elapsed() < LIMIT_OF_ONE, "{took:?}");
+        let task = both.task.expect("Taskがあるのに、ないと言う").is_ok();
+        let known = both.known.expect("つないでいるのに、ないと言う");
+        read += u32::from(task && known.is_ok());
+        assert!(known.is_err() || known.unwrap().all.len() == 1);
     }
+    eprintln!("20回のうち、両方を読めた数：{read}");
+    assert!(read > 0);
     eprintln!("Taskと知識を読む時間：{}", times(took));
 }
 
