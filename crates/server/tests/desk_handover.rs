@@ -236,7 +236,11 @@ fn what_cannot_be_sent_is_not_handed_over() {
         writer.record(house.who, TurnNo(2), &records).unwrap();
         drop(writer);
         write_note(&house, 903, &line(NoteKind::Decided, "秘密の決定"));
-        forget(&house);
+        // 新しいSessionで始める。続けるSessionがあると、抜かずに止めて、利用者に確かめる
+        house.sql(
+            "UPDATE sessions SET pid = NULL, pid_started = NULL, ended_at = 'x',
+                 end_reason = '前のSessionを終えた' WHERE ended_at IS NULL",
+        );
         house.sql("UPDATE meta SET crashed_at = NULL");
         let before = house.records.of("stdin").len();
         let _live = house.start();
