@@ -167,9 +167,9 @@ const LEFT: &[(&str, &str, &str)] = &[
         "op_id product command input actor thread_id state result created_at finished_at",
     ),
     (
-        "読んだ位置。戻した後に、もう一度読む",
+        "読んだ位置と、読み終えた時の世代。戻した後に、もう一度読む",
         "feed_positions",
-        "product purpose position updated_at",
+        "product purpose position updated_at generation",
     ),
     (
         "届けた記録。戻した後に、もう一度届ける",
