@@ -92,6 +92,14 @@ impl Owner {
                 None => Ok(()),
             };
         }
+        // 準備する前にすること（日ごとの控え）は、始めてよいときだけ行う
+        if self.is_startable()? {
+            let scene = self.shared.scene.clone();
+            self.shared.db.with(|writer| {
+                scene.before_turn(writer);
+                Ok(())
+            })?;
+        }
         let none = With::default();
         let done = self.op(|new| Op::Prepare { prep: new.prep() }, &none)?;
         let Done::Changed(acts) = done else {

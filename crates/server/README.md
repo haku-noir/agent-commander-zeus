@@ -17,6 +17,7 @@
 | `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵）、札 |
 | `redact.rs` | 秘密を消す、端末の口。答えは `acz-cli` の `redact` が作る |
 | `data.rs` | 控えと書き出しの、端末の口。答えは `acz-cli` の `backup` が作る |
+| `daily.rs` | 日ごとの控えと掃除。その日の最初のTurnの前にすることは、ここ |
 | `changes.rs` | 変わったことの知らせ（WebSocket） |
 | `screens/` | 画面の口 |
 | `works.rs` | 長くかかる仕事の様子（凍結、解除、確かめ） |
@@ -43,6 +44,8 @@
 | `GET /api/v1/state` | | 版、DBの世代（`generation`）、つないでいる製品（`connected`）、プロバイダ、始めたときの様子、設定、pushを受けられるか、エージェントに渡していない環境変数の名前とわけ |
 | `PATCH /api/v1/settings` | `approval_mode`、`auto_resume`、`pass_names` | 設定のうち、書いたものだけを変える |
 | `POST /api/v1/tickets` | | 変化の知らせにつなぐ札を受け取る。20秒の間に、一度だけ使える |
+| `GET /api/v1/backups` | | 控えの様子。最後に作れた時刻（`last`）、今日の分が作れていないわけ（`failed`。`no_space`、`cannot_read`、`cannot_write`、`damaged`、`busy`、`internal`）、使えない控えの数（`unusable`）、壊れて移したDBの数（`broken`） |
+| `POST /api/v1/backups` | | 今すぐ取る。写し終えてから、同じ形を返す。送り直しても、控えは一つ |
 | `GET /api/v1/notices` | `unread`、`limit` | 利用者への知らせ。新しい順 |
 | `POST /api/v1/notices/read` | `notices`（番号の並び） | 読んだことにする。何度行っても同じなので、`operation` は要らない |
 | `GET /api/v1/workspaces` | `archived` | 作業場所の一覧 |

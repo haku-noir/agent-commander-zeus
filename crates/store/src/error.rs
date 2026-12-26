@@ -95,6 +95,17 @@ impl StoreError {
 }
 
 impl StoreError {
+    /// ディスクの空きが足りない
+    pub fn is_out_of_space(&self) -> bool {
+        match self {
+            Self::Io(error) => error.kind() == std::io::ErrorKind::StorageFull,
+            Self::Sql(rusqlite::Error::SqliteFailure(failed, _)) => {
+                failed.code == rusqlite::ErrorCode::DiskFull
+            }
+            _ => false,
+        }
+    }
+
     /// サーバーの記録に残す、わけの種類。型の名前と、当たった決まりの名前だけ。中身、値、場所は入れない。
     /// SQLiteの文には値が入り得るので、記号と、決まりの番号だけを取り出す
     pub fn sort(&self) -> String {

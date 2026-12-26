@@ -83,6 +83,11 @@ impl Writer {
         })
     }
 
+    /// ACZ自身の知らせ。`once` が同じものは、二度は出さない。出したら真
+    pub fn tell_once(&mut self, notice: &Notice) -> Result<bool, TurnError> {
+        self.change(|tx| with::notify(tx, notice))
+    }
+
     /// 利用者に知らせる。答えは来ない
     pub fn notify_user(
         &mut self,
