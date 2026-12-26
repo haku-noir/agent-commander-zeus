@@ -231,6 +231,8 @@ impl Writer {
             if !left.is_empty() && !accept_unsettled {
                 return Err(TurnError::Unsettled(left));
             }
+            // 消すと、渡した先の値を、もう確かめられない
+            tx.follow_all()?;
             // 題は、口を開ける前に空ける。消した会話の印は、一つで足りる
             let sql = "UPDATE threads SET title = NULL, model = NULL, effort = NULL WHERE id = ?1";
             tx.conn().execute(sql, [&me])?;

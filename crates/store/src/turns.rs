@@ -24,6 +24,7 @@ mod save;
 mod screen;
 mod session;
 mod time;
+mod value;
 mod view;
 mod with;
 
@@ -67,6 +68,7 @@ pub use screen::{
     WorkspaceRow,
 };
 pub use session::Session;
+pub use value::ThreadValue;
 pub use view::{About, InputText, Standing, Watched};
 pub(crate) use with::ADDED;
 pub use with::{

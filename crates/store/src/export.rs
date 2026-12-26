@@ -366,6 +366,11 @@ pub(crate) const LEFT_OUT: &[(&str, &str, &str)] = &[
         "seq type thread_id first_turn source actor op_id at",
     ),
     (
+        "値の見直しの途中。終わると消える",
+        "value_moves",
+        "thread_id turn old_ai op_id actor",
+    ),
+    (
         "画面に出す知らせ。元の出来事は、ほかの行にある",
         "notifications",
         "id kind thread_id body once at read_at",

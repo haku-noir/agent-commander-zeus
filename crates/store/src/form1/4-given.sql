@@ -87,6 +87,12 @@ WHEN (NEW.thread_id, NEW.turn, NEW.position, NEW.how, NEW.count)
      OR (OLD.enforced_ai IS NOT NULL AND NEW.enforced_ai IS NULL)
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 何を渡したかと、確かめた値は消せない'); END;
 
+CREATE TRIGGER given_items_value_moved AFTER UPDATE OF enforced_ai ON given_items
+WHEN NEW.enforced_ai IS NOT OLD.enforced_ai
+BEGIN
+    INSERT INTO value_moves (thread_id, turn) VALUES (NEW.thread_id, NEW.turn) ON CONFLICT DO NOTHING;
+END;
+
 CREATE TRIGGER given_items_no_delete BEFORE DELETE ON given_items
 WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 渡したものの一覧は消せない'); END;

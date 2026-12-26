@@ -172,6 +172,15 @@ impl Writer {
         Ok(done)
     }
 
+    /// 値の見直しの残りを、一回分だけ進める。まだ残っていれば真。鍵を放してから、もう一度呼ぶ
+    pub fn follow_on(&mut self) -> Result<bool, StoreError> {
+        if !crate::follow::is_left(&self.conn)? {
+            return Ok(false);
+        }
+        self.begin()?.commit()?;
+        crate::follow::is_left(&self.conn)
+    }
+
     /// 大きなツールの結果を置く口。`Writer` とは別に持てるので、置く間も、ほかの会話を保存できる。
     /// この口が残っている間は、`Writer` を捨てても、鍵を放さない
     pub fn result_store(&self) -> ResultStore {
@@ -224,8 +233,14 @@ impl WriteTx<'_> {
         &self.tx
     }
 
-    /// 変更を確定する、ただ一つの所。確定する前に、上限と印を `backup/` に書く
+    /// 値が厳しくなった分を、渡した先の終わりまで伝える。元を消す前に使う
+    pub(crate) fn follow_all(&mut self) -> Result<(), StoreError> {
+        crate::follow::settle(&self.tx, self.ids, true)
+    }
+
+    /// 変更を確定する、ただ一つの所。確定する前に、値が厳しくなった分を渡した先へ伝え、上限と印を `backup/` に書く
     pub(crate) fn commit(self) -> Result<(), StoreError> {
+        crate::follow::settle(&self.tx, self.ids, false)?;
         self.ledger.before_commit(&self.tx, self.ids)?;
         self.tx.commit()?;
         self.ledger.committed();

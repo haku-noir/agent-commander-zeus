@@ -6,8 +6,8 @@ use rusqlite::{Connection, OptionalExtension};
 use super::{OpenError, Reading, Shot, TITLE, covers, line};
 use crate::ai::AiValue;
 use crate::db::Reader;
+use crate::follow::Known;
 use crate::turns::{HoldRow, TurnError, related};
-use crate::values::Computed;
 use crate::{StoreError, Ulid};
 
 /// 一覧に出す、一つの会話
@@ -80,7 +80,7 @@ impl Reader {
         let tx = self.conn.unchecked_transaction()?;
         let shot = Shot {
             conn: &tx,
-            values: Computed::read(&tx)?,
+            values: Known::whole(&tx)?,
             reading,
         };
         let me = Ulid::from_number(me.0).to_string();
@@ -93,7 +93,7 @@ impl Reader {
         let mut open = vec![];
         for id in all {
             let id: String = id?;
-            let whole = shot.values.thread(&id);
+            let whole = shot.values.thread(&id)?;
             if !shot.allows(&whole) {
                 found.withheld += 1;
             } else if !covers(&now, &whole) || shot.untold(&whole) {
@@ -130,7 +130,7 @@ impl Reader {
         let tx = self.conn.unchecked_transaction()?;
         let shot = Shot {
             conn: &tx,
-            values: Computed::read(&tx)?,
+            values: Known::whole(&tx)?,
             reading,
         };
         let (me, of) = (Ulid::from_number(me.0).to_string(), of.to_string());
@@ -151,7 +151,7 @@ impl Reader {
         let tx = self.conn.unchecked_transaction()?;
         let shot = Shot {
             conn: &tx,
-            values: Computed::read(&tx)?,
+            values: Known::whole(&tx)?,
             reading: &reading,
         };
         let id = Ulid::from_number(who.0).to_string();
@@ -170,13 +170,14 @@ impl Shot<'_> {
             .query_row(sql, [me], |row| row.get(0))
             .optional()?;
         Ok(match last {
-            Some(last) => self.values.turn(me, last),
-            None => self.values.thread(me),
+            Some(last) => self.values.turn(me, last)?,
+            None => self.values.thread(me)?,
         })
     }
 
     /// 消した会話と、ない会話は `None`。返してよいかは、まだ見ていない
     fn status(&self, me: &str, id: &str) -> Result<Option<StatusRow>, OpenError> {
+        let ai = self.values.thread(id)?;
         let sql = "SELECT t.title, t.provider, w.name, t.archived_at IS NOT NULL,
                 EXISTS (SELECT 1 FROM turns WHERE thread_id = t.id AND state = 'sent'),
                 EXISTS (SELECT 1 FROM turns WHERE thread_id = t.id AND state = 'waiting')
@@ -196,7 +197,7 @@ impl Shot<'_> {
                 holds: vec![],
                 unknown: false,
                 at: String::new(),
-                ai: self.values.thread(id),
+                ai: ai.clone(),
             })
         });
         let Some(mut row) = found.optional()? else {

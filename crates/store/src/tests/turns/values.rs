@@ -6,32 +6,32 @@ use super::*;
 use crate::AiValue;
 use crate::values::{Computed, to_rules};
 
-const OPEN: &str = r#"{"all":"allow"}"#;
-const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
-const NO_AGY: &str = r#"{"all":"allow","except":{"agy":"deny"}}"#;
-const NEITHER: &str = r#"{"all":"allow","except":{"agy":"deny","codex":"deny"}}"#;
-const CLOSED: &str = r#"{"all":"deny"}"#;
+pub(super) const OPEN: &str = r#"{"all":"allow"}"#;
+pub(super) const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
+pub(super) const NO_AGY: &str = r#"{"all":"allow","except":{"agy":"deny"}}"#;
+pub(super) const NEITHER: &str = r#"{"all":"allow","except":{"agy":"deny","codex":"deny"}}"#;
+pub(super) const CLOSED: &str = r#"{"all":"deny"}"#;
 
-fn thread(who: ThreadId) -> String {
+pub(super) fn thread(who: ThreadId) -> String {
     format!("{:026}", who.0)
 }
 
 /// 保存してあるTurnの値
-fn stored(place: &Place, who: ThreadId, turn: u64) -> String {
+pub(super) fn stored(place: &Place, who: ThreadId, turn: u64) -> String {
     place.one(&format!(
         "SELECT ai FROM turns WHERE thread_id = '{}' AND number = {turn}",
         thread(who)
     ))
 }
 
-fn opened(reference: &str, ai: Option<&str>) -> GivenItem {
+pub(super) fn opened(reference: &str, ai: Option<&str>) -> GivenItem {
     let mut item = GivenItem::new(How::Opened);
     item.reference = Some(reference.into());
     item.value.enforced = ai.map(|ai| ai.parse().unwrap());
     item
 }
 
-fn add(writer: &mut Writer, who: ThreadId, turn: u64, given: Vec<GivenItem>) {
+pub(super) fn add(writer: &mut Writer, who: ThreadId, turn: u64, given: Vec<GivenItem>) {
     let records = Records {
         given,
         ..Records::default()
@@ -40,7 +40,7 @@ fn add(writer: &mut Writer, who: ThreadId, turn: u64, given: Vec<GivenItem>) {
 }
 
 /// WMHから届いた入力
-fn arrive(writer: &mut Writer, who: ThreadId, ai: Option<&str>) {
+pub(super) fn arrive(writer: &mut Writer, who: ThreadId, ai: Option<&str>) {
     let input = Input::new(InputId(new_id(writer)), Source::Wmh);
     let with = With {
         input: Some(Content {
@@ -58,7 +58,13 @@ fn arrive(writer: &mut Writer, who: ThreadId, ai: Option<&str>) {
 }
 
 /// `from` の今のTurnから `to` へ、`reads` 個を読んだ所で書いた依頼。IDを返す
-fn ask(writer: &mut Writer, from: ThreadId, turn: u64, reads: u64, to: ThreadId) -> String {
+pub(super) fn ask(
+    writer: &mut Writer,
+    from: ThreadId,
+    turn: u64,
+    reads: u64,
+    to: ThreadId,
+) -> String {
     let id = MessageId(new_id(writer));
     let mut with = letter(turn, "依頼");
     with.letter.as_mut().unwrap().reads = reads;
@@ -87,10 +93,12 @@ fn a_turn_gets_its_value_when_it_is_sent() {
     place.raw(&format!("UPDATE threads SET ai = '{NO_AGY}'"));
     say(&mut writer, A, "続けて");
     let token = answering(&mut writer, A);
-    assert_eq!(stored(&place, A, 3), NEITHER);
-    // 会話の値を緩めても、Turnの値は緩まない
+    // 会話自身の値は、保存せずに、使うときに合わせる。緩めても、読んだものの値より緩くはならない
+    let now = || Computed::read(&place.direct()).unwrap().turn(&thread(A), 3);
+    assert_eq!(stored(&place, A, 3), NO_CODEX);
+    assert_eq!(now().to_string(), NEITHER);
     place.raw(&format!("UPDATE threads SET ai = '{OPEN}'"));
-    assert_eq!(stored(&place, A, 3), NEITHER);
+    assert_eq!(now().to_string(), NO_CODEX);
     complete(&mut writer, A, token);
 
     // 確かめたことのないものは、どこにも送れない（ACZ-23）
@@ -190,8 +198,8 @@ fn every_way_to_start_or_steer_a_turn_gives_it_a_value() {
     writer.turn(A, steer, &with).unwrap();
     assert_eq!(stored(&place, A, 1), NO_CODEX);
 
-    let thread = writer.thread(A).unwrap().unwrap();
-    let tokens = vec![thread.sent().unwrap().1.tokens().as_slice()[0]];
+    let talk = writer.thread(A).unwrap().unwrap();
+    let tokens = vec![talk.sent().unwrap().1.tokens().as_slice()[0]];
     let unread = vec![id];
     op(&mut writer, A, Op::Complete { tokens, unread });
     let state = "SELECT state FROM turns WHERE number = 2";
@@ -204,7 +212,9 @@ fn every_way_to_start_or_steer_a_turn_gives_it_a_value() {
         left_out: TurnSet::default(),
     };
     writer.turn(B, start, &With::default()).unwrap();
-    assert_eq!(stored(&place, B, 1), NO_AGY);
+    assert_eq!(stored(&place, B, 1), OPEN);
+    let values = Computed::read(&place.direct()).unwrap();
+    assert_eq!(values.turn(&thread(B), 1).to_string(), NO_AGY);
 }
 
 /// 依頼の値は、書いた時までに読んだものだけから決まる。書いた後に開いたものは混ざらない
@@ -269,7 +279,7 @@ fn a_turn_sent_again_keeps_its_value() {
     op(&mut writer, A, Op::Return(ReturnProof::SilentExit(token)));
     assert_eq!(place.one("SELECT state FROM turns"), "waiting");
     assert_eq!(stored(&place, A, 1), NO_CODEX);
-    place.raw(&format!("UPDATE threads SET ai = '{NO_AGY}'"));
+    arrive(&mut writer, A, Some(NO_AGY));
     send(&mut writer, A);
     assert_eq!(stored(&place, A, 1), NEITHER);
 }
@@ -321,6 +331,25 @@ fn values_and_given_items_are_written_in_one_place() {
     );
 }
 
+/// `long_talk` の会話を、10番から1,008番まで写す
+pub(super) fn many_talks(place: &Place) {
+    place.raw(
+        "WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM n WHERE i < 1008)
+         INSERT INTO threads (id, workspace_id, profile_id, ai, created_at)
+             SELECT printf('%026d', i), workspace_id, profile_id, ai, 'x' FROM n, threads WHERE id = printf('%026d', 1);",
+    );
+    fill(
+        place,
+        "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, ended_at, tokens,
+             answer_order, included, ai)
+         SELECT t.id, number, state, 'x', sent_at, received_at, ended_at, tokens, answer_order, included, turns.ai
+         FROM threads AS t, turns WHERE t.id > printf('%026d', 9) ORDER BY t.id, number;
+         INSERT INTO turn_inputs (id, thread_id, turn, kind, body, created_at)
+             SELECT substr(thread_id, -13) || printf('%013d', number), thread_id, number, 'user', 'x', 'x'
+             FROM turns WHERE thread_id > printf('%026d', 9);",
+    );
+}
+
 /// 値を決める時間を測る。`cargo test --release -p acz-store -- --ignored --nocapture how_long_values`
 #[test]
 #[ignore = "時間を測るだけ"]
@@ -351,21 +380,7 @@ fn how_long_values_take() {
     }
     // 会話1,000本に、20 Turnずつ
     let place = long_talk(20);
-    place.raw(
-        "WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM n WHERE i < 1008)
-         INSERT INTO threads (id, workspace_id, profile_id, ai, created_at)
-             SELECT printf('%026d', i), workspace_id, profile_id, ai, 'x' FROM n, threads WHERE id = printf('%026d', 1);",
-    );
-    fill(
-        &place,
-        "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, ended_at, tokens,
-             answer_order, included, ai)
-         SELECT t.id, number, state, 'x', sent_at, received_at, ended_at, tokens, answer_order, included, turns.ai
-         FROM threads AS t, turns WHERE t.id > printf('%026d', 9) ORDER BY t.id, number;
-         INSERT INTO turn_inputs (id, thread_id, turn, kind, body, created_at)
-             SELECT substr(thread_id, -13) || printf('%013d', number), thread_id, number, 'user', 'x', 'x'
-             FROM turns WHERE thread_id > printf('%026d', 9);",
-    );
+    many_talks(&place);
     let conn = place.direct();
     let (me, count) = (thread(ThreadId(500)), place.count("turns"));
     let sent = median(&mut || crate::values::sent(&conn, &me, 20).unwrap());
@@ -469,6 +484,9 @@ proptest! {
         let bare = Computed::read(&conn).unwrap();
         conn.execute_batch("ROLLBACK").unwrap();
         for (thread, turn, ai) in kept {
+            // 会話自身の値は、保存していない
+            let own = conn.query_row("SELECT ai FROM threads WHERE id = ?1", [&thread], |row| row.get::<_, AiValue>(0));
+            let ai = ai.strictest(&own.unwrap());
             let [ai, bare, with] = [ai, bare.turn(&thread, turn), with.turn(&thread, turn)].map(|ai| to_rules(&ai));
             prop_assert_eq!(&ai, &bare, "{} {}", &thread, turn);
             prop_assert_eq!(&ai, &with, "{} {}", &thread, turn);

@@ -134,6 +134,7 @@ const NO_SECRET: &[(&str, &[&str])] = &[
             "delivered.op_id",
             "changes.op_id",
             "erasures.op_id",
+            "value_moves.op_id",
         ],
     ),
     (
@@ -161,6 +162,7 @@ const NO_SECRET: &[(&str, &[&str])] = &[
             "outbox.actor",
             "changes.actor",
             "erasures.actor",
+            "value_moves.actor",
             "workspace_projects.project_ref",
             "delivered.target_ref",
             "awaited.target_ref",
@@ -224,6 +226,7 @@ pub(super) fn filled() -> Db {
          INSERT INTO workspace_projects VALUES ('#w', 'wmh:project/1');
          INSERT INTO attachments VALUES ('#at', '#a', '図', 'text/plain', 1, zeroblob(32), '@1');
          INSERT INTO awaited VALUES ('#aw', '#a', 'wmh:question/1', '@5', NULL);
+         INSERT INTO value_moves VALUES ('#a', 0, NULL, NULL, NULL);
          INSERT INTO browsers VALUES ('#br', '机', zeroblob(32), '@1', '@1');
          INSERT INTO delivered VALUES ('op', 'wmh:question/1', '#a', 'ruling', '@1');
          INSERT INTO erasures VALUES ('#er', '[\"events:1\"]', 'x', 'wmh:actor/1', '@1', NULL, NULL, '[]')",

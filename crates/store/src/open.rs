@@ -3,7 +3,7 @@
 //! `acz resolve`、`acz thread read`、`acz changes` と、サーバーの中から使う。どれも [`Reader`] にあり、書かず、
 //! 鍵も取らない。返す `data` は、約束の形のまま。
 //!
-//! **送れないものは、中身も、題も、値も返さない（ACZ-23）。** 値は [`Computed`] だけで求める。会話の題と要点は、会話
+//! **送れないものは、中身も、題も、値も返さない（ACZ-23）。** 値は [`Known`] だけで求める。会話の題と要点は、会話
 //! 全体の値に従うので、送れるTurnを返すときにも、題だけは返せないことがある。
 
 mod changed;
@@ -17,11 +17,13 @@ use serde_json::{Value, json};
 
 use crate::ai::AiValue;
 use crate::db::Reader;
-use crate::values::{Computed, to_rules};
+use crate::follow::Known;
+use crate::values::to_rules;
 use crate::{StoreError, Ulid};
 
 pub use changed::{ChangeKind, Since};
 pub use read::Range;
+pub(crate) use read::person;
 pub use status::{StatusRow, Statuses};
 
 /// 一度に開ける参照の数
@@ -208,7 +210,7 @@ fn actor(text: Option<String>) -> Option<String> {
 /// 一つの時点の内容と、その値
 struct Shot<'r> {
     conn: &'r Connection,
-    values: Computed,
+    values: Known<'r>,
     reading: &'r Reading,
 }
 
@@ -244,7 +246,7 @@ impl Reader {
         let shot = self.conn.unchecked_transaction()?;
         let shot = Shot {
             conn: &shot,
-            values: Computed::read(&shot)?,
+            values: Known::read(&shot)?,
             reading,
         };
         let mut all = Opened {
@@ -316,6 +318,7 @@ impl Shot<'_> {
     }
 
     fn talk(&self, id: &str) -> Result<Option<Talk>, OpenError> {
+        let whole = self.values.thread(id)?;
         let sql = "SELECT title, rev, archived_at IS NOT NULL, deleted_at IS NOT NULL, provider
                    FROM threads WHERE id = ?1";
         let read = |row: &Row<'_>| {
@@ -326,7 +329,7 @@ impl Shot<'_> {
                 archived: row.get(2)?,
                 erased: row.get(3)?,
                 provider: row.get(4)?,
-                whole: self.values.thread(id),
+                whole,
             })
         };
         Ok(self.conn.query_row(sql, [id], read).optional()?)
@@ -491,7 +494,7 @@ impl Shot<'_> {
                 body = '' AND NOT EXISTS (SELECT 1 FROM threads WHERE deleted_at IS NULL
                     AND id IN (from_thread, reply_thread, to_thread))
             FROM messages WHERE id = ?1";
-        let value = self.values.message(id);
+        let value = self.values.message(id)?;
         let found = self.conn.query_row(sql, [id], |row| {
             let (stage, accepted): (String, bool) = (row.get(4)?, row.get(5)?);
             let task = (row.get::<_, Option<String>>(2)?, row.get(3)?);

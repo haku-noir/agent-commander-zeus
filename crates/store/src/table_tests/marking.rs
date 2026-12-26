@@ -187,6 +187,11 @@ const LEFT: &[(&str, &str, &str)] = &[
         "type thread_id first_turn source actor op_id at",
     ),
     (
+        "値の見直しの途中。値そのものの変化は、値の列から拾う",
+        "value_moves",
+        "thread_id turn old_ai op_id actor",
+    ),
+    (
         "消した記録。消した所は、消した行から拾う",
         "erasures",
         "op_id places reason actor at finished_at result outside",

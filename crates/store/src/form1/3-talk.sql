@@ -194,7 +194,8 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-42: 失われた番号の記録は消せない');
 -- 安全の仕組みによる打ち切り。end_note は、終わったTurnに添えるわけ。打ち切りと失敗の文か、完了と言い切れない
 -- わけで、終わらせるのと同じ保存で書く
 --
--- ai は、Turnの値（9章）。送ったときに書き、後で読んだものの分だけ厳しくする。ai_start は、そのうちの、入力まで
+-- ai は、Turnが読んだものの値（9章）。送ったときに書き、後で読んだものと、元が後から厳しくなった分だけ、厳しくする。
+-- 【注意】会話自身の値（threads.ai）は含まない。使うときに合わせる。ai_start は、そのうちの、入力まで
 -- の分。渡したものと開いたものを含まない。途中で書いた依頼、返信、現在地の値は、ここから数える。ai だけだと、
 -- 書いた後に開いたものまで混ざる。どちらも、書くのは values.rs だけ
 CREATE TABLE turns (
@@ -847,3 +848,48 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-9: 保存した現在地は変えられない'); 
 CREATE TRIGGER notes_no_delete BEFORE DELETE ON notes
 WHEN NOT EXISTS (SELECT 1 FROM erase_gate)
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: 保存した現在地は消せない'); END;
+
+-- 値が変わり、渡した先をまだ見直していない所（9章「後からたどれるようにする」）。値の列が変わると、下のトリガーが、
+-- 同じ保存で書く。見直すのは crates/store/src/follow.rs で、終えた会話の行を消す。
+--   turn    Turnの番号。0は、会話の値（threads.ai）
+--   old_ai  変わる前の値。acz changes に知らせたら空ける。元だけが変わって、Turnの値をまだ合わせていないときも空
+CREATE TABLE value_moves (
+    thread_id TEXT NOT NULL REFERENCES threads (id),
+    turn      INTEGER NOT NULL CHECK (turn >= 0),
+    old_ai    TEXT CHECK (old_ai IS NULL
+                  OR (json_valid(old_ai)
+                  AND ifnull(json_extract(old_ai, '$.all') IN ('allow', 'deny'), 0)
+                  AND ifnull(json_type(old_ai, '$.except'), 'object') = 'object')),
+    op_id     TEXT CHECK (length(op_id) = 26),
+    actor     TEXT,
+    PRIMARY KEY (thread_id, turn)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER turns_value_moved AFTER UPDATE OF ai, ai_start ON turns
+WHEN OLD.ai IS NOT NULL AND (NEW.ai, NEW.ai_start) IS NOT (OLD.ai, OLD.ai_start)
+BEGIN
+    INSERT INTO value_moves (thread_id, turn, old_ai) VALUES (NEW.thread_id, NEW.number, OLD.ai)
+        ON CONFLICT DO UPDATE SET old_ai = ifnull(old_ai, excluded.old_ai);
+END;
+
+CREATE TRIGGER threads_value_moved AFTER UPDATE OF ai ON threads
+WHEN NEW.ai IS NOT OLD.ai
+BEGIN
+    INSERT INTO value_moves (thread_id, turn, old_ai) VALUES (NEW.id, 0, OLD.ai)
+        ON CONFLICT DO UPDATE SET old_ai = ifnull(old_ai, excluded.old_ai);
+END;
+
+CREATE TRIGGER turn_inputs_value_moved AFTER UPDATE OF enforced_ai ON turn_inputs
+WHEN NEW.enforced_ai IS NOT OLD.enforced_ai
+BEGIN
+    INSERT INTO value_moves (thread_id, turn) VALUES (NEW.thread_id, NEW.turn) ON CONFLICT DO NOTHING;
+END;
+
+-- 付いているTaskの値。届いた先は、書いたTurnからたどる
+CREATE TRIGGER messages_value_moved AFTER UPDATE OF enforced_ai ON messages
+WHEN NEW.enforced_ai IS NOT OLD.enforced_ai
+BEGIN
+    INSERT INTO value_moves (thread_id, turn) VALUES (NEW.from_thread, NEW.from_turn) ON CONFLICT DO NOTHING;
+END;
+
+CREATE INDEX messages_from ON messages (from_thread, from_turn);

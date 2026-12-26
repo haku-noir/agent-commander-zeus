@@ -14,6 +14,7 @@ use crate::{
 mod agents;
 mod checks;
 mod erased;
+mod follow;
 mod freeze;
 mod grants;
 mod handover;
