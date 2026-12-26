@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, GetVolumePathNameW,
+};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx};
 
 use crate::{FsKind, PlatformError};
@@ -194,6 +196,35 @@ pub(crate) fn plain_place(real: PathBuf) -> PathBuf {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.into(),
         _ => real,
     }
+}
+
+pub(crate) fn is_network_place(path: &Path) -> bool {
+    let text = path.to_string_lossy().replace('/', "\\");
+    // `GetDriveTypeW` の返す、ネットワークドライブの番号
+    const REMOTE: u32 = 4;
+    let remote = |text: &str| match text.as_bytes() {
+        [letter, b':', ..] if letter.is_ascii_alphabetic() => {
+            let root = wide(Path::new(&format!("{}:\\", char::from(*letter))));
+            // SAFETY: 終わりに0を置いた名前を渡し、呼び出しの間は持っている
+            Some(unsafe { GetDriveTypeW(root.as_ptr()) } == REMOTE)
+        }
+        _ => None,
+    };
+    let verbatim = [r"\\?\", r"\??\"];
+    match verbatim.iter().find_map(|mark| text.strip_prefix(mark)) {
+        // ドライブでも、ボリュームでもなければ、ネットワークか機器
+        Some(rest) => !rest.starts_with("Volume{") && remote(rest).unwrap_or(true),
+        None => text.starts_with(r"\\") || remote(&text).unwrap_or(false),
+    }
+}
+
+pub(crate) fn drive_roots() -> Vec<PathBuf> {
+    // SAFETY: 引数はない
+    let drives = unsafe { GetLogicalDrives() };
+    let each = (b'A'..=b'Z').enumerate();
+    let each = each.filter(|(at, _)| drives & (1 << at) != 0);
+    each.map(|(_, letter)| format!("{}:\\", char::from(letter)).into())
+        .collect()
 }
 
 /// シェルを通さない。URLの中の記号を、コマンドとして読ませないため。
