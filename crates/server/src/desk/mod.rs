@@ -18,6 +18,7 @@ pub mod daily;
 mod data;
 pub mod env;
 pub mod first;
+mod folders;
 pub mod gate;
 mod handover;
 pub mod http;

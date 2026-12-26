@@ -52,6 +52,7 @@
 | `POST /api/v1/notices/read` | `notices`（番号の並び） | 読んだことにする。何度行っても同じなので、`operation` は要らない |
 | `GET /api/v1/workspaces` | `archived` | 作業場所の一覧 |
 | `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す |
+| `GET /api/v1/folders` | `path` | 作業場所を選ぶためのフォルダの一覧（`folders` の `name`、`path`、`link`、`choosable`、`why`）。ファイルは出さない。`path` を書かなければ、ホームとドライブ。`why` は `products`（3製品のデータと設定の場所）、`network`（開かない）、`unreadable`、`name`（点か空白で終わる名前）。1,000件を超えれば `cut`。見ている場所そのものの `path`、`parent`、`choosable`、`why` も返す |
 | `GET /api/v1/threads` | | 会話の一覧。最後に入力のあった順。`answered_at` は、送った応答が最後に終わった時刻 |
 | `POST /api/v1/threads` | `workspace`、`profile`、`provider`、`title`、`model`、`effort`、`actor`、`actor_name` | 会話を作る。`actor` は下の「担当」。`profile` を書かなければ、使えるもののうち、いちばん古いもの。`provider` を書かなければ、Profileの値。作った後は、Profileを直しても、プロバイダは替わらない |
 | `GET /api/v1/threads/{会話}` | | 会話の行と、CLIの様子（`link`） |
