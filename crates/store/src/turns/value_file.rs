@@ -340,7 +340,8 @@ pub(crate) fn clear_value_files(root: &DataRoot) {
     }
 }
 
-/// 最後に応答したTurnに、もう付いているもの。渡したもの、開いたもの、届いた依頼と返信、WMHとKBPの知らせ
+/// 最後に応答したTurnに、もう付いているもの。渡したもの、開いたもの、届いた依頼と返信、WMHとKBPの知らせ、
+/// 送らない場所
 fn known(conn: &Connection, me: &str, turn: i64) -> Result<BTreeMap<String, AiValue>, TurnError> {
     let mut all = BTreeMap::new();
     let sql = "SELECT ref, enforced_ai FROM given_items
@@ -363,6 +364,10 @@ fn known(conn: &Connection, me: &str, turn: i64) -> Result<BTreeMap<String, AiVa
         let id: String = row.get(0)?;
         let ai = from_rules(&values::letter(conn, &id, me)?);
         add(&mut all, format!("acz:message/{id}"), ai);
+    }
+    // 開いた送らない場所。ファイルでは、このTurnの値として足す（[`Writer::tell_value`]）
+    if let Some(ai) = guarded::value_of(conn, me, turn)? {
+        add(&mut all, notes::turn_ref(me, turn), ai);
     }
     Ok(all)
 }
@@ -403,9 +408,7 @@ fn keep(tx: &mut WriteTx<'_>, who: ThreadId, told: Told) -> Result<(), TurnError
     let known = known(tx.conn(), &me, turn)?;
     let now = time::read(&tx.now())?;
     let mut given = vec![];
-    // 今のTurn自身。開いた場所の値を、ACZが足した行（[`Writer::tell_value`]）なので、読んだものではない
-    let own = notes::turn_ref(&me, turn);
-    for (reference, ai) in told.opened.into_iter().filter(|(one, _)| *one != own) {
+    for (reference, ai) in told.opened {
         let ai = match values::read_of_own(tx.conn(), &me, &reference)? {
             Some(read) => denied_by_both(&ai, &from_rules(&read)),
             None => ai,
@@ -556,10 +559,7 @@ impl Writer {
         let Some(turn) = turn else {
             return Ok(Ok(()));
         };
-        let mut known = known(&self.conn, &me, turn)?;
-        if let Some(ai) = guarded::value_of(&self.conn, &me, turn)? {
-            add(&mut known, notes::turn_ref(&me, turn), ai);
-        }
+        let known = known(&self.conn, &me, turn)?;
         Ok(self.value_files.append(who, &known))
     }
 
