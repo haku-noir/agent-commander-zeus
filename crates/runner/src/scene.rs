@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use acz_provider_traits::TurnInput;
 use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{InputId, ThreadId, TurnNo, TurnSet};
+use acz_store::Switching;
 use acz_store::{GivenItem, InputText, Session, Ulid};
 
 #[derive(Debug, Clone)]
@@ -99,6 +100,12 @@ pub trait Scene: Send + Sync {
     /// 専用のスレッドで呼ぶので、時間がかかってよい。
     fn changed(&self, _who: ThreadId, _turn: TurnNo) -> Vec<String> {
         vec![]
+    }
+
+    /// 利用上限の後に、利用者に尋ねずに `to` に替えられるかを確かめる。確かめられなければ `None`。
+    /// 探す係が呼ぶので、時間がかかってよい。DBの鍵は持っていない。
+    fn switch_check(&self, _who: ThreadId, _to: &str) -> Option<Switching> {
+        None
     }
 
     /// 会話のためでない起動（利用枠を読む）の、場所と環境変数。会話の鍵は入れない。`None` なら、読みに行かない。

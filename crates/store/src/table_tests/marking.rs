@@ -134,7 +134,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "戻すと、すべて終わらせる",
         "clearances",
-        "id thread_id provider turns actor at ended_at end_reason",
+        "id thread_id provider turns denials actor at ended_at end_reason",
     ),
     (
         "戻すと、すべて取り消す",

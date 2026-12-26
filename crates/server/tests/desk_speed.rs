@@ -44,7 +44,8 @@ const MANY: &str = "
         FROM threads AS a, threads AS b WHERE a.id = printf('01%024d', 1) AND b.id = printf('01%024d', 2);
     INSERT INTO turn_inputs (id, thread_id, turn, kind, from_thread, message_id, written_turn, written_reads,
             token, created_at)
-        SELECT printf('06%024d', 1), to_thread, 100, 'notice', from_thread, id, 100, 0, 'x', created_at
+        SELECT printf('06%024d', 1), to_thread, 100, 'notice', from_thread, id, 100, 0,
+            printf('07%024d', 1), created_at
         FROM messages;";
 
 /// 3番目に足した会話を、応答1,000にする。終わりに、待ちを一つ置き、止めておく（待ちがあると、送る順を読むため）。
@@ -208,4 +209,79 @@ fn reading_stays_quick_with_many_talks() {
         "1",
     );
     assert!(slow.is_empty(), "遅い: {slow:?}");
+}
+
+fn git(at: &std::path::Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .arg("-C")
+        .arg(at)
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "git {args:?}");
+}
+
+/// 作業場所がGitで、ファイルが5,000あるとき。準備（送ってよいかの計算と `git status`）と、応答の終わりの `git status`
+/// を合わせて、入力してからTurnが終わるまでを測る。偽のCLIは、すぐに答える
+#[test]
+#[ignore = "速さを測る"]
+fn a_turn_stays_quick_with_many_talks_and_files() {
+    let kind = Kind::Claude;
+    let script = (0..25).fold(Script::new(), |script, _| {
+        kind.begin(script).then("complete")
+    });
+    let house = House::new(kind, &script);
+    let work = house.at("work");
+    for folder in 0..50 {
+        let folder = work.join(format!("folder{folder}"));
+        std::fs::create_dir(&folder).unwrap();
+        for file in 0..100 {
+            let text = format!("架空の中身 {file}\n").repeat(50);
+            std::fs::write(folder.join(format!("file{file}.txt")), text).unwrap();
+        }
+    }
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "files"]);
+    fill(&house);
+    let _live = house.start();
+    let ended = format!(
+        "SELECT count(*) FROM turns WHERE thread_id = '{}' AND state = 'completed' AND number > 100",
+        Ulid::from_number(house.who.0)
+    );
+    let mut count = 0;
+    let mut turn = || {
+        count += 1;
+        house.say(&format!("入力{count}番"));
+        house.until(&ended, &count.to_string());
+    };
+    let start = Instant::now();
+    turn();
+    println!("初めの応答（CLIを開く）: {:?}", start.elapsed());
+    let took = measure("入力から、応答の終わりまで", turn);
+
+    let reader = Reader::open(&house.root).unwrap();
+    let who = house.who;
+    let checked = measure("準備のうち、送ってよいかの確かめ", || {
+        let again = Again::Changed;
+        let held = reader.before_sending(who, TurnNo(122), "claude", again, None);
+        assert!(!held.unwrap().denied);
+    });
+    let rooms = house.root.sky().join("push");
+    let seen = acz_workspace_git::Reading::open(&rooms, &work).unwrap();
+    let mut before = None;
+    measure("準備のうち、git status", || {
+        before = Some(seen.snapshot().unwrap())
+    });
+    let before = before.unwrap();
+    measure("応答の終わりの git status", || {
+        assert!(seen.changed_since(&before).unwrap().is_empty());
+    });
+    println!("確かめだけ {checked:?}、全体 {took:?}");
 }

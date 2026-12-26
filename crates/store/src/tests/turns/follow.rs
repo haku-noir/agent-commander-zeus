@@ -465,27 +465,34 @@ fn a_talk_that_points_at_itself_is_followed_and_still_loosens() {
     assert_eq!(stored(&place, A, 2), NO_CODEX);
 }
 
-/// 渡した先が送れなくなったら、利用者が見て許した範囲も終える。残りがある間も、会話の今の値は緩くない
+/// 渡した先が送れなくなったら、利用者が前に見て許した範囲は、効かない。残りがある間も、会話の今の値は緩くない
 #[test]
-fn what_a_person_allowed_ends_when_its_source_gets_stricter() {
+fn what_a_person_allowed_stops_holding_when_its_source_gets_stricter() {
     let place = chain();
+    // 何も禁じられていないときに見て許した、という行
     place.raw(&format!(
-        "INSERT INTO clearances (id, thread_id, provider, turns, actor, at)
-             VALUES ('{:026}', '{}', 'codex', '[[1,2]]', '{USER}', 'x')",
+        "INSERT INTO clearances (id, thread_id, provider, turns, denials, actor, at)
+             VALUES ('{:026}', '{}', 'codex', '[[1,2]]', '[]', '{USER}', 'x')",
         7,
         thread(C)
     ));
+    let held_back = |to: &str| {
+        let values = Computed::read(&place.direct()).unwrap();
+        let found = values.check(C, to, &Default::default()).unwrap();
+        !found.blocked().is_empty()
+    };
     let mut writer = place.open().unwrap();
     follow::limit(Some(1));
     reread(&mut writer, A, 1, NO_AGY);
     let reader = Reader::open(&place.root).unwrap();
     assert_eq!(reader.value_now(C).unwrap().to_string(), NO_AGY);
     while writer.follow_on().unwrap() {}
-    let going = "SELECT count(*) FROM clearances WHERE ended_at IS NULL";
-    assert_eq!(place.one(going), "1", "ほかのプロバイダの許しは残る");
+    assert!(!held_back("codex") && held_back("agy"));
     reread(&mut writer, A, 1, NEITHER);
     while writer.follow_on().unwrap() {}
-    assert_eq!(place.one(going), "0");
+    assert!(held_back("codex"));
+    let kept = "SELECT count(*) FROM clearances WHERE ended_at IS NULL";
+    assert_eq!(place.one(kept), "1", "行は残り、効かないだけ");
 }
 
 /// 渡した先を見ている途中で上限になっても、続きのTurnから見る

@@ -1,7 +1,7 @@
 //! プロバイダを替える保存と、替えた後の確かめ（docs/DETAIL.md 9章）。
 
 use super::*;
-use crate::{Again, NewSession, NoteBy, Operation, SwitchChoice};
+use crate::{Again, GivenItem, How, NewSession, NoteBy, Operation, Records, SwitchChoice};
 
 fn operation_at(number: u128) -> Operation<'static> {
     static INPUT: serde_json::Value = serde_json::Value::Null;
@@ -210,4 +210,149 @@ fn a_thread_that_cannot_be_sent_is_not_switched() {
         place.one("SELECT provider FROM threads WHERE left_out IS NULL LIMIT 1"),
         "claude"
     );
+}
+
+/// Turn 1でcodexに送れないものを読んだ、claudeの会話。二番の入力が待っている
+fn waiting_behind_a_secret(place: &Place, provider: &str) -> Writer {
+    place.raw("UPDATE threads SET provider = 'claude'");
+    let mut writer = place.open().unwrap();
+    let (_, token) = answering_in_a_session(&mut writer);
+    let mut item = GivenItem::new(How::Opened);
+    item.reference = Some("wmh:task/1".into());
+    let deny = format!(r#"{{"all":"allow","except":{{"{provider}":"deny"}}}}"#);
+    item.value.enforced = Some(deny.parse().unwrap());
+    let records = Records {
+        given: vec![item],
+        ..Records::default()
+    };
+    writer.record(A, TurnNo(1), &records).unwrap();
+    complete(&mut writer, A, token);
+    say(&mut writer, A, "二番");
+    writer
+}
+
+/// 続けるSessionに送れないTurnがあれば、始めない。新しいSessionなら、抜いて続ける
+#[test]
+fn a_continued_session_stops_and_a_new_one_leaves_out() {
+    let place = talk();
+    let _writer = waiting_behind_a_secret(&place, "claude");
+    let reader = Reader::open(&place.root).unwrap();
+    let before = |again| {
+        reader
+            .before_sending(A, TurnNo(2), "claude", again, None)
+            .unwrap()
+    };
+    for again in [Again::Changed, Again::Note] {
+        let found = before(again);
+        assert_eq!(
+            (found.denied, found.blocked_from),
+            (true, Some(TurnNo(1))),
+            "{again:?}"
+        );
+    }
+    let fresh = before(Again::All);
+    assert_eq!((fresh.denied, fresh.blocked_from), (false, None));
+    assert_eq!(fresh.left_out, [TurnNo(1)].into_iter().collect());
+
+    // 会話の値で送れなければ、応答したTurnがなくても始めない
+    let sql = r#"UPDATE threads SET ai = '{"all":"allow","except":{"claude":"deny"}}'"#;
+    place.raw(sql);
+    let found = reader
+        .before_sending(B, TurnNo(1), "claude", Again::Changed, None)
+        .unwrap();
+    assert_eq!((found.denied, found.blocked_from), (true, None));
+}
+
+/// 利用者に尋ねずに替えるのは、上限で中断していて、送れないものが一つもなく、確かめた後に変わっていないとき
+#[test]
+fn a_talk_is_switched_unasked_only_when_everything_can_be_sent() {
+    let place = talk();
+    place.raw("UPDATE threads SET provider = 'claude'");
+    let mut writer = place.open().unwrap();
+    let (_, token) = answering_in_a_session(&mut writer);
+    let unasked = |place: &Place| {
+        let reader = Reader::open(&place.root).unwrap();
+        reader.switch_unasked(A, "codex").unwrap().unwrap()
+    };
+    let until = Some(Time(4_000_000_000_000));
+    let cause = Cause::UsageLimit { until };
+    op(&mut writer, A, Op::Interrupt { token, cause });
+    let turn = TurnNo(1);
+    let provider = "SELECT provider FROM threads";
+
+    let found = unasked(&place);
+    assert!(found.goes());
+    // 会話の値が替える先を禁じていれば、替えない
+    let ai = "UPDATE threads SET ai = '{\"all\":\"allow\"}' WHERE id LIKE '%1'";
+    place.raw(&ai.replace("}'", ",\"except\":{\"codex\":\"deny\"}}'"));
+    assert!(!unasked(&place).goes());
+    place.raw(ai);
+    // 解除の時刻を過ぎていれば、替えずに続ける
+    let past = Some(Time(1));
+    op(&mut writer, A, Op::MoveLimit { until: past });
+    assert!(!writer.switch_for_limit(A, turn, &found).unwrap());
+    op(&mut writer, A, Op::MoveLimit { until });
+    // 代わりの候補に、今のプロバイダは入らない
+    place.raw(
+        "INSERT INTO profile_versions
+         SELECT profile_id, version + 1, instructions, with_kbp,
+                json_set(run, '$.others', json('[{\"provider\":\"claude\"},{\"provider\":\"codex\"}]')),
+                permissions, skills, context, at
+         FROM profile_versions AS p
+         WHERE version = (SELECT max(version) FROM profile_versions WHERE profile_id = p.profile_id)",
+    );
+    assert_eq!(writer.fallbacks(A).unwrap(), ["codex"]);
+    // 中断していないTurn、切った「自動で続ける」、止める理由があれば、替えない
+    assert!(!writer.switch_for_limit(A, TurnNo(9), &found).unwrap());
+    writer.set_auto_resume(false).unwrap();
+    assert!(!writer.switch_for_limit(A, turn, &found).unwrap());
+    writer.set_auto_resume(true).unwrap();
+    let (hold, by) = (Hold::CannotStart, ReleasedBy::User);
+    op(&mut writer, A, Op::Hold(hold));
+    assert!(!writer.switch_for_limit(A, turn, &found).unwrap());
+    op(&mut writer, A, Op::Release { hold, by });
+    assert_eq!(place.one(provider), "claude");
+    // 確かめた後に、次の入力が届いた
+    say(&mut writer, A, "二番");
+    assert!(!writer.switch_for_limit(A, turn, &found).unwrap());
+
+    // 待っている入力の中に、渡せないものがあれば、替えない
+    let id = MessageId(new_id(&mut writer));
+    let kind = MessageKind::Notice;
+    say(&mut writer, B, "調べて");
+    let other = super::answering(&mut writer, B);
+    let mut item = GivenItem::new(How::Opened);
+    item.reference = Some("wmh:task/9".into());
+    item.value.enforced = Some(r#"{"all":"allow","except":{"codex":"deny"}}"#.parse().unwrap());
+    let records = Records {
+        given: vec![item],
+        ..Records::default()
+    };
+    writer.record(B, TurnNo(1), &records).unwrap();
+    let mut with = letter(1, "連絡");
+    with.letter.as_mut().unwrap().reads = 1;
+    let send = MessageOp::Send {
+        id,
+        kind,
+        from: B,
+        to: A,
+    };
+    run(&mut writer, Ask::Message(send), &with).unwrap();
+    complete(&mut writer, B, other);
+    let with_secret = unasked(&place);
+    assert!(with_secret.view.blocked.is_empty() && !with_secret.goes());
+    assert!(!writer.switch_for_limit(A, turn, &with_secret).unwrap());
+    assert_eq!(place.one(provider), "claude");
+
+    place.raw(
+        "UPDATE given_items SET enforced_ai = '{\"all\":\"allow\"}' WHERE thread_id LIKE '%2'",
+    );
+    let found = unasked(&place);
+    assert!(found.goes(), "{:?}", found.view);
+    assert!(writer.switch_for_limit(A, turn, &found).unwrap());
+    assert_eq!(place.one(provider), "codex");
+    let holds = "SELECT group_concat(reason) FROM thread_holds WHERE thread_id LIKE '%1'";
+    assert_eq!(place.one(holds), "なし");
+    let told = "SELECT group_concat(kind) FROM notifications WHERE kind = 'provider_switched'";
+    assert_eq!(place.one(told), "provider_switched");
 }

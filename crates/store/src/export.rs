@@ -250,7 +250,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "clearances",
         "clearance",
         Belongs::Thread("thread_id"),
-        "id thread_id provider turns actor at ended_at end_reason",
+        "id thread_id provider turns denials actor at ended_at end_reason",
         "id",
     ),
     kind(

@@ -36,6 +36,16 @@ fn idle(kind: Kind, script: Script) -> Script {
 impl Pair {
     /// `script` は、相手の番号から、こちらの台本を作る。
     fn new(kind: Kind, script: impl FnOnce(&str) -> Script, theirs: &Script) -> Self {
+        Self::across(kind, kind, script, theirs)
+    }
+
+    /// 相手が、ほかのプロバイダのこともある。
+    fn across(
+        kind: Kind,
+        other: Kind,
+        script: impl FnOnce(&str) -> Script,
+        theirs: &Script,
+    ) -> Self {
         let house = House::new(kind, &Script::new());
         let place = house.at("peer");
         std::fs::create_dir_all(&place).unwrap();
@@ -52,7 +62,7 @@ impl Pair {
             title: Some("相手の題".into()),
             workspace,
             profile: None,
-            provider: Some(kind.name().into()),
+            provider: Some(other.name().into()),
             model: None,
             effort: None,
         };
@@ -390,12 +400,13 @@ fn acz_23_24_what_cannot_be_given_is_not_handed_over() {
         let script = kind.begin(script).then("complete");
         kind.begin(script).then("complete")
     };
-    let theirs = kind.begin(Script::new()).then("complete");
-    let pair = Pair::new(kind, mine, &theirs);
+    let other = Kind::Codex;
+    let theirs = other.begin(Script::new()).then("complete");
+    let pair = Pair::across(kind, other, mine, &theirs);
     let _live = pair.house.start();
-    // どのプロバイダにも送れない会話から頼む
+    // 相手のプロバイダに送れない会話から頼む
     pair.house.sql(&format!(
-        r#"UPDATE threads SET ai = '{{"all":"deny"}}' WHERE id <> '{}'"#,
+        r#"UPDATE threads SET ai = '{{"all":"allow","except":{{"codex":"deny"}}}}' WHERE id <> '{}'"#,
         pair.peer
     ));
     pair.house.say("始めて");
@@ -478,10 +489,11 @@ fn acz_23_a_withdrawn_request_lets_the_receiver_go_on() {
             script.with(wait("1.go")).with(withdraw).then("complete"),
         )
     };
-    let pair = Pair::new(kind, mine, &idle(kind, Script::new()));
+    let other = Kind::Codex;
+    let pair = Pair::across(kind, other, mine, &idle(other, Script::new()));
     let _live = pair.house.start();
     pair.house.sql(&format!(
-        r#"UPDATE threads SET ai = '{{"all":"deny"}}' WHERE id <> '{}'"#,
+        r#"UPDATE threads SET ai = '{{"all":"allow","except":{{"codex":"deny"}}}}' WHERE id <> '{}'"#,
         pair.peer
     ));
     pair.house.say("始めて");
