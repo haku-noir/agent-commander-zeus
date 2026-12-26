@@ -191,13 +191,19 @@ impl Desk {
             input: Some(content),
             ..With::default()
         };
-        let none = With::default();
         let who = self.who;
         let arrive = |new: &mut acz_store::Fresh<'_, '_>| Op::Arrive {
             input: new.input(source),
             duplicate: false,
         };
         self.writer.turn(who, arrive, &with).unwrap();
+        self.send_waiting();
+    }
+
+    /// 待っている入力を、送ったところまで進める。
+    pub fn send_waiting(&mut self) {
+        let none = With::default();
+        let who = self.who;
         let prepared = self
             .writer
             .turn(who, |new| Op::Prepare { prep: new.prep() }, &none);

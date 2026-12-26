@@ -1,4 +1,4 @@
-use crate::{FileStatus, WorktreeInfo};
+use crate::WorktreeInfo;
 
 /// `git worktree list --porcelain` の出力を読む。
 pub fn parse_worktree_list(output: &str) -> Vec<WorktreeInfo> {
@@ -29,23 +29,6 @@ pub fn parse_worktree_list(output: &str) -> Vec<WorktreeInfo> {
     worktrees
 }
 
-/// `git status --porcelain` の出力を読む。名前の変更は、変更後のパスを採る。
-pub fn parse_status(output: &str) -> Vec<FileStatus> {
-    output
-        .lines()
-        .filter(|line| line.len() > 3)
-        .map(|line| {
-            let (code, rest) = line.split_at(2);
-            let path = rest.trim_start();
-            let path = path.rsplit_once(" -> ").map_or(path, |(_, new)| new);
-            FileStatus {
-                code: code.to_string(),
-                path: path.trim_matches('"').to_string(),
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,14 +42,5 @@ mod tests {
         assert_eq!(parsed[0].branch.as_deref(), Some("main"));
         assert_eq!(parsed[1].path, "/repo-wt/feature");
         assert_eq!(parsed[1].branch, None);
-    }
-
-    #[test]
-    fn status_lines() {
-        let parsed = parse_status(" M src/lib.rs\n?? new.txt\nR  old.rs -> new.rs\n");
-        assert_eq!(parsed.len(), 3);
-        assert_eq!(parsed[0].code, " M");
-        assert_eq!(parsed[0].path, "src/lib.rs");
-        assert_eq!(parsed[2].path, "new.rs");
     }
 }

@@ -133,6 +133,18 @@ pub fn real_place(path: &Path) -> std::io::Result<PathBuf> {
     path.canonicalize().map(imp::plain_place)
 }
 
+/// ネットワークの場所を指すか。**指す先を開かずに**、書き方と、ドライブの種類で決める。
+///
+/// Windows では、`\\` で始まる名前（`\\?\C:\…` のような、このPCの中を指す書き方を除く）と、ネットワークドライブ。
+pub fn is_network_place(path: &Path) -> bool {
+    imp::is_network_place(path)
+}
+
+/// フォルダをたどり始める所。Windows ではドライブ、ほかでは `/`。
+pub fn drive_roots() -> Vec<PathBuf> {
+    imp::drive_roots()
+}
+
 /// 利用者の決めたブラウザで開く。開き始めたら返る。
 pub fn open_in_browser(url: &str) -> std::io::Result<()> {
     let mut command = imp::browser_command(url);

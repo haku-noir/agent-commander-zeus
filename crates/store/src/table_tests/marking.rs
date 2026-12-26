@@ -62,7 +62,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "戻すと、すべて終わらせる",
         "sessions",
-        "id thread_id provider provider_session_id workspace_id profile_id profile_version shared_version workspace_version instructed_from pid pid_started needs_context created_at ended_at end_reason",
+        "id thread_id provider provider_session_id workspace_id profile_id profile_version shared_version workspace_version instructed_from pid pid_started needs_context opened created_at ended_at end_reason",
     ),
     (
         "失われた番号の範囲。終わりの番号は、使った番号として拾う",

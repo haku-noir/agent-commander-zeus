@@ -120,6 +120,8 @@ CREATE TABLE sessions (
     pid                 INTEGER,
     pid_started         INTEGER,
     needs_context       INTEGER NOT NULL DEFAULT 1 CHECK (needs_context IN (0, 1)),
+    -- 最後にCLIを開いた時に、指示欄へ入れた版。[Profile, 全体の指示, 作業場所の指示]。圧縮の後の欄にある版
+    opened              TEXT CHECK (opened IS NULL OR json_type(opened) = 'array'),
     created_at          TEXT NOT NULL,
     ended_at            TEXT,
     end_reason          TEXT,
@@ -151,9 +153,9 @@ BEGIN SELECT RAISE(ABORT, 'sessions: 同じ会話か、プロセスのあるSess
 CREATE TRIGGER sessions_stay_ended BEFORE UPDATE ON sessions
 WHEN OLD.ended_at IS NOT NULL AND (NOT EXISTS (SELECT 1 FROM erase_gate)
      OR (NEW.id, NEW.thread_id, NEW.provider, NEW.provider_session_id, NEW.workspace_id, NEW.profile_id, NEW.profile_version,
-         NEW.shared_version, NEW.workspace_version, NEW.instructed_from, NEW.pid, NEW.pid_started, NEW.needs_context, NEW.created_at, NEW.ended_at)
+         NEW.shared_version, NEW.workspace_version, NEW.instructed_from, NEW.pid, NEW.pid_started, NEW.needs_context, NEW.opened, NEW.created_at, NEW.ended_at)
      IS NOT (OLD.id, OLD.thread_id, OLD.provider, OLD.provider_session_id, OLD.workspace_id, OLD.profile_id, OLD.profile_version,
-         OLD.shared_version, OLD.workspace_version, OLD.instructed_from, OLD.pid, OLD.pid_started, OLD.needs_context, OLD.created_at, OLD.ended_at))
+         OLD.shared_version, OLD.workspace_version, OLD.instructed_from, OLD.pid, OLD.pid_started, OLD.needs_context, OLD.opened, OLD.created_at, OLD.ended_at))
 BEGIN SELECT RAISE(ABORT, 'ACZ-43: 終わったSessionは続けられない'); END;
 
 -- CLIが終わったら、もう何も書かれない。最後のTurnが出したものを、もう一度尋ねる

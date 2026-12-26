@@ -26,5 +26,7 @@ pub use news::News;
 pub use orders::{NotClosed, NotSteered, Request, Steered};
 pub use quota::Told;
 pub use runner::{Answered, Parts, Runner, StartError, Stopped};
-pub use scene::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare, plain_text};
+pub use scene::{
+    OpenAs, Opening, PrepareError, Ready, Remind, Reminder, Scene, ToPrepare, plain_text,
+};
 pub use waits::Waits;

@@ -19,8 +19,8 @@ pub use acz_fake_provider::harness::LIMIT;
 use acz_provider_traits::link::{Aside, Connector, EnvVars};
 use acz_rules::{Input, Op, Source, ThreadId, TurnNo, TurnSet};
 use acz_runner::{
-    AskAlways, Gate, News, OpenAs, Opening, Parts, PrepareError, Ready, Runner, Scene, ToPrepare,
-    Waits, plain_text,
+    AskAlways, Gate, News, OpenAs, Opening, Parts, PrepareError, Ready, Remind, Reminder, Runner,
+    Scene, ToPrepare, Waits, plain_text,
 };
 use acz_store::{Content, DataRoot, SystemSource, Ulid, With, Writer};
 use rusqlite::{Connection, OpenFlags};
@@ -229,7 +229,10 @@ pub struct Plain {
     pub prepare: Box<Prepare>,
     pub before_write: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
     pub opening: Box<dyn Fn() -> Opening + Send + Sync>,
+    pub remind: Box<Reminds>,
 }
+
+type Reminds = dyn Fn(Remind<'_>) -> Result<Reminder, String> + Send + Sync;
 
 pub fn open_as(provider: &str, place: &Place, env: Vec<(String, String)>) -> OpenAs {
     OpenAs {
@@ -252,6 +255,7 @@ impl Plain {
             prepare: Box::new(|_, open| Ok(open)),
             before_write: Box::new(|| Ok(())),
             opening: Box::new(Opening::default),
+            remind: Box::new(|_| Ok(Reminder::default())),
         }
     }
 }
@@ -287,6 +291,10 @@ impl Scene for Plain {
 
     fn before_write(&self, _: ThreadId, _: TurnNo) -> Result<(), String> {
         (self.before_write)()
+    }
+
+    fn remind(&self, to: Remind<'_>) -> Result<Reminder, String> {
+        (self.remind)(to)
     }
 }
 

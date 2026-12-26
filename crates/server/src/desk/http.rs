@@ -130,7 +130,7 @@ async fn unkept(request: Request, next: Next) -> Response {
 
 /// 本文を受け取り終えてから、中へ渡す。読まずに断って接続を閉じると、まだ送っている相手には、断った答えが届かず、
 /// つながらなかったように見える。
-async fn whole(request: Request, next: Next) -> Response {
+pub async fn whole(request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
     match to_bytes(body, MOST).await {
         Ok(body) => next.run(Request::from_parts(parts, body.into())).await,

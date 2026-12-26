@@ -327,7 +327,7 @@ pub(crate) const LEFT_OUT: &[(&str, &str, &str)] = &[
     (
         "その時だけの番号と、動いている間の印",
         "sessions",
-        "pid pid_started needs_context",
+        "pid pid_started needs_context opened",
     ),
     (
         "全文のファイルの名前として、行の `file` に出す",

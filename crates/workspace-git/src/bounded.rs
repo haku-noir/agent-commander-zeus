@@ -12,6 +12,9 @@ use acz_os_platform::{AgentGroup, AgentProcess, kill_process_tree, spawn_agent};
 /// 通信しない命令を待つ上限。続けて読むものでは、何も届かない時間の上限。
 pub(crate) const LOCAL: Duration = Duration::from_secs(60);
 
+/// 続けて読むときに、一度に取る行の長さの上限。
+pub(crate) const LINE: usize = 64 << 10;
+
 /// 読む返事の大きさの上限。
 const MOST: u64 = 64 << 20;
 

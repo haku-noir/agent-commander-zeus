@@ -564,7 +564,8 @@ impl Reader {
     /// 今の会話に、もう伝えてある「守ること」。続けるSessionがなければ `None`。
     ///
     /// 指示欄に入れたものは、会話の最初に固定される。入力に添えたものは、受領されたものだけを数える。受領されずに
-    /// 終わったTurnの分は、読まれたか分からないため。`squeezed` は、圧縮で、入力に添えたものが失われたか
+    /// 終わったTurnの分は、読まれたか分からないため。`squeezed` は、圧縮で、入力に添えたものが失われたか。指示欄は、
+    /// 圧縮で、最後に開いた時の版に替わる
     pub fn told_rules(
         &self,
         who: ThreadId,
@@ -572,7 +573,8 @@ impl Reader {
         squeezed: bool,
     ) -> Result<Option<ToldRules>, TurnError> {
         let me = id(who.0);
-        let sql = "SELECT id, profile_id, profile_version, shared_version, workspace_version, instructed_from
+        let sql = "SELECT id, profile_id, profile_version, shared_version, workspace_version, instructed_from,
+                       opened
                    FROM sessions WHERE thread_id = ?1 AND provider = ?2 AND ended_at IS NULL
                    ORDER BY id DESC LIMIT 1";
         let mut read = self.conn.prepare_cached(sql)?;
@@ -584,11 +586,29 @@ impl Reader {
                 shared: row.get(3)?,
                 local: row.get::<_, Option<_>>(5)?.zip(row.get(4)?),
             };
-            Ok((row.get::<_, String>(0)?, told))
+            Ok((
+                row.get::<_, String>(0)?,
+                told,
+                row.get::<_, Option<String>>(6)?,
+            ))
         });
-        let Some((session, mut told)) = found.optional()? else {
+        let Some((session, mut told, opened)) = found.optional()? else {
             return Ok(None);
         };
+        // 圧縮の後の欄には、最後に開いた時の版がある。始めた時と違えば、渡した文ではなく、版で比べる
+        type Versions = (Option<(String, i64)>, Option<i64>, Option<(String, i64)>);
+        let opened = opened.filter(|_| squeezed);
+        let opened = opened.and_then(|text| serde_json::from_str::<Versions>(&text).ok());
+        let started = (told.profile.clone(), told.shared, told.local.clone());
+        if let Some((profile, shared, local)) = opened.filter(|opened| *opened != started) {
+            let parts = BTreeMap::new();
+            return Ok(Some(ToldRules {
+                parts,
+                profile,
+                shared,
+                local,
+            }));
+        }
         let sql = "SELECT substr(g.section, length(?3) + 1), t.text
                    FROM turns AS u JOIN given_items AS g ON (g.thread_id, g.turn) = (u.thread_id, u.number)
                        JOIN given_texts AS t ON t.id = g.text_id
