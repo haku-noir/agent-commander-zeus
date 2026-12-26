@@ -5,7 +5,7 @@
 //! ACZを控えから戻すと、覚えている値は、控えの後に厳しくなった分を知らない。`feed_positions` の `generation` が、今のDBの
 //! 世代と違う製品は、参照を全部開き直すまで「読み終えていない」とし、その間は、どの会話も送らない。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use acz_rules::ThreadId;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -16,6 +16,7 @@ use super::read::rows;
 use super::with::{self, Notice};
 use super::{TurnError, actors};
 use crate::db::{Reader, Writer};
+use crate::values::Traced;
 use crate::{OutsideOrigin, StoreError};
 
 /// `feed_positions` の、値のための読み方
@@ -150,31 +151,78 @@ impl Reader {
         rows(&self.conn, sql, [product], |row| row.get(0))
     }
 
-    /// 会話 `who` の値の元に、確かめ直せていない参照を持つ、つないだ製品。ほかの会話から、依頼や返信で渡ったものも見る。担当を
-    /// 続けて写した現在地は、まだ渡していなくても、書いた会話の元を見る
-    pub fn unsure_products(&self, who: ThreadId) -> Result<Vec<String>, TurnError> {
-        let mut found = vec![];
-        for product in actors::linked(&self.conn)? {
-            let unsure = self.unsure_refs(&product)?;
-            if !unsure.is_empty() {
-                found.push((product, unsure));
-            }
+    /// 会話 `who` の値の元にある、確かめ直せていない参照と、その製品。ほかの会話から、依頼や返信で渡ったものも見る
+    pub fn unsure_in(&self, who: ThreadId) -> Result<Vec<(String, String)>, TurnError> {
+        let tx = self.conn.unchecked_transaction()?;
+        match Unsure::read(&tx)? {
+            Some(unsure) => unsure.talk(who),
+            None => Ok(vec![]),
         }
-        if found.is_empty() {
-            return Ok(vec![]);
+    }
+}
+
+/// つないだ製品の、確かめ直せていない参照。値を尋ねられた範囲が、それを元に持つかを調べる
+pub(crate) struct Unsure<'c> {
+    conn: &'c Connection,
+    /// 参照と製品
+    refs: BTreeMap<String, String>,
+    traced: Traced<'c>,
+}
+
+impl<'c> Unsure<'c> {
+    /// 一つもなければ `None`。ふだんは、ここで終わる
+    pub(crate) fn read(conn: &'c Connection) -> Result<Option<Self>, TurnError> {
+        let linked = actors::linked(conn)?;
+        let all = rows(conn, "SELECT ref, product FROM unsure_refs", [], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        // 外した製品の分は、待たない。つなぎ直せば、また数える
+        let all = all
+            .into_iter()
+            .filter(|(_, product)| linked.contains(product));
+        let refs: BTreeMap<_, _> = all.collect();
+        if refs.is_empty() {
+            return Ok(None);
         }
-        let mut own = self.origins(who)?;
-        let sql =
-            "SELECT written_thread FROM notes WHERE thread_id = ?1 ORDER BY version DESC LIMIT 1";
-        let writer: Option<Option<String>> = self
-            .conn
-            .query_row(sql, [id(who.0)], |row| row.get(0))
-            .optional()?;
-        if let Some(writer) = writer.flatten() {
-            own.extend(self.origins(ThreadId(number(&writer)?))?);
+        let traced = Traced::read(conn)?;
+        Ok(Some(Self { conn, refs, traced }))
+    }
+
+    fn among(&self, all: Vec<OutsideOrigin>) -> Vec<(String, String)> {
+        let of = |one: OutsideOrigin| self.refs.get_key_value(&one.reference);
+        let of = all.into_iter().filter_map(of);
+        of.map(|(reference, product)| (product.clone(), reference.clone()))
+            .collect()
+    }
+
+    /// 会話の全体。担当を続けて写した現在地は、まだ渡していなくても、書いた会話の元を見る
+    pub(crate) fn talk(&self, who: ThreadId) -> Result<Vec<(String, String)>, TurnError> {
+        let mut own = self.traced.turns(who, None)?;
+        let sql = "SELECT written_thread, written_turn FROM notes WHERE thread_id = ?1 ORDER BY version DESC LIMIT 1";
+        let note = self.conn.query_row(sql, [id(who.0)], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+            ))
+        });
+        if let Some((Some(writer), Some(turn))) = note.optional()? {
+            let writer = ThreadId(number(&writer)?);
+            own.extend(self.traced.turns(writer, Some((turn, turn)))?);
         }
-        found.retain(|(_, unsure)| own.iter().any(|one| unsure.contains(&one.reference)));
-        Ok(found.into_iter().map(|(product, _)| product).collect())
+        let mut found = self.among(own);
+        found.sort();
+        found.dedup();
+        Ok(found)
+    }
+
+    /// 会話のうち、この範囲のTurn。ほかの範囲が確かめ直せていなくても、数えない。製品が、この範囲の答えだけを待っていること
+    /// があるため
+    pub(crate) fn is_in_turns(&self, who: ThreadId, range: (i64, i64)) -> Result<bool, TurnError> {
+        Ok(!self.among(self.traced.turns(who, Some(range))?).is_empty())
+    }
+
+    pub(crate) fn is_in_message(&self, message: &str) -> Result<bool, TurnError> {
+        Ok(!self.among(self.traced.message(message)?).is_empty())
     }
 }
 

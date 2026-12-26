@@ -9,7 +9,8 @@ use acz_rules::{Item, Kept, ThreadFlow, ThreadId, TurnFlow, TurnNo, combine};
 use rusqlite::{Connection, params};
 
 use super::{
-    At, GIVEN, INPUT, flows, from_rules, given, inputs, messages, number, read, thread_id,
+    At, GIVEN, INPUT, Message, flows, from_rules, given, inputs, messages, number, read, resolve,
+    thread_id,
 };
 use crate::StoreError;
 use crate::ai::AiValue;
@@ -34,12 +35,64 @@ pub struct OutsideOrigin {
 
 /// `who` の会話の中身の元。同じ参照は一つにする
 pub(crate) fn origins(conn: &Connection, who: ThreadId) -> Result<Vec<OutsideOrigin>, StoreError> {
-    let messages = messages(conn)?;
-    let mut reads = inputs(conn, &messages)?;
-    given(conn, &messages, &mut reads)?;
-    let flows = flows(conn, &reads)?;
-    let seen = reached(&flows, who);
+    Traced::read(conn)?.turns(who, None)
+}
 
+/// 元をたどるための記録。何度も尋ねるときに、一度だけ読む
+pub(crate) struct Traced<'c> {
+    conn: &'c Connection,
+    messages: BTreeMap<String, Message>,
+    upto: BTreeMap<At, Vec<usize>>,
+    flows: Vec<ThreadFlow>,
+}
+
+impl<'c> Traced<'c> {
+    pub(crate) fn read(conn: &'c Connection) -> Result<Self, StoreError> {
+        let messages = messages(conn)?;
+        let mut reads = inputs(conn, &messages)?;
+        given(conn, &messages, &mut reads)?;
+        let flows = flows(conn, &reads)?;
+        let upto = reads.into_iter().map(|(at, reads)| (at, reads.upto));
+        Ok(Self {
+            conn,
+            messages,
+            upto: upto.collect(),
+            flows,
+        })
+    }
+
+    /// この範囲のTurnの中身の元。範囲がなければ、会話の全体
+    pub(crate) fn turns(
+        &self,
+        who: ThreadId,
+        range: Option<(i64, i64)>,
+    ) -> Result<Vec<OutsideOrigin>, StoreError> {
+        let own = self.flows.iter().filter(|flow| flow.id == who);
+        let own = own.flat_map(|flow| flow.turns.iter().map(|turn| turn.no));
+        let inside = |no: &TurnNo| {
+            range.is_none_or(|(first, last)| (first..=last).contains(&no.0.cast_signed()))
+        };
+        let from = own.filter(inside).map(|no| ((who, no), usize::MAX));
+        collect(self.conn, reached(&self.flows, from), BTreeSet::new())
+    }
+
+    /// 依頼か返信の中身の元。書いた時までに読んだものと、付いているTask
+    pub(crate) fn message(&self, id: &str) -> Result<Vec<OutsideOrigin>, StoreError> {
+        let Some(message) = self.messages.get(id) else {
+            return Ok(vec![]);
+        };
+        let from = resolve(&self.upto, message.at, message.rows);
+        let seen = reached(&self.flows, [(message.at, from.reads)]);
+        collect(self.conn, seen, BTreeSet::from([id.to_owned()]))
+    }
+}
+
+/// たどり着いた記録の行から、参照を集める。`letters` は、付いているTaskを見る依頼と返信
+fn collect(
+    conn: &Connection,
+    seen: BTreeMap<At, BTreeSet<(u8, u128)>>,
+    mut letters: BTreeSet<String>,
+) -> Result<Vec<OutsideOrigin>, StoreError> {
     let mut found: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut add = |reference: String, at: Option<String>| {
         // ACZの中のものは、元のTurnまでたどってある
@@ -48,7 +101,6 @@ pub(crate) fn origins(conn: &Connection, who: ThreadId) -> Result<Vec<OutsideOri
             *known = known.take().max(at);
         }
     };
-    let mut letters: BTreeSet<String> = BTreeSet::new();
     let mut threads = conn.prepare("SELECT id FROM threads")?;
     let threads = threads.query_map([], |row| row.get::<_, String>(0))?;
     for thread in threads {
@@ -121,8 +173,11 @@ fn task_ref(reference: &str, version: i64) -> String {
     }
 }
 
-/// たどり着くTurnと、そこで読んだ記録の行の名前
-fn reached(flows: &[ThreadFlow], who: ThreadId) -> BTreeMap<At, BTreeSet<(u8, u128)>> {
+/// `from` からたどり着くTurnと、そこで読んだ記録の行の名前。`from` の数は、読んだものの数
+fn reached(
+    flows: &[ThreadFlow],
+    from: impl IntoIterator<Item = (At, usize)>,
+) -> BTreeMap<At, BTreeSet<(u8, u128)>> {
     let turns: BTreeMap<At, &TurnFlow> = flows
         .iter()
         .flat_map(|flow| flow.turns.iter().map(|turn| ((flow.id, turn.no), turn)))
@@ -130,11 +185,7 @@ fn reached(flows: &[ThreadFlow], who: ThreadId) -> BTreeMap<At, BTreeSet<(u8, u1
     let threads: BTreeMap<ThreadId, &ThreadFlow> =
         flows.iter().map(|flow| (flow.id, flow)).collect();
     let mut upto: BTreeMap<At, usize> = BTreeMap::new();
-    let mut next: VecDeque<(At, usize)> = turns
-        .keys()
-        .filter(|(thread, _)| *thread == who)
-        .map(|at| (*at, usize::MAX))
-        .collect();
+    let mut next: VecDeque<(At, usize)> = from.into_iter().collect();
     let mut found: BTreeMap<At, BTreeSet<(u8, u128)>> = BTreeMap::new();
     while let Some((at, reads)) = next.pop_front() {
         let Some(turn) = turns.get(&at) else {

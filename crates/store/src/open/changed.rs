@@ -97,6 +97,8 @@ impl Reader {
                     shot = Some(Shot {
                         conn: &conn,
                         values: Known::read(&conn)?,
+                        // 参照だけを返すので、要らない
+                        unsure: None,
                         reading,
                     });
                 }

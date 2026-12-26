@@ -964,7 +964,7 @@ fn acz_24_one_value_that_cannot_be_confirmed_holds_only_its_talks() {
     let world = World::that_read(&wmh, &Value::Null, true);
     let held = || {
         let reader = Reader::open(&world.root).unwrap();
-        let held = |who: ThreadId| reader.unsure_products(who).unwrap().len();
+        let held = |who: ThreadId| reader.unsure_in(who).unwrap().len();
         world.who.map(held)
     };
     assert_eq!(world.caught(Product::Wmh), (true, true));

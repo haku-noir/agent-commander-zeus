@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{
     More, OpenError, Opened, Reading, Shot, Talk, Target, Title, actor, ai, covers, kept_title,
-    target, to_rules, undone,
+    target, to_rules, undone, unsure,
 };
 use crate::StoreError;
 use crate::ai::AiValue;
@@ -22,8 +22,8 @@ const MOST_BYTES: usize = 256 * 1024;
 /// 参照の `#turn=12-15`。両端を含む
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Range {
-    first: i64,
-    last: i64,
+    pub(super) first: i64,
+    pub(super) last: i64,
 }
 
 impl Range {
@@ -108,19 +108,11 @@ impl Reader {
         after: Option<&str>,
         reading: &Reading,
     ) -> Result<Opened, OpenError> {
-        let Target::Thread(id, range) = target(reference)? else {
+        let asked = target(reference)?;
+        let Target::Thread(id, range) = &asked else {
             return Err(OpenError::Invalid("会話の参照を渡してください"));
         };
         self.is_settled(reading)?;
-        // 確かめ直せていないものを持つ会話の中身は、止めている間、ほかの会話にも製品にも渡さない
-        let held = !matches!(reading.reader, acz_rules::Reader::Human)
-            && !self
-                .unsure_products(crate::values::thread_id(&id))
-                .map_err(super::status::store)?
-                .is_empty();
-        if held {
-            return Err(OpenError::Unread);
-        }
         let from: Option<i64> = after.map(str::parse).transpose().unwrap_or(Some(0));
         if from.is_some_and(|from| from < 1) || limit == Some(0) {
             let say = "--after には前の返事の next を、--limit には1以上の数を渡してください";
@@ -130,9 +122,10 @@ impl Reader {
         let shot = Shot {
             conn: &shot,
             values: Known::read(&shot)?,
+            unsure: unsure(&shot, reading)?,
             reading,
         };
-        let talk = shot.talk(&id)?.ok_or(OpenError::NotFound)?;
+        let talk = shot.talk(id)?.ok_or(OpenError::NotFound)?;
         let mut all = Opened {
             data: json!({ "ref": reference, "status": "lost", "title": null, "turns": [] }),
             warnings: vec![],
@@ -146,7 +139,7 @@ impl Reader {
         if talk.erased {
             return Ok(all);
         }
-        let heads = shot.heads(&id, range.as_ref())?;
+        let heads = shot.heads(id, range.as_ref())?;
         if heads.beyond {
             return Err(OpenError::NotFound);
         }
@@ -155,6 +148,10 @@ impl Reader {
         let empty = !any && range.is_none() && !shot.allows(&talk.whole);
         if empty || (any && readable.is_empty()) {
             return Err(OpenError::Withheld(reading.reader.clone()));
+        }
+        // 確かめ直せていないものを元に持つ中身は、送れるかが決まるまで、ほかの会話にも製品にも渡さない
+        if shot.is_unsure(&asked)? {
+            return Err(OpenError::Unread);
         }
         all.more.withheld = Some((heads.turns.len() - readable.len()) as u64);
 

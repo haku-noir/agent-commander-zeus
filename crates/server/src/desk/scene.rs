@@ -182,21 +182,28 @@ impl TalkScene {
             ));
         }
         // 1件だけ確かめられなかったものは、値の元に持つ会話だけを止める
-        for name in reader.unsure_products(who).map_err(failed)? {
-            let Some(product) = Product::named(&name) else {
-                continue;
+        for product in Product::ALL {
+            let held = || {
+                let all = reader.unsure_in(who).map_err(failed)?.into_iter();
+                let mine = all.filter(|(name, _)| name == product.name());
+                Ok::<_, String>(mine.map(|(_, reference)| reference).collect::<Vec<_>>())
             };
+            if held()?.is_empty() {
+                continue;
+            }
             let until = Instant::now() + self.wait;
             self.reopener
                 .catch_up(&reader, product, until)
                 .map_err(failed)?;
-            if reader.unsure_products(who).map_err(failed)?.contains(&name) {
+            let refs = held()?;
+            if !refs.is_empty() {
                 self.reopener
-                    .tell_unsure(&reader, who, product)
+                    .tell_unsure(&reader, who, product, &refs)
                     .map_err(failed)?;
                 return Err(format!(
-                    "控えから戻した後の、{}の値に、確かめ直せないものがある。この会話に入っているので、確かめられるまで送らない",
-                    product.shown()
+                    "この会話に入っている、{}の {} を、控えから戻した後に確かめ直せていない。確かめられるまで送らない",
+                    product.shown(),
+                    refs.join("、")
                 ));
             }
         }

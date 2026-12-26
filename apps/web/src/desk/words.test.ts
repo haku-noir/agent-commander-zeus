@@ -46,6 +46,6 @@ test("控えから戻した後の知らせは、すべきことと、値がい�
   assert.match(noticeText("restored", { changed: ["path_rules"] }) ?? "", /登録し直す/);
   assert.doesNotMatch(noticeText("restored", { changed: ["settings"] }) ?? "", /登録し直す/);
   assert.match(noticeText("restored_unread", { product: "kbp" }) ?? "", /^KBPの値/);
-  assert.match(noticeText("restored_unsure", { product: "kbp" }) ?? "", /^KBPに/);
+  assert.match(noticeText("restored_unsure", { product: "kbp", count: 1, refs: ["kbp:knowledge/1@1"] }) ?? "", /^KBPの1件.*kbp:knowledge\/1@1/);
   assert.match(noticeText("values_unconfirmed", { product: "wmh", count: 2, oldest: "2030-01-02T00:00:00Z" }) ?? "", /^WMHの2件.*1\/2/);
 });

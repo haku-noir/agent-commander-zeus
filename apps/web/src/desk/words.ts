@@ -102,7 +102,7 @@ export function noticeText(kind: string, body: unknown): string | null {
     case "restored_unread":
       return `${PRODUCT(text("product"))}の値を、まだ読み直せていない。控えの後に送れなくなったものを、送ってしまうおそれがあるので止めている。使えるようになると、自動で続ける。`;
     case "restored_unsure":
-      return `${PRODUCT(text("product"))}に、今は確かめられない資料か知識がある。この会話に入っている。確かめられると、自動で続ける。ほかの会話は止めない。`;
+      return `${PRODUCT(text("product"))}の${of.count ?? ""}件を、今は確かめられない：${Array.isArray(of.refs) ? of.refs.join("、") : ""}。この会話の元に入っている。確かめられると、自動で続ける。`;
     case "values_unconfirmed":
       return `${PRODUCT(text("product"))}の${of.count ?? ""}件は、なくなっているか扱えない。${text("oldest") ? `${time(text("oldest")!)}から後の、` : ""}控えの前に確かめた値を使う。`;
     case "source_redacted":

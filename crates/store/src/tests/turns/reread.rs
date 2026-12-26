@@ -202,7 +202,8 @@ fn acz_24_only_the_talks_that_hold_an_unsure_value_are_held() {
     let next = super::succeed::go(&mut writer, 950, &super::succeed::ask(true, None)).unwrap();
     let held = |who: ThreadId| {
         let reader = Reader::open(&place.root).unwrap();
-        reader.unsure_products(who).unwrap()
+        let all = reader.unsure_in(who).unwrap().into_iter();
+        all.map(|(product, _)| product).collect::<Vec<_>>()
     };
     let read = |who: ThreadId, by| {
         let reader = Reader::open(&place.root).unwrap();
@@ -237,4 +238,85 @@ fn acz_24_only_the_talks_that_hold_an_unsure_value_are_held() {
     writer.no_longer_unsure(&unsure).unwrap();
     assert_eq!([held(A), held(B), held(next)], [[""; 0]; 3]);
     assert_eq!(read(A, acz_rules::Reader::Index), Ok(()));
+}
+
+/// 値を答えるかは、尋ねられた範囲だけで決める。Turn 3を元にした知識を、同じ会話が後のTurnで開いていても、Turn 3の値は答える。
+/// 会話の全体で断ると、その答えを待つ製品と、待ち合いになる。戻し直すと行も控えの時点に戻るが、読み終えれば入れ替わる
+#[test]
+fn acz_24_a_value_is_refused_only_for_the_turns_that_hold_the_unsure_one() {
+    let place = talk();
+    place.raw(r#"INSERT INTO settings VALUES ('linked_products', '["kbp","wmh"]', 'x')"#);
+    let mut writer = place.open().unwrap();
+    let open = super::values::OPEN;
+    let known = "kbp:knowledge/00000000000000000000000004@1";
+    let mut letter = String::new();
+    for turn in 1..=2 {
+        say(&mut writer, A, "進めて");
+        let token = answering(&mut writer, A);
+        if turn == 2 {
+            letter = super::values::ask(&mut writer, A, 2, 0, B);
+            super::values::add(
+                &mut writer,
+                A,
+                2,
+                vec![super::values::opened(known, Some(open))],
+            );
+        }
+        complete(&mut writer, A, token);
+    }
+    let after = super::values::ask(&mut writer, A, 2, 1, B);
+    writer
+        .reread_to("kbp", None, true, Some(&[known.into()]), &[])
+        .unwrap();
+    let own = format!("acz:thread/{}", Ulid::from_number(A.0));
+    let turns = |range: &str| format!("{own}#turn={range}");
+    let letters = [&letter, &after].map(|id| format!("acz:message/{id}"));
+    let asked = [
+        turns("1"),
+        turns("2"),
+        turns("1-2"),
+        own.clone(),
+        letters[0].clone(),
+        letters[1].clone(),
+    ];
+    let status = |by| {
+        let reader = Reader::open(&place.root).unwrap();
+        let opened = reader.resolve(&asked, &crate::Reading::by(by)).unwrap();
+        let items = opened.data["items"].as_array().unwrap().clone();
+        let words = items
+            .iter()
+            .map(|one| one["status"].as_str().unwrap().to_owned());
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let held = "ok unavailable unavailable unavailable ok unavailable";
+    for by in [acz_rules::Reader::Index, acz_rules::Reader::AnyAi] {
+        assert_eq!(status(by), held);
+    }
+    assert_eq!(status(acz_rules::Reader::Human), "ok ok ok ok ok ok");
+    let read = |range: &str| {
+        let reader = Reader::open(&place.root).unwrap();
+        let by = crate::Reading::by(acz_rules::Reader::Index);
+        let read = reader.read_thread(&turns(range), None, None, &by);
+        read.map(|read| read.data["title"].is_null())
+            .map_err(|error| error.code())
+    };
+    // 題は、会話の全体の値に従うので、まだ渡せない
+    assert_eq!([read("1"), read("2")], [Ok(true), Err("unavailable")]);
+
+    let info = take(&mut writer);
+    let (index, all_ok) = (acz_rules::Reader::Index, "ok ok ok ok ok ok");
+    writer.reread_to("kbp", None, true, Some(&[]), &[]).unwrap();
+    assert_eq!(
+        status(index.clone()),
+        all_ok,
+        "読み終えるたびに、入れ替える"
+    );
+    drop(writer);
+    back(&place, &info).unwrap();
+    let mut writer = place.open().unwrap();
+    writer.reread_to("wmh", None, true, Some(&[]), &[]).unwrap();
+    writer.reread_to("kbp", None, true, None, &[]).unwrap();
+    assert_eq!(status(index.clone()), held, "控えの時点の行");
+    writer.reread_to("kbp", None, true, Some(&[]), &[]).unwrap();
+    assert_eq!(status(index), all_ok);
 }

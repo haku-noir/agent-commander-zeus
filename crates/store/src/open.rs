@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 use crate::ai::AiValue;
 use crate::db::Reader;
 use crate::follow::Known;
-use crate::turns::LIVE_NOTE;
-use crate::values::to_rules;
+use crate::turns::{LIVE_NOTE, Unsure};
+use crate::values::{thread_id, to_rules};
 use crate::{StoreError, Ulid};
 
 pub use changed::{ChangeKind, Since};
@@ -216,7 +216,16 @@ fn actor(text: Option<String>) -> Option<String> {
 struct Shot<'r> {
     conn: &'r Connection,
     values: Known<'r>,
+    /// 控えから戻した後に、確かめ直せていない参照。なければ `None`。利用者が読むときも、見ない
+    unsure: Option<Unsure<'r>>,
     reading: &'r Reading,
+}
+
+fn unsure<'r>(conn: &'r Connection, reading: &Reading) -> Result<Option<Unsure<'r>>, OpenError> {
+    match reading.reader {
+        For::Human => Ok(None),
+        _ => Unsure::read(conn).map_err(status::store),
+    }
 }
 
 /// 会話の行
@@ -253,6 +262,7 @@ impl Reader {
         let shot = Shot {
             conn: &shot,
             values: Known::read(&shot)?,
+            unsure: unsure(&shot, reading)?,
             reading,
         };
         let mut all = Opened {
@@ -267,6 +277,10 @@ impl Reader {
         };
         let items = targets.iter().map(|(text, target)| {
             Ok(match shot.open(target)? {
+                // 範囲ごとに見る。会話の全体で断ると、その範囲の答えを待つ製品と、待ち合いになる
+                Found::Item(item) if shot.allows(&item.ai) && shot.is_unsure(target)? => {
+                    json!({ "ref": text, "status": "unavailable" })
+                }
                 Found::Item(item) => shot.item(text, item, &mut all),
                 Found::Closed(status) => json!({ "ref": text, "status": status }),
                 Found::Lost(note) => json!({ "ref": text, "status": "lost", "note": note }),
@@ -316,6 +330,31 @@ impl Shot<'_> {
         to_rules(value).readable(&self.reading.reader)
     }
 
+    fn is_talk_unsure(&self, id: &str) -> Result<bool, OpenError> {
+        let found = self
+            .unsure
+            .as_ref()
+            .map(|unsure| unsure.talk(thread_id(id)));
+        let found = found.transpose().map_err(status::store)?;
+        Ok(found.is_some_and(|all| !all.is_empty()))
+    }
+
+    /// 値の元に、確かめ直せていないものがあるので、値を決められない
+    fn is_unsure(&self, target: &Target) -> Result<bool, OpenError> {
+        let Some(unsure) = &self.unsure else {
+            return Ok(false);
+        };
+        let found = match target {
+            Target::Thread(id, None) => return self.is_talk_unsure(id),
+            Target::Thread(id, Some(range)) => {
+                unsure.is_in_turns(thread_id(id), (range.first, range.last))
+            }
+            Target::Message(id) => unsure.is_in_message(id),
+            Target::Profile(_) | Target::Workspace(_) | Target::Foreign => Ok(false),
+        };
+        found.map_err(status::store)
+    }
+
     /// 読めるが、値のファイルに残せないので返せない
     fn untold(&self, value: &AiValue) -> bool {
         self.reading.untold && !is_open(value)
@@ -323,8 +362,10 @@ impl Shot<'_> {
 
     /// `own` は、題と一緒に返すものの値。`index` は、その値で題も覚えるので、題の値が厳しければ返さない
     fn title(&self, talk: &Talk, own: &AiValue) -> Title {
+        // 会話の全体を確かめ直せていなければ、題を渡してよいかも決められない
         let shown = match self.reading.reader {
             For::Human => true,
+            _ if self.is_talk_unsure(&talk.id).unwrap_or(true) => false,
             For::Index => covers(own, &talk.whole),
             For::Ai(_) | For::AnyAi => self.allows(&talk.whole) && !self.untold(&talk.whole),
         };

@@ -97,6 +97,7 @@ impl Reopener {
         reader: &Reader,
         who: ThreadId,
         product: Product,
+        refs: &[String],
     ) -> Result<(), TurnError> {
         let name = product.name();
         let once = format!(
@@ -104,7 +105,12 @@ impl Reopener {
             reader.generation()?,
             thread(who)
         );
-        let mut told = notice("restored_unsure", json!({ "product": name }), once);
+        let first = &refs[..refs.len().min(SHOWN)];
+        let mut told = notice(
+            "restored_unsure",
+            json!({ "product": name, "count": refs.len(), "refs": first }),
+            once,
+        );
         told.thread = Some(who);
         self.tell(&told);
         Ok(())

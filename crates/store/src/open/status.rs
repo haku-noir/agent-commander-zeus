@@ -3,7 +3,7 @@
 use acz_rules::{Reader as For, ThreadId};
 use rusqlite::{Connection, OptionalExtension};
 
-use super::{OpenError, Reading, Shot, TITLE, covers, line};
+use super::{OpenError, Reading, Shot, TITLE, covers, line, unsure};
 use crate::ai::AiValue;
 use crate::db::Reader;
 use crate::follow::Known;
@@ -81,6 +81,7 @@ impl Reader {
         let shot = Shot {
             conn: &tx,
             values: Known::whole(&tx)?,
+            unsure: unsure(&tx, reading)?,
             reading,
         };
         let me = Ulid::from_number(me.0).to_string();
@@ -96,7 +97,7 @@ impl Reader {
             let whole = shot.values.thread(&id)?;
             if !shot.allows(&whole) {
                 found.withheld += 1;
-            } else if !covers(&now, &whole) || shot.untold(&whole) {
+            } else if !covers(&now, &whole) || shot.untold(&whole) || shot.is_talk_unsure(&id)? {
                 found.restricted.push(id);
             } else {
                 open.push((moved_at(&tx, &id)?, id));
@@ -131,6 +132,7 @@ impl Reader {
         let shot = Shot {
             conn: &tx,
             values: Known::whole(&tx)?,
+            unsure: unsure(&tx, reading)?,
             reading,
         };
         let (me, of) = (Ulid::from_number(me.0).to_string(), of.to_string());
@@ -138,8 +140,11 @@ impl Reader {
         // 送れない会話は、ない会話と同じ
         let row = row.filter(|row| shot.allows(&row.ai));
         let row = row.ok_or(OpenError::NotFound)?;
-        match shot.untold(&row.ai) {
-            true => Err(OpenError::Untold),
+        if shot.untold(&row.ai) {
+            return Err(OpenError::Untold);
+        }
+        match shot.is_talk_unsure(&of)? {
+            true => Err(OpenError::Unread),
             false => Ok(row),
         }
     }
@@ -152,6 +157,7 @@ impl Reader {
         let shot = Shot {
             conn: &tx,
             values: Known::whole(&tx)?,
+            unsure: None,
             reading: &reading,
         };
         let id = Ulid::from_number(who.0).to_string();

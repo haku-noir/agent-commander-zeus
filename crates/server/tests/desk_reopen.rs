@@ -449,14 +449,14 @@ fn acz_24_nothing_is_sent_after_a_restore_until_every_value_is_read() {
     assert_eq!(house.one(unread), "0");
 }
 
-/// KBPが、ACZの答えを待って「この1件は、今は確かめられない」と答えても、待ち合いにならない。ACZが先に読み終え、KBPも確かめ
-/// られて、会話が動く
+/// 1番目のTurnを元にした知識を、同じ会話が2番目のTurnで開いている。KBPが、ACZの答えを待って「この1件は、今は確かめられ
+/// ない」と答えても、待ち合いにならない。ACZが先に読み終え、KBPも確かめられて、会話が動く
 #[test]
 fn acz_24_products_that_wait_for_each_other_both_go_on() {
     let (house, live) = quoted(&["三番の返答"]);
     live.kill();
     let who = house.one("SELECT id FROM threads");
-    let own = format!("acz:thread/{who}");
+    let own = format!("acz:thread/{who}#turn=1");
     let argv = [acz().as_str(), "resolve", &own, "--for", "index", "--json"].map(str::to_owned);
     let env = json!({ "ACZ_CONFIG": house.at("conf"), "ACZ_DATA": house.root.path() });
     let known = |status: &str| {
@@ -503,6 +503,8 @@ fn acz_24_a_talk_with_an_unsure_value_waits_until_it_is_known() {
     house.until("SELECT max(tries) FROM thread_holds", "2");
     let told = "SELECT group_concat(kind || (body ->> 'product') || (thread_id NOTNULL)) FROM notifications WHERE kind LIKE 'restored%'";
     assert_eq!(house.one(told), "restored_unsurekbp1");
+    let what = "SELECT body ->> 'refs' FROM notifications WHERE kind = 'restored_unsure'";
+    assert_eq!(house.one(what), json!([KNOWN]).to_string());
     assert!(!sent(&house, "三番の依頼"));
     let change = |what: &str| {
         let body = json!({ "operation": new_operation() });
