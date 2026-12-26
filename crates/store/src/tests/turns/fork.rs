@@ -1,5 +1,6 @@
 //! 分岐の保存（docs/DETAIL.md「巻き戻しと分岐」）。
 
+use super::actors::{X, asked, choosing, existing, seated};
 use super::clearance::{allow, answering as answering_as, denies, read, reads_itself};
 use super::erased::erase;
 use super::follow::{answering_without, set};
@@ -11,7 +12,7 @@ use crate::follow::{self, Known};
 use crate::tests::backup::take;
 use crate::tests::redact::wish;
 use crate::tests::restore::back;
-use crate::{Again, NoteBy, Opens};
+use crate::{ActorWish, Again, ForkLeft, NoteBy, Opens};
 use crate::{Applied, ChangeError, Operation};
 
 const C: ThreadId = ThreadId(3);
@@ -599,6 +600,67 @@ fn what_cannot_be_forked_is_refused() {
         name(forked)
     );
     assert_eq!(counted(&place, &sql), "1");
+}
+
+/// 写さないものは、元の会話の数で示す。分岐先には、どれもない
+#[test]
+fn what_a_fork_leaves_behind_is_counted() {
+    let (place, mut writer) = asked_talk();
+    say(&mut writer, B, "待ち");
+    place.raw(
+        "INSERT INTO approvals (id, thread_id, turn, kind, subject, state, created_at)
+             VALUES (printf('%026d', 9), printf('%026d', 2), 1, 'ask', '{}', 'waiting', 'x');
+         INSERT INTO awaited (id, thread_id, target_ref, asked_at)
+             VALUES (printf('%026d', 9), printf('%026d', 2), 'wmh:question/1', 'x');
+         INSERT INTO thread_actors (thread_id, actor, attached_at)
+             VALUES (printf('%026d', 2), 'wmh:actor/1', 'x');
+         INSERT INTO clearances (id, thread_id, provider, turns, denials, actor, at)
+             VALUES (printf('%026d', 9), printf('%026d', 2), 'codex', '[[1,1]]', '[]', 'x', 'x');",
+    );
+    let forked = fork(&mut writer, B, None).unwrap();
+    let reader = Reader::open(&place.root).unwrap();
+    let left = |who| reader.fork_left(who, "x").unwrap();
+    let source = ForkLeft {
+        waiting: 1,
+        to_answer: 1,
+        approvals: 1,
+        clearances: 1,
+        actor: Some("wmh:actor/1".into()),
+        awaited: 1,
+        ..ForkLeft::default()
+    };
+    assert_eq!(left(B), source);
+    // 頼んだ側は、返事を待っている
+    assert_eq!((left(A).awaiting, left(A).to_answer), (1, 0));
+    assert_eq!(left(forked), ForkLeft::default());
+}
+
+/// 元の担当は写さない。WMHにつないでいれば、初めの値は新しい担当で、登録できるまで送らない。前からある担当は選べない
+#[test]
+fn a_fork_takes_a_new_actor_or_none() {
+    let place = seated();
+    // 今は使われていない担当
+    place.raw(&format!(
+        "INSERT INTO thread_actors VALUES (printf('%026d', 2), '{X}', 'x', 'y')"
+    ));
+    let mut writer = place.open().unwrap();
+    say(&mut writer, A, "一");
+    respond(&mut writer, 1, "答え");
+    let held = |place: &Place| {
+        counted(
+            place,
+            "SELECT count(*) FROM thread_holds WHERE reason = 'actor_pending'",
+        )
+    };
+    let fork = |writer: &mut Writer, number, wish| {
+        writer.fork_with(&asked(number), A, None, &choosing(wish))
+    };
+    fork(&mut writer, 1, Some(ActorWish::Without)).unwrap();
+    assert_eq!(held(&place), "0");
+    let refused = fork(&mut writer, 2, existing(X)).unwrap_err().to_string();
+    assert_eq!(refused, "この場面では、その担当は選べない");
+    fork(&mut writer, 3, None).unwrap();
+    assert_eq!(held(&place), "1");
 }
 
 /// 同じ操作IDで送り直すと、同じ会話を返す

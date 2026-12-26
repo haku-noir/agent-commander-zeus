@@ -70,6 +70,7 @@ pub use feed::{
     Arrival, Fed, FeedSave, Listening, Wait, Waiting, WaitsFound, known_actors, target_of,
     target_ref,
 };
+pub use fork::ForkLeft;
 pub use freeze::RepositoryPlace;
 pub use grants::Together;
 pub use guarded::{GuardedPlace, Opens};

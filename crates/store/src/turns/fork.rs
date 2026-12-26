@@ -8,30 +8,110 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acz_rules::{ForkRefusal, ThreadId, Turn, TurnNo, TurnSet};
+use acz_rules::{BindScene, Chooser, ForkRefusal, ThreadId, Turn, TurnNo, TurnSet};
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
 
 use super::names::id;
 use super::places::item;
 use super::read::{full, rows};
 use super::save::ranges_text;
-use super::{ChangeError, Standing, with};
-use crate::db::{WriteTx, Writer};
+use super::{ChangeError, Choosing, Standing, TurnError, actors, with};
+use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation, StoreError, values};
 
+/// 分岐先に写さないもの。元の会話にある数。利用者に示す
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ForkLeft {
+    /// 待ちの入力のあるTurn
+    pub waiting: u64,
+    /// 受けて、まだ返していない依頼と質問
+    pub to_answer: u64,
+    /// 送るか聞き返すかして、返事を待っている依頼と質問
+    pub awaiting: u64,
+    /// 答えを待っている問いと許可
+    pub approvals: u64,
+    /// 利用者が見て渡してよいと許した範囲
+    pub clearances: u64,
+    /// この会話だけの、まとめてのpushの許し
+    pub grants: u64,
+    /// 担当
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    /// 答えを待っているWMHとKBPの対象
+    pub awaited: u64,
+}
+
+impl Reader {
+    /// `who` を分岐したときに、写さないもの。`now` は、pushの許しが効いているかを見る時刻
+    pub fn fork_left(&self, who: ThreadId, now: &str) -> Result<ForkLeft, TurnError> {
+        let me = id(who.0);
+        let count = |sql: &str| -> Result<u64, TurnError> {
+            let found: i64 = self.conn.query_row(sql, [&me], |row| row.get(0))?;
+            Ok(found.cast_unsigned())
+        };
+        let sql = "SELECT count(*) FROM push_grants
+                   WHERE thread_id = ?1 AND revoked_at IS NULL AND ?2 < expires_at";
+        let grants: i64 = self
+            .conn
+            .query_row(sql, params![me, now], |row| row.get(0))?;
+        let sql = "SELECT actor FROM thread_actors WHERE thread_id = ?1 AND detached_at IS NULL";
+        let actor = self.conn.query_row(sql, [&me], |row| row.get(0));
+        Ok(ForkLeft {
+            waiting: count(
+                "SELECT count(*) FROM turns WHERE thread_id = ?1 AND state = 'waiting'",
+            )?,
+            to_answer: count(
+                "SELECT count(*) FROM messages
+                 WHERE holder = ?1 AND kind IN ('request', 'question')",
+            )?,
+            awaiting: count(
+                "SELECT count(*) FROM messages WHERE (to_thread = ?1 OR reply_thread = ?1)
+                 AND holder <> ?1 AND kind IN ('request', 'question')",
+            )?,
+            approvals: count(
+                "SELECT count(*) FROM approvals WHERE thread_id = ?1 AND state = 'waiting'",
+            )?,
+            clearances: count(
+                "SELECT count(*) FROM clearances WHERE thread_id = ?1 AND ended_at IS NULL",
+            )?,
+            grants: grants.cast_unsigned(),
+            actor: actor.optional()?,
+            awaited: count(
+                "SELECT count(*) FROM awaited WHERE thread_id = ?1 AND ended_at IS NULL",
+            )?,
+        })
+    }
+}
+
 impl Writer {
-    /// 会話を分岐する。利用者だけの操作。`at` を省くと、最後に応答したTurnから分ける。担当、待ちの入力、許しは写さない
+    /// 会話を分岐する。利用者だけの操作。`at` を省くと、最後に応答したTurnから分ける。元の担当、待ちの入力、許しは
+    /// 写さない
     pub fn fork(
         &mut self,
         operation: &Operation<'_>,
         who: ThreadId,
         at: Option<TurnNo>,
     ) -> Result<Applied, ChangeError> {
+        self.fork_with(operation, who, at, &Choosing::default())
+    }
+
+    /// 担当も選んで分岐する。選べるのは、新しい担当か、担当なし
+    pub fn fork_with(
+        &mut self,
+        operation: &Operation<'_>,
+        who: ThreadId,
+        at: Option<TurnNo>,
+        choosing: &Choosing,
+    ) -> Result<Applied, ChangeError> {
         self.apply(operation, |tx| {
             let from = id(who.0);
             let (at, copied) = check(tx, &from, at)?;
-            let to = tx.new_id().map_err(StoreError::from)?.to_string();
+            let new = tx.new_id().map_err(StoreError::from)?;
+            let to = new.to_string();
             copy(tx, &from, &to, at, &copied)?;
+            let new = ThreadId(new.number());
+            actors::choose(tx, new, BindScene::Fork, Chooser::User, choosing)?;
             Ok::<_, ChangeError>(vec![item("thread", &to, Some(1), true)])
         })
     }
