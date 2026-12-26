@@ -8,15 +8,15 @@ use std::collections::BTreeMap;
 use acz_rules::{
     CanGive, InputId, Note, Speaker, Talk, TalkTurn, ThreadId, TurnNo, TurnSet, Utterance,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::names::{id, number};
 use super::notes;
 use super::read::rows;
 use super::{GivenItem, How, TurnError};
 use crate::db::Reader;
-use crate::values::Computed;
-use crate::{AiValue, StoreError, Ulid};
+use crate::values::{Computed, ranges};
+use crate::{AiValue, Ulid};
 
 /// 会話に渡し直すもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,8 +42,10 @@ pub struct Before {
     pub note: Option<NoteToGive>,
     /// 現在地があるが、送れる版がない
     pub note_withheld: bool,
-    /// これまでの会話。初めての会話なら `None`
+    /// これまでの会話。初めての会話か、何も渡し直さないなら `None`
     pub talk: Option<Talk>,
+    /// 前に使っていたSessionへ戻る。`talk` は、離れていた間のTurnだけ
+    pub back: bool,
     /// 前のSessionが終わったわけ
     pub last_end: Option<String>,
 }
@@ -151,13 +153,25 @@ impl Reader {
         Ok(usize::try_from(bytes).unwrap_or(usize::MAX))
     }
 
-    /// 準備の初めに確かめ、渡し直すものを集める。すべて、同じ時点のもの
+    /// このSessionを続けてよいか。抜くと決めたTurnを覚えているSessionは、続けない
+    pub fn may_continue(&self, who: ThreadId, session: Ulid) -> Result<bool, TurnError> {
+        let me = &id(who.0);
+        let tx = self.conn.unchecked_transaction()?;
+        let Some(left_out) = chosen(&tx, me)? else {
+            return Ok(true);
+        };
+        let seen = seen(&tx, me, &session.to_string())?;
+        Ok(seen == seen.minus(&left_out))
+    }
+
+    /// 準備の初めに確かめ、渡し直すものを集める。すべて、同じ時点のもの。`session` は、続けるSession
     pub fn before_sending(
         &self,
         who: ThreadId,
         turn: TurnNo,
         provider: &str,
         again: Again,
+        session: Option<Ulid>,
     ) -> Result<Before, TurnError> {
         let me = &id(who.0);
         let tx = self.conn.unchecked_transaction()?;
@@ -174,11 +188,21 @@ impl Reader {
             true => Again::Changed,
             false => again,
         };
+        // 続けるSessionを離れていた間に、ほかのSessionで応答したTurn
+        let away = match session.filter(|_| again != Again::All) {
+            Some(session) => away(&tx, me, &session.to_string())?,
+            None => None,
+        };
+        let back = away.as_ref().is_some_and(|away| !away.turns.is_empty());
         let mut before = Before {
             left_out,
+            back,
             ..Before::default()
         };
-        let all = match letters.is_empty() && again == Again::Changed {
+        // 利用者が直した版も、元が別のプロバイダのTurnのことがあるので、確かめてから添える
+        let edited = notes::changed_by_user(&tx, me)?;
+        let nothing = letters.is_empty() && again == Again::Changed && !back && edited.is_none();
+        let all = match nothing {
             true => None,
             false => Some(Computed::read(&tx)?),
         };
@@ -189,23 +213,35 @@ impl Reader {
                 }
             }
         }
-        match (again, &all) {
-            (Again::Changed, _) | (_, None) => {
-                before.note = notes::changed_by_user(&tx, me)?.map(Into::into);
-            }
-            (_, Some(all)) => {
-                let check = all.check(who, provider, &before.left_out);
+        if let Some(all) = &all {
+            let check = all.check(who, provider, &before.left_out);
+            // 何も渡し直さない続きでは、会話の値は、まだ見ない
+            if again != Again::Changed || back {
                 before.denied = check.as_ref().is_none_or(|check| check.thread_denied());
-                if again == Again::All
-                    && let Some(check) = &check
-                {
-                    // 「ここまでで続ける」と同じ。送れないTurnの後は、その内容を読んで応答している
-                    // 値の計算には、これから送るTurnも入っている
-                    let after = answered
-                        .iter()
-                        .filter(|no| check.leave_out().contains(**no));
-                    before.left_out = after.copied().collect();
-                }
+            }
+            if again == Again::All
+                && let Some(check) = &check
+            {
+                // 「ここまでで続ける」と同じ。送れないTurnの後は、その内容を読んで応答している
+                // 値の計算には、これから送るTurnも入っている
+                let after = answered
+                    .iter()
+                    .filter(|no| check.leave_out().contains(**no));
+                before.left_out = after.copied().collect();
+            }
+            // 戻る先は、選んで替えた後。その後に送れなくなったものがあれば、黙って抜かずに、利用者に確かめる
+            if back {
+                before.denied |= check
+                    .as_ref()
+                    .is_none_or(|check| check.blocked().iter().any(|no| answered.contains(no)));
+            }
+            // 渡し直すのは、今の版。同じ続きでは利用者が直したもの、戻ったときは離れていた間に変わったもの
+            let wanted = match again {
+                Again::Changed if back => away.as_ref().is_some_and(|away| away.note_changed),
+                Again::Changed => edited.is_some(),
+                Again::Note | Again::All => true,
+            };
+            if wanted {
                 before.note = notes::newest(&tx, me, |turn, reads| {
                     // 抜いたTurnで書いたものは、たどらなくても渡せない
                     !before.left_out.contains(TurnNo(turn.cast_unsigned()))
@@ -233,6 +269,13 @@ impl Reader {
                 "SELECT end_reason FROM sessions WHERE thread_id = ?1 AND end_reason IS NOT NULL
                        ORDER BY id DESC LIMIT 1";
             before.last_end = rows(&tx, sql, [me], |row| row.get(0))?.pop();
+        } else if let Some(away) = away.filter(|_| back) {
+            // 離れていた間のTurnは、現在地に書いてあっても、このSessionは知らないので、原文で渡す
+            before.talk = Some(Talk {
+                turns: turns(&tx, me, &away.turns)?,
+                reflected: 0,
+                withheld: before.left_out.clone(),
+            });
         }
         Ok(before)
     }
@@ -250,8 +293,74 @@ impl From<notes::Newest> for NoteToGive {
     }
 }
 
-/// 応答したTurnを、応答した順に。二つ目は、今の会話から抜いてあるTurn（最後に送ったときに、入っていなかったもの）
-fn answered(conn: &Connection, me: &str) -> Result<(Vec<TurnNo>, TurnSet), TurnError> {
+/// 替えるときに抜くと決めたTurn。決めていなければ `None`
+pub(super) fn chosen(conn: &Connection, me: &str) -> Result<Option<TurnSet>, TurnError> {
+    let sql = "SELECT left_out FROM threads WHERE id = ?1";
+    let mut read = conn.prepare_cached(sql)?;
+    let found: Option<Option<String>> = read.query_row([me], |row| row.get(0)).optional()?;
+    Ok(found.flatten().as_deref().map(ranges).transpose()?)
+}
+
+/// このSessionが覚えているTurn。送ったTurnと、その時に会話に入っていた前のTurn。読まれたか分からないものも数える
+pub(super) fn seen(conn: &Connection, me: &str, session: &str) -> Result<TurnSet, TurnError> {
+    let sql = "SELECT number, included, ifnull(session_id = ?2, 0) FROM turns
+               WHERE thread_id = ?1 AND answer_order IS NOT NULL ORDER BY answer_order";
+    let mut read = conn.prepare_cached(sql)?;
+    let mut found = read.query([me, session])?;
+    let (mut before, mut seen) = (TurnSet::default(), TurnSet::default());
+    while let Some(row) = found.next()? {
+        let no = TurnNo(row.get::<_, i64>(0)?.cast_unsigned());
+        let own: TurnSet = [no].into_iter().collect();
+        if row.get(2)? {
+            // 記録がなければ、先に応答したものは、すべて入っていたとする
+            let included = row.get::<_, Option<String>>(1)?;
+            let included = included.as_deref().map(ranges).transpose()?;
+            seen = seen
+                .and(&included.unwrap_or_else(|| before.clone()))
+                .and(&own);
+        }
+        before = before.and(&own);
+    }
+    Ok(seen)
+}
+
+struct Away {
+    /// このSessionで最後に読まれたTurnより後に、ほかのSessionで応答したTurn。応答した順
+    turns: Vec<TurnNo>,
+    /// その間に、現在地の版が増えた
+    note_changed: bool,
+}
+
+/// このSessionで何も読まれていなければ `None`
+fn away(conn: &Connection, me: &str, session: &str) -> Result<Option<Away>, TurnError> {
+    let sql = format!(
+        "SELECT answer_order, sent_at FROM turns AS t
+         WHERE thread_id = ?1 AND session_id = ?2 AND undone = 0 AND {WAS_READ}
+         ORDER BY answer_order DESC LIMIT 1"
+    );
+    let mut read = conn.prepare_cached(&sql)?;
+    let last = read.query_row([me, session], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    });
+    let Some((order, sent)) = last.optional()? else {
+        return Ok(None);
+    };
+    let sql = "SELECT number FROM turns WHERE thread_id = ?1 AND undone = 0 AND answer_order > ?2
+               AND session_id IS NOT ?3 ORDER BY answer_order";
+    let turns = rows(conn, sql, params![me, order, session], |row| {
+        Ok(TurnNo(row.get::<_, i64>(0)?.cast_unsigned()))
+    })?;
+    let sql = "SELECT EXISTS (SELECT 1 FROM notes WHERE thread_id = ?1 AND at >= ?2)";
+    let note_changed = conn.query_row(sql, params![me, sent], |row| row.get(0))?;
+    Ok(Some(Away {
+        turns,
+        note_changed,
+    }))
+}
+
+/// 応答したTurnを、応答した順に。二つ目は、今の会話から抜いてあるTurn（替えるときに決めたもの。決めていなければ、
+/// 最後に送ったときに、入っていなかったもの）
+pub(super) fn answered(conn: &Connection, me: &str) -> Result<(Vec<TurnNo>, TurnSet), TurnError> {
     let sql = "SELECT number, included FROM turns
                WHERE thread_id = ?1 AND answer_order IS NOT NULL AND undone = 0 ORDER BY answer_order";
     let mut last: Option<(TurnNo, Option<String>)> = None;
@@ -263,13 +372,16 @@ fn answered(conn: &Connection, me: &str) -> Result<(Vec<TurnNo>, TurnSet), TurnE
         all.push(no);
         last = Some((no, row.get(1)?));
     }
+    if let Some(chosen) = chosen(conn, me)? {
+        let inside = all.iter().copied().collect::<TurnSet>().minus(&chosen);
+        let left_out = all.iter().copied().collect::<TurnSet>().minus(&inside);
+        return Ok((all, left_out));
+    }
     // 記録がなければ、先に応答したものは、すべて入っていたとする
     let Some((last, Some(included))) = last else {
         return Ok((all, TurnSet::default()));
     };
-    let ranges: Vec<(u64, u64)> = serde_json::from_str(&included).map_err(StoreError::from)?;
-    let ranges = ranges.into_iter().map(|(a, b)| (TurnNo(a), TurnNo(b)));
-    let inside = TurnSet::from_ranges(ranges.chain([(last, last)]));
+    let inside = ranges(&included)?.and(&[last].into_iter().collect());
     let left_out = all.iter().copied().collect::<TurnSet>().minus(&inside);
     Ok((all, left_out))
 }

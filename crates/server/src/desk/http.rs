@@ -385,6 +385,9 @@ impl From<ChangeError> for Refused {
             ChangeError::NotThere(what) => Self::not_found(format!("その{what}はない")),
             ChangeError::Closed
             | ChangeError::ProviderFixed
+            | ChangeError::Busy
+            | ChangeError::Unsendable
+            | ChangeError::Denied
             | ChangeError::Frozen
             | ChangeError::NotInEffect
             | ChangeError::OtherKind { .. }

@@ -48,6 +48,8 @@ const WITHDRAWN: &str = "もう答えを待っていないので、取り下げ�
 
 pub(crate) type Opened = (Arc<dyn Link>, Receiver<Signal>);
 
+pub(crate) type SwitchWork = Box<dyn FnOnce(&mut acz_store::Writer) -> bool + Send>;
+
 pub(crate) enum Msg {
     /// 始めてよい。
     Start,
@@ -73,6 +75,8 @@ pub(crate) enum Msg {
         request: Request,
         reply: Sender<Result<Applied, NotClosed>>,
     },
+    /// 会話のプロバイダを替える保存。返すのは、開いているCLIを閉じるか。
+    Switch(SwitchWork),
     /// 文章と開き方の準備が終わった。
     Ready {
         prep: acz_rules::PrepId,
@@ -292,6 +296,7 @@ impl Owner {
                     let steered = self.on_steer(*steer, &request)?;
                     let _ = reply.send(steered);
                 }
+                Msg::Switch(work) => self.on_switch(work)?,
                 Msg::CloseLink { request, reply } => {
                     let closed = self.on_close_link(&request)?;
                     let _ = reply.send(closed);

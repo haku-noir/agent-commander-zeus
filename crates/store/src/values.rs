@@ -445,7 +445,8 @@ fn flows(conn: &Connection, reads: &BTreeMap<At, Reads>) -> Result<Vec<ThreadFlo
     Ok(threads.into_values().collect())
 }
 
-fn ranges(text: &str) -> Result<TurnSet, StoreError> {
+/// 番号の範囲の列（`turns.included` と `threads.left_out` の書き方）
+pub(crate) fn ranges(text: &str) -> Result<TurnSet, StoreError> {
     let ranges: Vec<(u64, u64)> = serde_json::from_str(text)?;
     let ranges = ranges.into_iter().map(|(a, b)| (TurnNo(a), TurnNo(b)));
     Ok(TurnSet::from_ranges(ranges))

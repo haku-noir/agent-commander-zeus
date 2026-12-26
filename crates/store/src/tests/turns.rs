@@ -25,6 +25,7 @@ mod restored;
 mod running;
 mod same;
 mod status;
+mod switch;
 mod values;
 
 pub(super) use erased::erase_b;

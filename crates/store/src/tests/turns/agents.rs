@@ -494,7 +494,7 @@ fn acz_23_24_what_cannot_be_given_is_found_before_the_turn() {
     let held = |provider: &str| {
         let reader = Reader::open(&place.root).unwrap();
         reader
-            .before_sending(worker, TurnNo(2), provider, Again::Changed)
+            .before_sending(worker, TurnNo(2), provider, Again::Changed, None)
             .unwrap()
             .unsendable
             .len()
@@ -608,7 +608,7 @@ fn acz_24_a_letter_before_the_receipt_also_carries_the_answer_before_it() {
     assert_eq!(place.one(state), "waiting");
     let reader = Reader::open(&place.root).unwrap();
     let held = |provider| {
-        let held = reader.before_sending(worker, TurnNo(2), provider, Again::Changed);
+        let held = reader.before_sending(worker, TurnNo(2), provider, Again::Changed, None);
         held.unwrap().unsendable.len()
     };
     assert_eq!((held("claude"), held("codex")), (0, 1));

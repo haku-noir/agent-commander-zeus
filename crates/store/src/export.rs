@@ -156,7 +156,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "thread",
         Belongs::Thread("id"),
         "id title workspace_id profile_id provider model effort started_by forked_from forked_turn \
-         continued_by rev created_at archived_at deleted_at",
+         continued_by left_out rev created_at archived_at deleted_at",
         "id",
     ),
     kind(
@@ -382,6 +382,7 @@ const JSON: &[&str] = &[
     "value",
     "ai",
     "included",
+    "left_out",
     "attachments",
     "source_ai",
     "enforced_ai",

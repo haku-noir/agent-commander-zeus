@@ -52,7 +52,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "会話の設定と、つながり。戻すと、どの会話も止まる",
         "threads",
-        "id title workspace_id profile_id provider model effort started_by forked_from forked_turn continued_by created_at archived_at",
+        "id title workspace_id profile_id provider model effort started_by forked_from forked_turn continued_by left_out created_at archived_at",
     ),
     (
         "担当の結び付き。控えの時点に戻る",

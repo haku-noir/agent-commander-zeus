@@ -25,6 +25,8 @@ CREATE TABLE erase_gate (
 -- 消したThreadは、番号と日時を残すために行を残し、題を空ける
 -- 消したThreadには、中身の行を足せない（各表の *_not_erased）。消した後に届いた出力が、書き戻さないため。
 -- どの表に要るかは、消すときに空にする表（reapply.rs の EMPTIED）で決まる
+-- left_out は、プロバイダを替えるときに、会話から抜くと決めたTurn（turns.included と同じ書き方）。NULLは、
+-- 選んでいないことで、最後に送ったTurnの included から分かる。替えた先で送ったTurnが読まれたら、NULLに戻す
 -- continued_by は、担当を続けるか替えるかして、この続きをする新しいThread（7章）。担当を外すのと同じ
 -- 保存で書く。担当のないThreadにも続きはあるので、thread_actors ではなく、ここに置く
 CREATE TABLE threads (
@@ -39,6 +41,7 @@ CREATE TABLE threads (
     forked_from  TEXT,
     forked_turn  INTEGER,
     continued_by TEXT REFERENCES threads (id),
+    left_out     TEXT CHECK (left_out IS NULL OR (json_valid(left_out) AND json_type(left_out) = 'array')),
     ai           TEXT NOT NULL CHECK ((json_valid(ai)
                       AND ifnull(json_extract(ai, '$.all') IN ('allow', 'deny'), 0)
                       AND ifnull(json_type(ai, '$.except'), 'object') = 'object')),

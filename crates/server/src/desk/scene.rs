@@ -12,7 +12,7 @@ use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
 use acz_store::{Again, CutTurn, Reader, SentLetter, Session, SharedRow, TurnError, Ulid};
 
 use super::env::pick;
-use super::handover::{self, Work};
+use super::handover::{self, Dropped, Work};
 use super::rules::{self, Now, Opened};
 use super::sources::{Ask, LIMIT};
 use super::{Here, Keys, letters};
@@ -109,15 +109,27 @@ impl Scene for TalkScene {
             .workspace
             .parse()
             .map_err(|_| cannot("作業場所の番号を読めない"))?;
-        // 作業場所を移ったら、前のSessionは続けない
+        // 作業場所を移ったか、抜くと決めたTurnを覚えているなら、前のSessionは続けない
         let known = turn.session(&provider);
         let session = known.filter(|session| session.workspace == workspace);
+        let mut dropped = (known.is_some() && session.is_none()).then_some(Dropped::Moved);
+        let may = |session: &Session| self.read(|reader| reader.may_continue(who, session.id));
+        let may = session.map(may).transpose();
+        let session = match may.map_err(PrepareError::Materials)? {
+            Some(false) => {
+                dropped = Some(Dropped::LeftOut);
+                None
+            }
+            _ => session,
+        };
         let was_read = |session: &Session| self.read(|reader| reader.was_read(who, session.id));
         let was_read = session.map(was_read).transpose();
         let was_read = was_read.map_err(PrepareError::Materials)?.unwrap_or(false);
         let again = handover::again(session, was_read);
         // 準備の初めに確かめる。送れないか、確かめられない依頼と返信があれば、何も渡さない（ACZ-23、ACZ-24）
-        let before = self.read(|reader| reader.before_sending(who, turn.turn, &provider, again));
+        let held = session.map(|session| session.id);
+        let before =
+            self.read(|reader| reader.before_sending(who, turn.turn, &provider, again, held));
         let before = before.map_err(PrepareError::Materials)?;
         if !before.unsendable.is_empty() || before.denied {
             let what = match before.unsendable.is_empty() {
@@ -175,7 +187,7 @@ impl Scene for TalkScene {
         let news = changed.as_deref().and_then(rules::words);
         let why_new = match session {
             Some(_) => None,
-            None => handover::why_new(turn, known.is_some(), &before),
+            None => handover::why_new(turn, dropped, &before),
         };
         let left_out = before.left_out.clone();
         let context = &now.profile.content.context;

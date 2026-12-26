@@ -142,6 +142,7 @@ const NO_SECRET: &[(&str, &[&str])] = &[
             "turns.tokens",
             "turn_inputs.token",
             "turns.included",
+            "threads.left_out",
             "clearances.turns",
         ],
     ),

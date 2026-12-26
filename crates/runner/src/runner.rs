@@ -169,6 +169,21 @@ impl Runner {
         self.ask(who, |reply| Msg::CloseLink { request, reply })
     }
 
+    /// プロバイダを替える。`work` は、DBを変えて、答えと、開いているCLIを閉じるかを返す。
+    pub fn switch<T: Send + 'static>(
+        &self,
+        who: ThreadId,
+        work: impl FnOnce(&mut Writer) -> (T, bool) + Send + 'static,
+    ) -> Result<T, Stopped> {
+        self.ask(who, |reply| {
+            Msg::Switch(Box::new(move |writer: &mut Writer| {
+                let (done, close) = work(writer);
+                let _ = reply.send(done);
+                close
+            }))
+        })
+    }
+
     /// 開いているCLIの、今の様子。ない会話は、開いていない。
     pub fn links(&self) -> HashMap<ThreadId, LinkState> {
         self.shared.links()
