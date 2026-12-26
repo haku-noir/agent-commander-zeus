@@ -30,6 +30,7 @@ mod same;
 mod status;
 mod succeed;
 mod switch;
+mod value_file;
 mod values;
 mod worktrees;
 

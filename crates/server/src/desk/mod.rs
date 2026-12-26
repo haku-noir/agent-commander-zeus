@@ -124,7 +124,15 @@ impl Here {
         // WMHには、担当だけが書ける。KBPには、担当のない会話も、投入だけはできる
         let wmh = actor.filter(|_| connected("wmh")).map(String::from);
         let kbp = connected("kbp").then(|| actor.map_or_else(own, String::from));
-        let names = [("WMH_ACTOR", wmh), ("KBP_ACTOR", kbp)];
+        // 読んだものの値を書き足すファイル。どの製品にも、同じものを渡す（9章）
+        let values = || format!("@{}", text(acz_store::value_file(&self.data, who)));
+        let names = [
+            ("WMH_ACTOR", wmh),
+            ("KBP_ACTOR", kbp),
+            ("ACZ_AI", Some(values())),
+            ("WMH_AI", connected("wmh").then(values)),
+            ("KBP_AI", connected("kbp").then(values)),
+        ];
         let names = names
             .into_iter()
             .filter_map(|(name, value)| Some((name, value?)));

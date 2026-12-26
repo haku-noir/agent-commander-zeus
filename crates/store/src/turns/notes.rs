@@ -19,7 +19,7 @@ use super::names::id;
 use super::places::{ChangeError, item};
 use super::read::rows;
 use super::with::{self, GivenItem, How};
-use super::{Mismatch, Records, Standing, TurnError};
+use super::{Mismatch, Records, Standing, TurnError, value_file};
 use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation, StoreError, digest};
 
@@ -363,6 +363,11 @@ fn seat(conn: &Connection, me: &str) -> Result<Option<Seat>, TurnError> {
     Ok(found.optional()?)
 }
 
+/// 最後に応答したTurn。応答中なら、そのTurn
+pub(super) fn last_answered(conn: &Connection, me: &str) -> Result<Option<i64>, TurnError> {
+    Ok(seat(conn, me)?.map(|seat| seat.turn))
+}
+
 impl Seat {
     /// このTurnの値に、`turn` の値が含まれているか
     fn covers(&self, turn: i64) -> Result<bool, TurnError> {
@@ -433,6 +438,8 @@ pub(super) fn read_with(
     section: &str,
 ) -> Result<i64, TurnError> {
     let me = id(who.0);
+    // 数える前に、ここまでに開いたものを残す。後から足すと、書いた後に読んだものに見える
+    value_file::take_in(tx, who, false)?;
     let given: Vec<GivenItem> = before
         .iter()
         .map(|turn| GivenItem {

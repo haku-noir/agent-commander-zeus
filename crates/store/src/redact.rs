@@ -41,7 +41,7 @@ use crate::marks::{Mark, Redaction, note_erasure, note_path, note_redaction};
 use crate::requests::{record, recorded};
 use crate::results::{ResultStore, Sweeping};
 use crate::sealed::UNFINISHED;
-use crate::{Item, Operation, StoreError, Ulid};
+use crate::{Item, Operation, StoreError, TurnError, Ulid};
 
 pub use files::{Left, OtherAttachment};
 pub use needle::{Secrets, TooPlain};
@@ -883,6 +883,11 @@ impl Writer {
 
     /// DBから消し、詰め直す。この間だけ、会話の記録を待たせる
     pub fn erase(&mut self, mut prepared: Prepared) -> Result<Erasing, RedactError> {
+        // 会話の値のファイルの参照にも、文字列が入り得る
+        self.empty_values().map_err(|error| match error {
+            TurnError::Store(error) => error,
+            error => StoreError::Io(std::io::Error::other(error.to_string())),
+        })?;
         let root = self.results.root().clone();
         let Prepared {
             store,

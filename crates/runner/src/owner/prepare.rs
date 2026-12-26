@@ -121,6 +121,8 @@ impl Owner {
         id: PrepId,
         refused: Option<(Ulid, String)>,
     ) -> Result<(), End> {
+        // 送ってよいかを、裏の処理が開いたものも合わせて確かめる
+        self.take_in(true)?;
         let read = |w: &mut acz_store::Writer| {
             Ok((w.turn_inputs(self.who, turn)?, w.open_sessions(self.who)?))
         };
@@ -529,7 +531,15 @@ impl Owner {
     // ── 送る ──
 
     /// 送ると決めて保存し（T3）、権利を使い切ってから、一度だけ書く（T4）。
+    ///
+    /// 会話の値のファイルは、その前に作り直し、渡したものは、保存した後に足す。逆だと、送らずに終わったときに、渡して
+    /// いないものが、前のTurnで読んだものに見える。
     fn commit(&mut self, ready: Ready) -> Result<(), End> {
+        let begin = |w: &mut acz_store::Writer| w.begin_values(self.who, Some(&ready.left_out));
+        if let Err(why) = self.shared.db.with(begin)? {
+            let why = format!("会話の値のファイルを作れない: {why}");
+            return self.not_ready(PrepareError::CannotStart(why));
+        }
         let (Some(prep), Some(live)) = (self.prep.take(), &mut self.live) else {
             return Ok(());
         };
@@ -599,7 +609,9 @@ impl Owner {
         turn: TurnNo,
         input: &acz_provider_traits::TurnInput,
     ) -> Result<(), End> {
-        if let Err(why) = self.shared.scene.before_write(self.who, turn) {
+        let told = self.shared.db.with(|writer| writer.tell_given(self.who))?;
+        let told = told.map_err(|why| format!("会話の値のファイルに書けない: {why}"));
+        if let Err(why) = told.and_then(|()| self.shared.scene.before_write(self.who, turn)) {
             self.put_back(ReturnProof::Unwritten(permit))?;
             return self.cannot_start(&why);
         }
@@ -624,8 +636,9 @@ impl Owner {
     }
 
     fn put_back(&mut self, proof: ReturnProof) -> Result<(), End> {
-        let none = With::default();
-        self.op(|_| Op::Return(proof), &none).map(|_| ())
+        self.take_in(true)?;
+        self.op(|_| Op::Return(proof), &With::default())?;
+        self.renew_values()
     }
 
     /// 1バイトも書けなかった。待ちに戻し、続けば止める。

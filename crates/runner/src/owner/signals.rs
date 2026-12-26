@@ -155,6 +155,7 @@ impl Owner {
         let left_out = self.left_out.clone();
         match self.op(|_| Op::SelfStart { token, left_out }, &with)? {
             Done::Changed(_) => {
+                self.renew_values()?;
                 self.put_model(token)?;
                 self.drop_reopening();
                 match self.frozen {
@@ -220,6 +221,7 @@ impl Owner {
         let data = json!({ "point": point, "ours": ours });
         self.note(first, said("completed", None, Some(data)))?;
         self.flush(true)?;
+        self.take_in(true)?;
         // 受領の知らせがないまま終わっても、終わった入力は読まれている
         let live = self.live.as_mut();
         let with = With {
@@ -391,6 +393,7 @@ impl Owner {
                     kind,
                     subject: self.subject(&ask, &reasons),
                 };
+                self.take_in(false)?;
                 // ためた出力（この道具の呼び出し）と、同じ確定で保存する
                 let taken = self.pending.take(true, &self.env);
                 let (before, shown) = match taken {

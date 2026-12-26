@@ -587,11 +587,30 @@ impl Owner {
 
     /// ためた出力を保存する。**状態を変えるか、利用者に見せる保存の前に、必ず呼ぶ。**
     fn flush(&mut self, all: bool) -> Result<(), End> {
+        self.take_in(false)?;
         let Some((turn, records, shown)) = self.pending.take(all, &self.env) else {
             return Ok(());
         };
         self.show(turn, shown);
         self.record(turn, &records)
+    }
+
+    /// エージェントが開いたものを、会話の値のファイルから読んで残す。出力より後に残すと、その間に落ちたときと、ほかの
+    /// 会話が読んだときに、読んで書いた文章が、読む前の値に見える（9章）。
+    fn take_in(&self, last: bool) -> Result<(), End> {
+        self.shared.db.with(|writer| writer.take_in(self.who, last))
+    }
+
+    /// 会話の値のファイルを、今の最後のTurnのものに作り直す。準備を通らずにTurnが替わったときに使う。
+    ///
+    /// 作れなくても続ける。前のファイルは残るので、読んだものは失われない。
+    fn renew_values(&self) -> Result<(), End> {
+        self.shared.db.with(|writer| {
+            if writer.begin_values(self.who, Some(&self.left_out))?.is_ok() {
+                let _ = writer.tell_given(self.who)?;
+            }
+            Ok(())
+        })
     }
 
     fn record(&self, turn: TurnNo, records: &Records) -> Result<(), End> {
@@ -703,6 +722,7 @@ impl Owner {
         sessions: Vec<(Ulid, SessionChange)>,
     ) -> Result<(), End> {
         self.flush(true)?;
+        self.take_in(true)?;
         let mut with = With {
             sessions,
             ..With::default()
@@ -773,6 +793,7 @@ impl Owner {
     /// プロセスが終わった。送信済みのTurnが残っていれば、その行き先を決める。
     fn on_gone(&mut self, gone: Gone) -> Result<(), End> {
         self.flush(true)?;
+        self.take_in(true)?;
         if let Some(live) = self.live.as_ref().filter(|live| live.stopping.is_some()) {
             let words = "停止の後、応答の終わりを聞かないまま、プロセスが終わりました。\
                          最後の文章が失われていることがあります";
@@ -851,6 +872,9 @@ impl Owner {
                 (self.shared.news)(News::Loose { thread, text });
             }
             Some(Standing::Open | Standing::Archived) => self.cannot_start(REMAINS)?,
+        }
+        if !gone.remains {
+            self.shared.db.with(|writer| writer.end_values(self.who))?;
         }
         drop(live);
         self.shared.gate.hear(self.who, Heard::Closed);
