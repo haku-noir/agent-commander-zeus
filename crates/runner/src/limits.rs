@@ -57,12 +57,18 @@ enum Unsure {
 }
 
 impl Limits {
-    /// DBの鍵の中で呼ぶ。上限の続きを作ってから、始めてよい会話を返す。
-    pub fn go_on(
-        &mut self,
-        writer: &mut Writer,
-        quotas: &Quotas,
-    ) -> Result<Vec<Limited>, TurnError> {
+    /// DBの鍵の中で呼ぶ。催促し、上限の続きを作ってから、始めてよい会話を返す。
+    ///
+    /// 時計は、一度だけ読む。続きを作るかと、始めてよいかを、別の時刻で決めると、その間に解除の時刻が来たとき、
+    /// 待っていた入力だけが先に送られ、続きを作れなくなる。
+    pub fn look(&mut self, writer: &mut Writer, quotas: &Quotas) -> Result<Startable, TurnError> {
+        while writer.tend()? {}
+        let now = writer.now()?;
+        self.go_on(writer, quotas, now)?;
+        writer.startable_at(now)
+    }
+
+    fn go_on(&mut self, writer: &mut Writer, quotas: &Quotas, now: Time) -> Result<(), TurnError> {
         // 設定も、同じ鍵の中で読む。先に読むと、切った後に続けることがある
         let limited = match writer.auto_resume()? {
             true => writer.limited()?,
@@ -71,9 +77,9 @@ impl Limits {
         let still: HashSet<Limit> = limited.iter().map(|one| (one.thread, one.turn)).collect();
         self.waiting.retain(|limit| still.contains(limit));
         for one in &limited {
-            self.decide(writer, one, quotas)?;
+            self.decide(writer, one, quotas, now)?;
         }
-        Ok(limited)
+        Ok(())
     }
 
     /// 時刻は、毎回、今の時計と比べる。PCが眠っていても、起きて次に探すときに動く。続きを作ると止める理由が
@@ -83,8 +89,8 @@ impl Limits {
         writer: &mut Writer,
         one: &Limited,
         quotas: &Quotas,
+        now: Time,
     ) -> Result<(), TurnError> {
-        let now = writer.now()?;
         if now < one.until {
             return Ok(());
         }
@@ -227,5 +233,132 @@ pub(crate) fn not_resumed(who: ThreadId, turn: TurnNo, why: &str) -> Notice {
         thread: Some(who),
         body: json!({ "turn": turn.0, "why": why }),
         once: Some(format!("limit_not_resumed:{:032x}/{}:{why}", who.0, turn.0)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use acz_provider_traits::{QuotaStatus, QuotaWindow};
+    use acz_rules::{Act, Cause, Source as From, TurnSet};
+    use acz_store::{Answer, Content, DataRoot, Fresh, IdError, Source, SystemSource};
+
+    use super::*;
+
+    const A: ThreadId = ThreadId(1);
+    const UNTIL: u64 = 1_900_000_000_000;
+
+    /// あと何回か読まれるまでは、解除の直前。その後は、解除の時刻。`None` なら、ずっと前。
+    #[derive(Clone, Default)]
+    struct Clock(Arc<Mutex<Option<u32>>>);
+
+    impl Source for Clock {
+        fn now_ms(&mut self) -> u64 {
+            match &mut *self.0.lock().unwrap() {
+                None => UNTIL - 3_600_000,
+                Some(0) => UNTIL,
+                Some(left) => {
+                    *left -= 1;
+                    UNTIL - 1
+                }
+            }
+        }
+
+        fn random(&mut self) -> Result<[u8; 10], IdError> {
+            SystemSource.random()
+        }
+    }
+
+    fn say(writer: &mut Writer, words: &str) {
+        let content = Content {
+            body: Some(words.into()),
+            ..Content::default()
+        };
+        let with = With {
+            input: Some(content),
+            ..With::default()
+        };
+        let arrive = |new: &mut Fresh<'_, '_>| Op::Arrive {
+            input: new.input(From::User),
+            duplicate: false,
+        };
+        writer.turn(A, arrive, &with).unwrap();
+    }
+
+    fn act(writer: &mut Writer, op: impl FnOnce(&mut Fresh<'_, '_>) -> Op) -> Act {
+        match writer.turn(A, op, &With::default()) {
+            Ok(Answer::Changed { mut then, .. }) => then.remove(0).1,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// 探している途中で解除の時刻が来ても、待っていた入力だけを始めてよいとは答えない。時計を読む所の間を、
+    /// もれなく試す
+    #[test]
+    fn the_time_may_come_while_it_is_being_looked_for() {
+        for reads in 0..12 {
+            let name = format!("acz-limits-{}-{reads}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            let root = DataRoot::new(dir.join("cosmos")).unwrap();
+            let clock = Clock::default();
+            let mut writer = Writer::create(&root, clock.clone()).unwrap();
+            let conn = rusqlite::Connection::open(root.sky().join("acz.sqlite3")).unwrap();
+            conn.execute_batch(
+                "INSERT INTO workspaces (id, name, kind, path, path_key, created_at)
+                     VALUES (printf('%026d', 1), '写真', 'folder', '<場所>', '<場所>', 'x');
+                 INSERT INTO profiles (id, name, created_at) VALUES (printf('%026d', 1), 'リード', 'x');
+                 INSERT INTO threads (id, workspace_id, profile_id, provider, ai, created_at)
+                     VALUES (printf('%026d', 1), printf('%026d', 1), printf('%026d', 1), 'puppet',
+                         '{\"all\":\"allow\"}', 'x');",
+            )
+            .unwrap();
+            say(&mut writer, "一");
+            let Act::Prepare { prep, .. } =
+                act(&mut writer, |new| Op::Prepare { prep: new.prep() })
+            else {
+                panic!("準備しない")
+            };
+            let commit = |new: &mut Fresh<'_, '_>| Op::Commit {
+                prep,
+                token: new.token(),
+                left_out: TurnSet::default(),
+            };
+            let Act::Write(permit) = act(&mut writer, commit) else {
+                panic!("書く権利が出ない")
+            };
+            let token = permit.token();
+            let until = Some(Time(UNTIL.cast_signed()));
+            let cause = Cause::UsageLimit { until };
+            let none = With::default();
+            writer.turn(A, |_| Op::Ack { token }, &none).unwrap();
+            let cut = |_: &mut Fresh<'_, '_>| Op::Interrupt { token, cause };
+            writer.turn(A, cut, &none).unwrap();
+            say(&mut writer, "追加");
+
+            let (mut limits, mut quotas) = (Limits::default(), Quotas::default());
+            let week = QuotaWindow {
+                status: QuotaStatus::Ok,
+                ..QuotaWindow::unknown("weekly", None)
+            };
+            let snapshot = ProviderQuotaSnapshot {
+                provider: String::new(),
+                windows: vec![week],
+                observed_at_ms: UNTIL.cast_signed(),
+                source: "x".into(),
+            };
+            quotas.learn("", &snapshot, &["weekly".into()]);
+            *clock.0.lock().unwrap() = Some(reads);
+            let mut found = Startable::default();
+            while found.ready.is_empty() {
+                found = limits.look(&mut writer, &quotas).unwrap();
+            }
+            let sql =
+                "SELECT group_concat(kind, ' ' ORDER BY kind) FROM turn_inputs WHERE turn = 2";
+            let kinds: String = conn.query_row(sql, [], |row| row.get(0)).unwrap();
+            assert_eq!(kinds, "resume user", "{reads}回読んだ後");
+            drop((writer, conn));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }

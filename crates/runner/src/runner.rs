@@ -376,11 +376,7 @@ fn looking(shared: &Arc<Shared>, waking: &Receiver<Wake>) -> Result<(), End> {
 fn find(shared: &Shared, limits: &mut Limits) -> Result<Startable, End> {
     // 鍵を二つ同時に持たないよう、先に写す
     let quotas = shared.quotas();
-    let found = shared.db.ask(|writer| {
-        while writer.tend()? {}
-        limits.go_on(writer, &quotas)?;
-        writer.startable()
-    });
+    let found = shared.db.ask(|writer| limits.look(writer, &quotas));
     limits.read_wanted(shared);
     match found {
         Ok(mut found) => {
