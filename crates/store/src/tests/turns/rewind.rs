@@ -610,10 +610,20 @@ fn what_is_seen_beforehand_is_what_is_done() {
     assert_eq!(seen.approvals, [("ask".to_owned(), 1)]);
     assert_eq!(seen.received, []);
 
+    // 会話の番号か、DBの世代が違えば、行わない
+    let operation = operation_at(900);
+    let mut renamed = seen.seen.clone();
+    renamed.rev += 1;
+    let mut restored = seen.seen.clone();
+    restored.generation = Ulid::from_number(5);
+    for other in [renamed, restored] {
+        let stale = writer.rewind(&operation, A, TurnNo(1), Some(&other));
+        assert!(matches!(stale, Err(ChangeError::Stale)), "{stale:?}");
+    }
+
     // 見た後に、相手が読んだ。取り下げるものが変わるので、行わない
     let token = answering(&mut writer, C);
     complete(&mut writer, C, token);
-    let operation = operation_at(900);
     let stale = writer.rehearse_rewind(&operation, A, TurnNo(1), &seen.seen);
     assert!(matches!(stale, Err(ChangeError::Stale)), "{stale:?}");
     let stale = writer.rewind(&operation, A, TurnNo(1), Some(&seen.seen));
