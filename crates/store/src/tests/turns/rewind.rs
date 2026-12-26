@@ -292,3 +292,80 @@ fn what_was_undone_is_still_erased() {
     writer.redact(wish(SECRET)).unwrap().done();
     assert_eq!(holding(&place.root, SECRET), Vec::<String>::new());
 }
+
+/// 問い `number` への答えが届く
+fn answered(writer: &mut Writer, number: u128) {
+    let input = Input::new(InputId(new_id(writer)), Source::User);
+    let content = Content {
+        body: Some("はい".into()),
+        ask: Some(Ulid::from_number(number)),
+        ..Content::default()
+    };
+    let with = With {
+        input: Some(content),
+        ..With::default()
+    };
+    let duplicate = false;
+    run(writer, Ask::Op(A, Op::Arrive { input, duplicate }), &with).unwrap();
+}
+
+/// 届いた返信と問いの答えは、依頼か問いが取り消さないTurnで出たものなら、もう一度届ける。取り消すTurnで
+/// 出したものの返信と答えは、届けない。まだ待っている答えも、取り下げる
+#[test]
+fn a_reply_and_an_answer_follow_where_they_were_asked() {
+    for asked_in_undone in [false, true] {
+        let place = talk();
+        let mut writer = place.open().unwrap();
+        let asking = if asked_in_undone { 2 } else { 1 };
+        for turn in [1, 2] {
+            say(&mut writer, A, "続き");
+            let token = answering(&mut writer, A);
+            if turn == asking {
+                message(&mut writer, turn, A, B, REQUEST);
+                place.raw(&format!(
+                    "INSERT INTO approvals (id, thread_id, turn, kind, subject, state, created_at,
+                             decided_at)
+                         VALUES (printf('%026d', 9), printf('%026d', 1), {turn}, 'ask', '{{}}',
+                             'allowed', 'x', 'x')"
+                ));
+            }
+            complete(&mut writer, A, token);
+        }
+        let token = answering(&mut writer, B);
+        let id = place.one("SELECT id FROM messages");
+        let id = MessageId(number(id.parse().unwrap()));
+        let answer = ReplyAs::Result;
+        let lacking = false;
+        let reply = |_: &mut crate::Fresh<'_, '_>| MessageOp::Reply {
+            id,
+            by: B,
+            answer,
+            lacking,
+        };
+        writer.message(reply, &letter(1, "結果")).unwrap();
+        complete(&mut writer, B, token);
+        answered(&mut writer, 9);
+        let token = answering(&mut writer, A);
+        complete(&mut writer, A, token);
+        answered(&mut writer, 9);
+        rewind(&mut writer, 900, 1).unwrap();
+        let again = "SELECT ifnull(group_concat(kind, ' '), '')
+                     FROM (SELECT kind FROM turn_inputs
+                           WHERE resent_from IS NOT NULL ORDER BY kind)";
+        let waiting = "SELECT count(*) FROM turn_inputs AS i
+                       JOIN turns AS t ON (t.thread_id, t.number) = (i.thread_id, i.turn)
+                       WHERE i.thread_id = printf('%026d', 1) AND t.state = 'waiting'
+                           AND i.withdrawn_at IS NULL AND i.resent_from IS NULL";
+        let expected = if asked_in_undone {
+            ("", "0")
+        } else {
+            ("reply user", "1")
+        };
+        assert_eq!(
+            (place.one(again).as_str(), place.one(waiting).as_str()),
+            expected,
+            "{asked_in_undone}"
+        );
+        whole_board(&place.direct());
+    }
+}
