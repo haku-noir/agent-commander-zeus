@@ -6,10 +6,11 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{Token, Unwritten, Wrote};
 use acz_rules::{Op, Source, ThreadId};
-use acz_store::{AiValue, Checked, Content, DataRoot, With, value_file};
+use acz_store::{AiValue, Checked, Content, DataRoot, With, source_file, value_file};
 
 use common::play::*;
 use common::puppet::exited;
@@ -26,6 +27,14 @@ fn file(place: &Place, who: ThreadId) -> PathBuf {
         &DataRoot::new(place.dir.path().join("cosmos")).unwrap(),
         who,
     )
+}
+
+/// 発端のファイルが指すTurnの番号
+fn origin(place: &Place) -> String {
+    let root = DataRoot::new(place.dir.path().join("cosmos")).unwrap();
+    let text = std::fs::read_to_string(source_file(&root, A)).unwrap_or_default();
+    let own = format!("acz:thread/{:026}#turn=", A.0);
+    text.strip_prefix(&own).unwrap_or(&text).to_owned()
 }
 
 fn open(place: &Place, name: &str) {
@@ -79,6 +88,7 @@ fn acz_24_words_are_never_seen_before_the_value_of_what_they_come_from() {
         format!("{{\"ai\":{NO_CODEX}}}\n"),
         "次のTurnの初めの値"
     );
+    assert_eq!(origin(&play.place), "2", "書く前に、発端を替えてある");
     stage.began(second);
     stage.completed(second);
     play.until_states("completed completed");
@@ -102,6 +112,11 @@ fn acz_40_what_the_background_opened_reaches_the_answer_it_begins() {
     stage.tell(acz_provider_traits::link::Signal::SelfBegan { token: own });
     play.until_states("completed sent");
     assert_eq!(play.place.one(CODEX), "1deny 2deny");
+    // 発端も、始まったTurnに替わる。出力より先に替える
+    stage.text(own, "始まり。");
+    let words = "SELECT count(*) FROM events WHERE turn = 2 AND kind = 'agent'";
+    play.place.until(words, "1");
+    assert_eq!(origin(&play.place), "2");
     stage.text(own, "続き。");
     stage.completed(own);
     play.until_states("completed completed");
@@ -160,6 +175,11 @@ fn what_was_put_back_is_not_read_as_opened_after_a_restart() {
     restricted(&play);
     play.place.until(HOLDS, "cannot_start");
     assert_eq!(play.place.states(A), "completed waiting");
+    let end = Instant::now() + LIMIT;
+    while origin(&play.place) != "1" {
+        assert!(Instant::now() < end, "送らなかったTurnを指したまま");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     play.runner.close();
     let place = play.place;
     assert!(file(&place, A).exists(), "CLIの終わりを待たずに止めた");

@@ -213,7 +213,9 @@ fn acz_40_a_line_written_to_the_former_file_is_read() {
         end(&mut writer, A, token);
     }
     let left = fs::read_dir(file(&place, A).parent().unwrap()).unwrap();
-    assert_eq!(left.count(), 2);
+    // 同じフォルダに、発端のファイルもある
+    let names = left.map(|one| one.unwrap().file_name().into_string().unwrap());
+    assert_eq!(names.filter(|name| name != "source").count(), 2);
     assert_eq!(place.one(OPENED), "1wmh:report/1 2wmh:report/2");
 }
 

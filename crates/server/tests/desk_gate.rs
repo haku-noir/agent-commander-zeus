@@ -249,6 +249,52 @@ fn the_talk_cannot_take_another_name_or_open_the_screen() {
     assert_eq!(desk.rule(&accept(&source(9))), Deny);
 }
 
+/// ACZ-45：つないだ後も、代理の記録の発端は、利用者の発言があるTurnだけ。渡した発端のファイルは、今のTurnを指すので、
+/// 書いても書かなくても同じに見る
+#[test]
+fn acz_45_a_proxy_record_needs_a_turn_with_the_words_of_the_person() {
+    let mut desk = Desk::with(|here| here.connected = ["wmh", "kbp"].into_iter().collect());
+    let given = acz_store::source_file(&desk.here().data, desk.who);
+    let given = format!("--source '@{}'", given.display());
+    let user = "wmh:actor/00000000000000000000000008";
+    let commands = |source: &str| {
+        [
+            format!("wmh task accept wmh:task/x --decided-by {user} {source}"),
+            format!("kbp proposal accept kbp:proposal/x@1 --decided-by {user} {source}"),
+        ]
+    };
+    let all = |desk: &Desk, source: &str, told: Told| {
+        for command in commands(source) {
+            assert_eq!(desk.rule(&shell(&command)), told, "{command}");
+        }
+    };
+    desk.say_and_send("受け入れて");
+    let thread = acz_store::Ulid::from_number(desk.who.0);
+    let first = format!("--source acz:thread/{thread}#turn=1");
+    for source in ["", &given, &first] {
+        all(&desk, source, Allow);
+    }
+    // Turnでない発端は、どれも通さない
+    for source in [
+        "--source wmh:question/01QAP6SPT06BC37WT8SRVQS363@1",
+        "--source git:1@2:docs/a.md",
+        "--source '@notes.txt'",
+        &format!("--source acz:thread/{thread}"),
+    ] {
+        all(&desk, source, Deny);
+    }
+    // WMHの知らせだけで始まったTurnには、利用者の発言がない
+    let mut desk = Desk::with(|here| here.connected = ["wmh", "kbp"].into_iter().collect());
+    desk.send_from(acz_rules::Source::Wmh, "回答が決まった");
+    let given = acz_store::source_file(&desk.here().data, desk.who);
+    let given = format!("--source '@{}'", given.display());
+    let thread = acz_store::Ulid::from_number(desk.who.0);
+    let first = format!("--source acz:thread/{thread}#turn=1");
+    for source in ["", &given, &first] {
+        all(&desk, source, Deny);
+    }
+}
+
 /// 別の会話の作業フォルダと、一時フォルダを取り違えない
 #[test]
 fn each_talk_is_judged_by_its_own_place() {

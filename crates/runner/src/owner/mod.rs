@@ -606,9 +606,9 @@ impl Owner {
     /// 作れなくても続ける。前のファイルは残るので、読んだものは失われない。
     fn renew_values(&self) -> Result<(), End> {
         self.shared.db.with(|writer| {
-            if writer.begin_values(self.who, Some(&self.left_out))?.is_ok() {
-                let _ = writer.tell_given(self.who)?;
-            }
+            let _ = writer.begin_values(self.who, Some(&self.left_out))?;
+            // 発端も、今のTurnに替える。値のファイルを作り直せなくても行う
+            let _ = writer.tell_given(self.who)?;
             Ok(())
         })
     }

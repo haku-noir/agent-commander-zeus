@@ -87,8 +87,8 @@ pub use session::Session;
 pub use succeed::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
 pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching};
 pub use value::ThreadValue;
-pub use value_file::value_file;
 pub(crate) use value_file::{ValueFiles, clear_value_files};
+pub use value_file::{source_file, value_file};
 pub use view::{About, InputText, Standing, Watched};
 pub(crate) use with::ADDED;
 pub use with::{

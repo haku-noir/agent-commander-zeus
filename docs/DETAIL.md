@@ -1080,7 +1080,7 @@ Profileで上限を上書きできる。「守ること」の上書きは24 KB�
 | 環境変数 | 内容 |
 |---|---|
 | `WMH_ACTOR`、`KBP_ACTOR` | そのThreadの担当。担当なしでは `WMH_ACTOR` を渡さず、`KBP_ACTOR` に `acz:thread/<ID>` を渡す。つないでいない製品の分は渡さない |
-| `WMH_SOURCE`、`KBP_SOURCE` | 発端。`@run/<Thread>/source` の形で渡す。中身は、T3の後、T4の前に書き換える |
+| `WMH_SOURCE`、`KBP_SOURCE` | 発端。`@run/<Thread>/source` の形で渡す。中身は、最後に応答したTurn（`acz:thread/<ID>#turn=<番号>`）。T3の後、T4の前に書き換える。自分から始まった応答（T14）と、待ちに戻したとき（T8）も書き換える。書けなければ消す |
 | `WMH_AI`、`KBP_AI`、`ACZ_AI` | 会話の値のファイル（9章） |
 | `WMH_FOR`、`KBP_FOR`、`ACZ_FOR` | 今のプロバイダ |
 | `WMH_SPACE`、`KBP_SPACE` | 領域 |

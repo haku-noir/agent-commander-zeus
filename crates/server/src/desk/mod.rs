@@ -130,12 +130,16 @@ impl Here {
         let kbp = connected("kbp").then(|| actor.map_or_else(own, String::from));
         // 読んだものの値を書き足すファイル。どの製品にも、同じものを渡す（9章）
         let values = || format!("@{}", text(acz_store::value_file(&self.data, who)));
+        // 発端。Turnが替わるたびに、中身だけが替わる
+        let source = || format!("@{}", text(acz_store::source_file(&self.data, who)));
         let names = [
             ("WMH_ACTOR", wmh),
             ("KBP_ACTOR", kbp),
             ("ACZ_AI", Some(values())),
             ("WMH_AI", connected("wmh").then(values)),
             ("KBP_AI", connected("kbp").then(values)),
+            ("WMH_SOURCE", connected("wmh").then(source)),
+            ("KBP_SOURCE", connected("kbp").then(source)),
         ];
         let names = names
             .into_iter()
