@@ -45,6 +45,7 @@ mod place;
 mod proxy;
 mod push;
 mod restore;
+mod rewind;
 mod transition;
 mod turn;
 mod turnset;
@@ -96,6 +97,7 @@ pub use push::{
 pub use restore::{
     Ceiling, Numbers, NumbersRefusal, Restored, extend_ceiling, numbers_after_restore,
 };
+pub use rewind::{Since, Tie};
 pub use transition::{
     Cause, Op, ReleasedBy, ResolveTarget, RestartKind, ReturnProof, SteerResult, Withdrawer,
     after_limit, decide,

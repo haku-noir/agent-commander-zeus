@@ -95,6 +95,10 @@ struct World {
     limited: BTreeMap<ThreadId, bool>,
     /// 受領したか、読まれた入力。
     received: BTreeSet<InputId>,
+    /// 送り直しの元になった入力。
+    sent_again: BTreeSet<InputId>,
+    /// 巻き戻しで取り消したTurn。
+    undone: BTreeSet<(ThreadId, TurnNo)>,
     /// Threadごとの、応答したTurn。応答した順。規則の記録とは別に数える。
     answered: BTreeMap<ThreadId, Vec<TurnNo>>,
     seen: Seen,
@@ -172,6 +176,8 @@ impl World {
             paused: BTreeSet::new(),
             limited: BTreeMap::new(),
             received: BTreeSet::new(),
+            sent_again: BTreeSet::new(),
+            undone: BTreeSet::new(),
             answered: BTreeMap::new(),
             seen: Seen::new(),
         }
@@ -305,7 +311,10 @@ impl World {
     /// 送るときに残した記録が、代役が数えた順と合うか。
     fn answer(&mut self, who: ThreadId, turn: TurnNo, sending: &Sending) {
         let before = self.answered.entry(who).or_default();
-        let context = before.iter().copied().collect();
+        let kept = before
+            .iter()
+            .filter(|no| !self.undone.contains(&(who, **no)));
+        let context = kept.copied().collect();
         assert_eq!(sending.context, Some(context), "会話に入っているTurnが違う");
         assert_eq!(sending.order, before.len() as u64 + 1, "応答した順が違う");
         before.push(turn);
@@ -411,6 +420,7 @@ impl World {
             _ => vec![],
         };
         for input in inputs {
+            self.sent_again.extend(input.resent_from);
             if input.resent_from.is_some() && !self.arrived.contains(&input.id) {
                 assert!(self.resending, "ACZ-2 利用者が決めずに送り直した");
                 self.moved.insert(input.id);
@@ -1105,6 +1115,80 @@ impl World {
         });
     }
 
+    /// 巻き戻し（T16）。戻る先と、入力が何を頼りにするかは、列の値から作る。
+    fn rewind(&mut self, who: ThreadId, pick: usize, more: usize) -> bool {
+        let thread = self.thread(who);
+        let sent = thread
+            .turns()
+            .iter()
+            .filter(|t| t.sending.is_some() && !t.undone);
+        let mut targets: Vec<(u64, TurnNo)> = sent
+            .map(|t| (t.sending.as_ref().unwrap().order, t.no))
+            .collect();
+        targets.sort_unstable();
+        // 一番後のTurnへは、戻るものがない
+        let Some((_, last)) = targets.pop() else {
+            return false;
+        };
+        let Some((_, to)) = targets.get(pick % targets.len().max(1)).copied() else {
+            return false;
+        };
+        let turns = self.s.thread(who).turns.clone();
+        let inputs = turns.iter().flat_map(|t| match &t.state {
+            TurnState::Waiting { inputs, .. } | TurnState::Unknown { inputs } => {
+                inputs.as_slice().to_vec()
+            }
+            state => body(state).map_or(Vec::new(), |b| {
+                let steers = b.steers.iter().map(|s| s.input);
+                b.inputs.iter().copied().chain(steers).collect()
+            }),
+        });
+        let ties = inputs.map(|input| {
+            let open = about(input.source).is_some_and(|id| {
+                let message = self.s.messages.iter().find(|m| m.id == id);
+                message.is_some_and(|m| m.open().is_some())
+            });
+            let since = match (input.id.0 as usize + more) % 4 {
+                0 => Since::Nothing,
+                1 => Since::Before,
+                2 => Since::Turn(to),
+                _ => Since::Turn(last),
+            };
+            Tie {
+                input: input.id,
+                since,
+                open,
+                resent: self.sent_again.contains(&input.id),
+            }
+        });
+        let ties = ties.collect();
+        let before = self.sent_again.len();
+        let arrived = self.arrived.len();
+        self.resending = true;
+        let done = self.op(who, Op::Rewind { to, ties });
+        self.resending = false;
+        if done {
+            // 取り消したTurnは、この後の会話に入らない。止めた仕事も続けない
+            let thread = self.thread(who);
+            let undone = thread.turns().iter().filter(|t| t.undone);
+            self.undone.extend(undone.map(|t| (who, t.no)));
+            self.planned.remove(&who);
+            self.paused.remove(&who);
+            self.limited.remove(&who);
+            // もう一度届けるものも、送り直しと同じく、先に送る
+            let new = &self.arrived[arrived..];
+            for (no, inputs, _) in self.s.thread(who).thread().waiting() {
+                if inputs.as_slice().iter().any(|i| new.contains(&i.id)) {
+                    self.again.insert((who, no));
+                }
+            }
+            if self.sent_again.len() > before {
+                self.saw("deliver-again");
+            }
+        }
+        done
+    }
+
     /// 応答中のエージェントが、ほかのThreadに対して行うこと。
     fn chat(&mut self, who: ThreadId, pick: usize, more: usize) -> bool {
         let held: Vec<_> = self.mine(who).into_iter().map(|m| m.0).collect();
@@ -1217,6 +1301,7 @@ impl World {
         let started =
             started.map(|(_, s)| s.tokens().as_slice()[pick % s.tokens().as_slice().len()]);
         match name {
+            "rewind" => self.rewind(who, pick, more),
             "arrive" => {
                 let source =
                     [Source::User, Source::Wmh, Source::Kbp][if flag { 0 } else { more % 3 }];
@@ -1725,6 +1810,8 @@ const NAMES: &[&str] = &[
     "planned-stop", "withhold", "progress", "move-reply", "take-back", "limit-moved",
     // その場に合わせて、上のどれかを選ぶ。FindCycle（M7）は、止まったときに見る
     "drive", "find-cycle",
+    // T16。多めにする操作に挙げた列だけで行う（`acz-store` の試験は、別の場面で確かめる）
+    "rewind",
 ];
 
 /// 列の中で起きた、細かい場合。
@@ -1776,6 +1863,11 @@ pub fn explore(seed: u8, often: &[&str], cases: u32, beside: impl Fn() -> Box<dy
                 "silent-exit" | "return" => 8,
                 _ => 4,
             };
+            let usual = if *name == "rewind" && !often.contains(name) {
+                0
+            } else {
+                usual
+            };
             let weight = if often.contains(name) {
                 usual * 4
             } else {
@@ -1822,7 +1914,10 @@ pub fn check_seen(seen: &Seen, often: &[&str]) {
     let names = NAMES
         .iter()
         .filter(|n| !["drive", "find-cycle"].contains(n));
-    for name in names.chain(INSIDE) {
+    let rewinding = often.contains(&"rewind");
+    let again = rewinding.then_some("deliver-again");
+    let names = names.filter(|n| rewinding || **n != "rewind");
+    for name in names.chain(INSIDE).chain(&again) {
         // まれにしか起きないものは、起きやすい操作を多めにした列だけで見る
         let needs = match *name {
             "carry-again" | "take-back" => Some("steer"),

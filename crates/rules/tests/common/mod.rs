@@ -271,6 +271,14 @@ impl Store {
             Save::TakeSteer { turn, input } => {
                 self.take_steer(turn, input);
             }
+            Save::Undo { turn } => {
+                let turn = self.turn_mut(turn);
+                assert!(
+                    matches!(turn.state, S::Completed(_) | S::Interrupted { .. }) && !turn.undone,
+                    "取り消せないTurnを取り消した: {turn:?}"
+                );
+                turn.undone = true;
+            }
             Save::AddHold(hold) => self.holds.add(hold),
             Save::RemoveHold(hold) => {
                 assert!(self.holds.contains(hold));
