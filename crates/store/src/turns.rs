@@ -9,6 +9,7 @@ mod asks;
 mod checks;
 mod freeze;
 mod grants;
+mod handover;
 mod limit;
 mod names;
 mod notes;
@@ -42,9 +43,9 @@ pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use freeze::RepositoryPlace;
 pub use grants::Together;
+pub use handover::{Again, Before, NoteToGive};
 pub use limit::Limited;
 pub use notes::{NoteBy, NoteEntry, NoteRow, NoteVersion, note_kind_name, note_kind_named};
-pub(crate) use notes::{note_answering, note_with_origin};
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
 pub(crate) use places::PASS_NAMES;
 pub use places::{

@@ -3,7 +3,7 @@
 use std::iter::Peekable;
 
 use acz_rules::{VEIL, veil, veil_parts};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
 use super::{
@@ -95,6 +95,11 @@ fn each<'a>(entries: Vec<Entry<'a>>, from: i64) -> impl Iterator<Item = (i64, Op
 }
 
 impl Reader {
+    /// 利用者の、WMHの担当。まだ結んでいなければ `None`
+    pub fn user_actor(&self) -> Result<Option<String>, OpenError> {
+        person(&self.conn)
+    }
+
     /// 会話の発言を、Turnの順に返す。`after` は、前の返事の `next`。その番号のTurnから返す
     pub fn read_thread(
         &self,
@@ -344,7 +349,7 @@ impl Shot<'_> {
             let speaker = if row.get(4)? {
                 self.sender(&turn.ai, row.get(5)?, row.get(6)?, row.get(7)?)?
             } else if row.get::<_, String>(1)? == "user" {
-                json!({ "kind": "person", "name": "利用者", "actor": self.person()? })
+                json!({ "kind": "person", "name": "利用者", "actor": person(self.conn)? })
             } else {
                 system()
             };
@@ -436,17 +441,17 @@ impl Shot<'_> {
             read.query_row([thread], |row| row.get(0)).optional()?,
         ))
     }
+}
 
-    /// 利用者の、WMHの担当。まだ結んでいなければ `None`
-    fn person(&self) -> Result<Option<String>, OpenError> {
-        let sql = "SELECT value FROM settings WHERE key = 'user_actor'";
-        let mut read = self.conn.prepare_cached(sql)?;
-        let found: Option<String> = read.query_row([], |row| row.get(0)).optional()?;
-        let found: Option<Option<String>> = found
-            .map(|value| serde_json::from_str(&value).map_err(StoreError::from))
-            .transpose()?;
-        Ok(actor(found.flatten()))
-    }
+/// 利用者の、WMHの担当。まだ結んでいなければ `None`
+fn person(conn: &Connection) -> Result<Option<String>, OpenError> {
+    let sql = "SELECT value FROM settings WHERE key = 'user_actor'";
+    let mut read = conn.prepare_cached(sql)?;
+    let found: Option<String> = read.query_row([], |row| row.get(0)).optional()?;
+    let found: Option<Option<String>> = found
+        .map(|value| serde_json::from_str(&value).map_err(StoreError::from))
+        .transpose()?;
+    Ok(actor(found.flatten()))
 }
 
 enum Said {

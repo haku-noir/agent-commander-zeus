@@ -68,7 +68,16 @@ fn acz_7_killed_before_the_receipt() {
         house.sql("UPDATE meta SET crashed_at = NULL");
         let _live = house.start();
         house.settle();
-        assert_eq!((house.arrivals("一番"), house.arrivals("二番")), (1, 1));
+        assert_eq!((house.requests("一番"), house.requests("二番")), (1, 1));
+        // 受領の前には番号が分からないCLIでは、続きを開けない。新しいSessionには、履歴として渡す
+        let lost = "SELECT count(*) FROM sessions WHERE provider_session_id IS NULL";
+        let lost: usize = house.one(lost).parse().unwrap();
+        assert_eq!(
+            house.arrivals("一番"),
+            1 + lost,
+            "{kind:?} {}",
+            house.picture()
+        );
         house.check();
     });
 }

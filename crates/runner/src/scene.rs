@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use acz_provider_traits::TurnInput;
 use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{InputId, ThreadId, TurnNo, TurnSet};
-use acz_store::{GivenItem, InputText, Ulid};
+use acz_store::{GivenItem, InputText, Session, Ulid};
 
 #[derive(Debug, Clone)]
 pub struct ToPrepare {
@@ -13,6 +13,16 @@ pub struct ToPrepare {
     pub turn: TurnNo,
     /// 届いた順。
     pub inputs: Vec<InputText>,
+    /// 続けられるSession。プロバイダごとに一つまで。
+    pub sessions: Vec<Session>,
+    /// 続けられるはずだったSessionを、続けられないわけ。
+    pub lost: Option<String>,
+}
+
+impl ToPrepare {
+    pub fn session(&self, provider: &str) -> Option<&Session> {
+        self.sessions.iter().find(|one| one.provider == provider)
+    }
 }
 
 /// CLIの開き方。前と一つでも違えば、プロセスを閉じ、同じ会話の続きから開き直す。
@@ -37,6 +47,10 @@ pub struct OpenAs {
 #[derive(Debug, Clone)]
 pub struct Ready {
     pub open: OpenAs,
+    /// 文章は、このSessionの続きとして組み立てた。`None` なら、新しいSessionで始める。
+    pub session: Option<Ulid>,
+    /// これまでの会話があるのに、新しいSessionで始めるわけ。会話の記録に残す。
+    pub why_new: Option<String>,
     pub input: TurnInput,
     /// 渡したものと省いたものの一覧。
     pub given: Vec<GivenItem>,

@@ -21,7 +21,7 @@ use tokio::time::{Instant, timeout_at};
 pub use axum::Json;
 
 use super::web::Web;
-use super::{Desk, asks, changes, keys, letters, open, others, pushes, screens};
+use super::{Desk, asks, changes, keys, letters, now, open, others, pushes, redact, screens};
 use crate::guard;
 
 /// 始める途中と、始め直す間に、呼び出しを待たせる上限。`git-remote-acz` が、送り先の今の番号を待つ90秒から、
@@ -77,8 +77,9 @@ pub fn local(hub: Hub, web: Arc<Web>) -> Router {
     let more = pushes::router()
         .merge(letters::router())
         .merge(asks::router().merge(super::notes::router()))
-        .merge(others::router());
-    let more = more.merge(open::terminal());
+        .merge(others::router())
+        .merge(now::router());
+    let more = more.merge(open::terminal()).merge(redact::router());
     let guard = middleware::from_fn(guard::local_guard);
     screen_router(&hub, web, more)
         .layer(guard)

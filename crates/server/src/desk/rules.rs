@@ -177,6 +177,10 @@ fn dealings(permissions: &Permissions, wmh: bool) -> Vec<String> {
             true,
             "`acz note`：目的、決まったこと、未決、次の一手が変わったとき。まず `show`。".into(),
         ),
+        (
+            true,
+            "`acz now`：圧縮で分からなくなったとき、今の仕事（Task、現在地、知識）を取り直す。".into(),
+        ),
     ];
     let allowed = lines.into_iter().filter(|(may, _)| *may);
     allowed.map(|(_, line)| format!("- {line}")).collect()
@@ -392,6 +396,7 @@ mod tests {
             "`acz ask`",
             "`acz notify`",
             "`acz note`",
+            "`acz now`",
         ];
         let none = dealings(&Permissions::default(), false).join("\n");
         let most = dealings(&all, true).join("\n");

@@ -14,6 +14,7 @@ use acz_rules::{Note, NoteEdit, NoteItem, NoteKind, NoteLine, ThreadId, TurnNo, 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
+use super::freeze::{self, Resized};
 use super::names::id;
 use super::places::{ChangeError, item};
 use super::read::rows;
@@ -89,6 +90,9 @@ pub fn note_kind_name(kind: NoteKind) -> &'static str {
 pub fn note_kind_named(name: &str) -> Option<NoteKind> {
     KINDS.iter().find(|one| one.0 == name).map(|one| one.1)
 }
+
+/// 渡したものの一覧での、現在地の `section`
+pub(super) const GIVEN: &str = "note";
 
 /// 値の元。Turnと、それまでに読んだものの数
 pub(crate) type Origin = Option<(i64, i64)>;
@@ -191,6 +195,74 @@ fn current(conn: &Connection, me: &str) -> Result<Stored, TurnError> {
     Ok(found.unwrap_or_else(Stored::unwritten))
 }
 
+/// 会話に渡す版
+pub(super) struct Newest {
+    pub note: Note,
+    pub version: i64,
+    pub origin: Origin,
+    pub reflected: i64,
+}
+
+impl From<Stored> for Newest {
+    fn from(found: Stored) -> Self {
+        Self {
+            note: found.note,
+            version: found.version,
+            origin: found.origin,
+            reflected: found.reflected,
+        }
+    }
+}
+
+/// 渡してよい版のうち、最も新しいもの。`may` は、書いたTurnと読んだ数から答える。元のない版は、利用者だけが書いた
+pub(super) fn newest(
+    conn: &Connection,
+    me: &str,
+    may: impl Fn(i64, i64) -> bool,
+) -> Result<Option<Newest>, TurnError> {
+    let mut before = i64::MAX;
+    // 続く版は、元が同じことが多い
+    let mut known: Option<((i64, i64), bool)> = None;
+    loop {
+        let which = "thread_id = ?1 AND version < ?2 ORDER BY version DESC LIMIT 1";
+        let Some(found) = one(conn, which, params![me, before])? else {
+            return Ok(None);
+        };
+        let fine = found.origin.is_none_or(|origin| match known {
+            Some((same, fine)) if same == origin => fine,
+            _ => {
+                let fine = may(origin.0, origin.1);
+                known = Some((origin, fine));
+                fine
+            }
+        });
+        if fine {
+            return Ok(Some(found.into()));
+        }
+        before = found.version;
+    }
+}
+
+pub(super) fn exists(conn: &Connection, me: &str) -> Result<bool, TurnError> {
+    Ok(current(conn, me)?.version > 0)
+}
+
+/// 今の版が、利用者の直したもので、まだこの会話に渡していなければ返す。エージェントが後で直した版は、利用者の版を
+/// 見て書いている
+pub(super) fn changed_by_user(conn: &Connection, me: &str) -> Result<Option<Newest>, TurnError> {
+    let now = current(conn, me)?;
+    if now.author.as_deref() != Some("user") {
+        return Ok(None);
+    }
+    let sql = "SELECT EXISTS (SELECT 1 FROM given_items AS g JOIN turns AS t
+                   ON (t.thread_id, t.number) = (g.thread_id, g.turn)
+               WHERE g.thread_id = ?1 AND g.section = ?2 AND g.range = ?3 AND t.received_at IS NOT NULL)";
+    let range = format!("v{}", now.version);
+    let mut told = conn.prepare_cached(sql)?;
+    let told: bool = told.query_row(params![me, GIVEN, range], |row| row.get(0))?;
+    Ok((!told).then(|| now.into()))
+}
+
 fn one(
     conn: &Connection,
     which: &str,
@@ -217,21 +289,6 @@ fn one(
     let wrong = |_| Mismatch::Row(format!("現在地の版 {} を読めない", found.version));
     found.note = read(&found.content).map_err(wrong)?;
     Ok(Some(found))
-}
-
-/// 今の版と、その値の元（Turnと、それまでに読んだものの数）
-pub(crate) fn note_with_origin(
-    conn: &Connection,
-    me: &str,
-) -> Result<(NoteRow, Origin), TurnError> {
-    let found = current(conn, me)?;
-    let origin = found.origin;
-    Ok((found.row(), origin))
-}
-
-/// エージェントが今いるTurn
-pub(crate) fn note_answering(conn: &Connection, me: &str) -> Result<Option<i64>, TurnError> {
-    Ok(seat(conn, me)?.map(|seat| seat.turn))
 }
 
 /// エージェントが今いるTurn
@@ -294,7 +351,7 @@ fn agent_origin(
         let last = last_received(tx.conn(), &me)?;
         lost.extend(last.filter(|turn| !lost.contains(turn)));
     }
-    let reads = read_with(tx, who, seat.turn, &lost, "note")?;
+    let reads = read_with(tx, who, seat.turn, &lost, GIVEN)?;
     Ok(Some((seat.turn, reads)))
 }
 
@@ -338,6 +395,22 @@ pub(super) fn read_with(
 }
 
 impl Writer {
+    /// エージェントが、応答中に開いたもの。今のTurnの一覧に足し、Turnの値も厳しくする。応答したことのない会話なら、
+    /// 残せないので偽。残せなければ、中身を返さない
+    pub fn opened(&mut self, who: ThreadId, given: Vec<GivenItem>) -> Result<bool, TurnError> {
+        self.change(|tx| {
+            let Some(seat) = seat(tx.conn(), &id(who.0))? else {
+                return Ok(false);
+            };
+            let records = Records {
+                given,
+                ..Records::default()
+            };
+            with::records(tx, who, TurnNo(seat.turn.cast_unsigned()), &records)?;
+            Ok(true)
+        })
+    }
+
     /// 現在地を直す。中身が変わったときだけ、版を足す。`seen` は、見ていたもの（[`NoteRow::seen`]）。
     ///
     /// `keys` は、文の中の、秘密らしい文字列のある行（1から）を返す。エージェントが書くときの、Turnと読んだ数は、
@@ -364,6 +437,7 @@ impl Writer {
             let created = new.is_some();
             if let Some(new) = new {
                 version = add(tx, who, by, &was, &new)?;
+                freeze::try_again(tx, &Resized::Thread(&me))?;
             }
             let mut done = item("thread", &me, None, created);
             done.version = Some(version.cast_unsigned());

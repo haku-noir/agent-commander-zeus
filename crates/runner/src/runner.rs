@@ -60,7 +60,7 @@ pub enum Answered {
 }
 
 pub struct Runner {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     looking: Option<JoinHandle<()>>,
 }
 

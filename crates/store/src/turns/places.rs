@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::checks::MOST_WORDS;
 use super::freeze::fit_holds;
+use super::freeze::{self, Resized};
 use super::names::{id, number};
 use super::profiles::ProfileContent;
 use super::push::{KnownRepository, PushFrom, known_repositories, repository};
@@ -313,6 +314,7 @@ impl Writer {
                 );
                 tx.conn().execute(&sql, params![me, value])
             };
+            let mut switched = false;
             if let Some(title) = &change.title {
                 set("title", Some(title))?;
             }
@@ -321,13 +323,16 @@ impl Writer {
                 tx.conn().execute(sql, params![me, title])?;
             }
             if let Some(provider) = &change.provider {
-                set("provider", Some(provider))?;
+                switched = set("provider", Some(provider))? > 0;
             }
             if let Some(model) = &change.model {
                 set("model", model.as_ref())?;
             }
             if let Some(effort) = &change.effort {
                 set("effort", effort.as_ref())?;
+            }
+            if switched {
+                freeze::try_again(tx, &Resized::Thread(&me))?;
             }
             let sql = "SELECT rev FROM threads WHERE id = ?1";
             let rev: i64 = tx.conn().query_row(sql, [&me], |row| row.get(0))?;

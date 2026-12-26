@@ -260,6 +260,16 @@ impl Shared {
         }
     }
 
+    /// 今いる持ち主のすべてに渡す。返すのは、渡した相手。新しい持ち主は作らない。
+    pub fn tell_seated(&self, msg: impl Fn() -> Msg) -> Vec<ThreadId> {
+        let desk = locked(&self.desk);
+        let told = desk.iter().filter(|(_, seat)| {
+            // 送れなければ、もう終わっている。持っていたものは、残っていない
+            seat.inbox.send(msg()).is_ok()
+        });
+        told.map(|(who, _)| *who).collect()
+    }
+
     /// 席がすべて空くのを待つ。返すのは、`until` を過ぎても残った数。
     pub fn wait_empty(&self, until: Instant) -> usize {
         self.wait_seats(until, |desk| desk.keys().copied().collect())

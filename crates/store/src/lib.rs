@@ -68,14 +68,13 @@ pub use keep::Day;
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
 pub use once::RestoredBefore;
 pub use open::{
-    ChangeKind, MOST_REFS, More, NoteShown, OpenError, Opened, Reading, Since, StatusRow, Statuses,
-    Warning,
+    ChangeKind, MOST_REFS, More, OpenError, Opened, Reading, Since, StatusRow, Statuses, Warning,
 };
 pub use reapply::Reapplied;
 pub use redact::{
-    Effect, Erased, Erasing, Guard, Left, Look, OtherAttachment, Past, Pending, Place, Prepared,
-    Ready, RedactError, Redacted, Redactor, Searched, Secrets, Sent, TooPlain, Unfound, Unusable,
-    Wish, pending_erasures,
+    Beyond, BeyondKind, Effect, Erased, Erasing, Field, Guard, Left, Look, OtherAttachment, Past,
+    Pending, Place, Prepared, Ready, RedactError, Redacted, Redactor, Searched, Secrets, Sent,
+    Spot, Told, TooPlain, Unfound, Unusable, Wish, Workspaces, pending_erasures,
 };
 pub use requests::{Applied, Item, Operation};
 pub use restore::{
@@ -95,8 +94,9 @@ pub use turns::{
     permissions_named, push_step_name, send_why_words,
 };
 pub use turns::{
-    About, Answer, Approval, ApprovalKind, Asked, Checked, Content, Event, Found, Fresh, GivenItem,
-    Handed, How, InputText, KnownRepository, Letter, Limited, Mismatch, NewApproval, NewPush,
-    NewSession, Notice, Once, PushFrom, Records, Removal, ScanSettings, SendWith, Session,
-    SessionChange, Standing, Startable, Started, TurnError, Unscanned, Usage, Watched, With,
+    About, Again, Answer, Approval, ApprovalKind, Asked, Before, Checked, Content, Event, Found,
+    Fresh, GivenItem, Handed, How, InputText, KnownRepository, Letter, Limited, Mismatch,
+    NewApproval, NewPush, NewSession, NoteToGive, Notice, Once, PushFrom, Records, Removal,
+    ScanSettings, SendWith, Session, SessionChange, Standing, Startable, Started, TurnError,
+    Unscanned, Usage, Watched, With,
 };

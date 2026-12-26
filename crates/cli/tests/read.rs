@@ -56,7 +56,7 @@ fn every_example_of_the_contract_is_answered_as_written() {
         serde_json::from_str(&fs::read_to_string(file.unwrap().path()).unwrap()).unwrap()
     };
     let mut examples: Vec<Value> = fs::read_dir(folder).unwrap().map(read).collect();
-    // 版は tests/version.rs で確かめる。消す操作の口は、まだない
+    // 版は tests/version.rs、消す操作は tests/redact.rs で確かめる
     examples.retain(|one| one["op"] != "redact" && one["op"] != "version");
     assert_eq!(examples.len(), 27);
     let check = |example: &Value| {

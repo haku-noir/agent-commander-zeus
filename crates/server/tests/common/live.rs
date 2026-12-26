@@ -1,5 +1,6 @@
 //! 本物のサーバーの実行ファイルを、一時フォルダのデータと、偽のCLIで動かす。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -350,6 +351,16 @@ impl House {
 
     /// 端末で `acz` を動かす。終了コードと、標準出力、標準エラー。
     pub fn acz(&self, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        self.acz_with(args, env, "")
+    }
+
+    /// 標準入力に `input` を渡して動かす。
+    pub fn acz_with(
+        &self,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: &str,
+    ) -> (Option<i32>, String, String) {
         let mut command = Command::new(acz());
         command
             .args(args)
@@ -357,9 +368,14 @@ impl House {
             .env("ACZ_DATA", self.root.path())
             .env_remove("ACZ_TOKEN")
             .envs(env.iter().copied())
-            .stdin(Stdio::null());
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         configure_background(&mut command);
-        let out = command.output().unwrap();
+        let mut child = command.spawn().unwrap();
+        // 読まずに終わることもある
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let out = child.wait_with_output().unwrap();
         let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
         (out.status.code(), text(out.stdout), text(out.stderr))
     }
@@ -523,6 +539,17 @@ impl House {
         all.matches(words).count()
     }
 
+    /// 依頼として届いた回数。新しいSessionに渡した、これまでの会話の中のものは数えない。
+    pub fn requests(&self, words: &str) -> usize {
+        let all = self.records.of("stdin");
+        let all = all.iter().map(Value::to_string);
+        let asked = all.map(|one| match one.rsplit_once("## 今回の依頼（指示）") {
+            Some((_, asked)) => asked.matches(words).count(),
+            None => one.matches(words).count(),
+        });
+        asked.sum()
+    }
+
     pub fn cli_pids(&self) -> Vec<u32> {
         let starts = self.records.of("start");
         let pids = starts.iter().filter_map(|one| one["pid"].as_u64());
@@ -558,7 +585,7 @@ impl House {
         for words in &said {
             let kept = format!("SELECT count(*) FROM turn_inputs WHERE body = '{words}'");
             assert_eq!(self.one(&kept), "1", "{words}\n{}", self.picture());
-            let times = self.arrivals(words);
+            let times = self.requests(words);
             assert!(times <= 1, "{words} が{times}回届いた\n{}", self.picture());
             // 終わったTurnの入力は、届いている
             let done = format!(

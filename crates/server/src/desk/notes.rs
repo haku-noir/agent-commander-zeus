@@ -15,14 +15,19 @@ use acz_cli::note::{
 };
 use acz_guard::Finder;
 use acz_provider_traits::link::EnvVars;
-use acz_rules::{NOTE_LIMIT, NoteEdit, NoteLine, NoteRefusal};
-use acz_store::{ChangeError, NoteBy, note_kind_name, note_kind_named};
+use acz_rules::{NOTE_LIMIT, NoteEdit, NoteLine, NoteRefusal, ThreadId, TurnNo};
+use acz_store::{
+    Again, ChangeError, How, NoteBy, NoteRow, NoteToGive, Reader, TurnError, Ulid, note_kind_name,
+    note_kind_named,
+};
 use axum::Router;
 use axum::routing::post;
 use serde::Serialize;
 
+use super::Desk;
 use super::agents::{Agent, Asked};
 use super::http::{Hub, Json, Quiet, Refused};
+use super::now::{is_narrow, may};
 use super::screens::note_refusal;
 
 /// 読ませられないときの答え。わけは言わない
@@ -39,18 +44,51 @@ pub fn router() -> Router<Hub> {
 
 // 本文を読めないときのわけにも書いた文が入り得るので、どれも `Quiet` で受ける
 
+/// このプロバイダに返せる、今の現在地と、渡したものに残す元。返せなければ `None`。まだ書いていなければ、元はない。
+///
+/// 送ってよいかは、`acz now` と同じに確かめる。今の版が渡せないときは、前の版に替えない。見ていない版を直すことになる
+pub(super) fn readable(
+    desk: &Desk,
+    me: ThreadId,
+    provider: &str,
+    narrow: bool,
+) -> Result<Option<(NoteRow, Option<NoteToGive>)>, Refused> {
+    // 値の計算は長いので、ほかの読む口を待たせない
+    let found = desk.read_apart(|reader: &Reader| {
+        let note = reader.note(me)?;
+        if note.version == 0 {
+            return Ok::<_, TurnError>(Some((note, None)));
+        }
+        // 入力の確かめではないので、どのTurnでもない番号を渡す
+        let before = reader.before_sending(me, TurnNo(0), provider, Again::Note)?;
+        let fine = |given: &NoteToGive| {
+            let value = given.value.as_ref();
+            given.version == note.version && value.is_some_and(|value| may(value, provider, narrow))
+        };
+        Ok(before.note.filter(fine).map(|given| (note, Some(given))))
+    });
+    Ok(found?)
+}
+
 async fn show(agent: Agent, Quiet(look): Quiet<Look<Show>>) -> Result<Json<Noted>, Refused> {
     let Look { claims, ask } = look;
-    let found = agent.read(claims, move |reader, who, provider| match provider {
-        Some(provider) => reader.note_for_agent(who, &provider, ask.untold),
-        None => Ok(None),
+    let narrow = ask.untold || is_narrow(&claims);
+    // 読んだことを、今のTurnの「渡したもの」に残してから返す。残せなければ、返さない（ACZ-24）
+    let found = agent.open(claims, move |desk, me, provider| {
+        let found = readable(desk, me, provider, narrow)?;
+        let (note, from) = found.ok_or_else(|| Refused::blocked(UNREADABLE))?;
+        let data = serde_json::to_value(&note).map_err(|_| Refused::internal())?;
+        let (mut shown, mut given) = (vec![], vec![]);
+        if let Some(from) = from {
+            let own = format!("acz:thread/{}", Ulid::from_number(me.0));
+            shown.extend(from.value.clone().map(|value| (own, value)));
+            let mut item = from.given(me);
+            item.how = How::Opened;
+            given.push(item);
+        }
+        Ok((Noted { data, shown }, given))
     });
-    let found = found.await?.ok_or_else(|| Refused::blocked(UNREADABLE))?;
-    let data = serde_json::to_value(&found.note).map_err(|_| Refused::internal())?;
-    Ok(Json(Noted {
-        data,
-        shown: found.shown,
-    }))
+    found.await.map(Json)
 }
 
 fn line(kind: &str, text: String, about: Option<String>) -> Result<NoteLine, Refused> {
@@ -92,7 +130,7 @@ async fn save<T: Serialize + Send + 'static>(
 ) -> Result<Json<Told>, Refused> {
     let done = agent.change(name, asked, move |acting, ask| {
         let (seen, edit) = read(ask)?;
-        let readable = acting.note()?.is_some();
+        let readable = acting.reads_note()?;
         let me = acting.me();
         let done = acting.apply(|writer, operation| {
             let by = NoteBy::Agent;

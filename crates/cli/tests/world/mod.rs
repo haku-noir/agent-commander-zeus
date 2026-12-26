@@ -1,4 +1,5 @@
 //! 約束の例の元になる、架空の「写真整理アプリ」の会話が入ったDB。
+#![allow(dead_code)]
 
 use std::cell::Cell;
 use std::collections::BTreeMap;

@@ -114,7 +114,7 @@ const CODES: [&str; 13] = [
     "unsupported",
 ];
 
-fn symbol(code: &str) -> &'static str {
+pub(crate) fn symbol(code: &str) -> &'static str {
     match CODES.into_iter().find(|known| *known == code) {
         Some(known) => known,
         // 鍵が使えない。約束に、この記号はない
@@ -250,13 +250,7 @@ pub(crate) fn change<T: Serialize>(
     ask: T,
 ) -> Result<Done, Denied> {
     let server = Server::given()?;
-    let op = match args.value("--op") {
-        Some(op) => {
-            let wrong = |_| Refused("invalid_input", "`--op` は、26文字のULIDで書く".into());
-            op.parse::<Ulid>().map_err(wrong)?
-        }
-        None => new_op().map_err(|say| Refused("internal", say.into()))?,
-    };
+    let op = given_op(args)?;
     let asked = Asked {
         operation: op.to_string(),
         claims: claims(args, actor),
@@ -322,6 +316,15 @@ pub(crate) fn look<T: DeserializeOwned>(
             ..Refused(code, say).into()
         }
     })
+}
+
+/// `--op` の操作ID。渡していなければ、新しいもの。
+pub(crate) fn given_op(args: &Args<'_>) -> Result<Ulid, Refused> {
+    let wrong = |_| Refused("invalid_input", "`--op` は、26文字のULIDで書く".into());
+    match args.value("--op") {
+        Some(op) => op.parse::<Ulid>().map_err(wrong),
+        None => new_op().map_err(|say| Refused("internal", say.into())),
+    }
 }
 
 fn new_op() -> Result<Ulid, &'static str> {

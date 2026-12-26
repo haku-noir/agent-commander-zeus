@@ -164,6 +164,27 @@ fn a_last_answer_over_the_limit_keeps_both_ends() {
     assert!((23 * 1024..=24 * 1024).contains(&carried.words.len()));
 }
 
+/// 省いたところには、そこのTurnだけを書く。応答した順が、番号の順と違っても同じ
+#[test]
+fn a_gap_names_only_the_turns_in_it() {
+    let turns = |order: [u32; 6]| {
+        let one = |no: u32| match no {
+            2..=4 => pair(no, "", "か".repeat(1000)),
+            _ => pair(no, format!("依頼{no}"), format!("返答{no}")),
+        };
+        order.map(one).to_vec()
+    };
+    // どれも反映してある。前の会話は、初めて収まらない所で止まるので、4より前を省く
+    let carried = carry(&talk(turns([1, 2, 3, 4, 5, 6]), 65), 2 * 1024);
+    let gap = "（Turn 1〜4 の発言8件、9014バイトを省いた）\n[Turn 5 利用者]";
+    assert!(carried.words.starts_with(gap), "{}", carried.words);
+
+    // Turn 6が、2より先に応答した
+    let carried = carry(&talk(turns([1, 6, 2, 3, 4, 5]), 55), 2 * 1024);
+    let gap = "（Turn 1〜4、6 の発言10件、";
+    assert!(carried.words.starts_with(gap), "{}", carried.words);
+}
+
 /// 応答せずに終わったTurnの後でも、その前の最後の返答を渡す。
 #[test]
 fn the_last_answer_may_be_in_an_earlier_turn() {

@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use acz_provider_traits::link::{
-    Aside, AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, OpenSpec, ProcessId, Signal,
-    Talk, Token, Unwritten, Verdict, Wrote, why_not_opened,
+    Aside, AskId, Connector, How, Launch, Link, LinkProcess, NoSteer, NotOpened, OpenSpec,
+    ProcessId, Signal, Talk, Token, Unwritten, Verdict, Wrote, not_opened, why_not_opened,
 };
 use acz_provider_traits::{ProviderError, ProviderQuotaSnapshot, TurnInput};
 use serde_json::{Value, json};
@@ -190,22 +190,22 @@ impl Link for CodexLink {
 }
 
 /// 会話を開くまでの要求。返事を待つ。
-fn call(talk: &Talk<CodexReader>, method: &str, params: Value) -> Result<Value, String> {
+fn call(talk: &Talk<CodexReader>, method: &str, params: Value) -> Result<Value, NotOpened> {
     let (sender, reply) = channel();
     let (_, line) = talk.lock().rpc.request(method, params, Call::Open(sender));
     match talk.write(&line) {
         Wrote::Written => {}
-        other => return Err(format!("{method} を書けません: {other:?}")),
+        other => return Err(format!("{method} を書けません: {other:?}").into()),
     }
     match reply.recv_timeout(OPEN_LIMIT) {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(format!("{method}: {}", error.message)),
-        Err(_) => Err(format!("{method} の返事がありません")),
+        Ok(Err(error)) => Err(NotOpened::refused(format!("{method}: {}", error.message))),
+        Err(_) => Err(format!("{method} の返事がありません").into()),
     }
 }
 
 /// 挨拶をする。ほかの要求は、この後でなければ断られる。
-fn hello(talk: &Talk<CodexReader>) -> Result<(), String> {
+fn hello(talk: &Talk<CodexReader>) -> Result<(), NotOpened> {
     call(
         talk,
         "initialize",
@@ -215,14 +215,14 @@ fn hello(talk: &Talk<CodexReader>) -> Result<(), String> {
     let greeted = talk.lock().rpc.notify("initialized", Value::Null);
     match talk.write(&greeted) {
         Wrote::Written => Ok(()),
-        other => Err(format!("initialized を書けません: {other:?}")),
+        other => Err(format!("initialized を書けません: {other:?}").into()),
     }
 }
 
 /// 挨拶をして、効いている設定を読む。返すのは、利用者の設定、作業フォルダの設定、引数を重ねた後の値。
 ///
 /// 鍵が入っていることがあるので、記録にも誤りの文にも残さない。
-fn read_config(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Value, String> {
+fn read_config(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Value, NotOpened> {
     hello(talk)?;
     let read = json!({ "cwd": spec.cwd, "includeLayers": false });
     let mut reply = call(talk, "config/read", read)?;
@@ -230,7 +230,7 @@ fn read_config(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Value, Strin
 }
 
 /// 設定が効いていると確かめ、会話を開く。返すのは、最初の合図。
-fn greet(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Signal, String> {
+fn greet(talk: &Talk<CodexReader>, spec: &OpenSpec) -> Result<Signal, NotOpened> {
     let covered = settings::check_config(&read_config(talk, spec)?, spec)?;
     talk.lock().cover(covered)?;
 
@@ -313,7 +313,8 @@ impl CodexConnector {
         let (talk, signals) = self.launch(&self.program()?, &spec, &settings::args(&spec, &[]))?;
         let read = hello(&talk).and_then(|()| call(&talk, RATE_LIMITS_READ, json!({})));
         talk.close();
-        let read = read.map_err(|why| ProviderError::Transport(why_not_opened(&why, &signals)))?;
+        let read =
+            read.map_err(|why| ProviderError::Transport(why_not_opened(&why.why, &signals)))?;
         let snapshot = self
             .quota
             .absorb(&read["rateLimits"], RATE_LIMITS_READ, true);
@@ -323,9 +324,9 @@ impl CodexConnector {
     /// 会話を開く前に、同じ引数で一度起動し、利用者の設定にある MCP の名前を調べる。
     fn servers(&self, program: &str, spec: &OpenSpec) -> Result<Vec<Server>, ProviderError> {
         let (talk, signals) = self.launch(program, spec, &settings::args(spec, &[]))?;
-        let found = read_config(&talk, spec).and_then(|config| settings::servers(&config));
+        let found = read_config(&talk, spec).and_then(|config| Ok(settings::servers(&config)?));
         talk.close();
-        found.map_err(|why| ProviderError::Spawn(why_not_opened(&why, &signals)))
+        found.map_err(|why| ProviderError::Spawn(why_not_opened(&why.why, &signals)))
     }
 }
 
@@ -354,7 +355,7 @@ impl Connector for CodexConnector {
             }
             Err(why) => {
                 talk.close();
-                return Err(ProviderError::Spawn(why_not_opened(&why, &signals)));
+                return Err(not_opened(why, &spec.how, &signals));
             }
         }
         // 利用枠を、モデルを呼ばずに読んでおく。届かなくても困らない。

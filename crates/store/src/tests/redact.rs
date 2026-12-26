@@ -575,7 +575,10 @@ fn an_unfinished_operation_is_not_told_as_finished() {
         // どこかに残っていれば、同じ文字列か確かめられないので、新しい操作で消す
         if point != "redact:checked" {
             let refused = writer.redact(same());
-            assert!(matches!(refused, Err(RedactError::SentAgain)), "{how}");
+            assert!(
+                matches!(refused, Err(RedactError::SentAgain { ended: false })),
+                "{how}"
+            );
             writer.redact(wish(SECRET)).unwrap().done();
         }
         let done = writer.redact(same()).unwrap().done();

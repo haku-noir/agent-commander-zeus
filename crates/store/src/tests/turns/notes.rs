@@ -3,7 +3,7 @@
 use super::*;
 use crate::tests::redact::wish;
 use crate::values::Computed;
-use crate::{Applied, ChangeError, NoteBy, NoteRow, Operation, Reader, note_kind_name};
+use crate::{Again, Applied, ChangeError, NoteBy, NoteRow, Operation, Reader, note_kind_name};
 
 const KEY: &str = "架空の鍵";
 
@@ -410,9 +410,9 @@ fn empty_seen() -> String {
     now(&talk()).seen
 }
 
-/// エージェントに返すのは、今のプロバイダに送れるものだけ。前のTurnで書いたものには、参照と値を付ける
+/// 今のプロバイダに送れる現在地だけを渡す。値は、書いた所からたどる
 #[test]
-fn acz_24_the_agent_reads_its_note_only_if_it_can_be_given() {
+fn acz_24_the_note_is_given_only_if_it_can_be() {
     const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
     let place = a_is_answering();
     let mut writer = place.open().unwrap();
@@ -429,26 +429,22 @@ fn acz_24_the_agent_reads_its_note_only_if_it_can_be_given() {
     edit(&place, 1, NoteBy::Agent, &next("架空の次の一手"));
     let mut writer = place.open().unwrap();
 
-    let read = |who, provider, untold| {
+    let read = |who, provider| {
         let reader = Reader::open(&place.root).unwrap();
-        reader.note_for_agent(who, provider, untold).unwrap()
+        let before = reader.before_sending(who, TurnNo(0), provider, Again::Note);
+        let before = before.unwrap();
+        let value = before.note.and_then(|note| note.value);
+        (value.map(|ai| ai.to_string()), before.note_withheld)
     };
-    // 書いたTurnが応答中なら、読んだものは足さない
-    assert_eq!(read(A, "claude", false).unwrap().shown, []);
-    assert!(read(A, "codex", false).is_none());
-    // 値を残せないときは、制限のあるものを返さない
-    assert!(read(A, "claude", true).is_none());
-    assert_eq!(read(B, "codex", true).unwrap().note.version, 0);
+    let given = (Some(NO_CODEX.to_string()), false);
+    assert_eq!(read(A, "claude"), given);
+    assert_eq!(read(A, "codex"), (None, true));
+    assert_eq!(read(B, "codex"), (None, false));
 
     let token = place.one("SELECT tokens ->> 0 FROM turns WHERE state = 'sent'");
     complete(&mut writer, A, Token(number(token.parse().unwrap())));
     say(&mut writer, A, "次");
     answering(&mut writer, A);
-    let shown = read(A, "claude", false).unwrap().shown;
-    let own = format!("acz:thread/{}#turn=1", Ulid::from_number(A.0));
-    let shown: Vec<_> = shown
-        .iter()
-        .map(|(own, ai)| (own.clone(), ai.to_string()))
-        .collect();
-    assert_eq!(shown, [(own, NO_CODEX.to_string())]);
+    assert_eq!(read(A, "claude"), given);
+    assert_eq!(read(A, "codex"), (None, true));
 }

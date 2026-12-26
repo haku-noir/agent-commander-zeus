@@ -517,8 +517,9 @@ pub(crate) fn only_products(given: &Given, command: &str, dialect: Dialect) -> O
     }
     let mut calls = Calls::default();
     for (at, segment) in parsed.segments.iter().enumerate() {
-        // PowerShellでは、本文を文字列で書いて渡す。
-        let piped = parsed.separators.contains(&(at + 1, Separator::Pipe));
+        // PowerShellでは、本文を文字列で書いて渡す。渡す先がなければ、読めない文。
+        let piped = at + 1 < parsed.segments.len()
+            && parsed.separators.contains(&(at + 1, Separator::Pipe));
         if syntax == Syntax::PowerShell
             && piped
             && matches!(segment.as_slice(), [text] if text.quoted && !text.raw.contains(['$', '`']))

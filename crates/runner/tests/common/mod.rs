@@ -37,6 +37,7 @@ pub const QUICK: Waits = Waits {
     keep: Duration::ZERO,
     unused: Duration::from_secs(600),
     vague: Duration::from_secs(600),
+    pour: Duration::from_secs(20),
 };
 
 /// データを置くフォルダ。作った側だけが、捨てるときに消す。
@@ -258,8 +259,11 @@ impl Plain {
 impl Scene for Plain {
     fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError> {
         let open = (self.prepare)(turn, self.open.clone())?;
+        let session = turn.session(&open.provider).map(|one| one.id);
         Ok(Ready {
             open,
+            session,
+            why_new: turn.lost.clone(),
             input: plain_text(&turn.inputs),
             given: vec![],
             left_out: TurnSet::default(),

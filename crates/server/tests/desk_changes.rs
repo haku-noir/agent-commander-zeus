@@ -342,6 +342,7 @@ async fn the_remote_port_needs_the_login_and_the_key() {
     let local = [host, login, origin, same, ("Authorization", local.as_str())];
     for path in [
         "/terminal/v1/links",
+        "/terminal/v1/redact",
         "/agent/v1/push/list",
         "/agent/v1/push/offer",
     ] {

@@ -9,9 +9,10 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use super::told::Told;
 use crate::backup::{Files, broken_dbs};
 use crate::config::DataRoot;
 use crate::db::connect;
@@ -190,17 +191,31 @@ pub(crate) fn finish_on_open(root: &DataRoot, conn: &Connection) -> Result<(), S
     Ok(())
 }
 
-/// 消し終え、確かめ終えたと、消した記録に残す。会話の保存とは別の接続で、短く書く
-pub(super) fn finished(root: &DataRoot, ops: [&String; 3]) -> Result<(), StoreError> {
-    write_finished(
-        &connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_WRITE)?,
-        ops,
-    )
+/// 結果を、`op` の消した記録に残す。確かめ終えていれば、`ends` の全部に、終わったと書く。会話の保存とは別の接続で、
+/// 短く書く
+pub(super) fn keep_told(
+    root: &DataRoot,
+    op: &str,
+    told: &Told,
+    ends: Option<[&String; 3]>,
+) -> Result<(), StoreError> {
+    let mut conn = connect(&root.db(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (result, outside) = told.columns()?;
+    let sql = "UPDATE erasures SET result = ?2, outside = ?3
+               WHERE op_id = ?1 AND finished_at IS NULL";
+    tx.execute(sql, params![op, result, outside])?;
+    if let Some(ops) = ends {
+        write_finished(&tx, ops)?;
+    }
+    Ok(tx.commit()?)
 }
 
 fn write_finished(conn: &Connection, ops: [&String; 3]) -> Result<(), StoreError> {
     let at = Ids::new(SystemSource).now();
-    let sql = "UPDATE erasures SET finished_at = ?4
+    // 前に返した結果のうち、残っているかどうかだけが変わる
+    let sql = "UPDATE erasures SET finished_at = ?4,
+                   result = json_set(result, '$.pending', json('false'))
                WHERE op_id IN (?1, ?2, ?3) AND finished_at IS NULL";
     conn.execute(sql, params![ops[0], ops[1], ops[2], at])?;
     Ok(())

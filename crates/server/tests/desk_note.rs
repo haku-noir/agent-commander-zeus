@@ -217,6 +217,8 @@ fn acz_23_24_a_note_that_cannot_be_given_is_not_read() {
     let mut script = kind.begin(script);
     let later = [
         vec!["note", "show"],
+        vec!["note", "show", "--for", "ai"],
+        vec!["note", "show"],
         vec!["note", "show"],
         vec!["note", "done", "99", "--expect", SEEN],
         vec![
@@ -231,6 +233,11 @@ fn acz_23_24_a_note_that_cannot_be_given_is_not_read() {
     }
     let house = House::new(kind, &idle(kind, script.then("complete")));
     let _live = house.start();
+    // 利用者の版は、いつでも渡せる。後の版が渡せなくなっても、こちらに替えて返さない
+    let seen = note(&house)["seen"].clone();
+    let body = json!({ "operation": new_operation(), "seen": seen, "kind": "avoid", "text": "利用者の項目" });
+    let told = house.change("POST", &house.thread("note/items"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
     house.say("始めて");
     assert_eq!(step(&house, 0).0, 0);
     house.until(STATES, "completed");
@@ -239,21 +246,44 @@ fn acz_23_24_a_note_that_cannot_be_given_is_not_read() {
     let (code, shown) = step(&house, 1);
     assert_eq!(code, 0, "{shown}");
     assert_eq!(shown["data"]["items"]["goal"][0]["text"], "架空の目的");
+    // 読んだことは、今のTurnの「渡したもの」に残る。値は、書いたTurnからたどる
+    let listed =
+        "SELECT group_concat(how || ' ' || range || ' ' || (ref LIKE 'acz:thread/%#turn=1'))
+                  FROM given_items WHERE turn = 2 AND section = 'note'";
+    assert_eq!(house.one(listed), "opened v2 1");
+
+    let deny = |provider: &str| {
+        let value = format!(r#"{{"all":"allow","except":{{"{provider}":"deny"}}}}"#);
+        house.sql(&format!(
+            "UPDATE turns SET ai_start = '{value}', ai = '{value}' WHERE number = 1"
+        ));
+    };
+    // ほかのプロバイダに送れないだけなら読める。どのプロバイダにも送れるものだけを求められたら、返さない
+    deny("codex");
+    let (code, out) = step(&house, 2);
+    assert_eq!(
+        (code, &out["error"]["code"]),
+        (1, &json!("blocked")),
+        "{out}"
+    );
+    assert!(!out.to_string().contains("架空の目的"), "{out}");
+    assert_eq!(step(&house, 3).0, 0);
 
     // 書いた所が、このプロバイダに送れなくなった
-    house.sql(
-        r#"UPDATE turns SET ai_start = '{"all":"allow","except":{"claude":"deny"}}',
-            ai = '{"all":"allow","except":{"claude":"deny"}}' WHERE number = 1"#,
-    );
+    deny(kind.name());
     let unreadable = (json!("blocked"), json!("読めない。利用者に尋ねる"));
-    for at in 2..=4 {
+    for at in 4..=6 {
         let (code, out) = step(&house, at);
         let got = (
             out["error"]["code"].clone(),
             out["error"]["message"].clone(),
         );
         assert_eq!((code, got), (1, unreadable.clone()), "{at} {out}");
-        assert!(!out.to_string().contains("架空の目的"), "{out}");
+        let out = out.to_string();
+        assert!(
+            !out.contains("架空の目的") && !out.contains("利用者の項目"),
+            "{out}"
+        );
     }
     house.until(STATES, "completed completed");
 }

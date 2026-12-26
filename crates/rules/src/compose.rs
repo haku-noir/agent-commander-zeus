@@ -195,6 +195,8 @@ pub struct Materials {
     pub task: Option<Got<Task>>,
     /// 現在地と、その版。
     pub note: Option<(Note, i64)>,
+    /// 現在地があるが、渡してはいけない。
+    pub note_withheld: bool,
     pub knowledge: Option<Got<Vec<Knowledge>>>,
     /// 見出しに入らなかった、ほかの該当件数。
     pub more_knowledge: usize,
@@ -555,8 +557,17 @@ impl Build<'_> {
     /// 現在地を入れ、その中の参照先を返す。参照先は、別のまとまりで渡す。
     fn note(&self, draft: &mut Draft, cuts: Cuts) -> Result<Vec<Pointer>, TooLarge> {
         let Some((note, version)) = &self.from.note else {
+            if self.from.note_withheld {
+                draft.section("今の仕事：現在地", "（渡していない）");
+                draft.list(Section::Note, Handling::Omitted, None, 0);
+            }
             return Ok(Vec::new());
         };
+        if note.is_empty() && self.from.again {
+            // 前に渡したものが、今も有効だと受け取られないように
+            let title = format!("今の仕事：現在地（指示と事実。第{version}版）");
+            draft.section(&title, "（今は、何も書かれていない）");
+        }
         let limit = self.limits.note();
         let (see, items): (Vec<_>, Vec<_>) = note
             .items()

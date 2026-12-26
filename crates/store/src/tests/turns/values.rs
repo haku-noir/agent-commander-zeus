@@ -299,6 +299,7 @@ fn values_and_given_items_are_written_in_one_place() {
                     "INTO given_items",
                     "UPDATE turns SET ai",
                     "INTO turn_inputs",
+                    "?3, 'ask'",
                 ] {
                     found.extend(text.matches(sign).map(|_| format!("{sign}: {name}")));
                 }
@@ -307,6 +308,8 @@ fn values_and_given_items_are_written_in_one_place() {
     }
     found.sort();
     let expected = [
+        // 問い。答えが受け継ぐ値の元（尋ねた所）は、ここで決める
+        "?3, 'ask': turns/asks.rs",
         "INTO given_items: turns/with.rs",
         // 待ちのTurnにだけ足す
         "INTO turn_inputs: reapply.rs",
@@ -382,6 +385,9 @@ enum Step {
     OpenTurn(usize, u64),
     OpenMessage(usize),
     Ask(usize, bool),
+    Withdraw(usize),
+    Question,
+    Reply(usize),
     Next,
 }
 
@@ -394,6 +400,9 @@ fn steps() -> impl Strategy<Value = Vec<(usize, Step)>> {
         1 => (0..3_usize, 1..4_u64).prop_map(|(who, turn)| Step::OpenTurn(who, turn)),
         1 => (0..6_usize).prop_map(Step::OpenMessage),
         2 => (0..3_usize, any::<bool>()).prop_map(|(to, all)| Step::Ask(to, all)),
+        1 => (0..6_usize).prop_map(Step::Withdraw),
+        2 => Just(Step::Question),
+        2 => (0..3_usize).prop_map(Step::Reply),
         4 => Just(Step::Next),
     ];
     prop::collection::vec((0..3_usize, step), 1..30)
@@ -415,7 +424,9 @@ proptest! {
             place.raw(&format!("UPDATE threads SET ai = '{}' WHERE id = '{}'", values[own], thread(*who)));
         }
         let mut messages: Vec<String> = vec![];
-        for (who, step) in steps {
+        let mut senders: Vec<ThreadId> = vec![];
+        let mut questions: Vec<Ulid> = vec![];
+        for (at, (who, step)) in steps.into_iter().enumerate() {
             let me = all[who];
             let sent = writer.thread(me).unwrap().unwrap().sent().map(|(no, sent)| {
                 (no.0, sent.tokens().as_slice()[0])
@@ -429,7 +440,27 @@ proptest! {
                     }
                 }
                 (Step::Next, Some((_, token))) => complete(&mut writer, me, token),
+                // 知らせは届くが、本文は渡さないので、値は変わらない。もう終わった依頼では断られる
+                (Step::Withdraw(n), _) => if let Some(id) = messages.get(n) {
+                    let id = MessageId(id.parse::<Ulid>().unwrap().number());
+                    let withdraw = MessageOp::Withdraw { id, by: senders[n] };
+                    let _ = run(&mut writer, Ask::Message(withdraw), &With::default());
+                },
+                // 答えは、尋ねた所の値を受け継いで、次の入力になる
+                (Step::Reply(n), _) => if let Some(id) = questions.get(n) {
+                    writer.reply_question(*id, Some("甲")).unwrap();
+                },
                 (_, None) => continue,
+                (Step::Question, Some(_)) => {
+                    let input = serde_json::json!({ "at": at });
+                    let id = Ulid::from_number(at as u128 + 1);
+                    let operation = crate::Operation { id, name: "ask", caller: "試験", input: &input };
+                    // 待っている問いが多すぎれば、断られる
+                    if writer.ask_question(&operation, me, "どれにする", &[]).is_ok() {
+                        let last = "SELECT max(id) FROM approvals WHERE kind = 'ask'";
+                        questions.push(conn.query_row(last, [], |row| row.get::<_, String>(0)).unwrap().parse().unwrap());
+                    }
+                }
                 (Step::Open(ai), Some((no, _))) => add(&mut writer, me, no, vec![opened("wmh:task/1", Some(values[ai]))]),
                 (Step::OpenTurn(of, turn), Some((no, _))) => {
                     let reference = format!("acz:thread/{}#turn={turn}", thread(all[of]));
@@ -445,6 +476,7 @@ proptest! {
                 (Step::Ask(to, whole), Some((no, _))) => if to != who {
                     let reads = count(format!("SELECT count(*) FROM given_items WHERE thread_id = '{}' AND turn = {no}", thread(me)));
                     messages.push(ask(&mut writer, me, no, if whole { reads } else { reads / 2 }, all[to]));
+                    senders.push(me);
                 },
             }
         }

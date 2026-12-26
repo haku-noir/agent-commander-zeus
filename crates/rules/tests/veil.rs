@@ -1,6 +1,6 @@
 //! 秘密らしい文字列を伏せる決まり。鍵はすべて架空。
 
-use acz_rules::{VEIL, veil, veil_parts};
+use acz_rules::{VEIL, trail, undecided, veil, veil_after, veil_parts};
 use proptest::prelude::*;
 
 /// 試験の中にも、鍵の形をそのまま書かない
@@ -34,6 +34,10 @@ fn keys_and_named_values_are_hidden() {
             format!("前\n{begin}\nAAAA\nBB=\n{end}\n後"),
             "前\n[伏せた値]\n後",
         ),
+        (
+            "見出しはBearer abc.def です".into(),
+            "見出しはBearer [伏せた値] です",
+        ),
         (format!("{begin}\nAAAA\nBBBB"), "[伏せた値]"),
         (format!("{begin}\\nAAAA\\n{end} 後"), "[伏せた値] 後"),
     ] {
@@ -54,7 +58,115 @@ fn ordinary_words_are_left() {
     }
 }
 
+/// 文章を少しずつ受け取り、そのたびに、保存できる所までを書き出す。二つ目は、残した回数
+fn pour(pieces: &[&str]) -> (String, usize) {
+    let (mut out, mut before, mut tail) = (String::new(), String::new(), String::new());
+    let mut held = 0;
+    for piece in pieces {
+        tail.push_str(piece);
+        let end = undecided(&before, &tail);
+        held += usize::from(end < tail.len());
+        out += &veil_after(&before, &tail[..end]);
+        before = trail(&[&before, &tail[..end]].concat());
+        tail.drain(..end);
+    }
+    (out + &veil_after(&before, &tail), held)
+}
+
+/// 伏せるもの11通りと、伏せるもののない文二つ
+fn texts() -> [String; 13] {
+    // 伏せるものは、どれも大文字のX、Z、Qで作る。ほかの文には使わない
+    let body = "XZQ7".repeat(6);
+    let long = "QZX8".repeat(30);
+    [
+        format!("鍵は ghp_{body} です。"),
+        format!("(sk-{body}), 次"),
+        format!("password={body}\n"),
+        format!("api_key = {body} の後"),
+        format!("\"token\": \"{body}\", 続き"),
+        format!("authorization: bearer {body} を使う "),
+        format!(
+            "{}\n{long}\n{long}\n{}\n",
+            ["-----BEGIN", " PRIVATE KEY-----"].concat(),
+            ["-----END", " PRIVATE KEY-----"].concat()
+        ),
+        // 長い値。持っておく長さを超える
+        format!("token={} の後\n", long.repeat(9)),
+        format!("secret : {} の後\n", long.repeat(9)),
+        format!(
+            "{}password={}。\n",
+            "空白のない文".repeat(60),
+            long.repeat(3)
+        ),
+        format!("Bearer {} ", long.repeat(9)),
+        "ふつうの文 task-1 と risk。".to_string(),
+        "the token is here\n".to_string(),
+    ]
+}
+
+/// 鍵の途中に見えるときだけ残し、ふつうの語の途中は、待たずに出す
+#[test]
+fn only_what_may_become_a_key_is_kept_back() {
+    let kept = |before: &str, tail: &str| tail.len() - undecided(before, tail);
+    let begin = ["-----BEGIN RSA PRIVATE", " KEY-----"].concat();
+    for (before, tail, left) in [
+        ("鍵は ", "hidden-word-77", 0),
+        ("", "鍵はghp_a1", 6),
+        ("see ", "(sk-", 3),
+        ("", "task-1", 0),
+        ("password = ", "hunt", 4),
+        ("password =", "", 0),
+        // 続きだけを伏せれば足りる
+        ("", "password=hunt", 0),
+        ("Bearer ", "abc", 0),
+        ("", &format!("{begin}\nAAAA"), 0),
+        ("", "", 0),
+    ] {
+        assert_eq!(kept(before, tail), left, "{before}|{tail}");
+    }
+}
+
+/// 一文字ずつ届いても、どの一か所で切れても、かけらが残らない
+#[test]
+fn nothing_leaks_at_any_single_cut() {
+    for text in texts() {
+        let each = text
+            .char_indices()
+            .map(|(at, c)| &text[at..at + c.len_utf8()]);
+        let each: Vec<&str> = each.collect();
+        let mut all = vec![pour(&each).0];
+        // 長い値の中ほどは、どこで切っても同じ
+        let cuts = text.char_indices().map(|(at, _)| at);
+        let cuts = cuts.filter(|at| *at < 300 || *at > text.len() - 100);
+        all.extend(cuts.map(|at| pour(&[&text[..at], &text[at..]]).0));
+        for out in all {
+            assert!(!out.contains(['X', 'Z', 'Q']), "{out}");
+        }
+    }
+}
+
 proptest! {
+    /// どこで切っても、そのたびに書き出しても、伏せるはずのもののかけらが残らない。ほかの文は、そのまま残る
+    #[test]
+    fn nothing_leaks_wherever_it_is_cut(
+        parts in prop::collection::vec(0usize..13, 1..6),
+        cuts in prop::collection::vec(0usize..4000, 0..40),
+    ) {
+        let texts = texts();
+        let text: String = parts.iter().map(|at| texts[*at].as_str()).collect();
+        let mut cuts: Vec<usize> = cuts.into_iter()
+            .map(|at| text.floor_char_boundary(at.min(text.len())))
+            .chain([0, text.len()])
+            .collect();
+        cuts.sort_unstable();
+        let pieces: Vec<&str> = cuts.windows(2).map(|w| &text[w[0]..w[1]]).collect();
+        let (out, _) = pour(&pieces);
+        prop_assert!(!out.contains(['X', 'Z', 'Q']), "{}\n{}", text, out);
+        if parts.iter().all(|at| *at >= 11) {
+            prop_assert_eq!(out, text);
+        }
+    }
+
     /// どこで切れて保存されても、つないだときと同じ所を伏せ、鍵のかけらを残さない
     #[test]
     fn a_key_cut_anywhere_is_hidden(cuts in prop::collection::vec(0usize..200, 0..5)) {

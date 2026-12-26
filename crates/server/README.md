@@ -13,6 +13,7 @@
 | `others.rs` | 会話から、ほかの会話を起動する、止める、様子を見る口 |
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
 | `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵）、札 |
+| `redact.rs` | 秘密を消す、端末の口。答えは `acz-cli` の `redact` が作る |
 | `changes.rs` | 変わったことの知らせ（WebSocket） |
 | `screens/` | 画面の口 |
 | `works.rs` | 長くかかる仕事の様子（凍結、解除、確かめ） |
@@ -27,6 +28,7 @@
 | 口 | 鍵 | すること |
 |---|---|---|
 | `POST /terminal/v1/links` | `sky/local.key` | 60秒の間に一度だけ使えるリンクを作る。`acz open` が呼ぶ |
+| `POST /terminal/v1/redact` | `sky/local.key` | 秘密を消す。`acz redact` が呼ぶ。終わるまで返らない。本文に消す文字列が入るので、読めない本文のわけを返さない |
 | `POST /api/v1/browsers` | なし | リンクの符号（`code`）と名前（`name`）を渡し、ブラウザの鍵を受け取る |
 | `POST /agent/v1/push/list`、`offer` | 会話の鍵 | `git-remote-acz` が呼ぶ |
 
@@ -122,8 +124,9 @@
 | `POST /agent/v1/thread/status` | `thread`、`limit`、`after`、`untold` | ほかの会話の様子。読む口なので、`operation` はない |
 | `POST /agent/v1/ask` | `body`、`choices` | 利用者に尋ねる。すぐ返り、答えは次の入力で届く |
 | `POST /agent/v1/notify` | `body` | 利用者に知らせる。答えは来ない |
-| `POST /agent/v1/note/show` | `untold` | この会話の現在地。今のプロバイダに送れなければ、わけを言わずに断る。読む口なので、`operation` はない |
+| `POST /agent/v1/note/show` | `untold` | この会話の現在地。今のプロバイダに送れなければ、わけを言わずに断る。読む口なので、`operation` はないが、返したものを今のTurnの一覧に残す |
 | `POST /agent/v1/note/add`、`change`、`done`、`set` | `expect`、直す中身 | 現在地を直す。`expect` は、見ていた `seen`。返事の `seen` は、直してできた版のもの |
+| `POST /agent/v1/now` | `untold` | 今の仕事（Task、現在地、知識）を取り直す。読む口だが、返したものを今のTurnの一覧に残す |
 
 - 返すのは、`items`、`again`、`warnings`（記号 `code`、説明 `message`）。`receiver_held` は、相手が止まっていて、まだ読まないこと。`receiver_unknown` は、それを確かめられなかったこと。
 - 本文と返事の型は、`acz-cli` の `ask.rs`、`letters.rs`、`threads.rs`、`asks.rs`、`note.rs` にあり、`acz` とサーバーで同じものを使う。

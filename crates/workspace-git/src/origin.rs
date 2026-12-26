@@ -207,6 +207,38 @@ impl Reading {
         Ok(told.lines().count())
     }
 
+    /// 今いるブランチ、最後のコミット、保存していない変更。会話を引き継ぐときに、続きの手がかりとして渡す。
+    pub fn state(&self) -> Result<String, ReadError> {
+        let quiet = [
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "log.showSignature=false",
+        ];
+        let ask = |args: &[&str], name| self.ask(&[&quiet[..], args].concat(), name);
+        let status = ask(&["status", "--porcelain", "--branch"], "status")?;
+        let mut lines = status.lines();
+        let branch = lines.next().unwrap_or_default().trim_start_matches("## ");
+        // まだコミットがなければ、読めない
+        let last = ask(&["log", "-1", "--format=%h %s"], "log").unwrap_or_default();
+        let last = match last.trim() {
+            "" => "まだない",
+            last => last,
+        };
+        let changed: Vec<&str> = lines.collect();
+        let count = match changed.len() {
+            0 => "ない".into(),
+            count => format!("{count}件"),
+        };
+        let changed = changed.join("\n");
+        Ok(format!(
+            "ブランチ：{branch}\n最後のコミット：{last}\n保存していない変更：{count}\n{changed}"
+        ))
+    }
+
     /// `tips` からさかのぼって、最初のコミットを全部探す。コミットを指さないものは飛ばす。
     pub fn roots(&self, tips: &[Oid]) -> Result<Roots, ReadError> {
         let commits = Self::commits_of(&mut self.objects()?, tips)?;

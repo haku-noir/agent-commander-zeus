@@ -3,22 +3,26 @@
 use crate::terminal::Refused;
 
 /// 値を取る指定。どの操作のものも、ここに並べる。操作の名前より前に置かれても、値と語を取り違えないため
-const VALUED: [&str; 21] = [
+const VALUED: [&str; 25] = [
     "--about",
     "--actor",
     "--after",
     "--as",
     "--body",
     "--choice",
+    "--continues",
+    "--count",
     "--data",
     "--expect",
     "--for",
     "--input",
     "--kind",
     "--limit",
+    "--match",
     "--op",
     "--profile",
     "--provider",
+    "--reason",
     "--space",
     "--title",
     "--to",

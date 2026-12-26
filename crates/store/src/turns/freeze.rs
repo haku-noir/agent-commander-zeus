@@ -149,21 +149,59 @@ pub(super) fn fit_holds(tx: &mut WriteTx<'_>) -> Result<(), TurnError> {
     for (who, frozen) in differ {
         let who = ThreadId(number(&who)?);
         let (hold, by) = (Hold::Frozen, ReleasedBy::Cleared);
-        let (op, only) = match frozen {
-            true => (Op::Hold(hold), Save::AddHold(hold)),
-            false => (Op::Release { hold, by }, Save::RemoveHold(hold)),
-        };
-        tx.conn().execute_batch("SAVEPOINT fit_hold")?;
-        match step(tx, Ask::Op(who, op), &With::default()) {
-            Ok(_) => {}
-            // 記録の食い違った会話が一つあっても、凍結と解除はできるようにする
-            Err(TurnError::Mismatch(_)) => {
-                tx.conn().execute_batch("ROLLBACK TO fit_hold")?;
-                save::only(tx, who, only)?;
-            }
-            Err(error) => return Err(error),
+        match frozen {
+            true => fit(tx, who, Op::Hold(hold), Save::AddHold(hold))?,
+            false => fit(tx, who, Op::Release { hold, by }, Save::RemoveHold(hold))?,
         }
-        tx.conn().execute_batch("RELEASE fit_hold")?;
+    }
+    Ok(())
+}
+
+/// 設定に合わせて、止める理由を付け外しする。記録の食い違った会話が一つあっても、設定は変えられるように、その会話
+/// では、規則を通さずに `only` だけを書く
+fn fit(tx: &mut WriteTx<'_>, who: ThreadId, op: Op, only: Save) -> Result<(), TurnError> {
+    tx.conn().execute_batch("SAVEPOINT fit_hold")?;
+    match step(tx, Ask::Op(who, op), &With::default()) {
+        Ok(_) => {}
+        Err(TurnError::Mismatch(_)) => {
+            tx.conn().execute_batch("ROLLBACK TO fit_hold")?;
+            save::only(tx, who, only)?;
+        }
+        Err(error) => return Err(error),
+    }
+    tx.conn().execute_batch("RELEASE fit_hold")?;
+    Ok(())
+}
+
+/// 渡すものの大きさに関わる設定が変わった会話
+pub(super) enum Resized<'a> {
+    /// 全体の指示
+    All,
+    /// 作業場所の指示
+    Workspace(&'a str),
+    Profile(&'a str),
+    /// 現在地か、プロバイダ
+    Thread(&'a str),
+}
+
+/// 「上限に収まらない」で止まっていれば外し、もう一度だけ試させる。まだ収まらなければ、次の準備でまた止まる。
+/// 変わったときにだけ呼ぶので、同じものを繰り返し試すことはない
+pub(super) fn try_again(tx: &mut WriteTx<'_>, of: &Resized<'_>) -> Result<(), TurnError> {
+    let (column, value) = match of {
+        Resized::All => ("''", ""),
+        Resized::Workspace(id) => ("workspace_id", *id),
+        Resized::Profile(id) => ("profile_id", *id),
+        Resized::Thread(id) => ("id", *id),
+    };
+    let sql = format!(
+        "SELECT id FROM threads WHERE {column} = ?1 AND archived_at IS NULL AND deleted_at IS NULL
+         AND id IN (SELECT thread_id FROM thread_holds WHERE reason = 'too_large') ORDER BY id"
+    );
+    let held: Vec<String> = rows(tx.conn(), &sql, [value], |row| row.get(0))?;
+    let (hold, by) = (Hold::TooLarge, ReleasedBy::Cleared);
+    for who in held {
+        let who = ThreadId(number(&who)?);
+        fit(tx, who, Op::Release { hold, by }, Save::RemoveHold(hold))?;
     }
     Ok(())
 }

@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::*;
 use crate::ai::Access;
 use crate::values::Computed;
-use crate::{Applied, ChangeError, Operation, Replied};
+use crate::{Again, Applied, ChangeError, Operation, Replied};
 
 const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
 const NO_CLAUDE: &str = r#"{"all":"allow","except":{"claude":"deny"}}"#;
@@ -247,7 +247,10 @@ fn acz_24_an_answer_takes_the_value_of_where_it_was_asked() {
     writer.reply_question(last(&place), Some("甲")).unwrap();
 
     let reader = Reader::open(&place.root).unwrap();
-    let held = |provider| reader.unsendable(A, TurnNo(2), provider).unwrap().len();
+    let held = |provider| {
+        let before = reader.before_sending(A, TurnNo(2), provider, Again::Changed);
+        before.unwrap().unsendable.len()
+    };
     assert_eq!((held("codex"), held("claude"), held("agy")), (1, 0, 0));
 
     let prep = prepare(&mut writer, A);

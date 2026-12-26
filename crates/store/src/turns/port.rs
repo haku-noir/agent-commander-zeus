@@ -372,6 +372,11 @@ impl Writer {
         self.change(|tx| with::start_session(tx, new))
     }
 
+    /// このプロバイダで続けられるSessionを、`why` で終わりにして、新しいSessionを始める
+    pub fn start_instead(&mut self, new: &NewSession, why: &str) -> Result<Ulid, TurnError> {
+        self.change(|tx| with::start_instead(tx, new, why))
+    }
+
     /// Sessionだけを変える。Turnの変更と一度に保存するときは [`With::sessions`]
     pub fn change_session(
         &mut self,

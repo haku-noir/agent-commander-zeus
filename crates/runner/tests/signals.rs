@@ -10,7 +10,7 @@ use std::time::Duration;
 use acz_provider_traits::link::{
     Ask, AskId, Break, How, Item, Permission, Signal, Token, Unwritten, Wrote,
 };
-use acz_provider_traits::{CompactionPhase, Usage};
+use acz_provider_traits::{CompactionPhase, ProviderError, Usage};
 use acz_rules::{Hold, Input, InputId, Op, PrepId, ReleasedBy, Source, Stopper, ThreadId, TurnSet};
 use acz_runner::{Answered, Gate, PrepareError, Request, Ruling};
 use acz_store::{ApprovalKind, Content, Handed, Ulid, With};
@@ -741,6 +741,103 @@ fn a_compaction_asks_for_the_context_again() {
         "1compaction 1compaction 1warning:細かい不具合 1unknown 1stray 1completed"
     );
     play.finish();
+}
+
+/// 圧縮の印は、失われたものを渡したTurnが読まれたときだけ外れる。圧縮の時に応答していたTurnや、差し込みでは外れない
+#[test]
+fn only_the_turn_that_gave_the_context_clears_the_mark() {
+    let play = play();
+    let (stage, token) = play.answering();
+    let needs = "SELECT needs_context FROM sessions";
+    play.place.until(needs, "0");
+    let squeezed = || {
+        let phase = CompactionPhase::Completed;
+        stage.tell(Signal::Compaction { phase });
+    };
+    squeezed();
+    play.place.until(needs, "1");
+    stage.completed(token);
+    play.until_states("completed");
+    assert_eq!(play.place.one(needs), "1");
+    // 送った後、読まれる前に、もう一度圧縮された
+    say(&play.runner, A, "二");
+    let token = stage.sent("二");
+    squeezed();
+    play.place
+        .until("SELECT count(*) FROM events WHERE kind = 'compaction'", "2");
+    stage.began(token);
+    stage.completed(token);
+    play.until_states("completed completed");
+    assert_eq!(play.place.one(needs), "1");
+    say(&play.runner, A, "三");
+    let token = stage.sent("三");
+    stage.began(token);
+    play.place.until(needs, "0");
+    stage.completed(token);
+    play.until_states("completed completed completed");
+    play.finish();
+}
+
+// ── 続きを開けないとき ──
+
+const SESSIONS: &str =
+    "SELECT group_concat(ifnull(provider_session_id, '?') || ':' || (ended_at ISNULL), ' ')
+    FROM (SELECT * FROM sessions ORDER BY id)";
+
+/// `n1` で応答して、閉じた会話。
+fn rested() -> Place {
+    let play = play();
+    let (stage, token) = play.answering();
+    stage.completed(token);
+    play.until_states("completed");
+    play.finish()
+}
+
+/// 断られたときだけ、新しいSessionで始める。前のものは、新しい方が開けたときに、わけを付けて終わりにする
+#[test]
+fn a_refused_resume_opens_a_new_session_once() {
+    let play = play_in(rested(), |_| {});
+    let refused = || ProviderError::Resume("架空の断り".into());
+    play.puppet.next_open_is(refused());
+    say(&play.runner, A, "二");
+    let stage = play.stage();
+    assert_eq!(stage.how, How::New);
+    let token = stage.sent("二");
+    stage.named("n2");
+    stage.began(token);
+    stage.completed(token);
+    play.until_states("completed completed");
+    assert_eq!(play.place.one(SESSIONS), "n1:0 n2:1");
+    let why = play
+        .place
+        .one("SELECT end_reason FROM sessions WHERE ended_at NOTNULL");
+    assert!(why.contains("架空の断り"), "{why}");
+    let told = "SELECT turn || text FROM events WHERE kind = 'new_session'";
+    assert!(play.place.one(told).starts_with("2新しいSessionで始めた"));
+    play.finish();
+}
+
+/// 新しい方も開けなければ、前のSessionを残して止める。断りでない失敗（返事がない、起動できない）では、試さない
+#[test]
+fn a_session_is_kept_when_nothing_can_be_opened() {
+    let resume = || ProviderError::Resume("架空の断り".into());
+    let spawn = || ProviderError::Spawn("架空の失敗".into());
+    for errors in [vec![resume(), spawn()], vec![spawn()]] {
+        let both = errors.len() == 2;
+        let play = play_in(rested(), |_| {});
+        for error in errors {
+            play.puppet.next_open_is(error);
+        }
+        say(&play.runner, A, "二");
+        play.place.until(HOLDS, "cannot_start");
+        assert_eq!(play.place.one(SESSIONS), "n1:1");
+        let told = play
+            .place
+            .one("SELECT group_concat(body) FROM notifications");
+        assert!(told.contains("架空の失敗"), "{told}");
+        assert_eq!(told.contains("架空の断り"), both, "{told}");
+        play.finish();
+    }
 }
 
 // ── 止まること ──

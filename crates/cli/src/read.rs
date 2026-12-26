@@ -80,7 +80,6 @@ fn answer(call: &Args<'_>, asked: Asked, words: &[&str]) -> Result<Opened, Denie
     call.check(&[&shared, more].concat(), USAGE)?;
     let given = variable("ACZ_FOR")?;
     let agent = std::env::var_os(ENV_TOKEN).is_some();
-    // 会話の鍵から、ほかの会話を読める範囲を絞るときは、ここに足す（5章の権限）
     let reader = reader(given.as_deref(), call.value("--for"), agent)?;
     let data = call.value("--data").map(PathBuf::from);
     let root = places(data).map_err(Refused::from)?.data.at;

@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-use acz_cli::{asks, letters, note, read, terminal, threads, version};
+use acz_cli::{asks, letters, note, now, read, redact, terminal, threads, version};
 
 const USAGE: &str = "使い方:
   acz open [--data <データの根元>] [--print]   画面を開く。--print なら、リンクだけを出す
@@ -10,6 +10,7 @@ const USAGE: &str = "使い方:
   acz resolve <参照>...                        参照を開く
   acz thread read <会話の参照>                 発言を読む
   acz changes [--after <位置>]                 公開範囲、消去、削除の変化を読む
+  acz redact --match - --as <担当> …           書いてしまった鍵などを消す。文字列は標準入力で渡す
 会話の中から:
   acz send --to <会話> --kind request|question|notice …   ほかの会話に送る
   acz reply <メッセージ> --as <返信の種類> …              依頼か質問に返す
@@ -20,6 +21,7 @@ const USAGE: &str = "使い方:
   acz ask --body <文> [--choice <答え>]…                  利用者に尋ねる
   acz notify --body <文>                                  利用者に知らせる
   acz note show・add・change・done・set …               この会話の現在地を読み、直す
+  acz now                                                 今の仕事（Task、現在地、知識）を取り直す
 くわしい使い方は、操作ごとの --help";
 
 fn main() -> ExitCode {
@@ -32,6 +34,8 @@ fn main() -> ExitCode {
         .or_else(|| asks::run(&args))
         .or_else(|| note::run(&args))
         .or_else(|| threads::run(&args))
+        .or_else(|| redact::run(&args))
+        .or_else(|| now::run(&args))
     {
         return done;
     }

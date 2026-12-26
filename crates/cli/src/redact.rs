@@ -1,0 +1,632 @@
+//! `acz redact`（`contracts/ACZ-IO.md` の `redact`、docs/DETAIL.md 11章「秘密を消す」）。
+//!
+//! サーバーが動いていれば頼み、止まっていれば、鍵を取って直に行う。**断りの文と知らせは、どちらも [`carry_out`] で
+//! 作る。** 同じ答えになるように。
+//!
+//! 消す文字列は、標準入力からだけ受ける。引数、環境変数、誤りの文、標準エラーに出さない。
+
+use std::io::{IsTerminal, Read};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use acz_store::{
+    BeyondKind, Erased, Look, OpenError, Reader, RedactError, Redacted, Secrets, StoreError,
+    SystemSource, Told, Ulid, Wish, Workspaces, Writer,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::ENV_TOKEN;
+use crate::args::Args;
+use crate::ask::{Warning, given_op, knows_space, symbol};
+use crate::reply::{Denied, SPACE, denied, done, no_more};
+use crate::terminal::{Refused, Unanswered, places, post};
+
+/// 消すことを頼む口。`sky/local.key` の鍵で呼ぶ。
+pub const REDACT_PATH: &str = "/terminal/v1/redact";
+/// 控えの全部を直し終えるまで待つ。
+const LIMIT: Duration = Duration::from_secs(60 * 60);
+/// 受け取る文字列の大きさ。
+const LONGEST: usize = 64 * 1024;
+/// 一つの種類の知らせに並べる数。
+const LISTED: usize = 20;
+
+const USAGE: &str = "使い方:
+  acz redact --match - --as <担当の参照> [--reason <わけ>] [--dry-run] [--count <件数>] [--op <操作ID>]
+             [--accept-unreachable] [--continues <操作ID>] [--space main] [--data <データの根元>] [--json]
+消す文字列は、標準入力で渡す。引数に書くと、端末の履歴と、プロセスの一覧に残る。
+  --dry-run             消さずに、ある所と件数を見る
+  --count               短い文字列で要る。--dry-run で見た件数の合計
+  --accept-unreachable  使えない控えと、壊れて移したDBに残ることを承知で続ける
+  --continues           途中で止まった消去を、同じ文字列で終える";
+
+/// 出してはいけない文章。捨てるときに、中身を上書きする。
+#[derive(Default, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct Word(String);
+
+impl Word {
+    /// 中身を渡す。受け取った側が、後の始末をする。
+    fn take(mut self) -> String {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for Word {
+    fn drop(&mut self) {
+        wipe(std::mem::take(&mut self.0).into_bytes());
+    }
+}
+
+impl std::fmt::Debug for Word {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("（出さない）")
+    }
+}
+
+fn wipe(mut bytes: Vec<u8>) {
+    bytes.fill(0);
+    std::hint::black_box(bytes.as_slice());
+}
+
+/// 頼む中身。
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    pub operation: String,
+    pub word: Word,
+    pub by: String,
+    /// わけにも、消す文字列が書かれていることがある。
+    pub reason: Option<Word>,
+    pub dry_run: bool,
+    pub count: Option<u64>,
+    pub accept_unreachable: bool,
+    pub continues: Option<String>,
+}
+
+/// 会話の持ち主が、メモリに持つ分の様子。どれも会話の参照。直に行うときは、持ち主がいないので空。
+#[derive(Debug, Clone, Default)]
+pub struct Memory {
+    /// 決めた時間に答えなかった。
+    pub silent: Vec<String>,
+    /// 鍵の途中に見える終わりを、保存せずに持っている。
+    pub held: Vec<String>,
+    /// 応答している。
+    pub answering: Vec<String>,
+}
+
+impl Memory {
+    fn is_settled(&self) -> bool {
+        self.silent.is_empty() && self.held.is_empty()
+    }
+}
+
+/// 探して消すもの。サーバーでは実行係、止まっていれば保存の口。
+pub trait Eraser {
+    fn look(&mut self, secrets: &Secrets) -> Result<(Look, Memory), RedactError>;
+    /// `None` なら、見つからなかったが、見切れてもいない。
+    fn redact(&mut self, wish: Wish) -> Result<(Option<Redacted>, Memory), RedactError>;
+}
+
+impl Eraser for Writer {
+    fn look(&mut self, secrets: &Secrets) -> Result<(Look, Memory), RedactError> {
+        Ok((self.redactor().look(secrets)?, Memory::default()))
+    }
+
+    fn redact(&mut self, wish: Wish) -> Result<(Option<Redacted>, Memory), RedactError> {
+        let done = Writer::redact(self, wish)?;
+        Ok((Some(done), Memory::default()))
+    }
+}
+
+/// 答え。断るときも、この形で返す。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply {
+    Done {
+        data: Value,
+        warnings: Vec<Warning>,
+        /// 消す前に見たときの、消しても残る所。`data` の形では、消した後にだけ示す。
+        stays: Vec<String>,
+    },
+    Refused {
+        code: String,
+        message: String,
+        rule: Option<String>,
+        /// 先に、件数を見る。
+        look_first: bool,
+    },
+}
+
+fn refused(code: &str, message: impl Into<String>, rule: Option<&str>) -> Reply {
+    Reply::Refused {
+        code: code.into(),
+        message: message.into(),
+        rule: rule.map(Into::into),
+        look_first: false,
+    }
+}
+
+/// 頼まれたことを行う。`user` は、設定に結んである利用者の担当。
+pub fn carry_out(ask: Ask, user: Option<&str>, eraser: &mut dyn Eraser) -> Reply {
+    let invalid = |say: &str| refused("invalid_input", say, None);
+    let number = |text: &str| text.parse::<Ulid>().ok();
+    let Some(op) = number(&ask.operation) else {
+        return invalid("`--op` は、26文字のULIDで書く");
+    };
+    let continues = ask.continues.as_deref().map(number);
+    if continues == Some(None) {
+        return invalid("`--continues` は、26文字のULIDで書く");
+    }
+    let actor = ask.by.strip_prefix("wmh:actor/").and_then(number);
+    if actor.is_none() {
+        return invalid("`--as` は、`wmh:actor/<26文字のULID>` の形で書く");
+    }
+    if user.is_some_and(|user| user != ask.by) {
+        let say = "消せるのは、設定に結んである利用者だけ。`--as` に、その担当を書く";
+        return refused("not_permitted", say, None);
+    }
+    let secrets = match Secrets::new([ask.word.take()]) {
+        Ok(secrets) => secrets,
+        Err(plain) => return invalid(&plain.to_string()),
+    };
+    if ask.dry_run {
+        return match eraser.look(&secrets) {
+            Ok((look, memory)) => looked(&look, &memory),
+            Err(why) => refusal(&why, false),
+        };
+    }
+    let wish = Wish {
+        op,
+        secrets,
+        reason: ask.reason.map(Word::take),
+        by: ask.by,
+        continues: continues.flatten(),
+        accept_unreachable: ask.accept_unreachable,
+        shown: ask.count,
+        attachments: vec![],
+    };
+    match eraser.redact(wish) {
+        Ok((done, memory)) => erased(done, &memory),
+        Err(why) => refusal(&why, ask.count.is_some()),
+    }
+}
+
+/// 断った文。`counted` は、件数を渡してきた。
+fn refusal(why: &RedactError, counted: bool) -> Reply {
+    let code = why.code();
+    match why {
+        RedactError::Many(now) => {
+            let say = match counted {
+                true => format!(
+                    "渡された件数と違う。今は{now}件に当たる。--dry-run で見直して、--count で渡す"
+                ),
+                false => format!(
+                    "短い文字列なので、消す前に件数を確かめる。今は{now}件に当たる。--dry-run で見て、--count で渡す"
+                ),
+            };
+            Reply::Refused {
+                code: code.into(),
+                message: say,
+                rule: Some("ACZ-9".into()),
+                look_first: true,
+            }
+        }
+        RedactError::SentAgain { ended: true } => {
+            let say = "この操作IDの消去は終わっている。同じ文字列が、その後にまた書かれている。消すなら、新しい操作IDで行う";
+            refused(code, say, Some("ACZ-9"))
+        }
+        RedactError::SentAgain { ended: false } => {
+            let say = "この操作IDの消去は、途中で止まっている。前と同じ文字列かを確かめられないので、何も消さない。終えるなら、新しい操作IDに `--continues <この操作ID>` を付けて行う";
+            refused(code, say, Some("ACZ-9"))
+        }
+        RedactError::NotTheSame => refused(code, why.to_string(), Some("ACZ-46")),
+        RedactError::Unreachable { unusable, broken } => {
+            let say = format!(
+                "使えない控えが{}個、壊れて移したDBが{}個あり、その中は消せない。承知の上で続けるなら、`--accept-unreachable` を付ける",
+                unusable.len(),
+                broken.len()
+            );
+            refused(code, say, Some("ACZ-46"))
+        }
+        RedactError::Store(StoreError::OpMismatch) => {
+            refused(code, StoreError::OpMismatch.to_string(), None)
+        }
+        RedactError::Store(error) => refused(code, stored(error), None),
+    }
+}
+
+/// DBの誤りの文には、場所や中身が入り得るので、記号ごとの決まった文にする。
+fn stored(error: &StoreError) -> &'static str {
+    match error.code() {
+        "busy" => "ほかの操作がデータを使っている。時間を置いて、同じ操作IDで、もう一度行う",
+        "unavailable" => {
+            "データを開けない。データの根元の指定を確かめ、時間を置いて、同じ操作IDで、もう一度行う"
+        }
+        "unsupported" => "この版では、データを開けない。ACZを新しくする",
+        _ => "消し終えられなかった。同じ操作IDで、もう一度行うと、続きを行う",
+    }
+}
+
+/// 知らせ。同じ種類のものは、決めた数まで並べる。
+#[derive(Default)]
+struct Warnings(Vec<Warning>);
+
+impl Warnings {
+    fn say(&mut self, code: &str, message: impl Into<String>) {
+        self.about(code, message, None);
+    }
+
+    fn about(&mut self, code: &str, message: impl Into<String>, reference: Option<&str>) {
+        self.0.push(Warning {
+            code: code.into(),
+            message: message.into(),
+            reference: reference.map(Into::into),
+        });
+    }
+
+    fn each<'a>(&mut self, code: &str, message: &str, refs: impl IntoIterator<Item = &'a String>) {
+        for one in refs.into_iter().take(LISTED) {
+            self.about(code, message, Some(one));
+        }
+    }
+
+    /// 名前を並べる。なければ、何も言わない。
+    fn names<'a>(&mut self, code: &str, say: &str, all: impl IntoIterator<Item = &'a String>) {
+        let all: Vec<&str> = all.into_iter().map(String::as_str).collect();
+        if all.is_empty() {
+            return;
+        }
+        let rest = match all.len().saturating_sub(LISTED) {
+            0 => String::new(),
+            rest => format!("、ほか{rest}件"),
+        };
+        let some = all[..all.len().min(LISTED)].join("、");
+        self.say(code, format!("{say}：{some}{rest}"));
+    }
+
+    fn memory(&mut self, memory: &Memory) {
+        let say = "この会話が答えないので、まだ保存していない文章を確かめられない。もう一度行う";
+        self.each("talk_not_checked", say, &memory.silent);
+        let say = "この会話は、鍵の途中に見える文章を持っている。応答が進んでから、もう一度行う";
+        self.each("talk_not_checked", say, &memory.held);
+        let say = "この会話は応答中で、この後にも、同じ文字列を書くことがある";
+        self.each("still_answering", say, &memory.answering);
+    }
+
+    /// 消していない所。前にも後にも示す。
+    fn beyond_columns(&mut self, fixed: &[(String, u64)], others: Vec<&String>, trimmed: bool) {
+        if trimmed {
+            let say = "渡された文字列の、終わりの改行を取り除いた";
+            self.say("newline_trimmed", say);
+        }
+        let say = "ACZの決めた言葉と重なるので、消さない所";
+        self.names("fixed_words", say, fixed.iter().map(|(name, _)| name));
+        let say = "文字列が入っている、文章ではない添付。画面で選ぶと消せる";
+        self.names("attachment_kept", say, others);
+    }
+}
+
+fn looked(look: &Look, memory: &Memory) -> Reply {
+    let mut warnings = Warnings::default();
+    warnings.memory(memory);
+    let others = look.other_attachments.iter().filter(|one| one.found);
+    let others = others.map(|one| &one.id).collect();
+    warnings.beyond_columns(&look.fixed, others, look.searched.trimmed);
+    let say = "使えないので、中を調べられない控え";
+    let unusable = look.unusable.iter().map(|one| &one.id);
+    warnings.names("unusable_backup", say, unusable);
+    let say = "DBと控えのほかにもある所";
+    let elsewhere = look.elsewhere.iter().map(|one| &one.place);
+    warnings.names("found_elsewhere", say, elsewhere);
+    warnings.names("not_checked", "確かめられなかったファイル", &look.unread);
+    let changed = look.guards.iter().any(|one| one.loosens);
+    if changed {
+        let say = "消すと、探す語か、送らない場所の守りがなくなる";
+        warnings.say("guard_removed", say);
+    }
+    let told = Told {
+        pending: !memory.is_settled(),
+        ..look.into()
+    };
+    let sent = look.sent.iter();
+    let sent = sent.map(|one| format!("{} に、{} まで送った分", one.provider, one.at));
+    let exports = look.exports.iter();
+    let exports = exports.map(|one| format!("{} に書き出したもの", one.place));
+    let broken = look.broken.iter();
+    let broken = broken.map(|one| format!("壊れて移したDB broken-{}", one.id));
+    Reply::Done {
+        data: json!(told),
+        warnings: warnings.0,
+        stays: sent.chain(exports).chain(broken).collect(),
+    }
+}
+
+fn erased(done: Option<Redacted>, memory: &Memory) -> Reply {
+    let mut warnings = Warnings::default();
+    let told = match done {
+        // 見つからなかったが、見切れてもいない。操作IDは覚えていない
+        None => Told {
+            pending: true,
+            ..Told::default()
+        },
+        Some(Redacted::Nothing(searched)) => {
+            warnings.beyond_columns(&[], vec![], searched.trimmed);
+            Told::default()
+        }
+        Some(Redacted::Before(past)) => past.told.unwrap_or_else(|| {
+            let say = "控えから戻したので、最初の結果は残っていない。消した会話だけが分かる";
+            match past.items.is_empty() {
+                true => warnings.say("result_lost", say),
+                false => {
+                    let items = past.items.iter().map(|one| &one.reference);
+                    warnings.each("result_lost", say, items);
+                }
+            }
+            Told {
+                erased: true,
+                ..Told::default()
+            }
+        }),
+        Some(Redacted::Done(done)) => {
+            finished(&done, &mut warnings);
+            done.told
+        }
+    };
+    warnings.memory(memory);
+    if told.erased {
+        let sent = |kind| kind == BeyondKind::ProviderHistory;
+        if told.outside.iter().any(|one| sent(one.kind)) {
+            let say = "AIに送った分は消せない。鍵は、発行した側で無効にする";
+            warnings.0.insert(0, warning("revoke_secret", say));
+        }
+    }
+    Reply::Done {
+        data: json!(told),
+        warnings: warnings.0,
+        stays: vec![],
+    }
+}
+
+fn warning(code: &str, message: &str) -> Warning {
+    Warning {
+        code: code.into(),
+        message: message.into(),
+        reference: None,
+    }
+}
+
+/// 消した回だけに言えること。
+fn finished(done: &Erased, warnings: &mut Warnings) {
+    let others = done.other_attachments.iter().filter(|one| one.found);
+    let others = others.map(|one| &one.id).collect();
+    warnings.beyond_columns(&done.fixed, others, done.searched.trimmed);
+    match done.workspaces {
+        Workspaces {
+            looked: 0,
+            skipped: 0,
+        } => {
+            let say = "作業フォルダは調べていない。会話が変えたファイルの記録がないため。残っていないかは、自分で確かめる";
+            warnings.say("workspace_not_searched", say);
+        }
+        Workspaces { skipped: 0, .. } => {}
+        Workspaces { skipped, .. } => {
+            let say = format!(
+                "会話が変えた作業フォルダのファイルのうち、{skipped}件は調べていない。大きいか、読ませない場所か、作業場所の外にある"
+            );
+            warnings.say("workspace_not_searched", say);
+        }
+    }
+    let names = |again: bool| {
+        let left = done.left.iter().filter(move |one| one.again == again);
+        left.map(|one| &one.place)
+    };
+    warnings.names("still_there", "消した後にも残っている所", names(false));
+    let say = "消した後に、また書かれた所";
+    warnings.names("written_again", say, names(true));
+    warnings.names("not_checked", "確かめられなかったファイル", &done.unread);
+    let say = "使えないので、中を消せない控え。なくなるまで、消し終えたことにしない";
+    let unusable = done.unusable.iter().map(|one| &one.id);
+    warnings.names("unusable_backup", say, unusable);
+    if done.guards.iter().any(|one| one.loosens) {
+        let say = "探す語か、送らない場所の守りがなくなった。設定を見直す";
+        warnings.say("guard_removed", say);
+    }
+    if done.unsure {
+        let say = "前の消去と同じ文字列かは、確かめられなかった。もうどこにもなかったため";
+        warnings.say("same_word_unsure", say);
+    }
+}
+
+/// `acz redact` の呼び出しなら、行う。
+pub fn run(args: &[String]) -> Option<ExitCode> {
+    let args = Args::split(args);
+    if args.words.first() != Some(&"redact") {
+        return None;
+    }
+    if args.has("--help") || args.has("-h") {
+        println!("{USAGE}");
+        return Some(ExitCode::SUCCESS);
+    }
+    let mut op = None;
+    let answer = asked(&args, &mut op).unwrap_or_else(|why| Reply::Refused {
+        code: why.0.into(),
+        message: why.1,
+        rule: None,
+        look_first: false,
+    });
+    Some(show(&args, op, answer))
+}
+
+/// `op` には、分かったところで操作IDを入れる。断るときにも返すため。
+fn asked(args: &Args<'_>, op: &mut Option<Ulid>) -> Result<Reply, Refused> {
+    let given = args.value("--op").map(|_| given_op(args)).transpose()?;
+    *op = given;
+    if !knows_space(args) {
+        let say = "領域は `main` だけを扱う";
+        return Err(Refused("unsupported", say.into()));
+    }
+    let reader = std::env::var_os("ACZ_FOR").filter(|value| !value.is_empty());
+    if std::env::var_os(ENV_TOKEN).is_some() || reader.is_some_and(|reader| reader != "human") {
+        let say = "消せるのは、利用者だけです。画面か、自分の端末から行ってください";
+        return Err(Refused("needs_person", say.into()));
+    }
+    let known = [
+        "--match",
+        "--as",
+        "--reason",
+        "--dry-run",
+        "--count",
+        "--op",
+        "--accept-unreachable",
+        "--continues",
+        "--space",
+        "--data",
+        "--json",
+    ];
+    args.check(&known, USAGE)?;
+    let invalid = |say: &str| Refused("invalid_input", format!("{say}\n{USAGE}"));
+    if args.value("--match") != Some("-") || args.words.len() > 1 {
+        let say = "`--match` には `-` だけを書き、消す文字列は標準入力で渡す。引数に書いた文字列は、端末の履歴に残っていることがある";
+        return Err(invalid(say));
+    }
+    let by = args.value("--as");
+    let by = by.ok_or_else(|| invalid("`--as` で、消す人の担当を書く"))?;
+    let count = args.value("--count").map(str::parse).transpose();
+    let count = count.map_err(|_| invalid("`--count` は、数字で書く"))?;
+    let word = read_word()?;
+    let op = *op.insert(match given {
+        Some(op) => op,
+        None => given_op(args)?,
+    });
+    eprintln!("op: {op}");
+    let ask = Ask {
+        operation: op.to_string(),
+        word,
+        by: by.into(),
+        reason: args.value("--reason").map(|reason| Word(reason.into())),
+        dry_run: args.has("--dry-run"),
+        count,
+        accept_unreachable: args.has("--accept-unreachable"),
+        continues: args.value("--continues").map(Into::into),
+    };
+    carry(args.value("--data").map(PathBuf::from), ask)
+}
+
+/// 標準入力の全部。
+fn read_word() -> Result<Word, Refused> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        eprintln!("消す文字列を入れて、改行し、入力を閉じる（WindowsではCtrl+Z、ほかではCtrl+D）");
+    }
+    // 途中で広げると、前の置き場所に中身が残る
+    let mut all = Vec::with_capacity(LONGEST + 1);
+    let read = stdin
+        .lock()
+        .take(LONGEST as u64 + 1)
+        .read_to_end(&mut all)
+        .is_ok();
+    let why = match (read, all.len() > LONGEST) {
+        (false, _) => "標準入力を読めない",
+        (_, true) => "消す文字列が長すぎる",
+        _ => match String::from_utf8(all) {
+            Ok(mut text) => {
+                // 端末によっては、初めに印が付く。付けたまま探すと、どこにもないことになる
+                if text.starts_with('\u{feff}') {
+                    text.drain(..'\u{feff}'.len_utf8());
+                }
+                return Ok(Word(text));
+            }
+            Err(wrong) => {
+                wipe(wrong.into_bytes());
+                let say = "標準入力が、UTF-8の文字ではない";
+                return Err(Refused("invalid_input", say.into()));
+            }
+        },
+    };
+    wipe(all);
+    Err(Refused("invalid_input", why.into()))
+}
+
+/// 鍵が取れれば直に行い、取れなければ、動いているサーバーに頼む。
+fn carry(data: Option<PathBuf>, ask: Ask) -> Result<Reply, Refused> {
+    let places = places(data)?;
+    let root = &places.data.at;
+    let fault = |error: StoreError| Refused(error.code(), stored(&error).into());
+    match Writer::open(root, SystemSource) {
+        Ok(mut writer) => {
+            let user = user(root)?;
+            Ok(carry_out(ask, user.as_deref(), &mut writer))
+        }
+        // サーバーか、ほかの操作が、鍵を持っている
+        Err(StoreError::Busy) => post(&places, REDACT_PATH, Some(&ask), LIMIT).map_err(|why| {
+            let say = match why {
+                Unanswered::Said(why) => return why,
+                Unanswered::NotRunning => return Refused("busy", stored(&StoreError::Busy).into()),
+                Unanswered::Silent => "サーバーの返事が届かない。行われたか分からない",
+            };
+            let op = &ask.operation;
+            let say = format!("{say}。同じ文字列と `--op {op}` で、もう一度行う");
+            Refused("unavailable", say)
+        }),
+        Err(error) => Err(fault(error)),
+    }
+}
+
+/// 設定に結んである、利用者の担当。
+fn user(root: &acz_store::DataRoot) -> Result<Option<String>, Refused> {
+    let reader = Reader::open(root).map_err(OpenError::from);
+    let user = reader.and_then(|reader| reader.user_actor());
+    user.map_err(|error| {
+        let say = "設定を読めない。時間を置いて、もう一度行う";
+        Refused(error.code(), say.into())
+    })
+}
+
+fn show(args: &Args<'_>, op: Option<Ulid>, reply: Reply) -> ExitCode {
+    let json = args.has("--json");
+    match reply {
+        Reply::Done {
+            data,
+            warnings,
+            stays,
+        } => {
+            if json {
+                println!("{}", done(op, &data, &warnings, &no_more()));
+                return ExitCode::SUCCESS;
+            }
+            println!("{data:#}");
+            for one in stays {
+                println!("消しても残る：{one}");
+            }
+            for one in &warnings {
+                let of = one.reference.as_deref().unwrap_or_default();
+                eprintln!("{}: {} {of}", one.code, one.message);
+            }
+            ExitCode::SUCCESS
+        }
+        Reply::Refused {
+            code,
+            message,
+            rule,
+            look_first,
+        } => {
+            let next: &[_] = match look_first {
+                true => &["redact --dry-run"],
+                false => &[],
+            };
+            let why = Denied {
+                why: Refused(symbol(&code), message),
+                rule,
+                op,
+                next,
+            };
+            match json {
+                true => println!("{}", denied(knows_space(args).then_some(SPACE), &why)),
+                false => eprintln!("{}: {}", why.why.0, why.why.1),
+            }
+            why.why.exit().into()
+        }
+    }
+}
