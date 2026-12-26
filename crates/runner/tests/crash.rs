@@ -5,8 +5,8 @@
 
 mod common;
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use acz_fake_provider::harness::{Records, Script};
@@ -40,6 +40,14 @@ fn child() {
             return again(place, &halt);
         }
         let clock = Clock::halting(T0, &halt);
+        if act == "guarded" {
+            let play = play_in(place, |setup| {
+                setup.clock = Some(clock.clone());
+                setup.gate = Arc::new(Guarding);
+                halting(setup, &halt, false);
+            });
+            return guarded(play, &halt);
+        }
         let play = play_halting(place, &halt, &clock, None);
         let log = Log::of(&play.place);
         match act {
@@ -159,6 +167,24 @@ fn behind(play: &Play, log: &Log) {
     stage.ask("q1", None);
     let id = waiting_approval(&play.place);
     play.runner.answer(A, id, true, None).unwrap();
+}
+
+/// 送らない場所を読む道具を、規則が許し、利用者も許す。
+fn guarded(play: Play, halt: &Halt) {
+    let (stage, token) = play.answering();
+    for id in ["yes", "q1"] {
+        stage.ask(id, Some(token));
+        if id == "q1" {
+            let approval = waiting_approval(&play.place);
+            play.runner.answer(A, approval, true, None).unwrap();
+        }
+        assert_eq!(stage.did(), Did::Answered(id.into(), true));
+        halt.log().add(&json!({ "allowed": id }));
+        halt.at("allowed");
+    }
+    stage.completed(token);
+    play.until_states("completed");
+    play.finish();
 }
 
 /// 届いたか分からないものを送り直す。先に待っていたものより、先に届く。
@@ -539,6 +565,31 @@ fn a_kill_between_some_saves() {
 #[ignore = "1分ほどかかる。`a_kill_between_some_saves` の、間を空けない版"]
 fn a_kill_between_any_two_saves() {
     between_saves(1);
+}
+
+/// 送らない場所を読む道具を許す前後の、どの保存で落としても、許していれば、値が残っている
+#[test]
+fn acz_24_a_kill_around_an_allowed_read_keeps_its_value() {
+    let all: Vec<String> = (1..60).map(|k| format!("save:talk#{k}")).collect();
+    let points = ["allowed", "allowed#2"].map(String::from).into_iter();
+    let all: Vec<String> = points.chain(all).collect();
+    let reached = Mutex::new((0, 0));
+    each(&all, |point| {
+        let place = Place::new();
+        if !crash_at(&place, "guarded", point) {
+            return;
+        }
+        let allowed = Log::of(&place).all("allowed").len();
+        if allowed > 0 {
+            assert_eq!(place.one(GUARDED), "1", "{point}");
+            assert_eq!(place.one(NOT_TO_CODEX), "deny", "{point}");
+        }
+        let mut reached = reached.lock().unwrap();
+        reached.0 += 1;
+        reached.1 += usize::from(allowed > 0);
+    });
+    let (all, allowed) = reached.into_inner().unwrap();
+    assert!(all >= 20 && allowed >= 2, "{all} {allowed}");
 }
 
 /// 起動し直しの途中で、もう一度落とす。後始末は何度でもやり直せ、残ったプロセスは止まる

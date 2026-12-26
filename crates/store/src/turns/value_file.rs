@@ -23,7 +23,7 @@ use serde_json::json;
 
 use super::names::id;
 use super::with::{self, Checked, GivenItem, How, Notice, Records};
-use super::{TurnError, handover, notes, time};
+use super::{TurnError, guarded, handover, notes, time};
 use crate::db::{WriteTx, Writer};
 use crate::values::{self, from_rules, to_rules};
 use crate::{Access, AiValue, DataRoot, StoreError, Ulid};
@@ -403,7 +403,9 @@ fn keep(tx: &mut WriteTx<'_>, who: ThreadId, told: Told) -> Result<(), TurnError
     let known = known(tx.conn(), &me, turn)?;
     let now = time::read(&tx.now())?;
     let mut given = vec![];
-    for (reference, ai) in told.opened {
+    // 今のTurn自身。開いた場所の値を、ACZが足した行（[`Writer::tell_value`]）なので、読んだものではない
+    let own = notes::turn_ref(&me, turn);
+    for (reference, ai) in told.opened.into_iter().filter(|(one, _)| *one != own) {
         let ai = match values::read_of_own(tx.conn(), &me, &reference)? {
             Some(read) => denied_by_both(&ai, &from_rules(&read)),
             None => ai,
@@ -554,8 +556,17 @@ impl Writer {
         let Some(turn) = turn else {
             return Ok(Ok(()));
         };
-        let known = known(&self.conn, &me, turn)?;
+        let mut known = known(&self.conn, &me, turn)?;
+        if let Some(ai) = guarded::value_of(&self.conn, &me, turn)? {
+            add(&mut known, notes::turn_ref(&me, turn), ai);
+        }
         Ok(self.value_files.append(who, &known))
+    }
+
+    /// `turn` の値が `ai` まで厳しくなることを、値のファイルに足す
+    pub(super) fn tell_value(&self, who: ThreadId, turn: i64, ai: AiValue) -> io::Result<()> {
+        let own = notes::turn_ref(&id(who.0), turn);
+        self.value_files.append(who, &BTreeMap::from([(own, ai)]))
     }
 
     /// CLIが終わった。残りを読んで、ファイルを消す
