@@ -416,7 +416,7 @@ fn a_folder_of_someone_else_is_never_removed() {
         fs::write(part.join("acz.jsonl"), other).unwrap();
         assert_eq!(
             export(&mut writer, &to).unwrap_err().code(),
-            "blocked",
+            "invalid_input",
             "{other}"
         );
         assert!(part.exists());
