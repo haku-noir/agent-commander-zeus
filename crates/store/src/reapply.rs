@@ -296,7 +296,7 @@ impl Fix<'_> {
         // 何も当たらなかった消去には、頼まれた操作の記録だけがある。頼んだ人は、そこには残らない
         let mut read = self.copy.prepare(
             "SELECT ifnull(e.op_id, r.op_id), r.op_id IS NOT NULL, e.op_id IS NOT NULL,
-                    ifnull(e.actor, ''), ifnull(e.at, r.at)
+                    e.actor, ifnull(e.at, r.at)
              FROM (SELECT * FROM now.requests WHERE operation = 'redact') AS r
              FULL JOIN now.erasures AS e USING (op_id)",
         )?;

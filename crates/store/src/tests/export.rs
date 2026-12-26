@@ -446,7 +446,7 @@ fn wish(secret: &str) -> Wish {
         op: Ids::new(SystemSource).next().unwrap(),
         secrets: Secrets::new([secret.to_owned()]).unwrap(),
         reason: None,
-        by: "wmh:actor/1".into(),
+        by: Some("wmh:actor/1".into()),
         continues: None,
         accept_unreachable: false,
         shown: None,

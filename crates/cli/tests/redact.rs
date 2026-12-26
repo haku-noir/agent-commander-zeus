@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use acz_cli::redact::carry_out;
 use acz_store::{BackupReason, SystemSource, Writer};
 use serde_json::{Value, json};
 use world::{ALLOW, DIR, LEAD, WORK, World, at, id};
@@ -327,6 +328,45 @@ fn what_is_refused_erases_nothing_and_shows_nothing() {
     let done = acz(&world, &[], &with(&["--count", "4"]), Some(key)).json();
     assert_eq!(done["data"]["erased"], true);
     assert_gone(&world, KEY);
+}
+
+/// 利用者の担当が決まっていなければ、`--as` を省ける。決まっていれば、打ち込む前に断る
+#[test]
+fn the_actor_may_be_left_out_only_while_none_is_set() {
+    let world = written(KEY);
+    let plain = ["redact", "--match", "-", "--json"];
+    // 標準入力は開いたまま。読みに行けば、終わらない
+    let got = acz(&world, &[], &plain, None).json();
+    assert_eq!(got["error"]["code"], "invalid_input");
+    assert_eq!(got["error"]["missing"][0]["field"], "as");
+
+    // サーバーに頼んだときも使う中身も、同じに断る
+    let ask = |by: Value| {
+        let ask = json!({ "operation": OP, "word": KEY, "by": by, "reason": null, "dry_run": true,
+                          "count": null, "accept_unreachable": false, "continues": null });
+        let mut writer = Writer::open(&world.root, SystemSource).unwrap();
+        let ask = serde_json::from_value(ask).unwrap();
+        serde_json::to_value(carry_out(ask, Some(USER), &mut writer)).unwrap()
+    };
+    assert_eq!(ask(Value::Null)["refused"]["missing"][0]["field"], "as");
+    assert!(ask(json!(USER))["done"].is_object());
+
+    world.run("DELETE FROM settings WHERE key = 'user_actor'");
+    let first = [&plain[..], &["--count", "4", "--op", OP]].concat();
+    let done = acz(&world, &[], &first, Some(KEY.as_bytes())).json();
+    assert_eq!(done["data"]["erased"], true, "{done}");
+    assert_gone(&world, KEY);
+    let conn = rusqlite::Connection::open(world.root.sky().join("acz.sqlite3")).unwrap();
+    let sql = "SELECT count(*) FROM erasures WHERE actor IS NULL
+               AND (SELECT count(*) FROM changes WHERE type = 'redacted' AND actor IS NULL) > 0";
+    let kept: i64 = conn.query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(kept, 1);
+    // 同じ操作IDを、担当を名乗って送り直すのは、別の内容
+    let named = [&first[..], &["--as", USER]].concat();
+    let again = acz(&world, &[], &named, Some(KEY.as_bytes()));
+    assert_eq!(again.error(), "op_mismatch");
+    let same = acz(&world, &[], &first, Some(KEY.as_bytes())).json();
+    assert_eq!(same["ok"], true, "{same}");
 }
 
 /// 端末によって付く、初めの印と終わりの改行は、文字列に入れない

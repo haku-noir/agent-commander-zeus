@@ -296,7 +296,7 @@ impl Round {
             op: id(n),
             secrets: Secrets::new([secret(target)]).unwrap(),
             reason: None,
-            by: "wmh:actor/1".into(),
+            by: Some("wmh:actor/1".into()),
             continues: None,
             accept_unreachable: false,
             shown: None,

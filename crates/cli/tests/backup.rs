@@ -195,6 +195,52 @@ fn a_restore_is_tried_first_and_done_once() {
     assert_eq!(only.error(), ("unsupported".into(), 2));
 }
 
+/// 利用者の担当が決まっていなければ、`--as` を省け、`by` は `null`。名乗った送り直しとは、取り違えない。
+/// DBが読めなければ、決まっていないとは言えないので、省けない
+#[test]
+fn the_actor_may_be_left_out_only_while_none_is_set() {
+    let world = World::new();
+    world.run("DELETE FROM settings WHERE key = 'user_actor'");
+    let plain = ["backup", "create", "--op", OP];
+    let made = acz(&world, &plain).data()["backup"].clone();
+    assert_eq!(made["by"], Value::Null);
+    assert_eq!(acz(&world, &plain).data()["backup"], made);
+    let named = acz(&world, &[&plain[..], &["--as", USER]].concat());
+    assert_eq!(named.error().0, "op_mismatch");
+    let wrong = acz(&world, &["backup", "create", "--as", "acz:thread/1"]);
+    assert_eq!(wrong.error(), ("invalid_input".into(), 2));
+
+    let out = [
+        "export",
+        "--to",
+        "out",
+        "--op",
+        "01QAP8QZ00M6V3H9Q2E7J5S0YE",
+    ];
+    let done = acz(&world, &out).data();
+    assert_eq!(acz(&world, &out).data(), done);
+    let named = acz(&world, &[&out[..], &["--as", USER]].concat());
+    assert_eq!(named.error().0, "op_mismatch");
+
+    let number = made["id"].as_str().unwrap();
+    let back = ["backup", "restore", number, "--op", BACK];
+    acz(&world, &[&back[..], &["--dry-run"]].concat()).data();
+    let done = acz(&world, &back).data();
+    assert_eq!(done["backup"]["by"], Value::Null);
+    assert_eq!(acz(&world, &back).data(), done);
+    let named = acz(&world, &[&back[..], &["--as", USER]].concat());
+    assert_eq!(named.error().0, "op_mismatch");
+
+    // 壊れたDBは、名乗れば戻せる
+    fs::write(world.root.sky().join("acz.sqlite3"), "壊れた").unwrap();
+    let short = acz(&world, &["backup", "restore", number]);
+    assert_eq!(short.error(), ("invalid_input".into(), 2), "{}", short.out);
+    assert_eq!(lacks(&short), ["as"]);
+    assert!(short.out.contains("読めず"), "{}", short.out);
+    let tried = ["backup", "restore", number, "--as", USER, "--dry-run"];
+    assert_eq!(acz(&world, &tried).data()["database"], "broken");
+}
+
 /// ほかの場所へ写した控えからも戻せる。`--input` でも渡せる
 #[test]
 fn a_backup_copied_elsewhere_can_be_given() {

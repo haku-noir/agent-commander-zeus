@@ -252,7 +252,7 @@ fn a_backup_that_meets_an_erasure_is_made_later() {
         op: "01QAP30VM0M9AH7HZ0YVNAG2HM".parse().unwrap(),
         secrets: Secrets::new([secret.to_owned()]).unwrap(),
         reason: None,
-        by: "wmh:actor/1".into(),
+        by: Some("wmh:actor/1".into()),
         continues: None,
         accept_unreachable: false,
         shown: None,
