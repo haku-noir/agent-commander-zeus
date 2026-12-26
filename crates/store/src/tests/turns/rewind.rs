@@ -7,8 +7,8 @@ use crate::tests::redact::{holding, wish};
 use crate::tests::restore;
 use crate::turns::whole_board;
 use crate::{
-    Again, BackupReason, ChangeError, Moved, NoteBy, Operation, Reading, Reapplied, RestoreFrom,
-    RewindRehearsal, SentPush,
+    Again, Arrival, BackupReason, ChangeError, FeedSave, Moved, NoteBy, Operation, Reading,
+    Reapplied, RestoreFrom, RewindRehearsal, SentPush,
 };
 
 const C: ThreadId = ThreadId(3);
@@ -696,4 +696,58 @@ fn what_does_not_come_back_is_shown() {
     let called_off = seen.called_off.iter().map(|one| one.peer.clone());
     assert_eq!(called_off.collect::<Vec<_>>(), [Some(talks(4))]);
     assert_eq!((seen.replies_waiting, seen.awaited), (1, 1));
+}
+
+/// WMHとKBPで決まったことは戻らない。取り消した応答で読んだ知らせは、本文と元の参照のまま、もう一度届ける。
+/// 届けた鍵は残るので、変化を読み直しても、二つにならない
+#[test]
+fn what_the_products_decided_comes_again() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    say(&mut writer, A, "一");
+    let token = answering(&mut writer, A);
+    complete(&mut writer, A, token);
+    let arrival = |op, target, body: &str| Arrival {
+        key: DeliveredKey {
+            op: OpId(op),
+            target,
+            to: Recipient::Thread(A),
+            about: About::Ruling,
+        },
+        to: A,
+        body: body.into(),
+        value: crate::Checked::default(),
+    };
+    let save = |place: &Place, product: &str, one: Arrival| FeedSave {
+        product: product.into(),
+        seats: Reader::open(&place.root)
+            .unwrap()
+            .listening(&Default::default())
+            .unwrap()
+            .seats,
+        arrivals: vec![one],
+        ..FeedSave::default()
+    };
+    let wmh = save(&place, "wmh", arrival(1, Target::Question(1), "架空の判断"));
+    writer.feed(&wmh).unwrap();
+    let kbp = save(&place, "kbp", arrival(2, Target::Proposal(2), "架空の採否"));
+    writer.feed(&kbp).unwrap();
+    let token = answering(&mut writer, A);
+    complete(&mut writer, A, token);
+
+    let seen = writer.preview_rewind(A, TurnNo(1)).unwrap();
+    let kinds = seen.again.iter().map(|one| one.kind.as_str());
+    assert_eq!(kinds.collect::<Vec<_>>(), ["wmh", "kbp"]);
+    rewind(&mut writer, 900, 1).unwrap();
+    let again = "SELECT group_concat(i.kind || i.body || (i.origin_ref = o.origin_ref), ' ')
+                 FROM turn_inputs AS i JOIN turn_inputs AS o ON o.id = i.resent_from
+                 JOIN turns AS t ON (t.thread_id, t.number) = (i.thread_id, i.turn)
+                 WHERE t.state = 'waiting'";
+    assert_eq!(place.one(again), "wmh架空の判断1 kbp架空の採否1");
+    writer.feed(&wmh).unwrap();
+    writer.feed(&kbp).unwrap();
+    let all = "SELECT (SELECT count(*) FROM turn_inputs WHERE kind IN ('wmh', 'kbp'))
+                   || ':' || (SELECT count(*) FROM delivered)";
+    assert_eq!(place.one(all), "4:2");
+    whole_board(&place.direct());
 }
