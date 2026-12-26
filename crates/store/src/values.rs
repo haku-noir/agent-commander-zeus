@@ -682,6 +682,10 @@ pub(crate) fn source_now(
             there.then(|| letter(conn, id, here)).transpose()
         }
         Some(Inside::Turns(thread, first, end)) => {
+            let there = "SELECT 1 FROM threads WHERE id = ?1";
+            if !conn.prepare_cached(there)?.exists([thread])? {
+                return Ok(None);
+            }
             // 送ったTurnがそろっているかは、開いたときに見てある
             let sql = "SELECT DISTINCT ai FROM turns
                        WHERE thread_id = ?1 AND number BETWEEN ?2 AND ?3 AND ai IS NOT NULL";
