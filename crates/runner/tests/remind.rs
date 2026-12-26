@@ -380,7 +380,7 @@ fn what_was_built_before_an_erasure_is_not_written() {
         op: Ulid::from_number(1 << 100 | 1),
         secrets: Secrets::new(["hidden-word-77".to_string()]).unwrap(),
         reason: None,
-        by: "wmh:actor/1".into(),
+        by: Some("wmh:actor/1".into()),
         continues: None,
         accept_unreachable: false,
         shown: None,

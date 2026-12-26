@@ -658,3 +658,127 @@ fn a_usage_limit_does_not_move_a_talk_back_to_a_spent_provider() {
     );
     assert_eq!(house.one(NOTICES), "provider_switched");
 }
+
+/// 応答 `turn` が、`to` に送れないものを読んだことにする。サーバーは動いたまま足す。
+fn sees(house: &House, turn: u64, to: Kind, reference: &str) {
+    let thread = "(SELECT id FROM threads ORDER BY id LIMIT 1)";
+    let deny = format!(r#"{{"all":"allow","except":{{"{}":"deny"}}}}"#, to.name());
+    house.sql(&format!(
+        "INSERT INTO given_items (thread_id, turn, position, how, ref, enforced_ai)
+         SELECT {thread}, {turn}, ifnull(max(position), 0) + 1, 'opened', '{reference}', '{deny}'
+         FROM given_items WHERE thread_id = {thread} AND turn = {turn}"
+    ));
+}
+
+/// 偽のCLIが動かした `acz` の答えを、動かした順に、`count` 件になるまで待つ。
+#[track_caller]
+fn answered(house: &House, count: usize) -> Vec<Value> {
+    let limit = Instant::now() + LIMIT;
+    loop {
+        let mut all = house.records.of("command");
+        if all.len() >= count {
+            all.sort_by_key(|one| one["t"].as_u64());
+            let read = |one: &Value| serde_json::from_str(one["stdout"].as_str().unwrap()).unwrap();
+            return all.iter().map(read).collect();
+        }
+        assert!(Instant::now() < limit, "{}", house.picture());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 利用者が見て許したTurnで書いた現在地は、替えた先でも、`acz note show` と `acz now` で読める（9章）。どのプロバイダ
+/// にも送れるものだけを求めたとき、写した先の別の会話、許した後に送れないものが増えたときは、読めない
+#[test]
+fn acz_24_a_note_the_user_allowed_is_read_only_where_it_was_allowed() {
+    let (from, to) = (Kind::Claude, Kind::Codex);
+    let run = |args: &[&str]| {
+        let argv = [&["acz"], args, &["--json"]].concat();
+        json!({ "do": "run", "argv": argv })
+    };
+    let wait = |file: &str| json!({ "do": "wait", "file": file });
+    let add = [
+        "note",
+        "add",
+        "--kind",
+        "goal",
+        "--body",
+        "架空の目的",
+        "--expect",
+        "<seen",
+    ];
+    let script = from.begin(Script::new().with(launch(1)));
+    let script = script.with(wait("0.go")).with(run(&add)).then("complete");
+    let script = to.begin(script.with(launch(2)));
+    let script = script
+        .with(run(&["note", "show"]))
+        .with(run(&["now"]))
+        .with(run(&["note", "show", "--for", "ai"]))
+        .with(wait("1.go"))
+        .with(run(&["note", "show"]))
+        .with(run(&["now"]))
+        .then("complete");
+    let script = to.begin(script.with(launch(3)));
+    let script = script.with(run(&["note", "show"])).then("complete");
+    let house = House::new(from, &script);
+    let _live = house.start();
+
+    house.say("一番の依頼");
+    house.until(STATES, "sent");
+    sees(&house, 1, to, "wmh:task/1");
+    let seen = house.get(&house.thread("note"))["seen"].clone();
+    std::fs::write(house.at("work").join("seen"), seen.as_str().unwrap()).unwrap();
+    house.go("0.go");
+    done(&house, 1);
+
+    let path = format!("{}?provider={}&allow=1", house.thread("switch"), to.name());
+    let seen = house.get(&path);
+    assert_eq!(seen["blocked"], json!([]), "{seen}");
+    let body = json!({ "operation": new_operation(), "provider": to.name(),
+                       "check": seen["check"], "answer": "go", "allow": [1] });
+    let told = house.change("POST", &house.thread("switch"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    closed(&house);
+    house.say("二番の依頼");
+    let got = answered(&house, 4);
+    let got = &got[1..];
+    let goal = &got[0]["data"]["items"]["goal"][0]["text"];
+    assert_eq!(goal, &json!("架空の目的"), "{}", got[0]);
+    let now = &got[1]["data"];
+    assert!(
+        now["note"] == json!(1) && now["text"].as_str().unwrap().contains("架空の目的"),
+        "{}",
+        got[1]
+    );
+    assert_eq!(got[2]["error"]["code"], json!("blocked"), "{}", got[2]);
+
+    // 許しは、その会話の中だけ。現在地を写した別の会話では、読めない
+    let workspace = house.one("SELECT id FROM workspaces");
+    let body =
+        json!({ "operation": new_operation(), "workspace": workspace, "provider": to.name() });
+    let told = house.change("POST", "/api/v1/threads", &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    let other = told.body["items"][0]["ref"].as_str().unwrap();
+    let other = other.rsplit('/').next().unwrap().to_owned();
+    house.sql(&format!(
+        "INSERT INTO notes (thread_id, version, content, author, written_thread, written_turn,
+             written_reads, reflected, at)
+         SELECT '{other}', 1, content, author, thread_id, written_turn, written_reads, reflected, at
+         FROM notes"
+    ));
+    let body = json!({ "operation": new_operation(), "text": "別の会話の依頼" });
+    let told = house.change("POST", &format!("/api/v1/threads/{other}/inputs"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    let got = answered(&house, 5);
+    assert_eq!(got[4]["error"]["code"], json!("blocked"), "{}", got[4]);
+    assert!(!got[4].to_string().contains("架空の目的"), "{}", got[4]);
+
+    // 許した後に、見ていない送れないものが増えたら、許しは効かない
+    sees(&house, 1, to, "wmh:task/2");
+    house.go("1.go");
+    let got = answered(&house, 7);
+    assert_eq!(got[5]["error"]["code"], json!("blocked"), "{}", got[5]);
+    assert_eq!(got[6]["data"]["note"], Value::Null, "{}", got[6]);
+    for one in &got[5..] {
+        assert!(!one.to_string().contains("架空の目的"), "{one}");
+    }
+}

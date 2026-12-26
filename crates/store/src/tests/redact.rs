@@ -44,7 +44,7 @@ pub(super) fn wish(secret: &str) -> Wish {
         op: Ids::new(SystemSource).next().unwrap(),
         secrets: secrets(&[secret]),
         reason: Some(format!("{secret} を貼り付けた")),
-        by: PERSON.into(),
+        by: Some(PERSON.into()),
         continues: None,
         accept_unreachable: false,
         shown: None,
@@ -624,6 +624,40 @@ fn a_finished_operation_sent_again_is_told_as_finished() {
     writer.redact(wish(SECRET)).unwrap().done();
     // 後の消去で、照合値がなくなっても、同じに答える
     assert_eq!(writer.redact(same(SECRET)).unwrap(), again);
+}
+
+/// 担当のない人の消去は、担当を名乗った送り直しと取り違えない。控えから戻しても、担当は空のまま
+#[test]
+fn an_erasure_without_an_actor_is_not_taken_for_a_named_one() {
+    let place = story();
+    let mut writer = place.open().unwrap();
+    take(&mut writer);
+    let nobody = |op| Wish {
+        op,
+        by: None,
+        ..wish(SECRET)
+    };
+    let op = wish(SECRET).op;
+    writer.redact(nobody(op)).unwrap().done();
+    let again = writer.redact(nobody(op)).unwrap();
+    assert!(matches!(again, Redacted::Before(_)), "{again:?}");
+    let named = || Wish { op, ..wish(SECRET) };
+    assert_eq!(writer.redact(named()).unwrap_err().code(), "op_mismatch");
+    // 後の消去で照合値がなくなっても、人の有る無しは分かる
+    save(&mut writer, &format!("また {SECRET}")).unwrap();
+    writer.redact(wish(SECRET)).unwrap().done();
+    assert_eq!(writer.redact(nobody(op)).unwrap(), again);
+    assert_eq!(writer.redact(named()).unwrap_err().code(), "op_mismatch");
+
+    drop(writer);
+    // 印がなければ、今のDBの記録から書き戻す
+    fs::remove_file(place.root.backup().join("marks.jsonl")).unwrap();
+    let oldest = RestoreFrom::Here(backups(&place.root).unwrap()[0].id);
+    restore(&place.root, SystemSource, &oldest, None, true).unwrap();
+    let kept = "SELECT count(*) FROM erasures WHERE actor IS NULL";
+    assert_eq!(one::<i64>(&place, kept), 1);
+    let told = "SELECT count(*) FROM changes WHERE type = 'redacted' AND actor = ''";
+    assert_eq!(one::<i64>(&place, told), 0);
 }
 
 fn cut_off(point: &str, what: &str) {

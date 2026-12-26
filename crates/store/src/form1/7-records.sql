@@ -9,7 +9,7 @@ CREATE TABLE erasures (
     op_id  TEXT NOT NULL PRIMARY KEY CHECK (length(op_id) = 26),
     places TEXT NOT NULL CHECK (json_valid(places) AND json_type(places) = 'array'),
     reason TEXT,
-    actor  TEXT NOT NULL,
+    actor  TEXT CHECK (actor <> ''),
     at     TEXT NOT NULL,
     finished_at TEXT,
     result  TEXT CHECK (json_valid(result) AND json_type(result) = 'object'),

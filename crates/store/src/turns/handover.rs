@@ -11,7 +11,7 @@ use acz_rules::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::names::{id, number};
-use super::notes;
+use super::notes::{self, LIVE as LIVE_NOTE};
 use super::read::rows;
 use super::{GivenItem, How, TurnError};
 use crate::db::Reader;
@@ -136,20 +136,27 @@ impl Reader {
     pub fn unreflected(&self, who: ThreadId) -> Result<usize, TurnError> {
         let me = &id(who.0);
         // 頼んだTurnの初めの記録。読まれなかったものは、頼んでいないのと同じ
-        let sql = "SELECT max(
-                ifnull((SELECT reflected FROM notes WHERE thread_id = ?1 ORDER BY version DESC LIMIT 1), 0),
+        let sql = format!(
+            "SELECT max(
+                ifnull((SELECT reflected FROM notes WHERE thread_id = ?1 AND {LIVE_NOTE}
+                        ORDER BY version DESC LIMIT 1), 0),
                 ifnull((SELECT min(e.seq) FROM events AS e WHERE e.thread_id = ?1 AND e.turn = (
                     SELECT max(g.turn) FROM given_items AS g
                         JOIN turns AS t ON (t.thread_id, t.number) = (g.thread_id, g.turn)
-                    WHERE g.thread_id = ?1 AND g.reason = ?2 AND t.received_at IS NOT NULL)), 0))";
-        let mut read = self.conn.prepare_cached(sql)?;
+                    WHERE g.thread_id = ?1 AND g.reason = ?2 AND t.received_at IS NOT NULL
+                        AND t.undone = 0)), 0))"
+        );
+        let mut read = self.conn.prepare_cached(&sql)?;
         let after: i64 = read.query_row(params![me, ASKED], |row| row.get(0))?;
         // 入力には位置がないので、それより後に返答のあるTurnのものを数える
         let sql = "SELECT ifnull((SELECT sum(octet_length(text)) FROM events
-                       WHERE thread_id = ?1 AND seq > ?2 AND kind = 'agent'), 0)
+                       WHERE thread_id = ?1 AND seq > ?2 AND kind = 'agent' AND turn NOT IN
+                           (SELECT number FROM turns WHERE thread_id = ?1 AND undone = 1)), 0)
                    + ifnull((SELECT sum(octet_length(body)) FROM turn_inputs
                        WHERE thread_id = ?1 AND kind = 'user' AND withdrawn_at IS NULL AND turn IN (
-                           SELECT turn FROM events WHERE thread_id = ?1 AND seq > ?2 AND kind = 'agent')), 0)";
+                           SELECT turn FROM events WHERE thread_id = ?1 AND seq > ?2 AND kind = 'agent')
+                           AND turn NOT IN
+                               (SELECT number FROM turns WHERE thread_id = ?1 AND undone = 1)), 0)";
         let mut read = self.conn.prepare_cached(sql)?;
         let bytes: i64 = read.query_row(params![me, after], |row| row.get(0))?;
         Ok(usize::try_from(bytes).unwrap_or(usize::MAX))

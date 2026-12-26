@@ -197,18 +197,21 @@ fn an_export_asked_again_gives_the_same_result() {
     let place = talk();
     let mut writer = place.open().unwrap();
     let out = place.root.path().parent().unwrap().join("out");
-    assert_eq!(writer.exported_before(op(5), &out).unwrap(), None);
+    assert_eq!(writer.exported_before(op(5), &out, None).unwrap(), None);
     let done = writer
         .start_export(&out)
         .unwrap()
-        .for_op(op(5))
+        .for_op(op(5), None)
         .finish()
         .unwrap();
     let file = fs::read(out.join("acz.jsonl")).unwrap();
     assert_eq!(done.bytes, file.len() as u64);
     assert_eq!(done.sha256, crate::digest::hex(&crate::digest::of(&file)));
-    assert_eq!(writer.exported_before(op(5), &out).unwrap(), Some(done));
-    let elsewhere = writer.exported_before(op(5), &out.with_extension("2"));
+    assert_eq!(
+        writer.exported_before(op(5), &out, None).unwrap(),
+        Some(done)
+    );
+    let elsewhere = writer.exported_before(op(5), &out.with_extension("2"), None);
     assert_eq!(
         elsewhere.map_err(|error| error.code()).err(),
         Some("op_mismatch")

@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::ai::AiValue;
 use crate::db::Reader;
 use crate::follow::Known;
+use crate::turns::LIVE_NOTE;
 use crate::values::to_rules;
 use crate::{StoreError, Ulid};
 
@@ -32,7 +33,7 @@ const TITLE: usize = 120;
 const SUMMARY: usize = 240;
 /// 会話の題を返せないときに、替わりに置く、種類の名前。`resolve` の題は、空けられない
 const NO_TITLE: &str = "会話";
-const UNNAMED: &str = "（題のない会話）";
+pub(crate) const UNNAMED: &str = "（題のない会話）";
 const ERASED: &str = "利用者が削除した";
 const RESTORED: &str = "控えから戻したときに失われた";
 
@@ -479,10 +480,12 @@ impl Shot<'_> {
     /// 会話の要点。今の現在地の目的。前の会話から写した版は、`whole` より厳しければ出さない。まだ何も読んでいない会話の
     /// 値には、前の会話の値が入っていないため
     fn summary(&self, id: &str, whole: &AiValue) -> Result<Option<String>, OpenError> {
-        let sql = "SELECT content ->> '$.goal[0].text', written_thread, written_turn, written_reads
-                   FROM notes WHERE thread_id = ?1 ORDER BY version DESC LIMIT 1";
+        let sql = format!(
+            "SELECT content ->> '$.goal[0].text', written_thread, written_turn, written_reads
+             FROM notes WHERE thread_id = ?1 AND {LIVE_NOTE} ORDER BY version DESC LIMIT 1"
+        );
         type Row = (Option<String>, Option<String>, Option<i64>, Option<i64>);
-        let found = self.conn.query_row(sql, [id], |row| {
+        let found = self.conn.query_row(&sql, [id], |row| {
             Ok::<Row, _>((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         });
         let Some((text, from, turn, reads)) = found.optional()? else {

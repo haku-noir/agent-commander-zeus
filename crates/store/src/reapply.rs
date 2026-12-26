@@ -13,7 +13,8 @@ use crate::ai::AiValue;
 use crate::id::{Ids, ms_of, rfc3339};
 use crate::marks::{ACTORS, ERASED, Guarded, Mark, Redaction, VALUES, with_origins};
 use crate::turns::{
-    APPROVAL_MODE, APPROVAL_MODES, CheckList, PASS_NAMES, common_names, mode_rank, narrowed,
+    APPROVAL_MODE, APPROVAL_MODES, CheckList, PASS_NAMES, Redo, TurnError, common_names, mode_rank,
+    narrowed, rewind_redo,
 };
 use crate::{StoreError, Ulid};
 
@@ -36,6 +37,8 @@ pub enum Reapplied {
     },
     /// 会話を消した
     Talk { thread: String },
+    /// 控えの後の巻き戻しで、取り消し済みにしたTurn
+    Rewound { thread: String, turns: Vec<u64> },
     /// 文を消した。`columns` が空なら、行ごと
     Erased {
         table: String,
@@ -106,6 +109,8 @@ pub(crate) struct Fix<'a> {
     /// 控えを取ってから、一度も戻していない。今のDBに行がなければ、消したことになる
     pub(crate) direct: bool,
     pub(crate) fixed: Fixed,
+    /// 巻き戻しを当て直した会話で、もう一度届ける入力と、依頼か。番号を決めるときに、新しい待ちのTurnに入れる
+    pub(crate) again: BTreeMap<String, Vec<(String, bool)>>,
     /// 途中で止まっていて、まだ消し終えていない消去の番号
     pub(crate) unfinished: BTreeSet<String>,
     /// 会話を消したので、相手に知らせるもの。知らせるThreadと、終わったメッセージ
@@ -213,6 +218,7 @@ impl Fix<'_> {
         self.values(marks)?;
         self.sources()?;
         self.talks(marks)?;
+        self.rewinds(marks)?;
         self.erase(marks)?;
         self.repositories(marks)?;
         self.browsers(marks)?;
@@ -296,7 +302,7 @@ impl Fix<'_> {
         // 何も当たらなかった消去には、頼まれた操作の記録だけがある。頼んだ人は、そこには残らない
         let mut read = self.copy.prepare(
             "SELECT ifnull(e.op_id, r.op_id), r.op_id IS NOT NULL, e.op_id IS NOT NULL,
-                    ifnull(e.actor, ''), ifnull(e.at, r.at)
+                    e.actor, ifnull(e.at, r.at)
              FROM (SELECT * FROM now.requests WHERE operation = 'redact') AS r
              FULL JOIN now.erasures AS e USING (op_id)",
         )?;
@@ -516,6 +522,145 @@ impl Fix<'_> {
             }
         }
         Ok(())
+    }
+
+    /// 控えの後の巻き戻しを当て直す。取り消すだけだと、届け直した入力は控えにないので、依頼と返信が抜ける。
+    /// 何を届け直すかは、巻き戻しと同じ規則で決める。控えの後に始まったTurnは、控えにないので、何もしない
+    fn rewinds(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
+        let mut found: BTreeSet<(String, u64)> = marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Undone { thread, turn } => Some((thread.clone(), *turn)),
+                _ => None,
+            })
+            .collect();
+        if self.seen {
+            let sql = "SELECT c.thread_id, c.number FROM main.turns AS c
+                       JOIN now.turns AS n ON (n.thread_id, n.number) = (c.thread_id, c.number)
+                       WHERE n.undone = 1 AND c.undone = 0";
+            let mut read = self.copy.prepare(sql)?;
+            let rows = read.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?;
+            for one in rows {
+                found.insert(one?);
+            }
+        }
+        let mut newly: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+        for (thread, turn) in found {
+            let args = params![thread, turn as i64];
+            // 控えの時点で応答中だったもの。起動し直すと中断になるので、ここで中断にして取り消す
+            self.copy.execute(
+                "UPDATE turn_inputs SET steer_state = 'unknown'
+                 WHERE thread_id = ?1 AND turn = ?2 AND steer_state = 'saving' AND EXISTS (
+                     SELECT 1 FROM turns WHERE thread_id = ?1 AND number = ?2
+                         AND state = 'sent' AND received_at IS NOT NULL)",
+                args,
+            )?;
+            let cut = self.copy.execute(
+                "UPDATE turns SET state = 'interrupted', why = 'server_crash', ended_at = ?3,
+                        undone = 1
+                 WHERE thread_id = ?1 AND number = ?2 AND state = 'sent' AND received_at IS NOT NULL",
+                params![thread, turn as i64, self.at],
+            )?;
+            // 控えの時点で待ちだったものは、送っていない。後で閉じていても、取り消さない
+            let ended = self.copy.execute(
+                "UPDATE turns SET undone = 1 WHERE thread_id = ?1 AND number = ?2 AND undone = 0
+                     AND state IN ('completed', 'interrupted') AND answer_order IS NOT NULL",
+                args,
+            )?;
+            if cut + ended > 0 {
+                newly.entry(thread).or_default().push(turn);
+            }
+        }
+        for (thread, turns) in newly {
+            for &turn in &turns {
+                self.fixed.marks.push(Mark::Undone {
+                    thread: thread.clone(),
+                    turn,
+                });
+            }
+            match rewind_redo(self.copy, &thread, &turns) {
+                Ok(redo) => self.apply_redo(&thread, redo)?,
+                Err(TurnError::Store(error)) => return Err(error),
+                // 食い違った会話は、起動し直すときに止まる。ほかの会話は続けて戻す
+                Err(_) => {}
+            }
+            let done = Reapplied::Rewound { thread, turns };
+            self.fixed.reapplied.insert(done);
+        }
+        Ok(())
+    }
+
+    fn apply_redo(&mut self, thread: &str, redo: Redo) -> Result<(), StoreError> {
+        for (turn, input) in redo.stale {
+            self.withdraw_waiting(thread, turn, &input)?;
+        }
+        for one in redo.unread {
+            self.withdraw_waiting(&one.to, one.turn, &one.input)?;
+            self.copy.execute(
+                "UPDATE messages SET stage = 'closed', ending = 'withdrawn', closed_at = ?2
+                 WHERE id = ?1 AND stage <> 'closed'",
+                params![one.message, self.at],
+            )?;
+        }
+        if !redo.again.is_empty() {
+            self.again.insert(thread.to_owned(), redo.again);
+        }
+        Ok(())
+    }
+
+    /// 待ちの入力を一つ外す。残りがなければ、Turnも終わる
+    fn withdraw_waiting(&self, thread: &str, turn: u64, input: &str) -> Result<(), StoreError> {
+        self.copy.execute(
+            "UPDATE turn_inputs SET withdrawn_at = ?2 WHERE id = ?1",
+            params![input, self.at],
+        )?;
+        self.copy.execute(
+            "UPDATE turns SET state = 'interrupted', why = 'withdrawn', ended_at = ?3,
+                    prep_id = NULL
+             WHERE thread_id = ?1 AND number = ?2 AND state = 'waiting' AND NOT EXISTS (
+                 SELECT 1 FROM turn_inputs WHERE thread_id = ?1 AND turn = ?2
+                     AND withdrawn_at IS NULL)",
+            params![thread, turn as i64, self.at],
+        )?;
+        Ok(())
+    }
+
+    /// 当て直しで届け直す入力を、`number` からの新しい待ちのTurnに入れる。依頼は、一つのTurnに一件まで。
+    /// 次に使う番号を返す
+    pub(crate) fn deliver_again(&mut self, thread: &str, number: u64) -> Result<u64, StoreError> {
+        let Some(inputs) = self.again.remove(thread) else {
+            return Ok(number);
+        };
+        let sql =
+            "SELECT 1 FROM threads WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL";
+        if !self.copy.prepare_cached(sql)?.exists([thread])? {
+            return Ok(number);
+        }
+        let mut next = number;
+        // 開いているTurnと、依頼が入っているか
+        let mut current: Option<(u64, bool)> = None;
+        for (from, request) in inputs {
+            let (turn, full) = match current {
+                Some((turn, full)) if !(full && request) => (turn, full),
+                _ => {
+                    self.open_turn(thread, next)?;
+                    next += 1;
+                    (next - 1, false)
+                }
+            };
+            current = Some((turn, full || request));
+            let new = self.ids.next()?.to_string();
+            self.copy.execute(
+                "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, from_thread,
+                     message_id, about_turn, approval_id, origin_ref, source_ai, source_checked_at,
+                     enforced_ai, written_turn, written_reads, resent_from, created_at)
+                 SELECT ?1, thread_id, ?2, kind, body, attachments, from_thread, message_id,
+                     about_turn, approval_id, origin_ref, source_ai, source_checked_at, enforced_ai,
+                     written_turn, written_reads, id, ?4 FROM turn_inputs WHERE id = ?3",
+                params![new, turn as i64, from, self.at],
+            )?;
+        }
+        Ok(next)
     }
 
     fn erase(&mut self, marks: &[Mark]) -> Result<(), StoreError> {

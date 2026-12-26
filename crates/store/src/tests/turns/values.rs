@@ -328,6 +328,8 @@ fn values_and_given_items_are_written_in_one_place() {
         // 待ちのTurnにだけ足す
         "INTO turn_inputs: reapply.rs",
         "INTO turn_inputs: reapply.rs",
+        // 控えから戻して巻き戻しを当て直すとき。新しい待ちのTurnにだけ足す
+        "INTO turn_inputs: reapply.rs",
         "INTO turn_inputs: turns/save.rs",
         "INTO turn_inputs: turns/save.rs",
         "UPDATE turns SET ai: values.rs",

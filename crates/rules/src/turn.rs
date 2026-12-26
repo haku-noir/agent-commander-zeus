@@ -614,6 +614,7 @@ impl Thread {
             | Save::Interrupt { turn, .. }
             | Save::MarkResumed { turn }
             | Save::DoubtCarried { turn }
+            | Save::Undo { turn }
             | Save::MarkUnknown { turn, .. }
             | Save::AddSteer { turn, .. }
             | Save::SettleSteer { turn, .. }
@@ -622,6 +623,7 @@ impl Thread {
                     match save {
                         Save::MarkSent { sending, .. } => turn.sending = Some(sending.clone()),
                         Save::ReturnToWaiting { .. } => turn.sending = None,
+                        Save::Undo { .. } => turn.undone = true,
                         _ => {}
                     }
                     let old = core::mem::replace(&mut turn.state, TurnState::Withdrawn);

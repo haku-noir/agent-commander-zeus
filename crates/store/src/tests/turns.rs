@@ -30,6 +30,7 @@ mod pushed;
 mod reopen;
 mod restored;
 mod restored_actors;
+mod rewind;
 mod running;
 mod same;
 mod screens;

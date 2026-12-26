@@ -3,13 +3,13 @@
 use alloc::vec::Vec;
 
 use crate::board::{
-    Board, BoardChange, BoardSave, Ending, Marks, Message, MessageKind, Pair, ROUND_TRIP_LIMIT,
-    Seat, Stage, UserNotice,
+    Board, BoardChange, BoardSave, Ending, Marks, Message, MessageKind, Nudge, Pair,
+    ROUND_TRIP_LIMIT, Seat, Stage, UserNotice,
 };
 use crate::change::{Change, Decision, Refusal, Rule, Save};
 use crate::input::{Input, InputId, Mail, MessageId, Own, Source, ThreadId};
 use crate::transition::{Op, ReleasedBy, Withdrawer, decide, unresumed};
-use crate::turn::{Hold, Time, TurnNo, Why};
+use crate::turn::{Hold, Thread, Time, TurnNo, TurnState, Why};
 
 /// メッセージへの操作。権限と、同じ操作IDの再送は、呼ぶ側が先に確かめる。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,6 +327,7 @@ pub fn decide_in(
         _ => None,
     };
     let restarted = matches!(op, Op::Restart(_));
+    let rewound = matches!(op, Op::Rewind { .. });
     let change = match decide(&seat.thread, op, now, ids) {
         Decision::Change(change) => change,
         Decision::RecordOnly(rule) => return Decision::RecordOnly(rule),
@@ -363,8 +364,48 @@ pub fn decide_in(
             draft.put(m);
         }
     }
+    if rewound {
+        // 番を持つ側の会話が戻ったので、「止まった」の印を付け直す。催促の印は、読んだ催促が取り消されて、会話に
+        // 残らないときだけ付け直す。「返信なし」まで伝えたものは残す
+        let after = draft.board.seats.iter().find(|s| s.thread.id() == who);
+        let gone: Vec<MessageId> = board
+            .held_by(who)
+            .map(|(m, _, _)| m.id)
+            .filter(|id| {
+                reminded(&seat.thread, *id) && after.is_some_and(|s| !reminded(&s.thread, *id))
+            })
+            .collect();
+        for (m, _, marks) in board.held_by(who) {
+            let nudge = match marks.nudge {
+                Nudge::Reminded if gone.contains(&m.id) => Nudge::None,
+                other => other,
+            };
+            let new = Marks {
+                nudge,
+                halted: false,
+            };
+            if new != marks {
+                let mut m = *m;
+                m.set_marks(new);
+                draft.put(m);
+            }
+        }
+    }
     let result = after_change(&mut draft, who, halted, dropped, back, restarted);
     answer(draft, result)
+}
+
+/// 会話に残る催促があるか。待ちのものと、取り消していないTurnで読んだもの
+fn reminded(thread: &Thread, id: MessageId) -> bool {
+    let is = |input: &Input| matches!(input.source, Source::Acz(Own::Reminder(of)) if of == id);
+    let mut live = thread.turns().iter().filter(|t| !t.undone);
+    live.any(|t| match &t.state {
+        TurnState::Waiting { inputs, .. } => inputs.as_slice().iter().any(is),
+        TurnState::Completed(body) | TurnState::Interrupted { body, .. } => {
+            body.inputs.iter().any(is) || body.steers.iter().any(|s| is(&s.input))
+        }
+        _ => false,
+    })
 }
 
 fn after_change(

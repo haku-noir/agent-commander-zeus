@@ -27,6 +27,8 @@ pub(crate) enum Mark {
     },
     /// 会話を消した。その会話の行は、一つずつは書かない
     Gone { thread: String },
+    /// 巻き戻して、Turnを取り消した
+    Undone { thread: String, turn: u64 },
     /// 秘密を消した。`columns` が空なら、行ごと。`row` がなければ、その列のすべての行
     Erased {
         table: String,
@@ -65,7 +67,7 @@ pub(crate) struct Redaction {
     pub(crate) asked: bool,
     /// どこかで見つかった
     pub(crate) found: bool,
-    pub(crate) by: String,
+    pub(crate) by: Option<String>,
     pub(crate) at: String,
     /// 関わる会話と、最初のTurn
     pub(crate) talks: Vec<(String, Option<i64>)>,
@@ -268,6 +270,13 @@ pub(crate) fn watch(conn: &Connection) -> Result<(), StoreError> {
         "INSERT INTO seen VALUES ('gone', 'threads', json_array(OLD.id), NULL, NULL);".into(),
     );
     add(
+        "undone".into(),
+        "UPDATE OF undone ON main.turns WHEN OLD.undone = 0 AND NEW.undone = 1".into(),
+        "INSERT INTO seen VALUES ('undone', 'turns', json_array(OLD.thread_id, OLD.number), NULL,
+            OLD.thread_id);"
+            .into(),
+    );
+    add(
         "browser".into(),
         "DELETE ON main.browsers".into(),
         "INSERT INTO seen VALUES ('browser', 'browsers', json_array(OLD.id), NULL, NULL);".into(),
@@ -439,6 +448,11 @@ pub(crate) fn collect(conn: &Connection) -> Result<Vec<Mark>, StoreError> {
             "value" => marks.extend(value(conn, s)?),
             "repository" => marks.extend(repository(conn, s)?),
             "gone" => marks.push(Mark::Gone { thread: id(s)? }),
+            "undone" if of_gone(s) => {}
+            "undone" => {
+                let (thread, turn) = serde_json::from_str(s.row.as_deref().unwrap_or("[]"))?;
+                marks.push(Mark::Undone { thread, turn });
+            }
             "browser" => marks.push(Mark::Browser { id: id(s)? }),
             "erasure" => marks.push(Mark::Erasure { op: id(s)? }),
             "redacted" => {

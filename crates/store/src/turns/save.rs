@@ -258,6 +258,13 @@ impl Saver<'_, '_> {
                 )?;
                 Ok(())
             }
+            Save::Undo { turn } => self.one(
+                "取り消すTurn",
+                "UPDATE turns SET undone = 1
+                 WHERE thread_id = ?1 AND number = ?2 AND state IN ('completed', 'interrupted')
+                     AND undone = 0",
+                params![me, no(turn)],
+            ),
             Save::MarkResumed { turn } => self.one(
                 "続きを始めたTurn",
                 "UPDATE turns SET resumed = 1
@@ -765,6 +772,7 @@ fn turn_of(save: &Save) -> Option<(TurnNo, bool)> {
         | Save::Interrupt { turn, .. }
         | Save::DoubtCarried { turn }
         | Save::MarkResumed { turn }
+        | Save::Undo { turn }
         | Save::MarkUnknown { turn, .. }
         | Save::AddSteer { turn, .. }
         | Save::SettleSteer { turn, .. }

@@ -156,13 +156,14 @@ impl Restoring {
 #[test]
 fn any_state_is_restored_in_a_form_the_rules_can_read() {
     let kinds = Kinds::default();
-    let runs: [(u8, &[&str]); 6] = [
+    let runs: [(u8, &[&str]); 7] = [
         (11, &["steer", "steer-lost", "late-proof"]),
         (12, &["crash", "write-any", "commit", "resolve"]),
         (13, &["chat", "complete", "check"]),
         (14, &["steer", "planned-stop", "interrupt"]),
         (15, &["arrive", "crash", "user-drop"]),
         (16, &["self-start", "hold", "chat"]),
+        (17, &["rewind", "chat", "complete"]),
     ];
     std::thread::scope(|all| {
         for (seed, often) in runs {
