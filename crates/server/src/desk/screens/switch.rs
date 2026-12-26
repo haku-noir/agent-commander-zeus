@@ -27,6 +27,26 @@ fn talk(text: &str) -> Result<ThreadId, Refused> {
 #[serde(deny_unknown_fields)]
 struct To {
     provider: String,
+    /// 利用者が見て渡してよいと選んだTurnの番号。`,` で区切る
+    allow: Option<String>,
+}
+
+/// 一度に選べるTurnの数
+const ALLOW: usize = 10_000;
+
+fn allowed(text: Option<&str>) -> Result<Vec<u64>, Refused> {
+    let wrong = || Refused::invalid("`allow` は、Turnの番号を `,` で区切る");
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return Ok(vec![]);
+    };
+    let turns: Vec<u64> = text
+        .split(',')
+        .map(|one| one.parse().map_err(|_| wrong()))
+        .collect::<Result<_, _>>()?;
+    match turns.len() <= ALLOW {
+        true => Ok(turns),
+        false => Err(wrong()),
+    }
 }
 
 /// 替えられるかを確かめる。何も変えない
@@ -35,9 +55,12 @@ async fn check(
     Path(thread): Path<String>,
     Params(to): Params<To>,
 ) -> Result<Json<SwitchView>, Refused> {
+    let allow = allowed(to.allow.as_deref())?;
     let (who, to) = (talk(&thread)?, provider(to.provider)?);
     let work = move || {
-        let found = screen.desk.read(|reader| reader.switch_check(who, &to))?;
+        let found = screen
+            .desk
+            .read(|reader| reader.switch_check(who, &to, &allow))?;
         let found = found.ok_or_else(|| Refused::not_found("その会話はない"))?;
         Ok(Json(found.view))
     };
@@ -53,6 +76,9 @@ struct Ask {
     check: String,
     /// `go`、`cut`（送れるところまでで続ける）、`stay`（やめる）
     answer: String,
+    /// 確かめたときと同じ、許すTurnの番号
+    #[serde(default)]
+    allow: Vec<u64>,
 }
 
 async fn switch(
@@ -68,14 +94,20 @@ async fn switch(
         "stay" => SwitchChoice::Stay,
         _ => return Err(Refused::invalid("`answer` は、go、cut、stay のどれか")),
     };
-    let input =
-        json!({ "thread": thread, "provider": to, "check": ask.check, "answer": ask.answer });
+    let allow = ask.allow;
+    if allow.len() > ALLOW {
+        return Err(Refused::invalid("`allow` が多すぎる"));
+    }
+    let input = json!({ "thread": thread, "provider": to, "check": ask.check,
+                        "answer": ask.answer, "allow": allow });
     let caller = screen.caller();
     let work = move || {
         // 計算は、保存の外で行う。会話がなくなっていても、送り直しには前の結果を返すので、ここでは断らない
         let found = match choice {
             SwitchChoice::Stay => None,
-            _ => screen.desk.read(|reader| reader.switch_check(who, &to))?,
+            _ => screen
+                .desk
+                .read(|reader| reader.switch_check(who, &to, &allow))?,
         };
         let check = ask.check.clone();
         let save = move |writer: &mut acz_store::Writer| {

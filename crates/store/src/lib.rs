@@ -22,6 +22,7 @@
 
 mod ai;
 mod backup;
+mod clearances;
 mod config;
 mod db;
 mod digest;

@@ -72,8 +72,12 @@ fn go(house: &House, to: Kind) {
 
 /// Turnに、`to` に送れないものを読んだことにする。
 fn read_secret(house: &House, turn: u64, to: Kind) {
+    read_secret_as(house, turn, to, "wmh:task/1");
+}
+
+fn read_secret_as(house: &House, turn: u64, to: Kind, reference: &str) {
     let mut item = GivenItem::new(How::Opened);
-    item.reference = Some("wmh:task/1".into());
+    item.reference = Some(reference.into());
     item.title = Some("秘密の見積り".into());
     let deny = format!(r#"{{"all":"allow","except":{{"{}":"deny"}}}}"#, to.name());
     item.value.enforced = Some(deny.parse().unwrap());
@@ -234,6 +238,84 @@ fn what_cannot_be_sent_is_left_out_only_when_chosen() {
         .filter(|one| !one.contains("四番の依頼"))
         .collect();
     assert!(!sent.contains("秘密") && !sent.contains("四番"), "{sent}");
+}
+
+/// 利用者が見て許したTurnは、替えた先に渡り、その続きも送れる。許した範囲の元が後から送れなくなったら、
+/// 次は選ばずに替えられない
+#[test]
+fn what_the_user_saw_and_allowed_is_handed_over() {
+    let (from, to) = (Kind::Claude, Kind::Codex);
+    let script = answers(&[
+        (from, &["一番の返答", "秘密の返答"]),
+        (to, &["三番の返答", "四番の返答"]),
+        (from, &["五番の返答"]),
+    ]);
+    let house = House::new(from, &script);
+    let live = house.start();
+    house.say("一番の依頼");
+    done(&house, 1);
+    house.say("秘密の依頼");
+    done(&house, 2);
+    live.kill();
+    read_secret(&house, 2, to);
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    let live = house.start();
+
+    let plain = check(&house, to);
+    assert_eq!(plain["blocked"], json!([2]), "{plain}");
+    let path = format!("{}?provider={}&allow=", house.thread("switch"), to.name());
+    let seen = house.get(&format!("{path}2"));
+    assert_eq!(
+        (&seen["allow"], &seen["blocked"]),
+        (&json!([2]), &json!([])),
+        "{seen}"
+    );
+    assert_eq!(seen["leave_out"], json!([]));
+    assert_ne!(seen["check"], plain["check"]);
+
+    // 見た確かめと違う選び方では、替えられない
+    let refused = switch(&house, to, &seen, "go", &new_operation());
+    assert_eq!(refused.status, 409, "{refused:?}");
+    let body = json!({ "operation": new_operation(), "provider": to.name(),
+                       "check": seen["check"], "answer": "go", "allow": [2] });
+    let told = house.change("POST", &house.thread("switch"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    let again = house.change("POST", &house.thread("switch"), &body);
+    assert_eq!(
+        (again.status, &again.body["again"]),
+        (200, &json!(true)),
+        "{again:?}"
+    );
+    let cleared = "SELECT count(*) FROM clearances WHERE ended_at IS NULL";
+    assert_eq!(house.one(cleared), "1");
+
+    house.say("三番の依頼");
+    done(&house, 3);
+    let input = input_with(&house, "三番の依頼");
+    assert!(
+        input.contains("秘密の依頼") && input.contains("秘密の返答"),
+        "{input}"
+    );
+    assert!(!input.contains("渡していない"), "{input}");
+    assert_eq!(check(&house, to)["blocked"], json!([]));
+    house.say("四番の依頼");
+    done(&house, 4);
+    assert_eq!(check(&house, to)["blocked"], json!([]));
+
+    go(&house, from);
+    house.say("五番の依頼");
+    done(&house, 5);
+    assert_eq!(check(&house, to)["blocked"], json!([]));
+    live.kill();
+    // 許したTurnで、利用者の見ていない送れないものを読んでいた
+    read_secret_as(&house, 2, to, "wmh:task/2");
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    let _live = house.start();
+    assert_eq!(house.one(cleared), "0");
+    let seen = check(&house, to);
+    assert_eq!(seen["blocked"], json!([2, 3, 4, 5]), "{seen}");
+    let refused = switch(&house, to, &seen, "go", &new_operation());
+    assert_eq!(refused.status, 409, "{refused:?}");
 }
 
 /// 今のプロバイダで、覚えている分を抜くと選んだら、そのSessionは続けない

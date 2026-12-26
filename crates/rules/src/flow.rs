@@ -34,6 +34,20 @@ pub enum Item {
         from: Written,
         last: Option<Visibility>,
     },
+    /// 前に応答した所の値の写し。元は、`of` のとおりに別にたどれる。
+    ///
+    /// 会話の中で渡せるかの確かめ（[`Values::check_switch`] と、同じ会話への [`Values::can_give`]）のほかでは、
+    /// [`Item::Source`] と同じに扱う。
+    Carried { value: Visibility, of: CarriedOf },
+}
+
+/// 写した値の元。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CarriedOf {
+    /// 保存したTurnの値。会話に入っていた前のTurnと、読んだ同じ会話のTurnから来る。
+    Stored,
+    /// 同じ会話のTurnを指す、渡したものに写した値。
+    Turns(TurnSet),
 }
 
 /// 送ったことのあるTurnの、値に関わるもの。
@@ -150,6 +164,64 @@ struct Node {
     items: Vec<Known>,
 }
 
+/// 一つのTurnを、この会話の中で、あるプロバイダに渡せるか。
+#[derive(Clone, Copy, Debug)]
+struct Pass {
+    /// 利用者が、このTurnを許した。
+    seen: bool,
+    /// 会話の値と、会話に入っていた前のTurnが、渡せる。
+    base: bool,
+    /// 渡せない、最初の読んだもの。なければ、読んだものの数。
+    until: usize,
+}
+
+impl Pass {
+    /// `reads` 個を読んだ所までを渡せるか。
+    fn at(self, node: &Node, reads: usize) -> bool {
+        // 読んだものの記録が足りない所と、その内容が届いた先は、許しがあっても渡さない
+        node.sure(reads) && (self.seen || self.base && reads <= self.until)
+    }
+}
+
+/// 一つの会話を、応答した順に調べたもの。
+#[derive(Debug, Default)]
+struct Run {
+    turns: BTreeMap<TurnNo, Pass>,
+    /// すべては渡せないTurn。
+    blocked: BTreeSet<TurnNo>,
+}
+
+impl Run {
+    fn add(&mut self, no: TurnNo, node: &Node, pass: Pass) {
+        if !pass.at(node, node.items.len()) {
+            self.blocked.insert(no);
+        }
+        self.turns.insert(no, pass);
+    }
+
+    /// Turnの全部を渡せる。まだ調べていないTurnは、渡せない。
+    fn passes(&self, no: TurnNo) -> bool {
+        self.turns.contains_key(&no) && !self.blocked.contains(&no)
+    }
+}
+
+/// 許しがあるときと、ないときを並べる。
+#[derive(Debug, Default)]
+struct Walk {
+    with: Run,
+    without: Run,
+    /// 許しがあるから、すべてを渡せるTurn。
+    by_clearance: Vec<TurnNo>,
+}
+
+impl Walk {
+    /// `reads` 個を読んだ所までが、許しを外すと渡せず、許しがあれば渡せる。
+    fn relies(&self, node: &Node, no: TurnNo, reads: usize) -> bool {
+        let passes = |run: &Run| run.turns.get(&no).map(|p| p.at(node, reads));
+        passes(&self.with) == Some(true) && passes(&self.without) == Some(false)
+    }
+}
+
 /// 値と、それを確かめられるか。
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Known {
@@ -187,6 +259,12 @@ impl Node {
             Some(items) => Known::all(items.iter().chain([&self.start])),
             None => Known::unsure(),
         }
+    }
+
+    /// `reads` 個を読んだ所まで、記録が足りている。
+    fn sure(&self, reads: usize) -> bool {
+        let read = self.items.get(..reads);
+        self.start.sure && read.is_some_and(|items| items.iter().all(|k| k.sure))
     }
 
     fn end(&self) -> Known {
@@ -309,6 +387,7 @@ impl Values {
     fn item(&self, item: &Item) -> Known {
         match item {
             Item::Source(kept) => Known::sure(kept.usable()),
+            Item::Carried { value, .. } => Known::sure(value.clone()),
             // 元のTurnがなければ、最後に確かめた値。覚えていなければ、送れないものとする
             Item::Written { from, last } => self.known(*from).unwrap_or_else(|| {
                 let last = last.clone();
@@ -425,41 +504,114 @@ impl Values {
         found
     }
 
-    /// このプロバイダに渡せないTurn。応答した順。
-    fn blocked(&self, id: ThreadId, thread: &Thread, to: &Provider) -> Vec<TurnNo> {
-        let mut blocked: Vec<TurnNo> = Vec::new();
+    /// 会話のTurnを、応答した順に調べる。
+    ///
+    /// 写した値の「送れない」を数えないのは、その元が、先に応答したTurnのうち許しがあるから渡せるものに
+    /// あるときだけ。先のTurnだけを根拠にするので、自分で自分を許す形にはならない。
+    fn walk(&self, id: ThreadId, thread: &Thread, to: &Provider) -> Walk {
+        let mut walk = Walk::default();
+        let open = thread.value.allows(to);
+        let here = self.cleared.iter();
+        let cleared: Vec<&TurnSet> = here
+            .filter(|c| c.thread == id && c.provider == *to)
+            .map(|c| &c.turns)
+            .collect();
         for no in &thread.order {
-            if let Some(node) = thread.turns.get(no)
-                && !self.passes(id, thread, *no, node, node.items.len(), to, &blocked)
-            {
-                blocked.push(*no);
+            let Some(node) = thread.turns.get(no) else {
+                continue;
+            };
+            let base = |run: &Run| open && !run.blocked.iter().any(|b| node.context.contains(*b));
+            let without = Pass {
+                seen: false,
+                base: base(&walk.without),
+                until: self.until(id, thread, *no, node, to, &walk, false),
+            };
+            let with = Pass {
+                seen: cleared.iter().any(|turns| turns.contains(*no)),
+                base: base(&walk.with),
+                until: self.until(id, thread, *no, node, to, &walk, true),
+            };
+            walk.without.add(*no, node, without);
+            walk.with.add(*no, node, with);
+            if walk.relies(node, *no, node.items.len()) {
+                walk.by_clearance.push(*no);
             }
         }
-        blocked
+        walk
     }
 
-    /// Turnの、`reads` 個を読んだ所までを渡せるか。`blocked` は、先に応答したTurnのうち渡せないもの。
+    /// このTurnの、渡せない最初の読んだもの。`walk` には、先に応答したTurnだけが入っている。
     #[allow(clippy::too_many_arguments)]
-    fn passes(
+    fn until(
         &self,
         id: ThreadId,
         thread: &Thread,
         no: TurnNo,
         node: &Node,
-        reads: usize,
         to: &Provider,
-        blocked: &[TurnNo],
+        walk: &Walk,
+        with: bool,
+    ) -> usize {
+        let run = if with { &walk.with } else { &walk.without };
+        let ok = |at: usize, item: &Item, known: &Known| match item {
+            // 同じ会話で書かれたものは、そこまでを、この会話の中で渡せるかで決める
+            Item::Written { from, .. } if from.thread == id => {
+                let earlier = run.turns.get(&from.turn).zip(thread.turns.get(&from.turn));
+                match earlier {
+                    Some((pass, origin)) => pass.at(origin, from.reads),
+                    // このTurnで前に読んだ所までは、ここまでで調べてある
+                    None if from.turn == no && from.reads <= at => node.sure(from.reads),
+                    None => known.value.allows(to),
+                }
+            }
+            Item::Carried { of, .. } => {
+                known.value.allows(to) || with && self.explained(id, thread, node, at, of, walk)
+            }
+            _ => known.value.allows(to),
+        };
+        let mut read = node.source.iter().zip(&node.items).enumerate();
+        let first = read.find(|(at, (item, known))| !ok(*at, item, known));
+        first.map_or(node.items.len(), |(at, _)| at)
+    }
+
+    /// 写した値の「送れない」が、許して渡せるようになった元から来ているか。
+    fn explained(
+        &self,
+        id: ThreadId,
+        thread: &Thread,
+        node: &Node,
+        at: usize,
+        of: &CarriedOf,
+        walk: &Walk,
     ) -> bool {
-        // 読んだものの記録が足りない所と、その内容が届いた先は、許しがあっても渡さない
-        if !node.at(reads).sure {
-            return false;
+        match of {
+            // 指しているTurnの全部が、この会話の中で渡せて、その中に、許しがあるから渡せるものがある
+            CarriedOf::Turns(turns) => {
+                turns.iter().all(|no| walk.with.passes(no))
+                    && walk.by_clearance.iter().any(|no| turns.contains(*no))
+            }
+            // 会話に入っていた前のTurnか、ここまでに読んだ同じ会話のTurnに、許しがあるから渡せるものがある
+            CarriedOf::Stored => {
+                let mut before = walk.by_clearance.iter();
+                let read = |item: &Item| match item {
+                    Item::Written { from, .. } if from.thread == id => {
+                        let origin = thread.turns.get(&from.turn);
+                        origin.is_some_and(|n| walk.relies(n, from.turn, from.reads))
+                    }
+                    _ => false,
+                };
+                before.any(|no| node.context.contains(*no)) || node.source.iter().take(at).any(read)
+            }
         }
-        let mut cleared = self.cleared.iter();
-        let seen = cleared.any(|c| c.thread == id && c.provider == *to && c.turns.contains(no));
-        let read = node.items.iter().take(reads);
-        seen || (thread.value.allows(to)
-            && read.map(|k| &k.value).all(|v| v.allows(to))
-            && !blocked.iter().any(|before| node.context.contains(*before)))
+    }
+
+    /// このプロバイダに渡せないTurn。応答した順。
+    fn blocked(&self, id: ThreadId, thread: &Thread, to: &Provider) -> Vec<TurnNo> {
+        let walk = self.walk(id, thread, to);
+        let blocked = thread.order.iter().copied();
+        blocked
+            .filter(|no| walk.with.blocked.contains(no))
+            .collect()
     }
 
     /// 替える先に、この会話を渡せるかを確かめる（切替の確認）。
@@ -506,8 +658,9 @@ impl Values {
         };
         let known = node.at(from.reads);
         let allowed = if from.thread == receiver {
-            let blocked = self.blocked(receiver, thread, to);
-            self.passes(receiver, thread, from.turn, node, from.reads, to, &blocked)
+            let walk = self.walk(receiver, thread, to);
+            let pass = walk.with.turns.get(&from.turn);
+            pass.is_some_and(|pass| pass.at(node, from.reads))
         } else {
             known.value.allows(to)
         };

@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::json;
 
+use super::actors::user_actor;
 use super::freeze::{self, Resized};
 use super::handover::{answered, seen};
 use super::names::id;
@@ -40,6 +41,8 @@ pub struct SwitchView {
     /// 送れない最初のTurn。応答した順で見る
     pub first_blocked: Option<u64>,
     pub blocked: Vec<u64>,
+    /// 利用者が見て渡してよいと選び、替えるときに許すTurn。`blocked` には入らない
+    pub allow: Vec<u64>,
     /// 送れないもののうち、読んだものの記録が足りず、利用者が見ても渡せないもの
     pub unverified: Vec<u64>,
     /// 「ここまでで続ける」の、最後のTurn。送れるTurnが一つもなければ `None`
@@ -63,6 +66,7 @@ pub struct Switching {
     pub view: SwitchView,
     last: (i64, i64),
     leave_out: TurnSet,
+    allow: TurnSet,
 }
 
 /// 利用者の選んだこと
@@ -77,8 +81,16 @@ pub enum SwitchChoice {
 }
 
 impl Reader {
-    /// この会話を `to` に替えられるかを確かめる。開いている会話がなければ `None`
-    pub fn switch_check(&self, who: ThreadId, to: &str) -> Result<Option<Switching>, TurnError> {
+    /// この会話を `to` に替えられるかを確かめる。開いている会話がなければ `None`。
+    ///
+    /// `allow` は、利用者が見て渡してよいと選んだTurn。そのうち、今は送れなくて、記録の足りているものを、
+    /// 許したとして確かめる。
+    pub fn switch_check(
+        &self,
+        who: ThreadId,
+        to: &str,
+        allow: &[u64],
+    ) -> Result<Option<Switching>, TurnError> {
         let me = &id(who.0);
         let tx = self.conn.unchecked_transaction()?;
         let sql = "SELECT ifnull(provider, '') FROM threads
@@ -97,8 +109,21 @@ impl Reader {
             Some(session) => left_out.minus(&seen(&tx, me, &session)?),
             None => left_out,
         };
-        let all = Computed::read(&tx)?;
-        let check = all.check(who, to, &current);
+        let mut all = Computed::read(&tx)?;
+        let mut check = all.check(who, to, &current);
+        let allow: TurnSet = match &check {
+            Some(check) => answered
+                .iter()
+                .copied()
+                .filter(|no| allow.contains(&no.0))
+                .filter(|no| check.blocked().contains(no) && !check.unverified().contains(no))
+                .collect(),
+            None => TurnSet::default(),
+        };
+        if !allow.is_empty() {
+            all.allow(who, to, allow.clone());
+            check = all.check(who, to, &current);
+        }
         let inside = |no: &&TurnNo| answered.contains(no);
         let numbers =
             |turns: &[TurnNo]| -> Vec<u64> { turns.iter().filter(inside).map(|no| no.0).collect() };
@@ -120,6 +145,7 @@ impl Reader {
             from,
             to: to.into(),
             first_blocked: blocked.first().copied(),
+            allow: allow.iter().map(|no| no.0).collect(),
             unverified: check
                 .as_ref()
                 .map_or_else(Vec::new, |c| numbers(c.unverified())),
@@ -138,6 +164,7 @@ impl Reader {
             view,
             last,
             leave_out,
+            allow,
         };
         let seen = json!([&switching.view, last]).to_string();
         switching.view.check = digest::hex(&digest::of(seen.as_bytes()));
@@ -244,8 +271,19 @@ impl Writer {
                            WHERE id = ?1";
                 let left_out = ranges_text(&found.leave_out);
                 tx.conn().execute(sql, params![me, to, left_out])?;
-                if from != *to {
+                if !found.allow.is_empty() {
+                    let actor = user_actor(tx.conn())?.unwrap_or_else(|| operation.caller.into());
+                    let sql = "INSERT INTO clearances (id, thread_id, provider, turns, actor, at)
+                               VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+                    let (new, at) = (tx.new_id().map_err(StoreError::from)?.to_string(), tx.now());
+                    let turns = ranges_text(&found.allow);
+                    tx.conn()
+                        .execute(sql, params![new, me, to, turns, actor, at])?;
+                }
+                if from != *to || !found.allow.is_empty() {
                     freeze::try_again(tx, &Resized::Thread(&me))?;
+                }
+                if from != *to {
                     let resume =
                         |_: &mut Fresh<'_, '_>| Ask::Op(who, Op::Resume { switched: true });
                     match port::run(tx, resume, &With::default()) {
