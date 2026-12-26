@@ -96,6 +96,8 @@ pub struct ThreadRow {
     pub archived_at: Option<String>,
     /// 最後のTurnができた時刻
     pub last_at: Option<String>,
+    /// 送った応答が、最後に終わった時刻。利用者が決めた不明のTurnは数えない
+    pub answered_at: Option<String>,
     /// 送信済みのTurn
     pub sent: Option<u64>,
     pub waiting: u64,
@@ -309,10 +311,11 @@ fn threads(conn: &Connection, one: Option<&str>) -> Result<Vec<ThreadRow>, TurnE
              t.created_at, t.archived_at, u.last, u.sent, ifnull(u.waiting, 0),
              ifnull(u.unknown, 0) + (SELECT count(*) FROM turn_inputs
                  WHERE thread_id = t.id AND steer_state = 'unknown'),
-             (SELECT count(*) FROM approvals WHERE thread_id = t.id AND state = 'waiting')
+             (SELECT count(*) FROM approvals WHERE thread_id = t.id AND state = 'waiting'), u.answered
          FROM threads AS t LEFT JOIN (
              SELECT thread_id, max(created_at) AS last, max(iif(state = 'sent', number, NULL)) AS sent,
-                 sum(state = 'waiting') AS waiting, sum(state = 'unknown') AS unknown
+                 sum(state = 'waiting') AS waiting, sum(state = 'unknown') AS unknown,
+                 max(iif(sent_at IS NOT NULL AND why IS NOT 'decided', ended_at, NULL)) AS answered
              FROM turns {turns} GROUP BY thread_id) AS u ON u.thread_id = t.id
          WHERE t.deleted_at IS NULL {mine} ORDER BY ifnull(u.last, t.created_at) DESC, t.id DESC"
     );
@@ -329,6 +332,7 @@ fn threads(conn: &Connection, one: Option<&str>) -> Result<Vec<ThreadRow>, TurnE
             created_at: row.get(8)?,
             archived_at: row.get(9)?,
             last_at: row.get(10)?,
+            answered_at: row.get(15)?,
             sent: row.get::<_, Option<i64>>(11)?.map(i64::cast_unsigned),
             waiting: count(row, 12)?,
             unknown: count(row, 13)?,

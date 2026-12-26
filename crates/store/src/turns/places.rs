@@ -15,7 +15,7 @@ use super::push::{KnownRepository, PushFrom, known_repositories, repository};
 use super::with::{self, Notice};
 use super::{Standing, TurnError, limit, profiles};
 use crate::ai::AiValue;
-use crate::db::{WriteTx, Writer};
+use crate::db::{WriteTx, Writer, generation};
 use crate::{Applied, Item, Operation, StoreError, Ulid};
 
 pub(crate) const APPROVAL_MODE: &str = "approval_mode";
@@ -154,6 +154,8 @@ pub struct NewThread {
 /// 会話の行で、画面から変えられるもの。書いたものだけを変える
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadChange {
+    /// 書き換えの元になった、会話の更新番号とDBの世代。どちらかが違えば、何も変えずに断る
+    pub seen: Option<(i64, Ulid)>,
     pub title: Option<String>,
     /// まだ題がないときだけ、題にする
     pub title_if_none: Option<String>,
@@ -370,6 +372,14 @@ impl Writer {
                 Standing::Open => {}
                 Standing::Archived => return Err(ChangeError::Closed),
                 Standing::Erased => return Err(ChangeError::NotThere("会話")),
+            }
+            if let Some((rev, form)) = change.seen {
+                // 秘密を消すと番号が上がり、控えから戻すと世代が替わる。前に読んだ文を、書き戻さない
+                let sql = "SELECT rev FROM threads WHERE id = ?1";
+                let now: i64 = tx.conn().query_row(sql, [&me], |row| row.get(0))?;
+                if (now, generation(tx.conn())?) != (rev, form) {
+                    return Err(ChangeError::Stale);
+                }
             }
             let sent = "SELECT 1 FROM turns WHERE thread_id = ?1 AND sent_at IS NOT NULL
                         UNION ALL SELECT 1 FROM sessions WHERE thread_id = ?1";

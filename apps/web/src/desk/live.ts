@@ -2,8 +2,9 @@
 import { useSyncExternalStore } from "react";
 
 import { Refused, ask, hasKey, remember, takeCode } from "./api.ts";
-import { byLast, merged, unsaved } from "./merge.ts";
-import type { Approval, Event, Grant, Link, Notice, Place, Repository, Server, Talk, Turn, Work } from "./types.ts";
+import { byLast, merged, same, unsaved } from "./merge.ts";
+import { type Seen, loadSeen, read } from "./state.ts";
+import type { Approval, Event, Grant, Link, Notice, Place, Profile, Repository, Server, Talk, Turn, Work } from "./types.ts";
 
 export interface View {
   /** 鍵がなければ `locked`。 */
@@ -13,6 +14,7 @@ export interface View {
   joined: boolean;
   server: Server | null;
   places: Place[];
+  profiles: Profile[];
   repositories: Repository[];
   talks: Talk[];
   approvals: Approval[];
@@ -20,6 +22,8 @@ export interface View {
   works: Work[];
   notices: Notice[];
   unread: number;
+  /** このブラウザで、どこまで読んだか。 */
+  seen: Seen;
   /** 開いている会話。 */
   picked: string | null;
   turns: Turn[];
@@ -32,8 +36,8 @@ export interface View {
 
 const nothingOpen = { turns: [], events: [], older: { turns: false, events: false }, writing: null };
 let view: View = {
-  phase: "opening", why: "", joined: false, server: null, places: [], repositories: [], talks: [], approvals: [],
-  grants: [], works: [], notices: [], unread: 0, picked: null, ...nothingOpen,
+  phase: "opening", why: "", joined: false, server: null, places: [], profiles: [], repositories: [], talks: [], approvals: [],
+  grants: [], works: [], notices: [], unread: 0, seen: { since: "", talks: {} }, picked: null, ...nothingOpen,
 };
 const listeners = new Set<() => void>();
 const listen = (tell: () => void) => (listeners.add(tell), () => listeners.delete(tell));
@@ -68,7 +72,26 @@ function reader(read: () => Promise<void>): () => Promise<void> {
   };
 }
 
-const readServer = reader(async () => set({ server: await get<Server>("state") }));
+const readServer = reader(async () => {
+  const server = await get<Server>("state");
+  const restored = view.server !== null && view.server.generation !== server.generation;
+  // 控えから戻すと、番号がもう一度使われる。前に読んだものと合わせない
+  set(restored ? { server, ...nothingOpen } : { server });
+  if (restored) void readPicked();
+});
+const readProfiles = reader(async () => set(await get<Pick<View, "profiles">>("profiles")));
+
+const SEEN = "acz.seen";
+
+/** 開いて見ている会話の返事は、読んだものとする。 */
+function noted() {
+  const talk = view.talks.find((one) => one.id === view.picked);
+  if (!talk || document.hidden) return;
+  const seen = read(talk, view.seen);
+  if (seen === view.seen) return;
+  localStorage.setItem(SEEN, JSON.stringify(seen));
+  set({ seen });
+}
 const readPlaces = reader(async () => set(await get<{ workspaces: Place[] }>("workspaces").then(({ workspaces }) => ({ places: workspaces }))));
 const readRepositories = reader(async () => set(await get<Pick<View, "repositories">>("repositories")));
 const readWorks = reader(async () => set(await get<Pick<View, "works">>("works")));
@@ -78,6 +101,7 @@ const touched = new Set<string>();
 const readTalks = reader(async () => {
   touched.clear();
   set({ talks: byLast((await get<{ threads: Talk[] }>("threads")).threads) });
+  noted();
   touched.forEach((id) => void readTalk(id));
 });
 const readApprovals = reader(async () => {
@@ -96,8 +120,18 @@ const readApprovals = reader(async () => {
 const rows = new Map<string, () => Promise<void>>();
 function readTalk(id: string) {
   const read = rows.get(id) ?? reader(async () => {
-    const row = await get<Talk>(`threads/${id}`);
+    let row: Talk;
+    try {
+      row = await get<Talk>(`threads/${id}`);
+    } catch (error) {
+      // 消した会話は、一覧から外す
+      if (error instanceof Refused && error.code === "not_found") return set({ talks: view.talks.filter((one) => one.id !== id) });
+      throw error;
+    }
+    const old = view.talks.find((one) => one.id === id);
+    if (old && same(old, row)) return;
     set({ talks: byLast([row, ...view.talks.filter((one) => one.id !== id)]) });
+    noted();
   });
   rows.set(id, read);
   touched.add(id);
@@ -143,7 +177,7 @@ export async function readOlder() {
 }
 
 function readAll() {
-  for (const read of [readServer, readPlaces, readRepositories, readTalks, readApprovals, readWorks, readNotices, readPicked]) void read();
+  for (const read of [readServer, readPlaces, readProfiles, readRepositories, readTalks, readApprovals, readWorks, readNotices, readPicked]) void read();
 }
 
 let line: WebSocket | null = null;
@@ -155,6 +189,7 @@ const watch = () => line?.readyState === WebSocket.OPEN && line.send(JSON.string
 export function pick(id: string | null) {
   if (id === view.picked) return;
   set({ picked: id, ...nothingOpen });
+  noted();
   watch();
   void readPicked();
 }
@@ -163,7 +198,7 @@ type Change =
   | { kind: "thread"; thread: string }
   | { kind: "link"; thread: string; link: Link | null }
   | { kind: "text"; thread: string; turn: number; text: string }
-  | { kind: "hello" | "resync" | "approvals" | "notices" | "workspaces" | "repositories" | "works" | "settings" };
+  | { kind: "hello" | "resync" | "approvals" | "notices" | "workspaces" | "repositories" | "works" | "settings" | "profiles" };
 
 function hear(change: Change) {
   switch (change.kind) {
@@ -198,6 +233,8 @@ function hear(change: Change) {
       return void readWorks();
     case "settings":
       return void readServer();
+    case "profiles":
+      return void readProfiles();
   }
 }
 
@@ -248,6 +285,7 @@ export async function start() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) hidden = Date.now();
     else if (view.phase === "open" && (!view.joined || Date.now() - hidden > 60_000)) void join();
+    noted();
   });
   // 応答の途中の記録は、知らされない
   setInterval(() => {
@@ -261,6 +299,7 @@ export async function start() {
     return lock((error as Error).message);
   }
   if (!hasKey()) return lock("");
-  set({ phase: "open" });
+  set({ phase: "open", seen: loadSeen(localStorage.getItem(SEEN), new Date().toISOString()) });
+  localStorage.setItem(SEEN, JSON.stringify(view.seen));
   await join();
 }

@@ -1,0 +1,21 @@
+/*
+ * 色の決まり。画面の色は、ここの名前だけを使う。明暗は、OSに合わせる。
+ * 意味のある色は三つだけ：`--you`（あなたの番。主なボタンと焦点の枠も）、`--stop`（止まっている）、
+ * `--bad`（危ない、取り消せない）。色だけで伝えず、印と言葉を添える。
+ */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #16181b);
+  --side: light-dark(#f6f7f8, #1b1e22);
+  --pick: light-dark(#e9edf2, #282d34);
+  --code: light-dark(#f3f4f6, #202329);
+  --text: light-dark(#1b1e23, #e2e5e9);
+  --muted: light-dark(#59616d, #9ba4b0);
+  --line: light-dark(#dfe3e8, #30353d);
+  --you: light-dark(#1d5bb8, #86b4ff);
+  --you-bg: light-dark(#eaf1fc, #1c2940);
+  --stop: light-dark(#875400, #e3ae52);
+  --stop-bg: light-dark(#fbf1dc, #332912);
+  --bad: light-dark(#b0261d, #ff8f85);
+  --bad-bg: light-dark(#fcebe9, #3a1f1d);
+}

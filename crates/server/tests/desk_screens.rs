@@ -100,6 +100,9 @@ fn a_talk_is_begun_and_ended_from_the_terminal() {
         let hidden = json!({ "name": "SOME_SECRET_TOKEN", "why": "secret_name" });
         assert!(state["withheld"].as_array().unwrap().contains(&hidden));
         assert!(!state.to_string().contains("a-value-the-agent"));
+        let form = state["generation"].as_str().unwrap().to_string();
+        assert_eq!(form.len(), 26);
+        assert_eq!(state["connected"], json!({ "wmh": false, "kbp": false }));
 
         let place = json!({ "path": house.at("work").to_string_lossy() });
         let place = id_of(&done(&house, "POST", "/api/v1/workspaces", place));
@@ -145,6 +148,43 @@ fn a_talk_is_begun_and_ended_from_the_terminal() {
         let turns = house.get(&house.thread("turns"));
         assert_eq!(turns["turns"][0]["state"], json!("completed"));
         assert_eq!(turns["more"], json!(false));
+        assert_eq!(thread["answered_at"], turns["turns"][0]["ended_at"]);
+        // 渡した「守ること」が、文と一緒に読める
+        let given = house.get(&house.thread("turns/1/given"));
+        let rules = given["items"].as_array().unwrap().iter().find(|one| {
+            let section = one["section"].as_str();
+            section.is_some_and(|section| section.starts_with("rules:"))
+        });
+        let rules = rules.unwrap_or_else(|| panic!("{given}"));
+        assert_eq!(rules["how"], json!("given"));
+        assert!(!rules["text"].as_str().unwrap().is_empty(), "{given}");
+        assert!(
+            given["files"].is_array() && given["usage"].is_array(),
+            "{given}"
+        );
+
+        // 題は、見ていた更新番号と世代を付けて直す。前のものなら、何も変えずに断る
+        let rename = |rev: i64, form: &str| {
+            let body = json!({ "operation": new_operation(), "title": "公開の準備",
+                               "rev": rev, "generation": form });
+            house.change("PATCH", &house.thread(""), &body)
+        };
+        let rev = thread["rev"].as_i64().unwrap();
+        for (rev, form) in [
+            (rev - 1, form.as_str()),
+            (rev, "00000000000000000000000001"),
+        ] {
+            let told = rename(rev, form);
+            assert_eq!(
+                (told.status, &told.body["error"]),
+                (409, &json!("conflict")),
+                "{told:?}"
+            );
+        }
+        assert_eq!(house.get(&house.thread(""))["title"], json!("公開する"));
+        let told = rename(rev, &form);
+        assert_eq!(told.status, 200, "{told:?}");
+        assert_eq!(house.get(&house.thread(""))["title"], json!("公開の準備"));
 
         done(
             &house,
@@ -255,6 +295,7 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("PATCH", one("")),
         ("GET", one("turns")),
         ("GET", one("events")),
+        ("GET", one("turns/1/given")),
         ("GET", one("results/00000000000000000000000001")),
         ("POST", one("inputs")),
         ("POST", one("inputs/00000000000000000000000001/withdraw")),
@@ -652,7 +693,7 @@ fn a_refusal_says_why_and_nothing_else() {
         (
             "PATCH",
             other.into(),
-            json!({ "title": "x" }),
+            json!({ "title": "x", "rev": 1, "generation": "00000000000000000000000001" }),
             404,
             "not_found",
         ),
@@ -662,6 +703,21 @@ fn a_refusal_says_why_and_nothing_else() {
             json!({ "title": " " }),
             400,
             "invalid_input",
+        ),
+        // 見ていたものを付けない書き換えは、受けない
+        (
+            "PATCH",
+            mine.into(),
+            json!({ "title": "x" }),
+            400,
+            "invalid_input",
+        ),
+        (
+            "GET",
+            format!("{mine}/turns/9/given"),
+            json!({}),
+            404,
+            "not_found",
         ),
         (
             "PATCH",
