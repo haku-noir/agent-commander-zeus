@@ -324,3 +324,11 @@ fn acz_28_a_running_cli_is_judged_by_what_it_was_given() {
     assert_ne!(desk.rule(&for_kbp(actor)), Deny);
     assert_eq!(desk.rule(&for_kbp(&own)), Deny);
 }
+
+/// 控えから戻すときに比べる並びは、許可の判断が使うモードの並びと同じ
+#[test]
+fn the_modes_are_in_the_same_order_everywhere() {
+    let all = acz_tool_rules::ApprovalMode::ALL.map(|mode| mode.as_str());
+    assert_eq!(acz_store::APPROVAL_MODES, all);
+    assert_eq!(MODES, all);
+}

@@ -55,9 +55,9 @@ const LEFT: &[(&str, &str, &str)] = &[
         "id title workspace_id profile_id provider model effort started_by forked_from forked_turn continued_by left_out created_at archived_at",
     ),
     (
-        "担当の結び付き。控えの時点に戻る",
+        "担当の結び付き。控えの時点に戻る。変わったことは、ほかの列で拾う",
         "thread_actors",
-        "thread_id actor attached_at detached_at",
+        "thread_id attached_at",
     ),
     (
         "戻すと、すべて終わらせる",

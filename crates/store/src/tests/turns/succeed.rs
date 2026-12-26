@@ -11,7 +11,7 @@ const C: ThreadId = ThreadId(3);
 const ONLY_CLAUDE: &str = r#"{"all":"allow","except":{"agy":"deny","codex":"deny"}}"#;
 const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
 
-fn ids(who: ThreadId) -> String {
+pub(super) fn ids(who: ThreadId) -> String {
     Ulid::from_number(who.0).to_string()
 }
 
@@ -102,7 +102,7 @@ fn stop(writer: &mut Writer) {
     op(writer, A, Op::Stop { by, unwritten });
 }
 
-fn ask(keep: bool, wish: Option<ActorWish>) -> Succeeding<'static> {
+pub(super) fn ask(keep: bool, wish: Option<ActorWish>) -> Succeeding<'static> {
     Succeeding {
         from: A,
         keep,
@@ -118,7 +118,11 @@ fn ask(keep: bool, wish: Option<ActorWish>) -> Succeeding<'static> {
     }
 }
 
-fn go(writer: &mut Writer, number: u128, ask: &Succeeding<'_>) -> Result<ThreadId, String> {
+pub(super) fn go(
+    writer: &mut Writer,
+    number: u128,
+    ask: &Succeeding<'_>,
+) -> Result<ThreadId, String> {
     match writer.succeed(&asked(number), ask) {
         Ok(Applied::First(items) | Applied::Again(items)) => {
             let id = items[0].reference.rsplit('/').next().unwrap();
@@ -138,7 +142,7 @@ pub(in crate::tests) fn keep(writer: &mut Writer) {
 }
 
 /// 待ちの入力。Turnごとに区切る。`#` は、前の会話から移したもの
-fn waiting(place: &Place, who: ThreadId) -> String {
+pub(super) fn waiting(place: &Place, who: ThreadId) -> String {
     place.one(&format!(
         "SELECT group_concat(line, ' / ') FROM (SELECT group_concat(i.kind || iif(i.moved_from IS NULL, '', '#'), ' ' ORDER BY i.kind) AS line
              FROM turn_inputs AS i JOIN turns AS t ON (t.thread_id, t.number) = (i.thread_id, i.turn)
@@ -149,14 +153,14 @@ fn waiting(place: &Place, who: ThreadId) -> String {
 }
 
 /// 終わっていないやり取りの、種類、返信先、宛先。番号の終わりだけ
-fn open_messages(place: &Place) -> String {
+pub(super) fn open_messages(place: &Place) -> String {
     let sql = "SELECT group_concat(kind || ' ' || substr(reply_thread, -4) || '>' || substr(to_thread, -4)
                    || ' ' || substr(from_thread, -1), ', ') FROM (SELECT * FROM messages WHERE stage <> 'closed' ORDER BY id)";
     place.one(sql)
 }
 
 /// 一人の担当は、一つの会話だけにある
-fn seated_at(place: &Place, actor: &str) -> String {
+pub(super) fn seated_at(place: &Place, actor: &str) -> String {
     let sql = format!(
         "SELECT group_concat(thread_id) FROM thread_actors WHERE actor = '{actor}' AND detached_at IS NULL"
     );

@@ -186,7 +186,12 @@ pub(crate) const CHANGED: &[(&str, &[&str], &str)] = &[
     ("path_rules", &["path_key", "path", "ai"], "INSERT UPDATE"),
     ("profile_versions", &["permissions"], "INSERT"),
     ("settings", &["value"], "INSERT UPDATE DELETE"),
+    // 担当と会話の結び付き。登録しただけの担当は、下の `watch` が、登録を頼んだときに拾う
+    (ACTORS, &["actor", "detached_at"], "INSERT UPDATE"),
 ];
+
+/// 担当に関わる変化を、この表の名前で残す
+pub(crate) const ACTORS: &str = "thread_actors";
 
 /// 使った番号。Turnの番号と、更新番号（`acz changes` の位置と、行ごとの更新番号）
 pub(crate) const NUMBERS: &[(&str, &str, &str)] = &[
@@ -301,6 +306,11 @@ pub(crate) fn watch(conn: &Connection) -> Result<(), StoreError> {
             );
         }
     }
+    add(
+        "registration".into(),
+        "INSERT ON main.outbox WHEN NEW.product = 'wmh' AND NEW.command = 'actor add'".into(),
+        format!("INSERT INTO seen VALUES ('changed', '{ACTORS}', NULL, NULL, NULL);"),
+    );
     for (table, column, kind) in NUMBERS {
         let body = format!("UPDATE used SET {kind} = max({kind}, NEW.{column});");
         add(

@@ -24,6 +24,7 @@ mod places;
 mod profiles;
 mod pushed;
 mod restored;
+mod restored_actors;
 mod running;
 mod same;
 mod status;

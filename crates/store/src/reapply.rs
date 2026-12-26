@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use crate::ai::AiValue;
 use crate::id::{Ids, ms_of, rfc3339};
-use crate::marks::{ERASED, Guarded, Mark, Redaction, VALUES, with_origins};
-use crate::turns::{PASS_NAMES, common_names, narrowed};
+use crate::marks::{ACTORS, ERASED, Guarded, Mark, Redaction, VALUES, with_origins};
+use crate::turns::{APPROVAL_MODE, APPROVAL_MODES, PASS_NAMES, common_names, mode_rank, narrowed};
 use crate::{StoreError, Ulid};
 
 /// 消した文の代わりに置く文字
@@ -48,6 +48,13 @@ pub enum Reapplied {
     Browser { id: String },
     /// 今のDBから引き継いだ、守りに関わる設定の数
     Settings { table: String, count: u64 },
+    /// 控えの後に登録したか、ほかの会話へ移っていた担当。控えの時点の結び付きに戻してある。`thread` は、戻した後に
+    /// 使っている会話で、なければ空いている。`was` は、戻す前に使っていた会話で、もうないことがある
+    Actor {
+        actor: String,
+        thread: Option<String>,
+        was: Option<String>,
+    },
 }
 
 impl Reapplied {
@@ -208,6 +215,7 @@ impl Fix<'_> {
         self.repositories(marks)?;
         self.browsers(marks)?;
         self.settings(marks)?;
+        self.actors()?;
         self.redactions(marks)
     }
 
@@ -817,7 +825,7 @@ impl Fix<'_> {
     fn settings(&mut self, marks: &[Mark]) -> Result<(), StoreError> {
         for mark in marks {
             if let Mark::Changed { table } = mark
-                && !(self.now && INHERITED.contains(&table.as_str()))
+                && !(self.now && (table == ACTORS || INHERITED.contains(&table.as_str())))
             {
                 self.fixed.changed.insert(table.clone());
             }
@@ -945,18 +953,89 @@ impl Fix<'_> {
                 .optional()?
                 .map(|value| serde_json::from_str(&value).unwrap_or_default()))
         };
+        let mut count = 0;
         if let Some(was) = names("main")? {
             let left = common_names(&was, &names("now")?.unwrap_or_default());
             if left != was {
                 let sql = "UPDATE main.settings SET value = ?2, updated_at = ?3 WHERE key = ?1";
                 let value = serde_json::to_string(&left)?;
-                let count = self
+                count += self
                     .copy
                     .execute(sql, params![PASS_NAMES, value, self.at])?;
-                self.narrowed("settings", count);
+            }
+        }
+        count += self.approval_mode()?;
+        self.narrowed("settings", count);
+        Ok(())
+    }
+
+    /// 承認モードを、控えと今のDBの、多く尋ねる方にする
+    fn approval_mode(&self) -> Result<usize, StoreError> {
+        let rank = |db: &str| -> Result<usize, StoreError> {
+            let sql = format!("SELECT value FROM {db}.settings WHERE key = ?1");
+            let mut read = self.copy.prepare(&sql)?;
+            let value = read.query_row([APPROVAL_MODE], |row| row.get::<_, String>(0));
+            Ok(mode_rank(value.optional()?.as_deref()))
+        };
+        let now = rank("now")?;
+        if now >= rank("main")? {
+            return Ok(0);
+        }
+        let sql = "INSERT INTO main.settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                   ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at";
+        let value = Value::from(APPROVAL_MODES[now]).to_string();
+        Ok(self
+            .copy
+            .execute(sql, params![APPROVAL_MODE, value, self.at])?)
+    }
+
+    /// 担当と会話の結び付きは、控えの時点のまま使う。一人が一つの会話だけにあることは、表が守る。
+    ///
+    /// 控えの後に登録した担当は、WMHに残っている。登録の記録を写し、空いた担当として選べるようにする。答えを待って
+    /// いたものは、同じ操作IDで呼び直すので、二人にはならない。どちらも、なくなった会話は指さない
+    fn actors(&mut self) -> Result<(), StoreError> {
+        // 写す前の、控えが知っている担当
+        let known = self.holders("main")?;
+        if self.now {
+            self.copy.execute(
+                "INSERT INTO main.outbox (op_id, product, command, input, actor, thread_id, state, result,
+                     created_at, finished_at)
+                 SELECT op_id, product, command, input, actor,
+                     (SELECT id FROM main.threads WHERE id = n.thread_id AND deleted_at IS NULL), state,
+                     result, created_at, finished_at
+                 FROM now.outbox AS n WHERE product = 'wmh' AND command = 'actor add'
+                 AND state IN ('pending', 'done')
+                 AND NOT EXISTS (SELECT 1 FROM main.outbox AS c WHERE c.op_id = n.op_id)",
+                [],
+            )?;
+        }
+        if !self.seen {
+            return Ok(());
+        }
+        for (actor, was) in self.holders("now")? {
+            let thread = known.get(&actor);
+            if thread != Some(&was) {
+                let thread = thread.cloned().flatten();
+                self.fixed
+                    .reapplied
+                    .insert(Reapplied::Actor { actor, thread, was });
             }
         }
         Ok(())
+    }
+
+    /// 担当ごとの、今の会話。登録しただけか、外してあれば、会話はない
+    fn holders(&self, db: &str) -> Result<BTreeMap<String, Option<String>>, StoreError> {
+        let sql = format!(
+            "SELECT actor, max(iif(detached_at IS NULL, thread_id, NULL)) FROM {db}.thread_actors GROUP BY actor
+             UNION SELECT result ->> '$.actor', NULL FROM {db}.outbox
+             WHERE product = 'wmh' AND command = 'actor add' AND state = 'done'
+             AND result ->> '$.actor' NOT NULL
+             AND result ->> '$.actor' NOT IN (SELECT actor FROM {db}.thread_actors)"
+        );
+        let mut read = self.copy.prepare(&sql)?;
+        let all = read.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(all.collect::<Result<_, _>>()?)
     }
 
     fn narrowed(&mut self, table: &str, count: usize) {
