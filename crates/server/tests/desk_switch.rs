@@ -182,7 +182,7 @@ fn what_cannot_be_sent_is_left_out_only_when_chosen() {
     assert_eq!(seen["leave_out"], json!([[2, 2]]));
     assert_eq!(
         seen["sources"],
-        json!([{ "turn": 2, "title": "秘密の見積り" }])
+        json!([{ "turn": 2, "title": "秘密の見積り", "opened": true }])
     );
     let refused = switch(&house, to, &seen, "go", &new_operation());
     assert_eq!(refused.status, 409, "{refused:?}");

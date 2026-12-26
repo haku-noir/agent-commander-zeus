@@ -150,8 +150,10 @@ export const NOTE_KINDS: { kind: string; label: string; about: string | null }[]
 ];
 
 /** 送れない元の一つ。届いたものなら `kind` がある。 */
-export const sourceWords = ({ turn, title, kind }: { turn: number; title: string; kind?: string }) =>
-  `${turn}番　${kind ? `${inputWords(kind)}「${title}」` : `渡した「${title}」`}`;
+export const sourceWords = ({ turn, title, kind, opened }: { turn: number; title: string; kind?: string; opened?: boolean }) => {
+  if (kind) return `${turn}番　${inputWords(kind)}「${title}」`;
+  return `${turn}番　${opened ? "エージェントが読んだ" : "渡した"}「${title}」`;
+};
 
 /** 値を確かめ直せなかったもの。取り消されたのではなく、分からない。 */
 export const unconfirmedWords = ({ product, count, oldest }: { product: string; count: number; oldest: string | null }) =>

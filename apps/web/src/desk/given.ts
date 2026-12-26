@@ -3,7 +3,7 @@
 import type { Given } from "./types.ts";
 
 const SECTIONS: Record<string, string> = {
-  acz: "添えた文", task: "今の仕事", knowledge: "知識", talk: "続き", note: "現在地", letter: "依頼と返信", ask: "問い",
+  acz: "添えた文", task: "今の仕事", knowledge: "知識", place: "送らない場所", talk: "続き", note: "現在地", letter: "依頼と返信", ask: "問い",
   "rules:shared": "守ること（全体の指示）", "rules:workspace": "守ること（作業場所の指示）",
   "rules:role": "守ること（役割）", "rules:operations": "守ること（使える操作）",
 };

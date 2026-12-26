@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { clock, noticeText, noticeWords, readable, toolWords, unconfirmedWords } from "./words.ts";
+import { clock, noticeText, noticeWords, readable, sourceWords, toolWords, unconfirmedWords } from "./words.ts";
 
 test("知らせは、内部の名前を出さず、知らない種類でも壊れない", () => {
   const kinds = [
@@ -40,4 +40,9 @@ test("値を確かめ直せなかったものは、取り消されたのでは�
   assert.equal(words, "WMHの2件は、今の値を確かめられない。最後に確かめた値で見ている（いつ確かめたかは分からない）。");
   assert.doesNotMatch(words, /取り消|削除|消えた/);
   assert.match(unconfirmedWords({ product: "kbp", count: 1, oldest: "2026-01-02T03:04:00Z" }), /^KBPの1件.*いちばん古いのは/);
+});
+
+test("送れない元は、渡したものと、エージェントが読んだものを分けて言う", () => {
+  assert.equal(sourceWords({ turn: 3, title: "見積り" }), "3番　渡した「見積り」");
+  assert.equal(sourceWords({ turn: 3, title: "送らない場所：Z:/work/closed", opened: true }), "3番　エージェントが読んだ「送らない場所：Z:/work/closed」");
 });
