@@ -1,5 +1,7 @@
 //! 道具の呼び出しを、拒否、必ず確認、承認モードに従う、に分ける（docs/DETAIL.md 10章）。
 
+use std::path::PathBuf;
+
 use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Ask, Shell, ToolAct};
 use acz_rules::OriginRefusal;
@@ -156,34 +158,17 @@ pub fn judge_ask(facts: &Facts<'_>, question: &Ask) -> Judged {
 
 /// 一つの問い合わせを判断する。読み取れないものは、許してよいことにしない。
 pub fn judge(facts: &Facts<'_>, act: &ToolAct) -> Judged {
-    let file = |op, path: &String| {
-        let request = ToolRequest::File {
-            op,
-            path: path.clone(),
-        };
-        Judged::of(engine(facts).evaluate(facts.ctx, &request))
-    };
+    let file = |op, path: &String| Judged::of(self::file(facts, op, path));
     match act {
         ToolAct::Shell {
             command,
             shell,
             cwd,
         } => {
-            let given = facts.ctx.given.as_ref();
-            let products =
-                given.and_then(|given| products::only_products(given, command, dialect_of(*shell)));
-            match products {
-                Some(calls) => {
-                    let ctx = facts.overrides.apply_to_context(facts.ctx);
-                    let from = start_of(facts, &ctx, cwd);
-                    let mut hits = engine(facts).product_files(&ctx, &from, &calls);
-                    hits.extend(calls.hits);
-                    match with_origin(facts, Decision::from_hits(hits)) {
-                        decision if decision.hits.is_empty() => Judged::Allow,
-                        decision => Judged::of(decision),
-                    }
-                }
-                None => Judged::of(with_origin(facts, self::shell(facts, command, *shell, cwd))),
+            let (products, decision) = self::shell(facts, command, *shell, cwd);
+            match with_origin(facts, decision) {
+                decision if products && decision.hits.is_empty() => Judged::Allow,
+                decision => Judged::of(decision),
             }
         }
         ToolAct::Read { path } => file(FileOp::Read, path),
@@ -229,10 +214,76 @@ fn engine(facts: &Facts<'_>) -> ToolRuleEngine {
     ToolRuleEngine::default().with_overrides(facts.overrides.clone())
 }
 
-fn shell(facts: &Facts<'_>, command: &str, shell: Shell, from: &ShellOrigin) -> Decision {
+fn file(facts: &Facts<'_>, op: FileOp, path: &str) -> Decision {
+    let path = path.to_owned();
+    engine(facts).evaluate(facts.ctx, &ToolRequest::File { op, path })
+}
+
+/// 3製品の公開操作だけのコマンドなら、真と一緒に返す。
+fn shell(facts: &Facts<'_>, command: &str, shell: Shell, from: &ShellOrigin) -> (bool, Decision) {
     let ctx = facts.overrides.apply_to_context(facts.ctx);
     let cwd = start_of(facts, &ctx, from);
-    engine(facts).shell(&ctx, command, Some(&cwd), dialect_of(shell))
+    let given = facts.ctx.given.as_ref();
+    let dialect = dialect_of(shell);
+    let products = given.and_then(|given| products::only_products(given, command, dialect));
+    let Some(calls) = products else {
+        let decision = engine(facts).shell(&ctx, command, Some(&cwd), dialect);
+        return (false, decision);
+    };
+    let mut hits = engine(facts).product_files(&ctx, &cwd, &calls);
+    hits.extend(calls.hits);
+    (true, Decision::from_hits(hits))
+}
+
+/// `places` のうち、`act` が中に触れるか、触れたかもしれない場所の番号。`raw` は、届いたままの中身。
+///
+/// 守る場所を決める規則と、同じ規則で見る。別に作ると、断る場所と、値を足す場所が食い違う。
+pub fn touched(
+    ctx: &EvalContext,
+    cwd: Option<&Cwds>,
+    act: &ToolAct,
+    raw: &str,
+    places: &[PathBuf],
+) -> Vec<usize> {
+    let any = |roots: &[PathBuf]| {
+        let ctx = EvalContext {
+            data_roots: roots.into(),
+            ..ctx.clone()
+        };
+        touches(&ctx, cwd, act, raw)
+    };
+    if places.is_empty() || !any(places) {
+        return vec![];
+    }
+    let one = |at: &usize| any(&places[*at..=*at]);
+    (0..places.len()).filter(one).collect()
+}
+
+fn touches(ctx: &EvalContext, cwd: Option<&Cwds>, act: &ToolAct, raw: &str) -> bool {
+    let facts = Facts {
+        ctx,
+        overrides: &RuleOverrides::default(),
+        cwd,
+        mcp: &|_| None,
+        origin: &|_| Ok(()),
+    };
+    let decision = match act {
+        ToolAct::Shell {
+            command,
+            shell,
+            cwd,
+        } => self::shell(&facts, command, *shell, cwd).1,
+        ToolAct::Read { path } => file(&facts, FileOp::Read, path),
+        ToolAct::Search { path } => file(&facts, FileOp::Search, path),
+        ToolAct::Write { path } => file(&facts, FileOp::Write, path),
+        ToolAct::Delete { path } => file(&facts, FileOp::Delete, path),
+        ToolAct::Many(acts) => return acts.iter().any(|act| touches(ctx, cwd, act, raw)),
+        ToolAct::Unknown | ToolAct::Mcp { .. } => {
+            return engine(&facts).evaluate_text(ctx, raw).is_some();
+        }
+        ToolAct::Web { .. } | ToolAct::Inner { .. } => return false,
+    };
+    decision.has_rule(rule::DATA_ACCESS) || decision.has_rule(rule::GUARDED_UNCLEAR)
 }
 
 /// コマンドが始まる場所。
