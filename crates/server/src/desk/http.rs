@@ -32,6 +32,11 @@ const WAIT: Duration = Duration::from_secs(25);
 /// 受け取る本文の大きさ。
 const MOST: usize = 2 << 20;
 
+/// 内部の誤りを、サーバーの記録に残す
+pub fn record_internal(sort: &str) {
+    eprintln!("内部の誤り: {sort}");
+}
+
 pub fn waiting() -> Instant {
     Instant::now() + WAIT
 }
@@ -363,6 +368,13 @@ impl Refused {
         let say = "サーバーの中で誤りが起きた";
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", say)
     }
+
+    /// DBの食い違いと、保存の失敗。相手には同じ文を返し、サーバーの記録にだけ、わけの種類を残す。
+    /// `sort` に、中身、値、場所を入れない
+    pub fn broken(sort: &str) -> Self {
+        record_internal(sort);
+        Self::internal()
+    }
 }
 
 impl From<TurnError> for Refused {
@@ -377,7 +389,7 @@ impl From<TurnError> for Refused {
                 let say = "同じ操作IDで、内容が違う";
                 Self::new(StatusCode::CONFLICT, "op_mismatch", say)
             }
-            TurnError::Mismatch(_) | TurnError::Store(_) => Self::internal(),
+            error @ (TurnError::Mismatch(_) | TurnError::Store(_)) => Self::broken(&error.sort()),
         }
     }
 }
@@ -439,7 +451,9 @@ impl From<OpenError> for Refused {
             // 送れない会話は、ない会話と同じ
             OpenError::NotFound | OpenError::Withheld(_) => Self::not_found("その会話はない"),
             OpenError::Untold => Self::unavailable_because(error.to_string()),
-            OpenError::UnknownKind(_) | OpenError::Resync | OpenError::Store(_) => Self::internal(),
+            OpenError::Store(error) => Self::broken(&error.sort()),
+            OpenError::UnknownKind(_) => Self::broken("Open.UnknownKind"),
+            OpenError::Resync => Self::broken("Open.Resync"),
         }
     }
 }

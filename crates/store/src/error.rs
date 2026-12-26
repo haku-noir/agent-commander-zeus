@@ -94,6 +94,41 @@ impl StoreError {
     }
 }
 
+impl StoreError {
+    /// サーバーの記録に残す、わけの種類。型の名前と、当たった決まりの名前だけ。中身、値、場所は入れない。
+    /// SQLiteの文には値が入り得るので、記号と、決まりの番号だけを取り出す
+    pub fn sort(&self) -> String {
+        let kind = format!("Store.{}", bare(self));
+        match self {
+            Self::Sql(rusqlite::Error::SqliteFailure(failed, message)) => {
+                let rule = message.as_deref().and_then(rule_in).unwrap_or_default();
+                let (code, extended) = (bare(&failed.code), failed.extended_code);
+                format!("{kind}.{code}({extended}) {rule}")
+                    .trim_end()
+                    .to_owned()
+            }
+            Self::Sql(error) => format!("{kind}.{}", bare(error)),
+            Self::Io(error) | Self::CannotRead(error) => format!("{kind}.{:?}", error.kind()),
+            Self::BackupUnusable(fault) => format!("{kind}.{}", bare(fault)),
+            _ => kind,
+        }
+    }
+}
+
+/// 型の、枝の名前だけ。持っている値は出さない
+pub(crate) fn bare(value: &impl std::fmt::Debug) -> String {
+    let shown = format!("{value:?}");
+    let name = shown.chars().take_while(|c| c.is_ascii_alphanumeric());
+    name.collect()
+}
+
+/// 文の中の、決まりの番号（`ACZ-12` の形）
+pub(crate) fn rule_in(text: &str) -> Option<String> {
+    let from = &text[text.find("ACZ-")?..];
+    let digits = from[4..].chars().take_while(char::is_ascii_digit).count();
+    (digits > 0).then(|| from[..4 + digits].to_owned())
+}
+
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
         use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked, NotADatabase};
@@ -102,5 +137,45 @@ impl From<rusqlite::Error> for StoreError {
             Some(NotADatabase) => Self::NotAcz,
             _ => Self::Sql(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use acz_rules::{Broken, ThreadId, TurnNo};
+
+    use super::*;
+    use crate::{Mismatch, TurnError};
+
+    /// 記録に残すのは、種類と決まりの名前だけ。値も、SQLiteの文も出ない
+    #[test]
+    fn the_sort_of_a_fault_carries_no_words() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE t (word TEXT CONSTRAINT \"ACZ-43 架空の秘密\" CHECK (word <> '架空の秘密'))",
+        )
+        .unwrap();
+        let failed = conn.execute("INSERT INTO t VALUES ('架空の秘密')", []);
+        let sorted = StoreError::from(failed.unwrap_err()).sort();
+        assert_eq!(sorted, "Store.Sql.ConstraintViolation(275) ACZ-43");
+
+        let gone = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "架空の場所");
+        assert_eq!(StoreError::from(gone).sort(), "Store.Io.PermissionDenied");
+        let wrong = conn.execute("INSERT INTO 架空の秘密 VALUES (1)", []);
+        let sorted = StoreError::from(wrong.unwrap_err()).sort();
+        assert!(!sorted.contains("架空"), "{sorted}");
+
+        let table = Mismatch::Table("架空の秘密: ACZ-4".into());
+        assert_eq!(TurnError::Mismatch(table).sort(), "Mismatch.Table ACZ-4");
+        let table = Mismatch::Table("架空の秘密".into());
+        assert_eq!(TurnError::Mismatch(table).sort(), "Mismatch.Table");
+        let row = Mismatch::Row("架空の秘密".into());
+        assert_eq!(TurnError::Mismatch(row).sort(), "Mismatch.Row");
+        let two = Broken::TwoSent(TurnNo(3), TurnNo(4));
+        let thread = Mismatch::Thread(ThreadId(7), two);
+        assert_eq!(
+            TurnError::Mismatch(thread).sort(),
+            "Mismatch.Thread.TwoSent"
+        );
     }
 }

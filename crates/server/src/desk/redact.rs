@@ -11,7 +11,7 @@ use acz_store::{Look, RedactError, Redacted, Secrets, StoreError, Ulid, Wish};
 use axum::Router;
 use axum::routing::post;
 
-use super::http::{Hub, Json, Quiet, Refused, Terminal, blocking};
+use super::http::{Hub, Json, Quiet, Refused, Terminal, blocking, record_internal};
 
 pub fn router() -> Router<Hub> {
     Router::new().route(REDACT_PATH, post(redact))
@@ -43,15 +43,27 @@ fn named(memory: Held) -> Memory {
     }
 }
 
+/// 保存の失敗は、呼んだ側に決まった文で返るので、記録にわけの種類を残す
+fn record(error: &StoreError) {
+    if error.code() == "internal" {
+        record_internal(&error.sort());
+    }
+}
+
 impl Eraser for ByRunner<'_> {
     fn look(&mut self, secrets: &Secrets) -> Result<(Look, Memory), RedactError> {
         let looked = self.runner.look_for(secrets).map_err(|_| self.stop())?;
-        let (look, memory) = looked?;
+        let (look, memory) = looked.inspect_err(record)?;
         Ok((look, named(memory)))
     }
 
     fn redact(&mut self, wish: Wish) -> Result<(Option<Redacted>, Memory), RedactError> {
-        let cleared = self.runner.redact(wish).map_err(|_| self.stop())??;
+        let cleared = self.runner.redact(wish).map_err(|_| self.stop())?;
+        let cleared = cleared.inspect_err(|why| {
+            if let RedactError::Store(error) = why {
+                record(error);
+            }
+        })?;
         Ok((cleared.done, named(cleared.memory)))
     }
 }
