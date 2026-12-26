@@ -20,9 +20,14 @@ fn tell(info: &PanicHookInfo<'_>) {
     let _ = writeln!(std::io::stderr(), "内部の異常{at}");
 }
 
+/// このプロセスの異常の文を出さず、起きた所だけを書く。サーバーは、初めに呼ぶ
+pub fn quiet_panics() {
+    set_hook(Box::new(tell));
+}
+
 /// `run` を行う。異常に終わったら、`internal` で断る。
 pub fn guarded(args: &[String], run: impl FnOnce() -> ExitCode) -> ExitCode {
-    set_hook(Box::new(tell));
+    quiet_panics();
     if let Ok(done) = catch_unwind(AssertUnwindSafe(run)) {
         return done;
     }
