@@ -15,7 +15,9 @@ use acz_rules::{
 use acz_server::desk::materials::FromPeers;
 use acz_server::desk::peers::{Peers, Product, Setup};
 use acz_server::desk::sources::{Ask, Both, Sources};
-use acz_store::{Answer, Checked, GivenItem, How, Letter, Programs, Records, Ulid, With};
+use acz_store::{
+    Answer, Checked, GivenItem, How, Letter, NewSession, Programs, Records, SendWith, Ulid, With,
+};
 use serde_json::{Value, json};
 
 use common::Desk;
@@ -32,6 +34,7 @@ struct Place {
     peer: ThreadId,
     sources: Sources,
     conf: PathBuf,
+    session: Option<Ulid>,
 }
 
 fn data(data: Value) -> Value {
@@ -92,7 +95,9 @@ impl Place {
             peer,
             sources,
             conf,
+            session: None,
         };
+        place.begin_session();
         place.ask("急がない", Some((TASK.into(), 2)));
         place.prepare();
         place
@@ -147,6 +152,10 @@ impl Place {
         };
         let with = With {
             records: Some((TurnNo(turn), records)),
+            sending: Some(SendWith {
+                session: self.session,
+                ..SendWith::default()
+            }),
             ..With::default()
         };
         let mut token = None;
@@ -170,12 +179,33 @@ impl Place {
         script(&self.conf, "wmh", says);
     }
 
+    /// 新しいSessionを始め、続けるものにする。
+    fn begin_session(&mut self) -> Ulid {
+        let place = format!(
+            "SELECT workspace_id FROM threads WHERE id = '{}'",
+            Ulid::from_number(self.peer.0)
+        );
+        let new = NewSession {
+            thread: self.peer,
+            provider: "claude".into(),
+            name: None,
+            workspace: self.desk.one(&place).parse().unwrap(),
+            profile: None,
+            shared: None,
+            local: None,
+        };
+        let session = self.desk.writer.start_session(&new).unwrap();
+        self.session = Some(session);
+        session
+    }
+
     fn read_within(&self, wants: Wants, limit: Duration) -> Both {
         self.sources.read(
             &Ask {
                 thread: self.peer,
                 provider: "claude",
                 wants,
+                session: self.session,
                 until: Instant::now() + limit,
                 task: None,
             },
@@ -398,4 +428,65 @@ fn a_task_of_an_older_request_is_not_the_work_now() {
     });
     place.prepare();
     assert!(place.read(Wants::All).task.is_none());
+}
+
+/// もう渡したかは、続けるSessionの中で数える。前のSessionで渡したものは、新しいSessionは知らない。前のSessionへ戻れば、
+/// そこで渡した分で数える
+#[test]
+fn what_was_given_is_counted_in_the_session_that_goes_on() {
+    let mut place = Place::new(&usual(), &known());
+    let first = place.session;
+    let task = format!("{TASK}@2");
+    let token = place.sent(1, &[("task", &task), ("knowledge", "kbp:knowledge/K1@1")]);
+    place.step(Op::Complete {
+        tokens: vec![token],
+        unread: vec![],
+    });
+    let second = place.begin_session();
+    place.ask("別の依頼", Some((TASK.into(), 2)));
+    place.prepare();
+    let both = place.read(Wants::Changed);
+    assert_eq!(told(&both).0, task);
+    assert_eq!(references(&both).len(), 2);
+    // 読めなかったときに示すものは、会話の全体から探す
+    place.wmh(&json!({ "brief": { "raw": "" } }));
+    let both = place.read(Wants::Changed);
+    let Some(Err(unread)) = &both.task else {
+        panic!("{:?}", both.task);
+    };
+    assert_eq!(unread.last.as_ref().unwrap().what.reference, task);
+    place.wmh(&usual());
+    place.sent(2, &[("knowledge", "kbp:knowledge/K2@1")]);
+    let both = place.read(Wants::Changed);
+    assert_eq!(told(&both).0, task, "このSessionには、まだ渡していない");
+    assert_eq!(references(&both), ["kbp:knowledge/K1@1"]);
+
+    place.session = first;
+    let both = place.read(Wants::Changed);
+    assert!(both.task.is_none(), "{:?}", both.task);
+    assert_eq!(references(&both), ["kbp:knowledge/K2@1"]);
+    assert_ne!(first, Some(second));
+}
+
+/// 下書きには、まだ版がない。「0版」と言わない
+#[test]
+fn a_draft_is_not_called_version_zero() {
+    let mut place = Place::new(&usual(), &known());
+    let token = place.sent(1, &[]);
+    place.step(Op::Complete {
+        tokens: vec![token],
+        unread: vec![],
+    });
+    place.ask("下書きを見て", Some((TASK.into(), 0)));
+    place.prepare();
+    let (_, words) = told(&place.read(Wants::All));
+    assert!(words.contains("依頼したときは下書き、今は2版"), "{words}");
+    let mut draft = brief(1);
+    draft["data"]["ref"] = json!(TASK);
+    place.wmh(&json!({ "brief": draft, "task check": data(json!({ "missing": [] })) }));
+    let (reference, words) = told(&place.read(Wants::All));
+    assert_eq!(reference, TASK);
+    assert!(!words.contains("版"), "{words}");
+    place.wmh(&json!({ "brief": { "error": ["withheld", "x"], "exit": 1 } }));
+    assert_eq!(told(&place.read(Wants::All)).0, TASK);
 }

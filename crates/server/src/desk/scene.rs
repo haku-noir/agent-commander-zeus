@@ -281,6 +281,7 @@ impl Scene for TalkScene {
             thread: who,
             provider: &provider,
             wants: wanted(scene).work,
+            session: held,
             until: Instant::now() + LIMIT,
             task: None,
         };

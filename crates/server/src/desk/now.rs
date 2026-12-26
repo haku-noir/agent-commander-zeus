@@ -67,6 +67,7 @@ fn work(
         thread: me,
         provider,
         wants: Wants::All,
+        session: None,
         until: Instant::now() + LIMIT,
         task: None,
     };

@@ -15,7 +15,7 @@ use axum::routing::post;
 use super::agents::{Acting, Agent, Asked};
 use super::changes::thread;
 use super::http::{Body, Hub, Json, Refused};
-use super::materials::{SeenTask, task_reference};
+use super::materials::{SeenTask, at_version, task_reference, version_name};
 
 // ── 口 ──
 
@@ -421,17 +421,17 @@ fn task_words(input: &InputText, task: &AboutTask) -> String {
         reference, asked, ..
     } = task;
     if input.kind == "request" {
-        return format!(
-            "Task：{reference}@{asked}（今の内容は「今の仕事」にある。本文は、その補足）"
-        );
+        let reference = at_version(reference, *asked);
+        return format!("Task：{reference}（今の内容は「今の仕事」にある。本文は、その補足）");
     }
     let now = match task.now {
         Some(now) if now == *asked => "今も同じ".into(),
-        Some(now) => format!("今は{now}版"),
+        Some(now) => format!("今は{}", version_name(now)),
         // 送った側が返すときと、WMHに尋ねられなかったとき
         None => "今の版は、確かめていない".into(),
     };
-    format!("Task：{reference}（依頼したときは{asked}版、{now}）")
+    let asked = version_name(*asked);
+    format!("Task：{reference}（依頼したときは{asked}、{now}）")
 }
 
 #[cfg(test)]
@@ -533,6 +533,27 @@ mod tests {
             ..about("request", true)
         };
         assert!(words(&input("request", Some("x"), Some(confirm))).contains("--as question"));
+    }
+
+    /// 下書きには、まだ版がない。「0版」と言わない
+    #[test]
+    fn a_draft_task_has_no_version_in_words() {
+        let say = |kind: &str, asked, now| {
+            let task = AboutTask {
+                reference: "wmh:task/1".into(),
+                asked,
+                now,
+            };
+            let about = About {
+                task: Some(task),
+                ..about("request", kind == "request")
+            };
+            words(&input(kind, Some("本文"), Some(about)))
+        };
+        assert!(say("request", 0, None).contains("Task：wmh:task/1（今の内容"));
+        assert!(say("request", 2, None).contains("Task：wmh:task/1@2（今の内容"));
+        assert!(say("reply", 0, Some(0)).contains("依頼したときは下書き、今も同じ"));
+        assert!(say("reply", 0, Some(1)).contains("依頼したときは下書き、今は1版"));
     }
 
     /// 送れないものがあることは、ほかの、利用者を待つわけと、見分けられない

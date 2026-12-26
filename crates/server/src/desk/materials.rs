@@ -63,7 +63,7 @@ fn value(ai: &Value) -> Checked {
 fn withheld(task: &OpenTask) -> Read<Task> {
     Read {
         what: Task {
-            reference: format!("{}@{}", task.reference, task.asked),
+            reference: at_version(&task.reference, task.asked),
             title: String::new(),
             parts: vec![],
             unchecked: None,
@@ -83,10 +83,15 @@ impl Source for FromPeers {
             Err(why) => return nothing(why),
         };
         let found = self.read(|reader| {
-            let given = reader.given_task(ask.thread, &open.reference)?;
-            Ok((given, reader.thread_actor(ask.thread)?))
+            let given = |session| reader.given_task(ask.thread, &open.reference, session);
+            // 続けるSessionが覚えているのは、そこへ渡したものだけ
+            let here = match ask.session {
+                Some(session) if ask.wants == Wants::Changed => given(Some(session))?,
+                _ => None,
+            };
+            Ok((given(None)?, here, reader.thread_actor(ask.thread)?))
         });
-        let (given, actor) = match found {
+        let (given, here, actor) = match found {
             Ok(found) => found,
             Err(why) => return nothing(why),
         };
@@ -122,13 +127,14 @@ impl Source for FromPeers {
             return unread("WMHのTaskの答えを読めない".into());
         };
         let is_same = |given: &GivenTask| given.reference == read.what.reference;
-        if ask.wants == Wants::Changed && given.as_ref().is_some_and(is_same) {
+        if here.as_ref().is_some_and(is_same) {
             return None;
         }
         let lacking = call(&["task", "check", &open.reference]);
         read.what.parts.extend(lacking_part(lacking));
         if let Some(version) = version_of(&read.what.reference).filter(|now| *now != open.asked) {
-            let text = format!("依頼したときは{}版、今は{version}版", open.asked);
+            let (asked, now) = (version_name(open.asked), version_name(version));
+            let text = format!("依頼したときは{asked}、今は{now}");
             read.what.parts.insert(0, part("版", text, true));
         }
         Some(Ok(read))
@@ -187,8 +193,10 @@ impl FromPeers {
             },
         );
         let reply = reply.map_err(|failed| failed.why().to_owned())?;
-        let known = match ask.wants {
-            Wants::Changed => self.read(|reader| reader.given_knowledge(ask.thread))?,
+        let known = match ask.session {
+            Some(session) if ask.wants == Wants::Changed => {
+                self.read(|reader| reader.given_knowledge(ask.thread, session))?
+            }
             _ => vec![],
         };
         matched(&reply, &known)
@@ -220,6 +228,22 @@ fn part(title: &str, text: String, keep: bool) -> TaskPart {
         title: title.into(),
         text,
         keep,
+    }
+}
+
+/// 依頼に残した版の名前。下書きには、まだ版がない
+pub(super) fn version_name(version: i64) -> String {
+    match version {
+        0 => "下書き".into(),
+        version => format!("{version}版"),
+    }
+}
+
+/// 版を付けた参照。下書きなら、付けない
+pub(super) fn at_version(reference: &str, version: i64) -> String {
+    match version {
+        0 => reference.into(),
+        version => format!("{reference}@{version}"),
     }
 }
 

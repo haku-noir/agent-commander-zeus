@@ -385,6 +385,7 @@ fn a_task_and_knowledge_reach_the_receiver_and_its_records_say_where() {
             thread: ThreadId(peer.parse::<Ulid>().unwrap().number()),
             provider: "claude",
             wants: Wants::All,
+            session: None,
             until: began + LIMIT_OF_ONE,
             task: None,
         };
