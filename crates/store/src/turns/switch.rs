@@ -196,10 +196,12 @@ impl Reader {
             return Ok(None);
         };
         let sql = "SELECT number FROM turns WHERE thread_id = ?1 AND state = 'waiting'
-                   ORDER BY number LIMIT 1";
-        let mut read = self.conn.prepare_cached(sql)?;
-        let next: Option<i64> = read.query_row([id(who.0)], |row| row.get(0)).optional()?;
-        if let Some(next) = next.filter(|_| found.goes()) {
+                   ORDER BY number";
+        let waiting: Vec<i64> = rows(&self.conn, sql, [id(who.0)], |row| row.get(0))?;
+        for next in waiting {
+            if !found.goes() {
+                break;
+            }
             let turn = TurnNo(next.cast_unsigned());
             let before = self.before_sending(who, turn, to, Again::All, None)?;
             found.waiting = before.denied || !before.unsendable.is_empty();

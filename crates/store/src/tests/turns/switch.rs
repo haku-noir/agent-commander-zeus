@@ -343,6 +343,22 @@ fn a_talk_is_switched_unasked_only_when_everything_can_be_sent() {
     assert!(with_secret.view.blocked.is_empty() && !with_secret.goes());
     assert!(!writer.switch_for_limit(A, turn, &with_secret).unwrap());
     assert_eq!(place.one(provider), "claude");
+    // 待ちのTurnが二つあり、後の方だけが渡せないとき
+    let me = Ulid::from_number(A.0);
+    place.raw(&format!(
+        "INSERT INTO turns (thread_id, number, state, created_at) VALUES ('{me}', 3, 'waiting', 'x');
+         INSERT INTO turn_inputs (id, thread_id, turn, kind, from_thread, message_id, written_turn,
+                 written_reads, created_at)
+             SELECT printf('%026d', 777), thread_id, 3, kind, from_thread, message_id, written_turn,
+                 written_reads, created_at
+             FROM turn_inputs WHERE thread_id = '{me}' AND kind = 'notice';
+         UPDATE turn_inputs SET withdrawn_at = 'x'
+             WHERE thread_id = '{me}' AND turn = 2 AND kind = 'notice'"
+    ));
+    let first = Reader::open(&place.root).unwrap();
+    let first = first.before_sending(A, TurnNo(2), "codex", Again::All, None);
+    assert!(first.unwrap().unsendable.is_empty());
+    assert!(!unasked(&place).goes());
 
     place.raw(
         "UPDATE given_items SET enforced_ai = '{\"all\":\"allow\"}' WHERE thread_id LIKE '%2'",
