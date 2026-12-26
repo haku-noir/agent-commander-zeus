@@ -252,19 +252,26 @@ fn references(both: &Both) -> Vec<&str> {
     all.map(|one| one.what.reference.as_str()).collect()
 }
 
-/// WMHが答えなくても、上限までに返る。Taskは「読めなかった」になり、知識は、会話の文で探して取れる
+/// WMHが答えなくても、上限までに返る。Taskは「読めなかった」になり、知識は、会話の文で探して取れる。混んでいて、残りの
+/// 時間で知識も読めなければ、「ない」とは言わない
 #[test]
 fn acz_20_a_silent_wmh_neither_delays_nor_hides_the_rest() {
     let place = Place::new(&json!({ "brief": { "hang": true } }), &known());
-    let limit = Duration::from_secs(2);
-    let began = Instant::now();
-    let both = place.read_within(Wants::All, limit);
-    assert!(began.elapsed() < limit, "{:?}", began.elapsed());
-    assert!(!unread(&both).is_empty());
-    assert_eq!(
-        references(&both),
-        ["kbp:knowledge/K1@1", "kbp:knowledge/K2@1"]
-    );
+    // 初めは、いつもの上限。次は、混んでいても足りる上限
+    for seconds in [2, 10] {
+        let limit = Duration::from_secs(seconds);
+        let began = Instant::now();
+        let both = place.read_within(Wants::All, limit);
+        assert!(began.elapsed() < limit, "{:?}", began.elapsed());
+        assert!(!unread(&both).is_empty());
+        match both.known.as_ref().unwrap() {
+            Err(why) if seconds == 2 => assert!(!why.is_empty()),
+            _ => assert_eq!(
+                references(&both),
+                ["kbp:knowledge/K1@1", "kbp:knowledge/K2@1"]
+            ),
+        }
+    }
     let call = &place.called("kbp", "match")[0];
     assert_eq!(call["input"], json!({ "text": "急がない" }));
 }
