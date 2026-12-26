@@ -2,14 +2,17 @@
 #![allow(dead_code)]
 
 pub mod live;
+pub mod wmh;
 
 use std::path::{Path, PathBuf};
 
 use acz_fake_provider::harness::Folder;
 use acz_provider_traits::ShellOrigin;
-use acz_provider_traits::link::{Ask as Question, AskId, Item, Permission, Shell, ToolAct};
+use acz_provider_traits::link::{
+    Ask as Question, AskId, EnvVars, Item, Permission, Shell, ToolAct,
+};
 use acz_rules::{Act, Op, Source, ThreadId, TurnSet};
-use acz_runner::{Gate, Heard, Ruling};
+use acz_runner::{Gate, Heard, OpenAs, Ruling};
 use acz_server::desk::Here;
 use acz_server::desk::gate::RuleGate;
 use acz_store::{
@@ -194,7 +197,21 @@ impl Desk {
     }
 
     pub fn open(&self, resumed: bool) {
-        self.gate.hear(self.who, Heard::Opened { resumed });
+        let reader = Reader::open(&DataRoot::new(self.data.clone()).unwrap()).unwrap();
+        let facts = reader.gate_facts(self.who).unwrap().unwrap();
+        let given = self.here.given(self.who, "claude", facts.actor.as_deref());
+        let open = &OpenAs {
+            env: EnvVars::new(given),
+            cwd: self.work.clone(),
+            provider: "claude".into(),
+            model: None,
+            effort: None,
+            instructions: None,
+            writable: vec![],
+            web_search: false,
+            stamp: String::new(),
+        };
+        self.gate.hear(self.who, Heard::Opened { resumed, open });
     }
 
     pub fn answer_ended(&self) {

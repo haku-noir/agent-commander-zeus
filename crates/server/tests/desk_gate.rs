@@ -299,3 +299,28 @@ fn a_place_told_by_the_provider_is_used() {
 fn shell_location_db() -> &'static str {
     "echo x > ../../app-data/main.sqlite3"
 }
+
+/// ACZ-28：応答の途中で担当を付けても、動いているCLIの名乗りは、開いたときのまま。許可も、それで判断する。開き直すと、
+/// 新しい担当になる
+#[test]
+fn acz_28_a_running_cli_is_judged_by_what_it_was_given() {
+    let desk = Desk::with(|here| here.connected = vec!["wmh", "kbp"]);
+    let actor = "wmh:actor/00000000000000000000000007";
+    let own = format!("acz:thread/{}", acz_store::Ulid::from_number(desk.who.0));
+    let named = |name: &str| shell(&format!("wmh task list --as {name}"));
+    let for_kbp = |name: &str| shell(&format!("KBP_ACTOR={name} kbp search x"));
+    let before = |desk: &Desk| {
+        assert_eq!(desk.rule(&named(actor)), Deny);
+        assert_eq!(desk.rule(&for_kbp(actor)), Deny);
+        assert_ne!(desk.rule(&for_kbp(&own)), Deny);
+    };
+    before(&desk);
+    desk.sql(&format!(
+        "INSERT INTO thread_actors (thread_id, actor, attached_at) SELECT id, '{actor}', 'x' FROM threads"
+    ));
+    before(&desk);
+    desk.open(true);
+    assert_ne!(desk.rule(&named(actor)), Deny);
+    assert_ne!(desk.rule(&for_kbp(actor)), Deny);
+    assert_eq!(desk.rule(&for_kbp(&own)), Deny);
+}

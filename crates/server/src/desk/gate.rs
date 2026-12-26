@@ -13,7 +13,7 @@ use std::time::Duration;
 use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Ask, ToolAct};
 use acz_rules::{OriginRefusal, ThreadId, TurnNo, proxy_origin};
-use acz_runner::{Gate, Heard, Ruling};
+use acz_runner::{Gate, Heard, OpenAs, Ruling};
 use acz_store::{ApprovalKind, GateFacts, Reader, Ulid};
 use acz_tool_rules::{
     ApprovalMode, AskKind, Cwds, EvalContext, Facts, Given, Judged, McpClass, NoPushList, Origin,
@@ -32,6 +32,8 @@ struct Inner {
     here: Here,
     reader: Mutex<Reader>,
     shells: Mutex<HashMap<ThreadId, ShellLocation>>,
+    /// 動いているCLIに、実際に渡したもの
+    opened: Mutex<HashMap<ThreadId, OpenAs>>,
 }
 
 fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -52,6 +54,7 @@ impl RuleGate {
             here,
             reader: Mutex::new(reader),
             shells: Mutex::default(),
+            opened: Mutex::default(),
         }))
     }
 }
@@ -72,8 +75,9 @@ impl Gate for RuleGate {
     fn hear(&self, who: ThreadId, heard: Heard<'_>) {
         let mut shells = locked(&self.0.shells);
         match heard {
-            Heard::Opened { resumed } => {
+            Heard::Opened { resumed, open } => {
                 drop(shells);
+                locked(&self.0.opened).insert(who, open.clone());
                 let facts = locked(&self.0.reader).gate_facts(who);
                 // 読めなければ追わない。現在地の分からないコマンドとして判断する
                 if let Ok(Some(facts)) = facts {
@@ -96,7 +100,10 @@ impl Gate for RuleGate {
                     shell.answer_ended();
                 }
             }
-            Heard::Closed => drop(shells.remove(&who)),
+            Heard::Closed => {
+                shells.remove(&who);
+                locked(&self.0.opened).remove(&who);
+            }
         }
     }
 }
@@ -119,7 +126,14 @@ impl Inner {
     fn context(&self, who: ThreadId, facts: &GateFacts) -> EvalContext {
         let here = &self.here;
         let provider = facts.provider.as_deref().unwrap_or_default();
-        let mut given = here.given(who, provider, facts.actor.as_deref());
+        // 担当は、応答の途中で付くことがある。動いているCLIは、開いたときの名乗りのまま
+        let opened = locked(&self.opened).get(&who).map(|open| {
+            let all = open.env.iter();
+            all.map(|(name, value)| (name.into(), value.into()))
+                .collect()
+        });
+        let mut given: Vec<(String, String)> =
+            opened.unwrap_or_else(|| here.given(who, provider, facts.actor.as_deref()));
         given.push((acz_cli::ENV_TOKEN.into(), String::new()));
         let given = given.iter().map(|(n, v)| (n.as_str(), v.as_str()));
         let names = ["cosmos.toml", "acz.toml", "wmh.toml", "kbp.toml"];
