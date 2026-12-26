@@ -700,6 +700,48 @@ pub(crate) fn source_now(
     }
 }
 
+/// 会話 `here` が、自分のTurnか、自分の書いた依頼と返信を読んだときの、読んだものの値。会話自身の値は入れない。
+/// 自分のものでなければ `None`
+pub(crate) fn read_of_own(
+    conn: &Connection,
+    here: &str,
+    reference: &str,
+) -> Result<Option<Visibility>, StoreError> {
+    let (first, last) = match acz(reference) {
+        Some(Inside::Message(id)) => {
+            let sql = "SELECT 1 FROM messages WHERE id = ?1 AND from_thread = ?2";
+            let mine = conn.prepare_cached(sql)?.exists([id, here])?;
+            return mine.then(|| letter(conn, id, here)).transpose();
+        }
+        Some(Inside::Turns(thread, first, last)) if thread == here => (first, last),
+        // 会話だけの参照と、たどらない広い範囲
+        None if reference
+            .strip_prefix("acz:thread/")
+            .and_then(|rest| rest.strip_prefix(here))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('#')) =>
+        {
+            (0, i64::MAX.cast_unsigned())
+        }
+        _ => return Ok(None),
+    };
+    let range = params![here, first.cast_signed(), last.cast_signed()];
+    let sql = "SELECT DISTINCT ai FROM turns
+               WHERE thread_id = ?1 AND number BETWEEN ?2 AND ?3 AND answer_order IS NOT NULL";
+    let mut find = conn.prepare_cached(sql)?;
+    let found = find.query_map(range, |row| Ok(read(row.get(0)?)))?;
+    let found = found.map(|one| Ok(one?.unwrap_or_else(closed)));
+    let mut all = found.collect::<Result<Vec<_>, StoreError>>()?;
+    // まだ送っていないTurnは、届いた入力の値
+    let sql = "SELECT number FROM turns
+               WHERE thread_id = ?1 AND number BETWEEN ?2 AND ?3 AND answer_order IS NULL";
+    let mut find = conn.prepare_cached(sql)?;
+    let waiting = find.query_map(range, |row| row.get::<_, i64>(0))?;
+    for turn in waiting.collect::<Result<Vec<_>, _>>()? {
+        all.extend(inputs_of(conn, here, turn)?);
+    }
+    Ok(Some(combine(&all)))
+}
+
 /// `own` が、`now` の禁じるものを、もうすべて禁じているか
 pub(crate) fn covers(own: &Visibility, now: &Visibility) -> bool {
     own.and(now) == *own

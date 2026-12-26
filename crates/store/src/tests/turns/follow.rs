@@ -29,7 +29,7 @@ fn reread(writer: &mut Writer, who: ThreadId, turn: u64, ai: &str) {
     change(writer, &sql);
 }
 
-fn set(writer: &mut Writer, who: ThreadId, ai: &str) -> String {
+pub(super) fn set(writer: &mut Writer, who: ThreadId, ai: &str) -> String {
     let op = Ulid::from_number(new_id(writer));
     set_as(writer, op, who, ai)
 }
@@ -49,7 +49,7 @@ fn set_as(writer: &mut Writer, op: Ulid, who: ThreadId, ai: &str) -> String {
 }
 
 /// 会話から抜くTurnを決めて送り、受領まで進める。切替の後の形
-fn answering_without(writer: &mut Writer, who: ThreadId, turns: &[u64]) -> Token {
+pub(super) fn answering_without(writer: &mut Writer, who: ThreadId, turns: &[u64]) -> Token {
     let prep = prepare(writer, who);
     let left_out: TurnSet = turns.iter().copied().map(TurnNo).collect();
     let op = |new: &mut crate::Fresh<'_, '_>| Op::Commit {
@@ -101,7 +101,7 @@ fn told(place: &Place) -> Vec<(u128, i64, Option<String>)> {
     rows.unwrap().map(Result::unwrap).collect()
 }
 
-fn now(place: &Place, who: ThreadId, turn: i64) -> String {
+pub(super) fn now(place: &Place, who: ThreadId, turn: i64) -> String {
     let conn = place.direct();
     let all = Known::read(&conn).unwrap();
     all.turn(&thread(who), turn).unwrap().to_string()
@@ -277,6 +277,109 @@ fn an_answer_in_the_next_talk_is_followed_from_the_asker() {
     assert_eq!(stored(&place, B, 1), NEITHER);
     let all = Computed::read(&place.direct()).unwrap();
     assert_eq!(all.turn(&thread(B), 1).to_string(), NEITHER);
+}
+
+/// 担当を続けた後に、前の会話で読んだ資料が厳しくなっても、続きの会話が受け取ったものすべてに伝わる。まだ何も読んで
+/// いなければ、写した現在地を、送れない相手に渡さない
+#[test]
+fn acz_24_what_the_former_talk_read_is_followed_in_the_next_talk() {
+    use super::actors::seated;
+    use super::succeed::{self, go};
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Way {
+        Answer,
+        Note,
+        Reply,
+        Request,
+        Unread,
+    }
+    for way in [
+        Way::Answer,
+        Way::Note,
+        Way::Reply,
+        Way::Request,
+        Way::Unread,
+    ] {
+        let place = seated();
+        place.raw(
+            r#"INSERT INTO profile_versions SELECT profile_id, 3, '', '', '{}',
+                   '{"instruct":["same_workspace"],"contact":["same_workspace"]}', '[]', '{}', 'x'
+                   FROM profile_versions WHERE version = 2"#,
+        );
+        follow::limit(Some(100));
+        let mut writer = place.open().unwrap();
+        say(&mut writer, A, "始めて");
+        let mine = answering(&mut writer, A);
+        add(&mut writer, A, 1, vec![opened("wmh:task/1", Some(OPEN))]);
+        let asked = (way == Way::Answer).then(|| question(&mut writer, A).unwrap());
+        if way == Way::Reply {
+            let id = MessageId(number(ask(&mut writer, A, 1, 1, B).parse().unwrap()));
+            let theirs = answering(&mut writer, B);
+            let reply = MessageOp::Reply {
+                id,
+                by: B,
+                answer: ReplyAs::Result,
+                lacking: false,
+            };
+            run(&mut writer, Ask::Message(reply), &letter(1, "結果")).unwrap();
+            complete(&mut writer, B, theirs);
+        }
+        if way == Way::Request {
+            // Aに頼まれたBが、別の依頼を返してくる
+            ask(&mut writer, A, 1, 1, B);
+            let theirs = answering(&mut writer, B);
+            ask(&mut writer, B, 1, 0, A);
+            complete(&mut writer, B, theirs);
+        }
+        if matches!(way, Way::Note | Way::Unread) {
+            place.raw(
+                r#"INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at)
+                   VALUES (printf('%026d', 1), 1, '{"goal":[{"id":1,"text":"並べる"}],"last":1}', 'agent', 1, 1, 5, 'x')"#,
+            );
+        }
+        complete(&mut writer, A, mine);
+        let (by, unwritten) = (Stopper::User, None);
+        op(&mut writer, A, Op::Stop { by, unwritten });
+        let next = go(&mut writer, 950, &succeed::ask(true, None)).unwrap();
+        if let Some(asked) = asked {
+            writer.reply_question(asked, Some("甲")).unwrap();
+        }
+        let before = |to: &str| {
+            let reader = Reader::open(&place.root).unwrap();
+            let again = crate::Again::Note;
+            reader
+                .before_sending(next, TurnNo(1), to, again, None)
+                .unwrap()
+        };
+        if matches!(way, Way::Note | Way::Unread) {
+            say(&mut writer, next, "続けて");
+        }
+        if way == Way::Unread {
+            assert!(before("codex").note.is_some());
+            reread(&mut writer, A, 1, NO_CODEX);
+            let found = before("codex");
+            assert!(found.note.is_none() && found.note_withheld);
+            assert!(before("claude").note.is_some());
+            continue;
+        }
+        answering(&mut writer, next);
+        if way == Way::Note {
+            let note = before("claude").note.unwrap().given(next);
+            let former = format!("acz:thread/{}#turn=1", thread(A));
+            assert_eq!(note.reference.as_deref(), Some(former.as_str()));
+            add(&mut writer, next, 1, vec![note]);
+        }
+        let me = succeed::ids(next);
+        let value = format!("SELECT ai FROM turns WHERE thread_id = '{me}' AND number = 1");
+        assert_eq!(place.one(&value), OPEN, "{way:?}");
+        reread(&mut writer, A, 1, NO_CODEX);
+        while writer.follow_on().unwrap() {}
+        assert_eq!(place.one(&value), NO_CODEX, "{way:?}");
+        let told = format!(
+            "SELECT group_concat(first_turn) FROM changes WHERE type = 'visibility' AND thread_id = '{me}'"
+        );
+        assert_eq!(place.one(&told), "1", "{way:?}");
+    }
 }
 
 /// 引き継ぎ文は、自分の会話を参照で指す。抜いたTurnを指していても伝わり、会話自身の値は、緩めれば戻る
