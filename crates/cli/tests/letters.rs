@@ -248,18 +248,7 @@ fn a_wrong_thread_call_is_refused_before_it_is_asked() {
     let calls: [(&[&str], &str); 10] = [
         (&["start", "--body", "x"], "invalid_input"),
         (&["start", "--profile", "担当"], "invalid_input"),
-        (
-            &[
-                "start",
-                "--profile",
-                "担当",
-                "--body",
-                "x",
-                "--actor",
-                "new",
-            ],
-            "unsupported",
-        ),
+        (&["start-without-actor"], "invalid_input"),
         (
             &["start", "--profile", "担当", "x", "--body", "x"],
             "invalid_input",

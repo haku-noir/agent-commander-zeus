@@ -258,6 +258,8 @@ pub struct GateFacts {
     /// 会話の作業フォルダ
     pub place: String,
     pub provider: Option<String>,
+    /// 今の担当。会話を開くときも、これを名乗らせる
+    pub actor: Option<String>,
     pub approval_mode: Option<String>,
     /// 今のプロバイダに送れない場所（`path_rules`）
     pub guarded: Vec<String>,
@@ -855,6 +857,7 @@ impl Reader {
             no_push: places("r.push_policy = 'deny' OR r.audience = 'local'")?,
             frozen: places("r.frozen_at IS NOT NULL")?,
             provider,
+            actor: super::actors::current(&self.conn, &id(who.0))?,
         }))
     }
 

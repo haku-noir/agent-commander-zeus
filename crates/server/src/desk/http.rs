@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use acz_rules::{Refusal, Rule};
 use acz_runner::NotClosed;
-use acz_store::{ChangeError, OpenError, Remote, StoreError, TurnError, Ulid};
+use acz_store::{ActorRefusal, ChangeError, OpenError, Remote, StoreError, TurnError, Ulid};
 use axum::body::to_bytes;
 use axum::extract::{FromRequest, FromRequestParts, Query, Request, State};
 use axum::http::request::Parts;
@@ -400,7 +400,27 @@ impl From<ChangeError> for Refused {
             }
             ChangeError::Stale => Self::conflict(error.to_string()),
             ChangeError::Note(why) => super::screens::note_refusal(&why),
+            ChangeError::Actor(why) => why.into(),
             ChangeError::Store(error) => error.into(),
+        }
+    }
+}
+
+impl From<ActorRefusal> for Refused {
+    fn from(why: ActorRefusal) -> Self {
+        let say = why.to_string();
+        match why {
+            ActorRefusal::NotConnected => {
+                Self::new(StatusCode::NOT_IMPLEMENTED, "unsupported", say)
+            }
+            ActorRefusal::NoUser => Self::needs(&["user_actor"], say),
+            ActorRefusal::Unknown => Self::not_found(say),
+            ActorRefusal::NotYours => Self::not_permitted(say),
+            ActorRefusal::NoRegistrar
+            | ActorRefusal::InUse
+            | ActorRefusal::AlreadyBound
+            | ActorRefusal::Unsettled
+            | ActorRefusal::NotOffered => Self::blocked(say),
         }
     }
 }

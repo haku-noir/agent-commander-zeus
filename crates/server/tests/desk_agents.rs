@@ -108,6 +108,7 @@ fn stage() -> (Stage, [String; 3]) {
         push_grant: Duration::from_secs(3600),
         connected: vec![],
         sources: Default::default(),
+        registrar: Default::default(),
     };
     let shared = Shared::of(&house.at("bin/git-remote-acz"), "");
     let writer = Writer::open(&house.root, SystemSource).unwrap();

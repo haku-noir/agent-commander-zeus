@@ -7,11 +7,12 @@
 //! `desk/agents.rs`）。値の計算が長く、保存を待たせるため。
 
 use acz_rules::{
-    Denied, MessageId, MessageKind, MessageOp, Op, Permit, Range, Reach, Refusal, Rule, StartPlace,
-    Stopper, ThreadId, TurnNo, needed_to_send,
+    BindScene, Chooser, Denied, MessageId, MessageKind, MessageOp, Op, Permit, Range, Reach,
+    Refusal, Rule, StartPlace, Stopper, ThreadId, TurnNo, needed_to_send,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::actors::{self, Choosing};
 use super::names::{self, id};
 use super::notes;
 use super::places::{ChangeError, NewThread, make_thread, pass_names};
@@ -21,12 +22,12 @@ use super::{Answer, Ask, Checked, Fresh, Once, Standing, TurnError, save_step};
 use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation, Ulid};
 
-struct Seat {
+pub(super) struct Seat {
     workspace: String,
     profile: String,
 }
 
-fn seat(conn: &Connection, who: &str) -> Result<Option<Seat>, TurnError> {
+pub(super) fn seat(conn: &Connection, who: &str) -> Result<Option<Seat>, TurnError> {
     let sql = "SELECT workspace_id, profile_id FROM threads WHERE id = ?1 AND deleted_at IS NULL";
     let mut read = conn.prepare_cached(sql)?;
     let found = read.query_row([who], |row| {
@@ -37,7 +38,7 @@ fn seat(conn: &Connection, who: &str) -> Result<Option<Seat>, TurnError> {
 }
 
 /// `who` を起動した会話か。担当を続けるか替えて、別の会話が続きをしていれば、その続きとみなす
-fn started(conn: &Connection, by: &str, who: &str) -> Result<bool, TurnError> {
+pub(super) fn started(conn: &Connection, by: &str, who: &str) -> Result<bool, TurnError> {
     let sql = "WITH RECURSIVE line (id) AS (
                    SELECT ?2 UNION SELECT t.id FROM threads AS t JOIN line ON t.continued_by = line.id),
                starter (id) AS (
@@ -49,7 +50,7 @@ fn started(conn: &Connection, by: &str, who: &str) -> Result<bool, TurnError> {
 }
 
 /// `me` から見た、`to` との関係。`DerivedWorktree` は、起動する場所にだけ使うので、ここには出ない
-fn relations(
+pub(super) fn relations(
     conn: &Connection,
     me: (&str, &Seat),
     to: (&str, &Seat),
@@ -87,14 +88,14 @@ pub(crate) fn related(
     Ok(all.into_iter().map(names::range).collect())
 }
 
-fn content(conn: &Connection, seat: &Seat) -> Result<ProfileContent, TurnError> {
+pub(super) fn content(conn: &Connection, seat: &Seat) -> Result<ProfileContent, TurnError> {
     let found = profiles::latest(conn, &seat.profile)?;
     let lacking = || super::Mismatch::Row("会話のProfileに、版がない".into());
     Ok(found.ok_or_else(lacking)?.content)
 }
 
 /// 操作する会話。片付けた会話からの操作は受けない
-fn caller(conn: &Connection, me: &str, rule: Rule) -> Result<Seat, TurnError> {
+pub(super) fn caller(conn: &Connection, me: &str, rule: Rule) -> Result<Seat, TurnError> {
     match with::standing(conn, me)? {
         Standing::Open => {}
         Standing::Archived | Standing::Erased => {
@@ -258,13 +259,16 @@ impl Writer {
     /// 会話が、別の会話を起動し、最初の依頼を送る。起動の権限だけで足りる。会話、依頼、操作IDを、一度に保存する。
     /// `request` は、依頼の本文。`profile` は、起動するProfileの名前で、`new.profile` は見ない。
     ///
-    /// プロバイダは、渡されたもの、Profileの値、起動する側と同じもの、の順に決める
+    /// プロバイダは、渡されたもの、Profileの値、起動する側と同じもの、の順に決める。新しい担当は、起動する側の担当が
+    /// 登録する。答えが分かるまで、最初の依頼は待つ
+    #[allow(clippy::too_many_arguments)]
     pub fn start_thread(
         &mut self,
         operation: &Operation<'_>,
         me: ThreadId,
         new: &NewThread,
         profile: &str,
+        choosing: &Choosing,
         confirm: bool,
         request: &str,
     ) -> Result<Once, ChangeError> {
@@ -291,6 +295,8 @@ impl Writer {
             };
             let with = written(tx, Rule::M1, me, request)?;
             let (to, mut items) = make_thread(tx, new, Some(me), check)?;
+            let by = Chooser::Agent(me);
+            actors::choose(tx, to, BindScene::AgentStarts, by, choosing)?;
             let mut fresh = Fresh::new(tx);
             let send = MessageOp::Send {
                 id: fresh.message(),
@@ -319,9 +325,6 @@ impl Writer {
 impl Reader {
     /// 会話の、今の担当
     pub fn thread_actor(&self, who: ThreadId) -> Result<Option<String>, TurnError> {
-        let sql = "SELECT actor FROM thread_actors WHERE thread_id = ?1 AND detached_at IS NULL";
-        let mut read = self.conn.prepare_cached(sql)?;
-        let found = read.query_row(params![id(who.0)], |row| row.get(0));
-        Ok(found.optional()?)
+        actors::current(&self.conn, &id(who.0))
     }
 }

@@ -2,14 +2,17 @@
 //!
 //! 権限は、ここでは確かめない（`agents.rs`）。
 
-use acz_cli::ask::{Look, Told};
-use acz_cli::threads::{START_PATH, STATUS_PATH, STOP_PATH, Shown, Start, Status, Stop};
+use acz_cli::ask::{Look, Told, Warning};
+use acz_cli::threads::{
+    START_PATH, STATUS_PATH, STOP_PATH, Shown, Start, Status, Stop, WITHOUT_PATH, Without,
+};
 use acz_rules::{Provider, Reader as For, ThreadId};
-use acz_store::{NewThread, Reading, StatusRow, Ulid};
+use acz_store::{NewThread, Reader, Reading, RegisteringRow, StatusRow, Ulid};
 use axum::Router;
 use axum::routing::post;
 use serde_json::{Value, json};
 
+use super::actors::wish;
 use super::agents::{Agent, Asked, Done};
 use super::changes::thread;
 use super::http::{Body, Hub, Json, Refused};
@@ -22,6 +25,7 @@ const MOST: u64 = 200;
 pub fn router() -> Router<Hub> {
     Router::new()
         .route(START_PATH, post(start))
+        .route(WITHOUT_PATH, post(without))
         .route(STOP_PATH, post(stop))
         .route(STATUS_PATH, post(status))
 }
@@ -57,11 +61,49 @@ async fn start(agent: Agent, Body(asked): Body<Asked<Start>>) -> Result<Json<Tol
             model: None,
             effort: None,
         };
-        acting
-            .start(&new, ask.profile.trim(), ask.confirm, &ask.body)
-            .map(plain)
+        let actor = wish(ask.actor.as_deref(), ask.actor_name.as_deref())?;
+        let done = acting.start(&new, ask.profile.trim(), actor, ask.confirm, &ask.body)?;
+        let mut told = plain(done);
+        // もう保存したので、読めなくても、断ったことにはしない
+        let new = told.items.iter().find_map(|item| {
+            let id = item.reference.strip_prefix("acz:thread/")?;
+            id.parse::<Ulid>().ok()
+        });
+        let waiting = new.map(|id| acting.read(|reader| reader.registering(ThreadId(id.number()))));
+        if let (Some(id), Some(Ok(Some(row)))) = (new, waiting) {
+            told.warnings.push(Warning {
+                code: "actor_pending".into(),
+                message: pending_words(&row, &id.to_string()),
+                reference: Some(reference(&id.to_string())),
+            });
+        }
+        Ok(told)
     });
     done.await.map(Json)
+}
+
+/// 担当の登録を待たずに、担当なしで始める。
+async fn without(agent: Agent, Body(asked): Body<Asked<Without>>) -> Result<Json<Told>, Refused> {
+    let done = agent.change("start-without-actor", asked, |acting, ask| {
+        acting.start_without_actor(talk(&ask.thread)?).map(plain)
+    });
+    done.await.map(Json)
+}
+
+/// 起動した相手が、担当の登録を待っていることと、選べること。
+fn pending_words(row: &RegisteringRow, thread: &str) -> String {
+    let choice = format!("待たずに担当なしで始めるなら `acz thread start-without-actor {thread}`");
+    match (row.state.as_str(), &row.code) {
+        ("pending", _) => format!("担当の登録を待っている。{choice}"),
+        (_, code) => {
+            let code = code.as_ref().map(|code| format!("（{code}）"));
+            let code = code.unwrap_or_default();
+            format!(
+                "担当の登録を断られた{code}ので、始めていない。{choice}。もう一度登録するか、別の担当を選ぶのは、\
+                 利用者が画面で行う"
+            )
+        }
+    }
 }
 
 async fn stop(agent: Agent, Body(asked): Body<Asked<Stop>>) -> Result<Json<Told>, Refused> {
@@ -92,7 +134,7 @@ async fn status(agent: Agent, Body(look): Body<Look<Status>>) -> Result<Json<Sho
         if let Some(one) = one {
             let row = reader.status(me, ulid(one), &reading)?;
             return Ok(Shown {
-                data: json!({ "items": [item(&row, me)], "restricted": [] }),
+                data: json!({ "items": [item(reader, &row, me)], "restricted": [] }),
                 withheld: Some(0),
                 limited: 0,
                 next: None,
@@ -101,7 +143,7 @@ async fn status(agent: Agent, Body(look): Body<Look<Status>>) -> Result<Json<Sho
         }
         let limit = usize::try_from(ask.limit).unwrap_or(usize::MAX);
         let found = reader.statuses(me, limit, after.map(ulid), &reading)?;
-        let items: Vec<Value> = found.rows.iter().map(|row| item(row, me)).collect();
+        let items: Vec<Value> = found.rows.iter().map(|row| item(reader, row, me)).collect();
         let restricted = found.restricted.iter().map(|id| reference(id));
         let restricted: Vec<String> = restricted.collect();
         Ok(Shown {
@@ -123,8 +165,23 @@ fn value(row: &StatusRow) -> (String, String) {
     (reference(&row.id), row.ai.to_string())
 }
 
-fn item(row: &StatusRow, me: ThreadId) -> Value {
-    let held = held_words(&row.holds, row.unknown, &thread(me));
+/// 止めているわけ。自分が起動した会話が、担当の登録を待っていれば、選べることも添える。
+fn held(reader: &Reader, row: &StatusRow, me: ThreadId) -> Option<String> {
+    let who = row.id.parse::<Ulid>().ok();
+    let who = who.filter(|_| row.relations.contains(&"started"));
+    let waiting = who.and_then(|id| reader.registering(ThreadId(id.number())).ok()?);
+    let Some(waiting) = waiting else {
+        return held_words(&row.holds, row.unknown, &thread(me));
+    };
+    let mut holds = row.holds.clone();
+    holds.retain(|hold| hold.reason != "actor_pending");
+    let rest = held_words(&holds, row.unknown, &thread(me));
+    let all = [Some(pending_words(&waiting, &row.id)), rest];
+    Some(all.into_iter().flatten().collect::<Vec<_>>().join("、"))
+}
+
+fn item(reader: &Reader, row: &StatusRow, me: ThreadId) -> Value {
+    let held = held(reader, row, me);
     let now = match (row.answering, &held, row.waiting) {
         (true, _, _) => "answering",
         (false, Some(_), _) => "held",

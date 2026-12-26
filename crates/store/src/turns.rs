@@ -4,6 +4,7 @@
 //! 読むのも書くのも、書く権利を取った [`WriteTx`] の中で行う。先に読むと、古い状態で判断し得る。
 //! 確定した後に行うこと（`Act`）は、確定した後にだけ、呼ぶ側へ渡す。サーバーが使う口は [`port`] にある。
 
+mod actors;
 mod agents;
 mod asks;
 mod checks;
@@ -38,7 +39,12 @@ use crate::StoreError;
 use crate::db::WriteTx;
 use crate::talk::Unsettled;
 
+pub use actors::{
+    ACTOR_NAME, ActorRefusal, ActorRow, ActorWish, Choosing, Registered, RegisteringRow,
+    Registration, is_actor,
+};
 pub(crate) use agents::related;
+use agents::relations as relations_of;
 pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use freeze::RepositoryPlace;

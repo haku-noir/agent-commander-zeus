@@ -1,4 +1,4 @@
-//! `acz thread start`、`acz thread stop`、`acz thread status`（docs/DETAIL.md 5章「エージェントが使う操作」）。
+//! `acz thread start`、`start-without-actor`、`stop`、`status`（docs/DETAIL.md 5章「エージェントが使う操作」）。
 //!
 //! `acz thread read` は、サーバーが止まっていても読めるように、別に置く（`read`）。
 
@@ -16,18 +16,23 @@ use crate::terminal::Refused;
 use crate::value_file::ValueFile;
 
 pub const START_PATH: &str = "/agent/v1/thread/start";
+pub const WITHOUT_PATH: &str = "/agent/v1/thread/start-without-actor";
 pub const STOP_PATH: &str = "/agent/v1/thread/stop";
 pub const STATUS_PATH: &str = "/agent/v1/thread/status";
 
 const USAGE: &str = "使い方:
   acz thread start --profile <名前> --body <最初の依頼> [--workspace <作業場所>] [--provider <プロバイダ>]
-                   [--title <題>] [--confirm]
+                   [--title <題>] [--actor new|none|<担当>] [--actor-name <名前>] [--confirm]
+  acz thread start-without-actor <会話>
   acz thread stop <会話>
   acz thread status [<会話>] [--limit <件数>] [--after <続き>]
   acz thread read …（使い方は acz thread read --help）
 作業場所を省くと、今の作業場所。プロバイダを省くと、Profileの値、なければ、今の会話と同じもの。
+担当を省くと、WMHにつないでいるときは、新しい担当を登録する。<担当> は、自分が前に起動した会話の、空いている担当
+（wmh:actor/<ID>）。登録の結果が分かるまで、起動した会話は始まらない。待たずに担当なしで始めるなら
+start-without-actor。
 長い依頼は、--body の代わりに、--input <ファイル> か --input -（標準入力）で渡す。
-どれにも付けられる指定: [--for ai:<プロバイダ>|ai] [--space main] [--json]。start と stop には [--op <操作ID>] も";
+どれにも付けられる指定: [--for ai:<プロバイダ>|ai] [--space main] [--json]。変える操作には [--op <操作ID>] も";
 /// `--limit` を省いたときの件数
 const USUAL: u64 = 50;
 
@@ -41,8 +46,18 @@ pub struct Start {
     pub provider: Option<String>,
     /// 書かなければ、依頼の初めの行から付ける。
     pub title: Option<String>,
+    /// `new`、`none`、`wmh:actor/<ID>`。書かなければ、WMHにつないでいるときは `new`、いないときは `none`。
+    pub actor: Option<String>,
+    /// 新しい担当の名前。書かなければ、Profileの名前に番号を付ける。
+    pub actor_name: Option<String>,
     pub confirm: bool,
     pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Without {
+    pub thread: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -79,7 +94,7 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
     let ["thread", what, ..] = args.words[..] else {
         return None;
     };
-    if !["start", "stop", "status"].contains(&what) {
+    if !["start", "start-without-actor", "stop", "status"].contains(&what) {
         return None;
     }
     if args.has("--help") || args.has("-h") {
@@ -88,6 +103,9 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
     }
     Some(match what {
         "start" => show(&args, start(&args), |told| words("起動した", told)),
+        "start-without-actor" => show(&args, without(&args), |told| {
+            words("担当なしで始める", told)
+        }),
         "stop" => show(&args, stop(&args), |told| words("止めた", told)),
         _ => reply::show(&args, status(&args)),
     })
@@ -108,16 +126,14 @@ fn usage(say: &str) -> Refused {
 }
 
 fn start(args: &Args<'_>) -> Result<Done, Denied> {
-    if args.has("--actor") {
-        let say = "担当は、まだ付けられない。`--actor` を外す";
-        return Err(Refused("unsupported", say.into()).into());
-    }
     let more = [
         "--as",
         "--profile",
         "--workspace",
         "--provider",
         "--title",
+        "--actor",
+        "--actor-name",
         "--confirm",
         "--body",
         "--input",
@@ -136,6 +152,8 @@ fn start(args: &Args<'_>) -> Result<Done, Denied> {
             .map(|one| number(one, "workspace")),
         provider: args.value("--provider").map(Into::into),
         title: args.value("--title").map(Into::into),
+        actor: args.value("--actor").map(Into::into),
+        actor_name: args.value("--actor-name").map(Into::into),
         confirm: args.has("--confirm"),
         body: body(args, USAGE)?.ok_or_else(|| usage("依頼がない"))?,
     };
@@ -149,6 +167,14 @@ fn thread(args: &Args<'_>) -> Result<Option<String>, Refused> {
         [_, _, thread] => Ok(Some(number(thread, "thread"))),
         _ => Err(usage("会話の番号は、一つだけ書く")),
     }
+}
+
+fn without(args: &Args<'_>) -> Result<Done, Denied> {
+    ask::check(args, &["--as"], USAGE)?;
+    let say = "担当なしで始める会話の番号を書く";
+    let thread = thread(args)?.ok_or_else(|| usage(say))?;
+    let ask = Without { thread };
+    change(WITHOUT_PATH, args, args.value("--as"), ask)
 }
 
 fn stop(args: &Args<'_>) -> Result<Done, Denied> {

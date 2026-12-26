@@ -84,6 +84,10 @@ pub use restore::{
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
+    ACTOR_NAME, ActorRefusal, ActorRow, ActorWish, Choosing, Registered, RegisteringRow,
+    Registration, is_actor,
+};
+pub use turns::{
     AGENT_NOTICE, Allowing, ApprovalRow, ChangeError, CheckList, ContextPolicy, CutResult, CutTurn,
     EventRow, GateFacts, GitPlace, GrantRow, GrantedPush, HoldRow, InputRow, MOST_WORDS,
     NewProfile, NewThread, NewWord, NewWorkspace, NoteBy, NoteEntry, NoteRow, NoteVersion,

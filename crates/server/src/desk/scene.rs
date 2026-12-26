@@ -94,14 +94,15 @@ impl Scene for TalkScene {
         let cannot = |why: &str| PrepareError::CannotStart(why.into());
         let found = self.read(|reader| {
             let row = reader.thread_row(who)?;
-            let place = reader.gate_facts(who)?.map(|facts| facts.place);
+            let place = reader.gate_facts(who)?;
+            let place = place.map(|facts| (facts.place, facts.actor));
             let cut = reader.cut_turn(who)?;
             let sent = cut.as_ref().map(|cut| reader.letters_of(who, cut.number));
             let cut = cut.zip(sent.transpose()?);
             Ok((row.zip(place), reader.pass_names()?, cut))
         });
         let (found, mut names, cut) = found.map_err(PrepareError::Materials)?;
-        let (row, place) = found.ok_or_else(|| cannot("この会話は、もうない"))?;
+        let (row, (place, actor)) = found.ok_or_else(|| cannot("この会話は、もうない"))?;
         let provider = row
             .provider
             .ok_or_else(|| cannot("プロバイダが決まっていない"))?;
@@ -229,7 +230,7 @@ impl Scene for TalkScene {
         }
         Ok(Ready {
             open: OpenAs {
-                env: self.env(&names, self.here.given(who, &provider)),
+                env: self.env(&names, self.here.given(who, &provider, actor.as_deref())),
                 provider,
                 cwd,
                 model: row.model.or(model),

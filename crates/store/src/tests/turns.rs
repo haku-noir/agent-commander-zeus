@@ -11,6 +11,7 @@ use crate::{
     Ulid, Usage, With, Writer,
 };
 
+mod actors;
 mod agents;
 mod asks;
 mod checks;
@@ -28,6 +29,7 @@ mod same;
 mod status;
 mod values;
 
+pub(super) use actors::{answer as answer_actor, make as make_actor};
 pub(super) use erased::erase_b;
 pub(super) use pushed::{allow as allow_push, end as end_push};
 

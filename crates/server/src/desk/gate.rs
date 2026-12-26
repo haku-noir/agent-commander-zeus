@@ -119,7 +119,7 @@ impl Inner {
     fn context(&self, who: ThreadId, facts: &GateFacts) -> EvalContext {
         let here = &self.here;
         let provider = facts.provider.as_deref().unwrap_or_default();
-        let mut given = here.given(who, provider);
+        let mut given = here.given(who, provider, facts.actor.as_deref());
         given.push((acz_cli::ENV_TOKEN.into(), String::new()));
         let given = given.iter().map(|(n, v)| (n.as_str(), v.as_str()));
         let names = ["cosmos.toml", "acz.toml", "wmh.toml", "kbp.toml"];
