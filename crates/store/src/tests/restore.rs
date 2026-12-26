@@ -153,7 +153,7 @@ pub(super) fn story() -> (Place, BackupInfo) {
          INSERT INTO repositories VALUES ('r2', NULL, 'private', 'confirm', NULL, NULL);
          INSERT INTO repositories VALUES ('r3', NULL, 'private', 'listed', '[\"main\",\"dev\"]', NULL);
          INSERT INTO push_grants VALUES ('#pg', 'r1', 'origin', 'main', NULL, '@1', '@30', NULL);
-         INSERT INTO clearances VALUES ('#cl', '#a', 'codex', '[[1,1]]', 'wmh:actor/1', '@1', NULL, NULL);
+         INSERT INTO clearances VALUES ('#cl', '#a', 'codex', '[[1,1]]', '[]', 'wmh:actor/1', '@1', NULL, NULL);
          INSERT INTO approvals (id, thread_id, turn, kind, subject, state, created_at) VALUES ('#k1', '#a', 1, 'ask', '{}', 'waiting', '@5');
          INSERT INTO approvals (id, thread_id, turn, kind, subject, state, repository_id, remote, commits, findings, send_state, created_at, decided_at)
              VALUES ('#k2', '#a', 1, 'push', '{}', 'allowed', 'r1', 'origin', '[\"c\"]', '[]', 'sending', '@5', '@6');

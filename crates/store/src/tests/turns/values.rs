@@ -58,7 +58,13 @@ pub(super) fn arrive(writer: &mut Writer, who: ThreadId, ai: Option<&str>) {
 }
 
 /// `from` の今のTurnから `to` へ、`reads` 個を読んだ所で書いた依頼。IDを返す
-fn ask(writer: &mut Writer, from: ThreadId, turn: u64, reads: u64, to: ThreadId) -> String {
+pub(super) fn ask(
+    writer: &mut Writer,
+    from: ThreadId,
+    turn: u64,
+    reads: u64,
+    to: ThreadId,
+) -> String {
     let id = MessageId(new_id(writer));
     let mut with = letter(turn, "依頼");
     with.letter.as_mut().unwrap().reads = reads;

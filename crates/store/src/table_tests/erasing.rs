@@ -189,6 +189,7 @@ const NO_SECRET: &[(&str, &[&str])] = &[
             "feed_positions.position",
             "erasures.places",
             "erasures.result",
+            "clearances.denials",
             "settings.key",
         ],
     ),
@@ -219,7 +220,7 @@ pub(super) fn filled() -> Db {
              VALUES ('#e2', '#a', 1, 'tool_result', '@5', 'h', 't', 20000, randomblob(32));
          INSERT INTO given_texts VALUES ('#gt', randomblob(32), '文章', '@1');
          INSERT INTO turn_files VALUES ('#a', 1, 'x');
-         INSERT INTO clearances VALUES ('#cl', '#a', 'codex', '[[1,1]]', 'wmh:actor/1', '@1', '@2', 'x');
+         INSERT INTO clearances VALUES ('#cl', '#a', 'codex', '[[1,1]]', '[]', 'wmh:actor/1', '@1', '@2', 'x');
          INSERT INTO sessions (id, thread_id, provider, workspace_id, created_at, ended_at, end_reason)
              VALUES ('#s2', '#a', 'claude', '#w', '@1', '@2', 'x');
          INSERT INTO workspace_projects VALUES ('#w', 'wmh:project/1');
@@ -620,7 +621,8 @@ fn nothing_is_added_to_an_erased_talk() {
         ("turn_files", "VALUES ('#a', 1, 'x')"),
         (
             "clearances",
-            "(id, thread_id, provider, turns, actor, at) VALUES ('#x', '#a', 'claude', '[[1,1]]', 'x', '@5')",
+            "(id, thread_id, provider, turns, denials, actor, at)
+             VALUES ('#x', '#a', 'claude', '[[1,1]]', '[]', 'x', '@5')",
         ),
         (
             "approvals",

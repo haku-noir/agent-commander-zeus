@@ -311,7 +311,8 @@ fn what_the_user_saw_and_allowed_is_handed_over() {
     read_secret_as(&house, 2, to, "wmh:task/2");
     house.sql("UPDATE meta SET crashed_at = NULL");
     let _live = house.start();
-    assert_eq!(house.one(cleared), "0");
+    // 行は残るが、効かない
+    assert_eq!(house.one(cleared), "1");
     let seen = check(&house, to);
     assert_eq!(seen["blocked"], json!([2, 3, 4, 5]), "{seen}");
     let refused = switch(&house, to, &seen, "go", &new_operation());

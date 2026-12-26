@@ -72,8 +72,8 @@ pub use feed::{
     OpId, Operator, Product, Recipient, Ruled, Ruling, Subject, Target, interest, to_deliver,
 };
 pub use flow::{
-    BrokenFlow, CanGive, CarriedOf, Clearance, Item, Recomputed, SwitchAnswer, SwitchBy,
-    SwitchCheck, ThreadFlow, TurnFlow, Values, Written, compute,
+    BrokenFlow, CanGive, CarriedOf, Clearance, Denial, Item, Name, Recomputed, SwitchAnswer,
+    SwitchBy, SwitchCheck, ThreadFlow, TurnFlow, Values, Written, compute,
 };
 pub use follow::{find_cycles, follow_up};
 pub use input::{ApprovalId, Input, InputId, Inputs, Mail, MessageId, Own, Source, ThreadId};

@@ -754,8 +754,8 @@ fn a_clearance_ends_but_stays() {
     db.completed("a", 3);
     let add = |turns: &str| {
         format!(
-            "INSERT OR REPLACE INTO clearances (id, thread_id, provider, turns, actor, at)
-             VALUES ('#k', '#a', 'codex', '{turns}', 'user', '@6')"
+            "INSERT OR REPLACE INTO clearances (id, thread_id, provider, turns, denials, actor, at)
+             VALUES ('#k', '#a', 'codex', '{turns}', '[]', 'user', '@6')"
         )
     };
     db.waiting("a", 4);
@@ -772,6 +772,7 @@ fn a_clearance_ends_but_stays() {
     db.refuse("ACZ-24", &add("[[1,1]]"));
     db.refuse("ACZ-24", "UPDATE clearances SET provider = 'agy'");
     db.refuse("ACZ-24", "UPDATE clearances SET turns = '[[1,3]]'");
+    db.refuse("ACZ-24", "UPDATE clearances SET denials = '[1]'");
     db.refuse(
         "clearance_end_has_reason",
         "UPDATE clearances SET ended_at = '@7'",

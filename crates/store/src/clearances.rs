@@ -1,74 +1,73 @@
 //! 利用者が見て渡してよいと許した範囲（`clearances`。9章「プロバイダを替えるとき」）。
 //!
-//! 許しは、利用者が見たものにだけ効く。許した後に、範囲の内容の元が新しく送れなくなったら終える。緩めただけでは
-//! 終えない。終えた許しは戻らないので、もう一度確かめてもらう。
+//! 効くかどうかは、値の計算が決める。許したときの「送れないわけ」を一緒に残し、今のわけがそれに収まる間だけ
+//! 効く（[`compute`](acz_rules::compute)）。値が変わったときに終える仕組みは、持たない。
 //!
-//! 会話の値が厳しくなったときは、表のトリガーが終える。会話を消すと、許しの行も消える。
+//! 行が終わるのは、控えから戻したときだけ。会話を消すと、行も消える。
 
-use acz_rules::{Clearance, Provider, TurnNo, Visibility};
-use rusqlite::{Connection, params};
+use std::collections::BTreeSet;
+
+use acz_rules::{Clearance, Denial, Name, Provider, ThreadId, TurnNo};
+use rusqlite::Connection;
 
 use crate::StoreError;
 use crate::values::{ranges, thread_id};
 
-/// 効いている許し
+/// 保存する形の一つ。会話、Turnの番号、読んだものの名前。番号だけで、題や中身は入らない。
+/// 会話の値は会話だけ、記録の足りないTurnは名前なし
+type Kept = (u128, Option<u64>, Option<(u8, u128, u32)>);
+
+/// 許したときの「送れないわけ」を、保存する文字にする
+pub(crate) fn written(denials: &BTreeSet<Denial>) -> Result<String, StoreError> {
+    let kept = |denial: &Denial| -> Kept {
+        match *denial {
+            Denial::Thread(thread) => (thread.0, None, None),
+            Denial::Unrecorded(thread, turn) => (thread.0, Some(turn.0), None),
+            Denial::Item(thread, turn, name) => {
+                let name = (name.kind, name.row, name.part);
+                (thread.0, Some(turn.0), Some(name))
+            }
+        }
+    };
+    Ok(serde_json::to_string(
+        &denials.iter().map(kept).collect::<Vec<_>>(),
+    )?)
+}
+
+/// 読めない形なら `None`
+fn denials(text: &str) -> Option<BTreeSet<Denial>> {
+    let kept: Vec<Kept> = serde_json::from_str(text).ok()?;
+    let denial = |(thread, turn, name): Kept| {
+        let thread = ThreadId(thread);
+        match (turn.map(TurnNo), name) {
+            (None, None) => Some(Denial::Thread(thread)),
+            (Some(turn), None) => Some(Denial::Unrecorded(thread, turn)),
+            (Some(turn), Some((kind, row, part))) => {
+                Some(Denial::Item(thread, turn, Name { kind, row, part }))
+            }
+            (None, Some(_)) => None,
+        }
+    };
+    kept.into_iter().map(denial).collect()
+}
+
+/// 終わっていない許し。今も効くかは、値の計算が決める
 pub(crate) fn active(conn: &Connection) -> Result<Vec<Clearance>, StoreError> {
-    let sql = "SELECT thread_id, provider, turns FROM clearances WHERE ended_at IS NULL";
+    let sql = "SELECT thread_id, provider, turns, denials FROM clearances WHERE ended_at IS NULL";
     let mut statement = conn.prepare_cached(sql)?;
     let mut rows = statement.query([])?;
     let mut all = vec![];
     while let Some(row) = rows.next()? {
+        // わけを読めない許しは、効かせない
+        let Some(seen) = denials(&row.get::<_, String>(3)?) else {
+            continue;
+        };
         all.push(Clearance {
             thread: thread_id(&row.get::<_, String>(0)?),
             provider: Provider(row.get(1)?),
             turns: ranges(&row.get::<_, String>(2)?)?,
+            seen: Some(seen),
         });
     }
     Ok(all)
-}
-
-/// Turnの値か、Turnに足したものが、`before`（`None` はどこにも送れた）から `after` に変わる。
-/// 新しく送れなくなるプロバイダの許しのうち、このTurnの内容が届きうるものを終える。
-///
-/// このTurnより後に応答したTurnは、このTurnの内容を引き継いでいるかもしれないので、それを含む許しも終える。
-pub(crate) fn end_if_newly_denied(
-    conn: &Connection,
-    thread: &str,
-    turn: i64,
-    before: Option<&Visibility>,
-    after: &Visibility,
-) -> Result<(), StoreError> {
-    let sql =
-        "SELECT id, provider, turns FROM clearances WHERE thread_id = ?1 AND ended_at IS NULL";
-    let mut find = conn.prepare_cached(sql)?;
-    let found = find.query_map([thread], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
-    let found = found.collect::<Result<Vec<_>, _>>()?;
-    for (clearance, provider, turns) in found {
-        let to = Provider(provider);
-        if !before.is_none_or(|value| value.allows(&to)) || after.allows(&to) {
-            continue;
-        }
-        // 応答した順が分からなければ、終える側にする
-        let sql = "SELECT number FROM turns WHERE thread_id = ?1 AND ifnull(answer_order >=
-                       (SELECT answer_order FROM turns WHERE thread_id = ?1 AND number = ?2), 1)";
-        let turns = ranges(&turns)?;
-        let mut later = conn.prepare_cached(sql)?;
-        let mut rows = later.query(params![thread, turn])?;
-        let mut reaches = false;
-        while let Some(row) = rows.next()? {
-            reaches |= turns.contains(TurnNo(row.get::<_, i64>(0)?.cast_unsigned()));
-        }
-        if reaches {
-            let sql = "UPDATE clearances SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-                       end_reason = '元が厳しくなった' WHERE id = ?1";
-            conn.execute(sql, [clearance])?;
-        }
-    }
-    Ok(())
 }

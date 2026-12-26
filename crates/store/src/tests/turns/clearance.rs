@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::values::Computed;
-use crate::{Again, How, NewSession, Operation, SwitchChoice, Switching};
+use crate::{Again, ChangeError, How, NewSession, Operation, SwitchChoice, Switching};
 
 fn operation_at(number: u128) -> Operation<'static> {
     static INPUT: serde_json::Value = serde_json::Value::Null;
@@ -49,8 +49,12 @@ fn denies(provider: &str) -> String {
     format!(r#"{{"all":"allow","except":{{"{provider}":"deny"}}}}"#)
 }
 
-/// `turn` で、`denied` に送れないものか、どこにも送れるものを開く
+/// Aの `turn` で、`denied` に送れないものか、どこにも送れるものを開く
 fn read(writer: &mut Writer, turn: u64, reference: &str, denied: Option<&str>) {
+    read_in(writer, A, turn, reference, denied);
+}
+
+fn read_in(writer: &mut Writer, who: ThreadId, turn: u64, reference: &str, denied: Option<&str>) {
     let mut item = GivenItem::new(How::Opened);
     item.reference = Some(reference.into());
     let value = denied.map_or_else(|| r#"{"all":"allow"}"#.into(), denies);
@@ -59,7 +63,7 @@ fn read(writer: &mut Writer, turn: u64, reference: &str, denied: Option<&str>) {
         given: vec![item],
         ..Records::default()
     };
-    writer.record(A, TurnNo(turn), &records).unwrap();
+    writer.record(who, TurnNo(turn), &records).unwrap();
 }
 
 /// 同じ会話のTurnを指すものを渡す。値は、指すTurnから写される
@@ -101,12 +105,9 @@ fn allow(writer: &mut Writer, place: &Place, number: u128, turns: &[u64]) {
     }
 }
 
+/// 終えていない行の数。効くかどうかは、行からは分からない
 fn active(place: &Place) -> String {
     place.one("SELECT count(*) FROM clearances WHERE ended_at IS NULL")
-}
-
-fn last_end(place: &Place) -> String {
-    place.one("SELECT ifnull(end_reason, '') FROM clearances ORDER BY id DESC LIMIT 1")
 }
 
 fn give(place: &Place, turn: u64, reads: i64, to: ThreadId) -> acz_rules::CanGive {
@@ -181,9 +182,9 @@ fn acz_24_what_was_read_after_allowing_is_still_stopped() {
     assert_eq!(give(&place, 2, 1, B), acz_rules::CanGive::No);
 }
 
-/// 許した範囲の内容の元が新しく送れなくなったら、許しは終わり、次が止まる。緩めただけでは終わらない
+/// 許した範囲の内容の元に、見ていない送れないものが増えたら、許しは効かず、次が止まる
 #[test]
-fn acz_24_a_clearance_ends_when_what_was_seen_is_newly_denied() {
+fn acz_24_a_clearance_stops_holding_when_something_unseen_is_denied() {
     let place = talk();
     let mut writer = restricted(&place);
     allow(&mut writer, &place, 900, &[1]);
@@ -191,35 +192,29 @@ fn acz_24_a_clearance_ends_when_what_was_seen_is_newly_denied() {
     complete(&mut writer, A, token);
     let set = |ai: &str| place.raw(&format!("UPDATE threads SET ai = '{ai}'"));
 
-    // ほかのプロバイダに送れなくしても、緩めても、終わらない
+    // ほかのプロバイダに送れなくしても、緩めても、効いたまま
     set(&denies("agy"));
     set(r#"{"all":"allow"}"#);
     read(&mut writer, 1, "wmh:task/2", Some("agy"));
     read(&mut writer, 1, "wmh:task/3", None);
     // 許した範囲より後に応答したTurnで読んだものは、範囲に届かない
     read(&mut writer, 2, "wmh:task/4", Some("codex"));
-    assert_eq!(active(&place), "1");
+    assert_eq!(blocked(&place), [2]);
 
-    // 許したTurnで、利用者の見ていない送れないものを読んだ
+    // 許したTurnで、利用者の見ていない送れないものを読んだ。前から送れないTurnでも、止まる
     read(&mut writer, 1, "wmh:task/5", Some("codex"));
-    assert_eq!(
-        (active(&place), last_end(&place)),
-        ("0".into(), "元が厳しくなった".into())
-    );
     assert_eq!(blocked(&place), [1, 2]);
 
     allow(&mut writer, &place, 901, &[1, 2]);
+    assert!(blocked(&place).is_empty());
+    // 会話の値で止めている間は効かない。緩め直して、見たときのわけに戻れば、また効く
     set(&denies("codex"));
-    assert_eq!(
-        (active(&place), last_end(&place)),
-        ("0".into(), "会話の値が厳しくなった".into())
-    );
-    set(r#"{"all":"allow"}"#);
-    assert_eq!(active(&place), "0", "緩めても、終えた許しは戻らない");
     assert_eq!(blocked(&place), [1, 2]);
+    set(r#"{"all":"allow"}"#);
+    assert!(blocked(&place).is_empty());
+    // 行は書き換えない
+    assert_eq!(active(&place), "2");
 
-    allow(&mut writer, &place, 902, &[1, 2]);
-    assert_eq!(active(&place), "1");
     writer
         .erase_talk(&operation_at(903), A, None, true)
         .unwrap();
@@ -230,9 +225,9 @@ fn acz_24_a_clearance_ends_when_what_was_seen_is_newly_denied() {
     );
 }
 
-/// 渡したものの元が後から厳しくなって、保存したTurnの値が変わったときも、そのTurn以後を許した分は終わる
+/// 渡したものの元が後から厳しくなって、保存したTurnの値が変わったら、そのTurn以後を許した分は効かない
 #[test]
-fn acz_24_a_tightened_turn_ends_the_clearance_of_the_turns_after_it() {
+fn acz_24_a_tightened_turn_stops_the_clearance_of_the_turns_after_it() {
     let place = talk();
     place.raw("UPDATE threads SET provider = 'claude'");
     let mut writer = place.open().unwrap();
@@ -245,6 +240,7 @@ fn acz_24_a_tightened_turn_ends_the_clearance_of_the_turns_after_it() {
     // 今のままで送れるTurnは、選んでも許さない
     assert_eq!(found(&place, "codex", &[1, 2]).view.allow, [2]);
     allow(&mut writer, &place, 900, &[2]);
+    assert!(blocked(&place).is_empty());
 
     let tightened = writer.change(|tx| {
         let sql = "UPDATE given_items SET enforced_ai = ?1 WHERE turn = 1";
@@ -253,9 +249,87 @@ fn acz_24_a_tightened_turn_ends_the_clearance_of_the_turns_after_it() {
         crate::values::sent(tx.conn(), &me, 1)
     });
     tightened.unwrap();
-    assert_eq!(
-        (active(&place), last_end(&place)),
-        ("0".into(), "元が厳しくなった".into())
-    );
     assert_eq!(blocked(&place), [1, 2]);
+}
+
+/// ほかの会話から届いた内容の元が、後から送れなくなったら、許しは効かない。受けた会話の値が
+/// 前から送れず、保存した値がどれも変わらなくても
+#[test]
+fn acz_24_a_clearance_follows_the_source_in_another_talk() {
+    let place = talk();
+    place.raw("UPDATE threads SET provider = 'claude'");
+    let mut writer = place.open().unwrap();
+    say(&mut writer, B, "調べて");
+    let other = super::answering(&mut writer, B);
+    read_in(&mut writer, B, 1, "wmh:task/9", None);
+    values::ask(&mut writer, B, 1, 1, A);
+    complete(&mut writer, B, other);
+
+    let token = answering(&mut writer, "claude", "一番");
+    read(&mut writer, 1, "wmh:task/1", Some("codex"));
+    complete(&mut writer, A, token);
+    allow(&mut writer, &place, 900, &[1]);
+    assert!(blocked(&place).is_empty());
+    let stored = place.one("SELECT group_concat(ai) FROM turns");
+
+    let sql = format!(
+        "UPDATE given_items SET enforced_ai = '{}' WHERE thread_id = '{}'",
+        denies("codex"),
+        Ulid::from_number(B.0)
+    );
+    place.raw(&sql);
+    assert_eq!(place.one("SELECT group_concat(ai) FROM turns"), stored);
+    assert_eq!(blocked(&place), [1]);
+    assert_eq!(give(&place, 1, 1, A), acz_rules::CanGive::No);
+}
+
+/// 見せるものが同じでも、わけが増えていたら、前の確かめの印では替えられない
+#[test]
+fn acz_24_a_new_denial_makes_the_earlier_check_stale() {
+    let place = talk();
+    place.raw("UPDATE threads SET provider = 'claude'");
+    let mut writer = place.open().unwrap();
+    say(&mut writer, B, "調べて");
+    let other = super::answering(&mut writer, B);
+    read_in(&mut writer, B, 1, "wmh:task/9", None);
+    values::ask(&mut writer, B, 1, 1, A);
+    complete(&mut writer, B, other);
+    let token = answering(&mut writer, "claude", "一番");
+    read(&mut writer, 1, "wmh:task/1", Some("codex"));
+    complete(&mut writer, A, token);
+
+    let shown = found(&place, "codex", &[1]);
+    place.raw(&format!(
+        "UPDATE given_items SET enforced_ai = '{}' WHERE thread_id = '{}'",
+        denies("codex"),
+        Ulid::from_number(B.0)
+    ));
+    let now = found(&place, "codex", &[1]);
+    assert_eq!(
+        (&now.view.blocked, &now.view.sources),
+        (&shown.view.blocked, &shown.view.sources)
+    );
+    let refused = writer.switch_provider(
+        &operation_at(900),
+        A,
+        SwitchChoice::Go,
+        &shown.view.check,
+        Some(&now),
+    );
+    assert!(matches!(refused, Err(ChangeError::Stale)), "{refused:?}");
+    assert_eq!(active(&place), "0");
+}
+
+/// わけを読めない行は、許しとして数えない
+#[test]
+fn acz_24_a_clearance_whose_denials_cannot_be_read_does_not_hold() {
+    let place = talk();
+    let writer = restricted(&place);
+    place.raw(&format!(
+        "INSERT INTO clearances (id, thread_id, provider, turns, denials, actor, at)
+             VALUES (printf('%026d', 7), '{}', 'codex', '[[1,1]]', '[\"x\"]', 'x', 'x')",
+        Ulid::from_number(A.0)
+    ));
+    assert_eq!(blocked(&place), [1]);
+    drop(writer);
 }

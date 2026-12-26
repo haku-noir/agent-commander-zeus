@@ -20,7 +20,7 @@ use super::with::OUTSIDE;
 use super::{Ask, ChangeError, Fresh, Standing, TurnError, With, with};
 use crate::db::{Reader, Writer};
 use crate::values::Computed;
-use crate::{AiValue, Applied, Operation, StoreError, digest};
+use crate::{AiValue, Applied, Operation, StoreError, clearances, digest};
 
 /// 見せる、送れない元と、変わったファイルの数の上限
 const SOURCES: usize = 10;
@@ -67,6 +67,8 @@ pub struct Switching {
     last: (i64, i64),
     leave_out: TurnSet,
     allow: TurnSet,
+    /// `allow` の「送れないわけ」。保存する形
+    denials: String,
 }
 
 /// 利用者の選んだこと
@@ -120,7 +122,9 @@ impl Reader {
                 .collect(),
             None => TurnSet::default(),
         };
+        let mut denials = String::new();
         if !allow.is_empty() {
+            denials = clearances::written(&all.denials(who, to, &allow))?;
             all.allow(who, to, allow.clone());
             check = all.check(who, to, &current);
         }
@@ -165,8 +169,10 @@ impl Reader {
             last,
             leave_out,
             allow,
+            denials,
         };
-        let seen = json!([&switching.view, last]).to_string();
+        // わけが変わっていれば、見たものが違う
+        let seen = json!([&switching.view, last, &switching.denials]).to_string();
         switching.view.check = digest::hex(&digest::of(seen.as_bytes()));
         Ok(Some(switching))
     }
@@ -273,12 +279,13 @@ impl Writer {
                 tx.conn().execute(sql, params![me, to, left_out])?;
                 if !found.allow.is_empty() {
                     let actor = user_actor(tx.conn())?.unwrap_or_else(|| operation.caller.into());
-                    let sql = "INSERT INTO clearances (id, thread_id, provider, turns, actor, at)
-                               VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+                    let sql = "INSERT INTO clearances
+                                   (id, thread_id, provider, turns, denials, actor, at)
+                               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
                     let (new, at) = (tx.new_id().map_err(StoreError::from)?.to_string(), tx.now());
                     let turns = ranges_text(&found.allow);
-                    tx.conn()
-                        .execute(sql, params![new, me, to, turns, actor, at])?;
+                    let row = params![new, me, to, turns, found.denials, actor, at];
+                    tx.conn().execute(sql, row)?;
                 }
                 if from != *to || !found.allow.is_empty() {
                     freeze::try_again(tx, &Resized::Thread(&me))?;

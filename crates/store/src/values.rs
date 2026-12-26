@@ -9,11 +9,12 @@
 //! 保存するTurnの値は、[`sent`] と [`opened`] が、直接つながるものの保存してある値だけから決める。[`Computed`]
 //! は全部の会話を読むので、保存の中では使わない。保存した後に元が厳しくなった分は、[`Computed`] がたどる。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use acz_rules::{
-    BrokenFlow, CanGive, CarriedOf, Clearance, Item, Kept, Provider, Sending, SwitchCheck,
-    ThreadFlow, ThreadId, TurnFlow, TurnNo, TurnSet, Values, Visibility, Written, combine, compute,
+    BrokenFlow, CanGive, CarriedOf, Clearance, Denial, Item, Kept, Name, Provider, Sending,
+    SwitchCheck, ThreadFlow, ThreadId, TurnFlow, TurnNo, TurnSet, Values, Visibility, Written,
+    combine, compute,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -78,10 +79,22 @@ enum Read {
     },
 }
 
+/// 名前の種類。どの記録の行から来たか。`part` は、一つの行から読んだものの中の番号
+const START: u8 = 0;
+const END: u8 = 1;
+const INPUT: u8 = 2;
+const GIVEN: u8 = 3;
+
+/// 記録の一行から読んだものに、名前を付ける
+fn named(kind: u8, row: u128, of: Vec<Read>) -> impl Iterator<Item = (Name, Read)> {
+    let name = move |part| Name { kind, row, part };
+    (0..).map(name).zip(of)
+}
+
 /// 一つのTurnが読んだもの。初めに入力までの値、終わりに保存してあるTurnの値が付く
 #[derive(Default)]
 struct Reads {
-    all: Vec<Read>,
+    all: Vec<(Name, Read)>,
     /// `given_items` を、この行の数まで読んだときの、`all` の数。初めは、入力だけを読んだとき
     upto: Vec<usize>,
 }
@@ -207,7 +220,13 @@ impl Computed {
             thread,
             provider: Provider(to.into()),
             turns,
+            seen: None,
         });
+    }
+
+    /// これらのTurnの「送れないわけ」。許しと一緒に残し、後で比べる
+    pub(crate) fn denials(&self, thread: ThreadId, to: &str, turns: &TurnSet) -> BTreeSet<Denial> {
+        self.values.reasons(thread, turns, &Provider(to.into()))
     }
 
     /// これまでの会話を、このプロバイダに渡せるか。`left_out` は、もう抜いてあるTurn
@@ -288,7 +307,7 @@ fn inputs(
     let sql =
         "SELECT i.thread_id, i.turn, i.message_id, i.kind IN ('request', 'question', 'reply', 'notice'),
                       i.origin_ref IS NOT NULL, i.source_ai, i.enforced_ai, q.turn, q.subject ->> '$.reads',
-                      q.thread_id
+                      q.thread_id, i.id
                FROM turn_inputs AS i
                LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
                WHERE i.withdrawn_at IS NULL ORDER BY i.id";
@@ -298,26 +317,30 @@ fn inputs(
     while let Some(row) = rows.next()? {
         let at = (thread_id(&row.get::<_, String>(0)?), number(row.get(1)?));
         let reads = found.entry(at).or_default();
+        let mut of = vec![];
         // ACZの知らせ（催促など）と取り下げは、本文を渡さない
         if row.get(3)?
             && let Some(id) = row.get::<_, Option<String>>(2)?
         {
-            reads.all.extend(match messages.get(&id) {
+            of.extend(match messages.get(&id) {
                 Some(message) => of_message(message, None),
                 None => vec![Read::Source(Kept::default())],
             });
         }
         if row.get(4)? {
-            reads.all.push(Read::Source(kept(row, 5)?));
+            of.push(Read::Source(kept(row, 5)?));
         }
         // 問いへの答えは、尋ねた所まで読んで書かれたものとする。尋ねたのは、続きをする前の会話のこともある
         if let Some(asked) = row.get::<_, Option<i64>>(7)? {
-            reads.all.push(Read::Written {
+            of.push(Read::Written {
                 at: (thread_id(&row.get::<_, String>(9)?), number(asked)),
                 rows: row.get::<_, Option<i64>>(8)?.map(i64::cast_unsigned),
                 last: None,
             });
         }
+        // 入力の番号も、会話の番号と同じ形なので、同じ読み方をする
+        let input = thread_id(&row.get::<_, String>(10)?).0;
+        reads.all.extend(named(INPUT, input, of));
     }
     for reads in found.values_mut() {
         reads.upto.push(reads.all.len());
@@ -331,7 +354,7 @@ fn given(
     messages: &BTreeMap<String, Message>,
     found: &mut BTreeMap<At, Reads>,
 ) -> Result<(), StoreError> {
-    let sql = "SELECT thread_id, turn, ref, source_ai, enforced_ai FROM given_items
+    let sql = "SELECT thread_id, turn, ref, source_ai, enforced_ai, position FROM given_items
                WHERE how <> 'omitted' ORDER BY thread_id, turn, position";
     let mut statement = conn.prepare(sql)?;
     let mut rows = statement.query([])?;
@@ -346,18 +369,21 @@ fn given(
         let inside = reference
             .as_deref()
             .and_then(|one| inside(one, messages, own.enforced()));
+        let mut of = vec![];
         match (&reference, &inside) {
             // ACZの中のものは、元のTurnから分かる。確かめた値もあれば、両方を使う
             (_, Some(_)) | (None, _) if own.enforced().is_none() => {}
             // 確かめたことのない参照は、どこにも送れない
-            _ => reads.all.push(
+            _ => of.push(
                 match reference.as_deref().and_then(|one| turns_of(one, at.0)) {
                     Some(turns) if own.enforced().is_some() => Read::Carried(own.usable(), turns),
                     _ => Read::Source(own),
                 },
             ),
         }
-        reads.all.extend(inside.into_iter().flatten());
+        of.extend(inside.into_iter().flatten());
+        let position = u128::from(row.get::<_, i64>(5)?.cast_unsigned());
+        reads.all.extend(named(GIVEN, position, of));
         reads.upto.push(reads.all.len());
     }
     Ok(())
@@ -470,7 +496,14 @@ fn flows(conn: &Connection, reads: &BTreeMap<At, Reads>) -> Result<Vec<ThreadFlo
             (Some(value), _) => stored(value),
         };
         let mut items = vec![start];
-        for one in reads.get(&(id, no)).map_or(&[][..], |reads| &reads.all) {
+        let stored_name = |kind| Name {
+            kind,
+            row: 0,
+            part: 0,
+        };
+        let mut names = vec![stored_name(START)];
+        for (name, one) in reads.get(&(id, no)).map_or(&[][..], |reads| &reads.all) {
+            names.push(*name);
             items.push(match one.clone() {
                 Read::Source(kept) => Item::Source(kept),
                 Read::Carried(value, turns) => Item::Carried {
@@ -487,10 +520,12 @@ fn flows(conn: &Connection, reads: &BTreeMap<At, Reads>) -> Result<Vec<ThreadFlo
             Some(value) => stored(value),
             None => Item::Source(Kept::new(None, Some(Visibility::open()))),
         });
+        names.push(stored_name(END));
         flow.turns.push(TurnFlow {
             no,
             sending,
             items,
+            names,
             undone: row.get(5)?,
         });
     }
@@ -530,7 +565,6 @@ fn tighten(
     if (Some(&start), Some(&end)) == (old_start.as_ref(), old_end.as_ref()) {
         return Ok(());
     }
-    clearances::end_if_newly_denied(conn, thread, turn, old_end.as_ref(), &end)?;
     let sql = "UPDATE turns SET ai_start = ?3, ai = ?4 WHERE thread_id = ?1 AND number = ?2";
     let (start, end) = (from_rules(&start), from_rules(&end));
     conn.prepare_cached(sql)?
@@ -592,11 +626,7 @@ pub(crate) fn opened(
     let mut find = conn.prepare_cached(sql)?;
     let start = find.query_row(params![thread, turn], |row| Ok(read(row.get(0)?)));
     match start.optional()?.flatten() {
-        Some(start) => {
-            // 保存した値が前から送れないTurnでも、足したものが送れなければ、利用者の見ていないもの
-            clearances::end_if_newly_denied(conn, thread, turn, None, &combine(all))?;
-            tighten(conn, (thread, turn), &start, &combine(all))
-        }
+        Some(start) => tighten(conn, (thread, turn), &start, &combine(all)),
         // まだ送っていないTurnでは、送るときに合わせる。送ったのに値がなければ、もうどこにも送れない
         None => Ok(()),
     }
