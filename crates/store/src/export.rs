@@ -300,6 +300,7 @@ pub(crate) const LEFT_OUT: &[(&str, &str, &str)] = &[
         "id generation mark_series mark turn_ceiling number_ceiling run_started_at run_ended_at crashed_at",
     ),
     ("DBの仕組み", "erase_gate", "id blocker"),
+    ("DBの仕組み", "fork_gate", "id thread_id blocker"),
     (
         "操作IDの控え。送り直しを見分けるためだけのもの",
         "requests",

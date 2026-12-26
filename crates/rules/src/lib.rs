@@ -36,6 +36,7 @@ mod deliver;
 mod feed;
 mod flow;
 mod follow;
+mod fork;
 mod input;
 mod limit;
 mod next;
@@ -77,6 +78,7 @@ pub use flow::{
     SwitchBy, SwitchCheck, ThreadFlow, TurnFlow, Values, Written, compute,
 };
 pub use follow::{find_cycles, follow_up};
+pub use fork::{ForkRefusal, Forked, fork};
 pub use input::{ApprovalId, Input, InputId, Inputs, Mail, MessageId, Own, Source, ThreadId};
 pub use limit::{
     AfterLimit, LIMITS_IN_A_ROW, NoResume, QuotaSeen, after_limit_is_lifted, may_switch, used_up,

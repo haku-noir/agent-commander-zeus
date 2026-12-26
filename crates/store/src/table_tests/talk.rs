@@ -805,6 +805,66 @@ fn the_record_of_a_talk_only_grows() {
     ]);
 }
 
+/// 分岐の口は、作ったばかりの分岐した会話にだけ開けられて、開けたまま確定できない。開けている間も、番号と入力の
+/// 決まりが外れるのは、その会話だけ
+#[test]
+fn ended_turns_are_copied_only_through_the_gate_of_a_fork() {
+    let db = Db::new();
+    db.completed("a", 1);
+    db.completed("a", 3);
+    db.accept(
+        "INSERT INTO threads (id, workspace_id, profile_id, forked_from, forked_turn, ai, created_at)
+         VALUES ('#f', '#w', '#p', '#a', 1, '{\"all\":\"allow\"}', '@9')",
+    );
+    let open =
+        |thread: &str| format!("INSERT INTO fork_gate (id, thread_id) VALUES (1, '#{thread}')");
+    let ended = |thread: &str, number: u32, order: u32| {
+        format!(
+            "INSERT INTO turns (thread_id, number, state, created_at, sent_at, received_at, ended_at,
+                 answer_order, included)
+             VALUES ('#{thread}', {number}, 'completed', '@1', '@1', '@1', '@1', {order}, '[]')"
+        )
+    };
+    let said = |thread: &str| {
+        format!(
+            "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, created_at)
+             VALUES ('#x', '#{thread}', 2, 'user', 'x', '@5')"
+        )
+    };
+    let gated = |sql: &str| format!("BEGIN; {}; {sql}; DELETE FROM fork_gate; COMMIT", open("f"));
+    db.refuse("ACZ-16", &open("a"));
+    db.refuse("FOREIGN KEY", &open("f"));
+    db.refuse("CHECK", "INSERT INTO fork_gate VALUES (1, '#f', 1)");
+
+    // 番号を戻すことと、終わったTurnに入力を入れることは、口がなければできない
+    db.accept(&gated(&ended("f", 3, 1)));
+    db.refuse("ACZ-16", &open("f"));
+    db.refuse("ACZ-6", &ended("f", 2, 2));
+    db.accept("DELETE FROM fork_gate");
+    let fresh = "INSERT INTO threads (id, workspace_id, profile_id, forked_from, forked_turn, ai, created_at)
+         VALUES ('#g', '#w', '#p', '#a', 1, '{\"all\":\"allow\"}', '@9')";
+    let other = format!(
+        "{fresh}; {}; {}; {}",
+        open("g"),
+        ended("g", 3, 1),
+        ended("g", 2, 2)
+    );
+    db.accept(&format!(
+        "BEGIN; {other}; {}; DELETE FROM fork_gate; COMMIT",
+        said("g")
+    ));
+    db.accept(
+        "INSERT INTO threads (id, workspace_id, profile_id, forked_from, forked_turn, ai, created_at)
+         VALUES ('#h', '#w', '#p', '#a', 1, '{\"all\":\"allow\"}', '@9')",
+    );
+    for (code, sql) in [("ACZ-6", ended("a", 2, 3)), ("ACZ-3", said("a"))] {
+        db.refuse(
+            code,
+            &format!("BEGIN; {}; {sql}; DELETE FROM fork_gate; COMMIT", open("h")),
+        );
+    }
+}
+
 /// ACZ-9の例外。口を開けた間だけ、文を消せる
 #[test]
 fn records_are_erased_only_through_the_gate() {

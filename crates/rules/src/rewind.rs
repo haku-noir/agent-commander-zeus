@@ -170,7 +170,7 @@ pub(crate) fn rewind(
 }
 
 /// 届いたかどうか、利用者がまだ決めていないもの。
-fn undecided(turn: &Turn) -> bool {
+pub(crate) fn undecided(turn: &Turn) -> bool {
     matches!(turn.state, TurnState::Unknown { .. })
         || body(turn).is_some_and(|b| b.steers.iter().any(|s| s.fate == SteerFate::Unknown))
 }
@@ -183,7 +183,7 @@ fn body(turn: &Turn) -> Option<&Body> {
 }
 
 /// 送って終わったTurnの中身。
-fn ended(turn: &Turn) -> Option<&Body> {
+pub(crate) fn ended(turn: &Turn) -> Option<&Body> {
     match &turn.state {
         TurnState::Completed(body) | TurnState::Interrupted { body, .. } => {
             turn.sending.as_ref().map(|_| body)

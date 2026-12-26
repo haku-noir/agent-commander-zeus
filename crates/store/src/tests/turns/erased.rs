@@ -14,7 +14,7 @@ fn ulid(who: ThreadId) -> Ulid {
     Ulid::from_number(who.0)
 }
 
-fn erase(writer: &mut Writer, who: ThreadId, n: u128) -> Result<Once, TurnError> {
+pub(super) fn erase(writer: &mut Writer, who: ThreadId, n: u128) -> Result<Once, TurnError> {
     erase_with(writer, who, n, false)
 }
 

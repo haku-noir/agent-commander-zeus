@@ -134,6 +134,7 @@ impl Writer {
         })?;
         // 外部キーを切った別の道具が開けたままにしていても、ここで閉める
         conn.execute("DELETE FROM erase_gate", [])?;
+        conn.execute("DELETE FROM fork_gate", [])?;
         ids.start_after(newest_id(&conn)?);
         // 同じ番号の控えを上書きしない
         ids.start_after(crate::backup::newest(root)?);

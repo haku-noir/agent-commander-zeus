@@ -21,6 +21,16 @@ CREATE TABLE erase_gate (
             REFERENCES erase_gate (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
+-- 分岐で、終わったTurnを新しい会話へ写す間だけ、番号の決まりと入力を入れる決まりを外す口。使い方は
+-- erase_gate と同じで、開けたまま確定できない。開けられるのは、分岐元があり、消していない、Turnのまだない
+-- 会話に対してだけで、外れるのはその会話の分だけ。Writer は開くときに残りを消す
+CREATE TABLE fork_gate (
+    id        INTEGER PRIMARY KEY CHECK (id = 1),
+    thread_id TEXT NOT NULL REFERENCES threads (id),
+    blocker   INTEGER NOT NULL DEFAULT 2 CHECK (blocker = 2)
+              REFERENCES fork_gate (id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+
 -- provider、model、effort は、このThreadだけの一時的な指定。
 -- 消したThreadは、番号と日時を残すために行を残し、題を空ける
 -- 消したThreadには、中身の行を足せない（各表の *_not_erased）。消した後に届いた出力が、書き戻さないため。
@@ -57,6 +67,15 @@ CREATE TABLE threads (
 CREATE TRIGGER threads_no_replace BEFORE INSERT ON threads
 WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'threads: 置き換えられない'); END;
+
+CREATE TRIGGER fork_gate_for_a_new_fork BEFORE INSERT ON fork_gate
+WHEN NOT EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id
+        AND forked_from IS NOT NULL AND deleted_at IS NULL)
+     OR EXISTS (SELECT 1 FROM turns WHERE thread_id = NEW.thread_id)
+BEGIN SELECT RAISE(ABORT, 'ACZ-16: この口は、作ったばかりの分岐した会話にだけ開ける'); END;
+
+CREATE TRIGGER fork_gate_no_update BEFORE UPDATE ON fork_gate
+BEGIN SELECT RAISE(ABORT, 'ACZ-16: 分岐の口は変えられない'); END;
 
 CREATE TRIGGER threads_keep_origin BEFORE UPDATE ON threads
 WHEN (NEW.id, NEW.started_by, NEW.forked_from, NEW.forked_turn, NEW.created_at)
@@ -288,8 +307,9 @@ CREATE INDEX turns_waiting ON turns (thread_id, number) WHERE state = 'waiting';
 CREATE INDEX turns_wmh_links ON turns (thread_id) WHERE wmh_links IN ('wanted', 'hidden');
 CREATE INDEX turns_kbp_links ON turns (thread_id) WHERE kbp_links IN ('wanted', 'hidden');
 
+-- 分岐で写すときは、応答した順に足すので、番号は増えるとは限らない（主キーが、使い回しを断る）
 CREATE TRIGGER turns_new_number BEFORE INSERT ON turns
-WHEN NEW.number <= max(
+WHEN NOT EXISTS (SELECT 1 FROM fork_gate WHERE thread_id = NEW.thread_id) AND NEW.number <= max(
         ifnull((SELECT max(number) FROM turns WHERE thread_id = NEW.thread_id), 0),
         ifnull((SELECT max(last) FROM lost_turns WHERE thread_id = NEW.thread_id), 0))
 BEGIN SELECT RAISE(ABORT, 'ACZ-6: Turnの番号は使い回せない'); END;
@@ -742,7 +762,8 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-2: 移せるのは取り下げた入力だけで�
 
 -- 終わったTurnに入れると、送られないまま消えたのと同じになる
 CREATE TRIGGER turn_inputs_put BEFORE INSERT ON turn_inputs
-WHEN NOT EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
+WHEN NOT EXISTS (SELECT 1 FROM fork_gate WHERE thread_id = NEW.thread_id)
+     AND NOT EXISTS (SELECT 1 FROM turns WHERE (thread_id, number) = (NEW.thread_id, NEW.turn)
         AND CASE NEW.delivery
             WHEN 'with_turn' THEN state = 'waiting' AND prep_id IS NULL AND NEW.token IS NULL
             ELSE NEW.steer_state = 'saving' AND NEW.carried = 0 AND state = 'sent'
