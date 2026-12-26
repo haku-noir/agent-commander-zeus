@@ -12,6 +12,7 @@ use crate::config::DataRoot;
 use crate::id::{Ids, Source, Ulid};
 use crate::ledger::Ledger;
 use crate::results::{ResultStore, Results};
+use crate::turns::ValueFiles;
 use crate::{IdError, StoreError};
 
 /// DBの形。並びの番号（1から）が、DBに残す形の版になる。配った形は書き換えず、後ろに足す
@@ -68,6 +69,7 @@ pub struct Writer {
     pub(crate) ledger: Ledger,
     // 鍵は、結果を置く口と一緒に持つ。口が残っている間は、ほかのプロセスが開けない
     pub(crate) results: ResultStore,
+    pub(crate) value_files: ValueFiles,
 }
 
 /// 読むだけの口。鍵を取らず、書いている間も読める
@@ -82,6 +84,7 @@ pub struct WriteTx<'w> {
     ids: &'w mut Ids,
     ledger: &'w mut Ledger,
     pub(crate) results: &'w Results,
+    pub(crate) value_files: &'w ValueFiles,
 }
 
 impl Writer {
@@ -144,6 +147,7 @@ impl Writer {
             ids,
             ledger,
             results,
+            value_files: ValueFiles::new(root),
         })
     }
 
@@ -155,6 +159,7 @@ impl Writer {
             ids: &mut self.ids,
             ledger: &mut self.ledger,
             results: self.results.files(),
+            value_files: &self.value_files,
         })
     }
 

@@ -651,7 +651,11 @@ fn context(
 }
 
 /// 送ったTurnの値。記録のないTurnがあれば、確かめられない
-fn turns(conn: &Connection, thread: &str, of: &TurnSet) -> Result<Vec<Visibility>, StoreError> {
+pub(crate) fn turns(
+    conn: &Connection,
+    thread: &str,
+    of: &TurnSet,
+) -> Result<Vec<Visibility>, StoreError> {
     let sql = "SELECT ai, count(*) FROM turns
                WHERE thread_id = ?1 AND number BETWEEN ?2 AND ?3 AND answer_order IS NOT NULL GROUP BY ai";
     let mut find = conn.prepare_cached(sql)?;
@@ -672,7 +676,7 @@ fn turns(conn: &Connection, thread: &str, of: &TurnSet) -> Result<Vec<Visibility
 }
 
 /// 依頼か返信の値。書いた時までの値と、付いているTaskの値
-fn letter(conn: &Connection, id: &str) -> Result<Visibility, StoreError> {
+pub(crate) fn letter(conn: &Connection, id: &str) -> Result<Visibility, StoreError> {
     let sql = "SELECT from_thread, from_turn, written_reads, task_ref IS NOT NULL, source_ai, enforced_ai,
                    (SELECT ifnull(ai_start, ai) FROM turns WHERE thread_id = from_thread AND number = from_turn)
                FROM messages WHERE id = ?1";

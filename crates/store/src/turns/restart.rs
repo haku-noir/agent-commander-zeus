@@ -8,7 +8,7 @@ use rusqlite::params;
 use super::names::{id, number};
 use super::read::{self, Depth};
 use super::with::{self, Notice};
-use super::{Ask, Mismatch, Standing, TurnError, Want, With, freeze, save, step, time};
+use super::{Ask, Mismatch, Standing, TurnError, Want, With, freeze, save, step, time, value_file};
 use crate::Ulid;
 use crate::db::{WriteTx, Writer};
 
@@ -35,13 +35,17 @@ impl Writer {
     /// ほかのThreadは続けられる。同じ食い違いで止めるのは一度だけなので、利用者が確かめて外せば、次に
     /// 起動し直しても止めない。判断に要る所が食い違ったものは、外しても、操作のたびに誤りになる。
     pub fn start_run(&mut self, remaining: &[Ulid]) -> Result<Started, TurnError> {
-        self.change(|tx| {
+        let started = self.change(|tx| {
             let kind = count_crash(tx)?;
+            // 前の応答が開いたものを残す。残すまで、次は始まらない（ACZ-40）
+            value_file::take_in_all(tx)?;
             let broken = restart(tx, kind, None, remaining)?;
             // 控えから戻したときは、凍結の印だけが付き直していることがある
             freeze::fit_holds(tx)?;
-            Ok(Started { kind, broken })
-        })
+            Ok::<_, TurnError>(Started { kind, broken })
+        })?;
+        self.clear_read_values()?;
+        Ok(started)
     }
 
     /// 落ちずに終える。この後に始めても、落ちたとは数えない
@@ -60,6 +64,7 @@ impl Writer {
     /// 食い違っていれば、`start_run` と同じに止めて返す
     pub fn restart_thread(&mut self, who: ThreadId) -> Result<Option<Mismatch>, TurnError> {
         self.change(|tx| {
+            value_file::take_in(tx, who, true)?;
             let broken = restart(tx, RestartKind::Normal, Some(who), &[])?;
             Ok(broken.into_iter().map(|(_, found)| found).next())
         })

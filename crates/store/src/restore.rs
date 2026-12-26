@@ -422,6 +422,8 @@ pub fn restore(
     };
     #[cfg(test)]
     crate::stop::at("restore:done");
+    // 消せなくても、残ったTurnの値が、余分に厳しくなるだけ
+    crate::turns::clear_value_files(root);
     // 書けなくても、戻し終えている。終わったことは、次に開いたときに、世代から分かる
     let _ = once::finish(root, &restored.generation);
     Ok(RestoreDone::First(Box::new(restored)))

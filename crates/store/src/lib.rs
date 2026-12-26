@@ -84,6 +84,7 @@ pub use restore::{
 };
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
+pub use turns::value_file;
 pub use turns::{
     ACTOR_NAME, APPROVAL_MODES, ActorRefusal, ActorRow, ActorWish, Choosing, Registered,
     RegisteringRow, Registration, is_actor,
