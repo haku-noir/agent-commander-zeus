@@ -241,7 +241,7 @@ fn acz_40_what_was_read_is_not_lost_when_the_server_dies() {
 #[test]
 fn acz_28_the_same_file_is_given_to_every_connected_product() {
     let names = |connected: &[&'static str]| {
-        let desk = common::Desk::with(|here| here.connected = connected.to_vec());
+        let desk = common::Desk::with(|here| here.connected = connected.iter().copied().collect());
         let place = acz_store::value_file(&desk.here().data, desk.who);
         let want = format!("@{}", place.display());
         let given = desk.here().given(desk.who, "claude", None);

@@ -92,7 +92,7 @@ pub use turns::{
 };
 pub use turns::{
     AGENT_NOTICE, Allowing, ApprovalRow, ChangeError, CheckList, ContextPolicy, CutResult, CutTurn,
-    EventRow, GateFacts, GitPlace, GrantRow, GrantedPush, HoldRow, InputRow, MOST_WORDS,
+    EventRow, GateFacts, GitPlace, GrantRow, GrantedPush, HoldRow, InputRow, LinkSeats, MOST_WORDS,
     NewProfile, NewThread, NewWord, NewWorkspace, NoteBy, NoteEntry, NoteRow, NoteVersion,
     NoticeRow, Page, ProfileChange, ProfileContent, ProfileRow, PushRow, Replied, RepositoryChange,
     RepositoryPlace, RepositoryRow, RunAs, RunChoice, SendEnd, SentLetter, SettingChange,

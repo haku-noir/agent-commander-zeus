@@ -420,7 +420,7 @@ async fn rules_now(screen: Screen, Params(ask): Params<For>) -> Result<Json<Rule
             &now,
             Opened {
                 provider,
-                connected: &desk.here.connected,
+                connected: &desk.here.connected.names(),
                 scratch: None,
                 permissions: &now.profile.content.permissions,
             },

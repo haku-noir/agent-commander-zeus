@@ -238,7 +238,7 @@ fn the_talk_cannot_take_another_name_or_open_the_screen() {
     assert_eq!(desk.rule(&shell("acz now")), Allow);
 
     // つないでいれば、代理の記録の発端のTurnに、利用者の発言があるかを見る
-    let mut desk = Desk::with(|here| here.connected = vec!["wmh"]);
+    let mut desk = Desk::with(|here| here.connected = ["wmh"].into_iter().collect());
     let accept = |source: &str| shell(&format!("wmh accept x --decided-by user {source}"));
     assert_eq!(desk.rule(&accept("")), Deny, "まだ何も送っていない");
     desk.say_and_send("進めて");
@@ -304,7 +304,7 @@ fn shell_location_db() -> &'static str {
 /// 新しい担当になる
 #[test]
 fn acz_28_a_running_cli_is_judged_by_what_it_was_given() {
-    let desk = Desk::with(|here| here.connected = vec!["wmh", "kbp"]);
+    let desk = Desk::with(|here| here.connected = ["wmh", "kbp"].into_iter().collect());
     let actor = "wmh:actor/00000000000000000000000007";
     let own = format!("acz:thread/{}", acz_store::Ulid::from_number(desk.who.0));
     let named = |name: &str| shell(&format!("wmh task list --as {name}"));

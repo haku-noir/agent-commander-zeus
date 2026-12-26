@@ -158,8 +158,7 @@ impl Inner {
         ctx.no_push = NoPushList::Listed(facts.no_push.iter().map(Into::into).collect());
         ctx.push_broker = here.push_broker;
         ctx.given = Some(
-            Given::new(given, here.screens.iter().cloned())
-                .connected_to(here.connected.iter().copied()),
+            Given::new(given, here.screens.iter().cloned()).connected_to(here.connected.names()),
         );
         ctx.settings = names.map(|name| here.config.join(name)).into();
         ctx.with_frozen(facts.frozen.iter().map(Into::into))

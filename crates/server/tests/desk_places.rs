@@ -85,7 +85,8 @@ fn stage(root: impl FnOnce(&House) -> Option<PathBuf>) -> Stage {
         push_hook: false,
         push_grant: Duration::from_secs(3600),
         worktrees: root(&house),
-        connected: vec![],
+        connected: Default::default(),
+        peers: None,
         sources: Default::default(),
         registrar: Default::default(),
     };

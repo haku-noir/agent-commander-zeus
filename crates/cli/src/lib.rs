@@ -28,6 +28,8 @@ mod value_file;
 pub mod version;
 pub mod workspaces;
 
+pub use reply::contract;
+
 /// サーバーの、このPCの中の口。
 pub const ENV_URL: &str = "ACZ_URL";
 /// 会話の鍵。エージェントのプロセスにだけある。

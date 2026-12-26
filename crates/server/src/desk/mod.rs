@@ -6,7 +6,7 @@
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
 //! - `shell`：Claudeのシェルの現在地。
 //! - `http`：受け付けの入口。`agents`：会話からの操作の入口。`letters`：会話の間のやり取り。`others`：ほかの会話の起動、停止、様子。`places`：作業場所を作る。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。`redact`：秘密を消す、端末の口。
-//! - `actors`：担当の登録を呼ぶ係。`succeed`：担当を続ける、替える。
+//! - `peers`：WMHとKBPの実行ファイルを呼ぶ部品と、つないでいる製品。`actors`：担当の登録を呼ぶ係。`succeed`：担当を続ける、替える。
 //! - `changes`：画面への、変わったことの知らせ。`works`：長くかかる仕事の様子。
 //! - `talks`：実行係を使う、ただ一つの口。`web`：画面のファイル。
 
@@ -25,6 +25,7 @@ pub mod notes;
 mod now;
 pub mod open;
 mod others;
+pub mod peers;
 mod places;
 pub mod pushes;
 mod redact;
@@ -61,6 +62,7 @@ use actors::{Actors, Registrar};
 use changes::Changes;
 use gate::RuleGate;
 use keys::Keys;
+use peers::{Connected, Peers};
 use pushes::Pushes;
 use scene::TalkScene;
 use talks::Talks;
@@ -92,8 +94,10 @@ pub struct Here {
     pub push_grant: Duration,
     /// 会話が作る作業場所の、置く先の根元。`None` なら、元のリポジトリの隣。
     pub worktrees: Option<PathBuf>,
-    /// つないでいて、版も合う製品（`wmh`、`kbp`）。
-    pub connected: Vec<&'static str>,
+    /// つないでいる製品（`wmh`、`kbp`）。動いている間に、変わることがある。
+    pub connected: Connected,
+    /// WMHとKBPを呼ぶ部品。
+    pub peers: Option<Peers>,
     /// WMHとKBPから、渡す材料を読む口。
     pub sources: sources::Sources,
     /// WMHに、担当を登録する口。
@@ -119,7 +123,7 @@ impl Here {
         actor: Option<&str>,
     ) -> Vec<(String, String)> {
         let text = |path: PathBuf| path.to_string_lossy().into_owned();
-        let connected = |product| self.connected.contains(&product);
+        let connected = |product| self.connected.contains(product);
         let own = || format!("acz:thread/{}", changes::thread(who));
         // WMHには、担当だけが書ける。KBPには、担当のない会話も、投入だけはできる
         let wmh = actor.filter(|_| connected("wmh")).map(String::from);
@@ -135,7 +139,18 @@ impl Here {
         ];
         let names = names
             .into_iter()
-            .filter_map(|(name, value)| Some((name, value?)));
+            .filter_map(|(name, value)| Some((name.to_string(), value?)));
+        let peers = [("wmh", "WMH"), ("kbp", "KBP")].into_iter();
+        let places = peers
+            .filter(|(name, _)| connected(name))
+            .flat_map(|(_, ours)| {
+                [
+                    (format!("{ours}_FOR"), format!("ai:{provider}")),
+                    (format!("{ours}_SPACE"), "main".into()),
+                    (format!("{ours}_DATA"), text(self.data.path().into())),
+                    (format!("{ours}_CONFIG"), text(self.config.clone())),
+                ]
+            });
         let fixed = [
             (acz_cli::ENV_URL, self.url.clone()),
             ("ACZ_FOR", format!("ai:{provider}")),
@@ -143,8 +158,8 @@ impl Here {
             ("ACZ_CONFIG", text(self.config.clone())),
             (SCRATCH_ENV, text(self.scratch(who))),
         ];
-        let all = fixed.into_iter().chain(names);
-        all.map(|(name, value)| (name.to_string(), value)).collect()
+        let fixed = fixed.map(|(name, value)| (name.to_string(), value));
+        fixed.into_iter().chain(names).chain(places).collect()
     }
 }
 
@@ -208,10 +223,8 @@ impl Desk {
         let started = Runner::start(writer, parts).map_err(|error| error.to_string());
         let (runner, started) = started?;
         let talks = Talks::new(runner, changes.clone());
-        let actors = match here.connected.contains(&"wmh") {
-            true => Actors::start(here.registrar.clone(), talks.clone(), read()?)?,
-            false => Actors::default(),
-        };
+        // つないでいなければ、待っている登録もない。動いている間につなぐこともある
+        let actors = Actors::start(here.registrar.clone(), talks.clone(), read()?)?;
         let broker = Broker::new(acz_broker::Parts {
             books: talks.clone(),
             data: here.data.clone(),
