@@ -35,6 +35,7 @@ mod places;
 pub mod pushes;
 mod redact;
 pub mod reopen;
+mod rewind;
 pub mod rules;
 pub mod run;
 pub mod scene;

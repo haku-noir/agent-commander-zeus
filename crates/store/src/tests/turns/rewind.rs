@@ -6,7 +6,10 @@ use super::*;
 use crate::tests::redact::{holding, wish};
 use crate::tests::restore;
 use crate::turns::whole_board;
-use crate::{Again, BackupReason, ChangeError, NoteBy, Operation, Reading, Reapplied, RestoreFrom};
+use crate::{
+    Again, Arrival, BackupReason, ChangeError, FeedSave, Moved, NoteBy, Operation, Reading,
+    Reapplied, RestoreFrom, RewindRehearsal, SentPush,
+};
 
 const C: ThreadId = ThreadId(3);
 
@@ -59,7 +62,7 @@ fn worked() -> (Place, Writer) {
 
 fn rewind(writer: &mut Writer, number: u128, to: u64) -> Result<(), ChangeError> {
     let operation = operation_at(number);
-    writer.rewind(&operation, A, TurnNo(to)).map(drop)
+    writer.rewind(&operation, A, TurnNo(to), None).map(drop)
 }
 
 const TURNS: &str = "SELECT group_concat(substr(thread_id, 26) || ':' || number || state
@@ -190,6 +193,8 @@ fn a_note_written_in_an_undone_turn_is_not_used() {
     }
     note(&mut writer, &place, 912, NoteBy::User, "利用者");
     assert_eq!(shown(&place), (3, 3));
+    let seen = writer.preview_rewind(A, TurnNo(1)).unwrap();
+    assert_eq!((seen.note, seen.note_after), ((3, 3), (1, 1)));
     rewind(&mut writer, 900, 1).unwrap();
     assert_eq!(shown(&place), (1, 1));
     let reader = Reader::open(&place.root).unwrap();
@@ -585,4 +590,174 @@ fn a_note_given_only_in_an_undone_turn_is_given_again() {
     // 戻すと、二つ目に渡した分は、渡していないことになる
     rewind(&mut writer, 900, 1).unwrap();
     assert!(handed(&place, 3, Again::Changed).is_some());
+}
+
+/// 前に見る答えは、行うことと同じで、何も変えない。見た後に変わっていたら、行わない
+#[test]
+fn what_is_seen_beforehand_is_what_is_done() {
+    let (place, mut writer) = worked();
+    let before = place.one(TURNS);
+    let seen = writer.preview_rewind(A, TurnNo(1)).unwrap();
+    assert_eq!(place.one(TURNS), before, "見ただけでは変えない");
+    let kinds = |moved: &[Moved]| {
+        let kinds = moved.iter().map(|one| one.kind.as_str());
+        kinds.collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(seen.seen.turns, [2]);
+    assert_eq!(kinds(&seen.again), "request");
+    assert_eq!(kinds(&seen.called_off), "request notice");
+    assert_eq!(seen.withdrawn, []);
+    assert_eq!(seen.approvals, [("ask".to_owned(), 1)]);
+    assert_eq!(seen.received, []);
+
+    // 会話の番号か、DBの世代が違えば、行わない
+    let operation = operation_at(900);
+    let mut renamed = seen.seen.clone();
+    renamed.rev += 1;
+    let mut restored = seen.seen.clone();
+    restored.generation = Ulid::from_number(5);
+    for other in [renamed, restored] {
+        let stale = writer.rewind(&operation, A, TurnNo(1), Some(&other));
+        assert!(matches!(stale, Err(ChangeError::Stale)), "{stale:?}");
+    }
+
+    // 見た後に、相手が読んだ。取り下げるものが変わるので、行わない
+    let token = answering(&mut writer, C);
+    complete(&mut writer, C, token);
+    let stale = writer.rehearse_rewind(&operation, A, TurnNo(1), &seen.seen);
+    assert!(matches!(stale, Err(ChangeError::Stale)), "{stale:?}");
+    let stale = writer.rewind(&operation, A, TurnNo(1), Some(&seen.seen));
+    assert!(matches!(stale, Err(ChangeError::Stale)), "{stale:?}");
+    let undone = "SELECT count(*) FROM turns WHERE undone = 1";
+    assert_eq!(place.one(undone), "0");
+
+    let seen = writer.preview_rewind(A, TurnNo(1)).unwrap();
+    assert_eq!(seen.called_off, []);
+    assert_eq!(seen.received, [(Ulid::from_number(3).to_string(), 2)]);
+    let fine = writer.rehearse_rewind(&operation, A, TurnNo(1), &seen.seen);
+    assert_eq!(fine.unwrap(), RewindRehearsal::Fine);
+    assert_eq!(place.one(undone), "0", "下読みでは変えない");
+    writer
+        .rewind(&operation, A, TurnNo(1), Some(&seen.seen))
+        .unwrap();
+    assert_eq!(place.one(undone), "1");
+    // 送り直された操作は、もう行ったと分かる
+    let done = writer.rehearse_rewind(&operation, A, TurnNo(1), &seen.seen);
+    assert!(matches!(done, Ok(RewindRehearsal::Again(_))), "{done:?}");
+}
+
+/// 戻らないものと、ほかの会話が受け取ったものを示す
+#[test]
+fn what_does_not_come_back_is_shown() {
+    let place = talk();
+    place.raw(
+        "INSERT INTO threads (id, workspace_id, profile_id, ai, started_by, created_at)
+             VALUES (printf('%026d', 4), printf('%026d', 1), printf('%026d', 1),
+                 '{\"all\":\"allow\"}', printf('%026d', 1), 'x');",
+    );
+    let mut writer = place.open().unwrap();
+    for who in [A, C] {
+        say(&mut writer, who, "一");
+        let token = answering(&mut writer, who);
+        complete(&mut writer, who, token);
+    }
+    say(&mut writer, A, "二");
+    let token = answering(&mut writer, A);
+    message(&mut writer, 2, A, B, REQUEST);
+    message(&mut writer, 2, A, ThreadId(4), REQUEST);
+    complete(&mut writer, A, token);
+    let token = answering(&mut writer, B);
+    let id = place.one("SELECT min(id) FROM messages");
+    let id = MessageId(number(id.parse().unwrap()));
+    let reply = |_: &mut crate::Fresh<'_, '_>| MessageOp::Reply {
+        id,
+        by: B,
+        answer: ReplyAs::Result,
+        lacking: false,
+    };
+    writer.message(reply, &letter(1, "結果")).unwrap();
+    complete(&mut writer, B, token);
+    place.raw(
+        "INSERT INTO turn_files (thread_id, turn, path) VALUES
+             (printf('%026d', 1), 1, 'old.txt'), (printf('%026d', 1), 2, 'new.txt');
+         INSERT INTO given_items (thread_id, turn, position, how, ref)
+             VALUES (printf('%026d', 3), 1, 90, 'opened',
+                 printf('acz:thread/%026d#turn=2', 1));
+         INSERT INTO awaited (id, thread_id, target_ref, asked_at)
+             VALUES (printf('%026d', 11), printf('%026d', 1), 'wmh:question/1', 'x');
+         INSERT INTO repositories (id) VALUES ('r');
+         INSERT INTO approvals (id, thread_id, turn, kind, subject, state, repository_id, remote,
+                 deletes_ref, findings, send_state, created_at, decided_at)
+             VALUES (printf('%026d', 10), printf('%026d', 1), 2, 'push', '{}', 'allowed', 'r', 'o',
+                 1, '[]', 'sent', 'x', 'x');",
+    );
+    let seen = writer.preview_rewind(A, TurnNo(1)).unwrap();
+    assert_eq!(seen.files, ["new.txt"]);
+    let pushed = SentPush {
+        id: format!("{:026}", 10),
+        remote: "o".into(),
+        state: "sent".into(),
+    };
+    assert_eq!(seen.pushes, [pushed]);
+    let talks = |number| Ulid::from_number(number).to_string();
+    assert_eq!(seen.started, [talks(4)]);
+    // 2が受け取ったのは依頼の1件（返信は2が出したもの）。3は、2つ目のTurnを読んだ。4は読む前なので取り下げる
+    assert_eq!(seen.received, [(talks(2), 1), (talks(3), 1)]);
+    let called_off = seen.called_off.iter().map(|one| one.peer.clone());
+    assert_eq!(called_off.collect::<Vec<_>>(), [Some(talks(4))]);
+    assert_eq!((seen.replies_waiting, seen.awaited), (1, 1));
+}
+
+/// WMHとKBPで決まったことは戻らない。取り消した応答で読んだ知らせは、本文と元の参照のまま、もう一度届ける。
+/// 届けた鍵は残るので、変化を読み直しても、二つにならない
+#[test]
+fn what_the_products_decided_comes_again() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    say(&mut writer, A, "一");
+    let token = answering(&mut writer, A);
+    complete(&mut writer, A, token);
+    let arrival = |op, target, body: &str| Arrival {
+        key: DeliveredKey {
+            op: OpId(op),
+            target,
+            to: Recipient::Thread(A),
+            about: About::Ruling,
+        },
+        to: A,
+        body: body.into(),
+        value: crate::Checked::default(),
+    };
+    let save = |place: &Place, product: &str, one: Arrival| FeedSave {
+        product: product.into(),
+        seats: Reader::open(&place.root)
+            .unwrap()
+            .listening(&Default::default())
+            .unwrap()
+            .seats,
+        arrivals: vec![one],
+        ..FeedSave::default()
+    };
+    let wmh = save(&place, "wmh", arrival(1, Target::Question(1), "架空の判断"));
+    writer.feed(&wmh).unwrap();
+    let kbp = save(&place, "kbp", arrival(2, Target::Proposal(2), "架空の採否"));
+    writer.feed(&kbp).unwrap();
+    let token = answering(&mut writer, A);
+    complete(&mut writer, A, token);
+
+    let seen = writer.preview_rewind(A, TurnNo(1)).unwrap();
+    let kinds = seen.again.iter().map(|one| one.kind.as_str());
+    assert_eq!(kinds.collect::<Vec<_>>(), ["wmh", "kbp"]);
+    rewind(&mut writer, 900, 1).unwrap();
+    let again = "SELECT group_concat(i.kind || i.body || (i.origin_ref = o.origin_ref), ' ')
+                 FROM turn_inputs AS i JOIN turn_inputs AS o ON o.id = i.resent_from
+                 JOIN turns AS t ON (t.thread_id, t.number) = (i.thread_id, i.turn)
+                 WHERE t.state = 'waiting'";
+    assert_eq!(place.one(again), "wmh架空の判断1 kbp架空の採否1");
+    writer.feed(&wmh).unwrap();
+    writer.feed(&kbp).unwrap();
+    let all = "SELECT (SELECT count(*) FROM turn_inputs WHERE kind IN ('wmh', 'kbp'))
+                   || ':' || (SELECT count(*) FROM delivered)";
+    assert_eq!(place.one(all), "4:2");
+    whole_board(&place.direct());
 }
