@@ -3,8 +3,8 @@
 use alloc::vec::Vec;
 
 use crate::board::{
-    Board, BoardChange, BoardSave, Ending, Marks, Message, MessageKind, Pair, ROUND_TRIP_LIMIT,
-    Seat, Stage, UserNotice,
+    Board, BoardChange, BoardSave, Ending, Marks, Message, MessageKind, Nudge, Pair,
+    ROUND_TRIP_LIMIT, Seat, Stage, UserNotice,
 };
 use crate::change::{Change, Decision, Refusal, Rule, Save};
 use crate::input::{Input, InputId, Mail, MessageId, Own, Source, ThreadId};
@@ -327,6 +327,7 @@ pub fn decide_in(
         _ => None,
     };
     let restarted = matches!(op, Op::Restart(_));
+    let rewound = matches!(op, Op::Rewind { .. });
     let change = match decide(&seat.thread, op, now, ids) {
         Decision::Change(change) => change,
         Decision::RecordOnly(rule) => return Decision::RecordOnly(rule),
@@ -361,6 +362,24 @@ pub fn decide_in(
                 ..marks
             });
             draft.put(m);
+        }
+    }
+    if rewound {
+        // 番を持つ側の会話が戻ったので、催促と「止まった」の印を付け直す。「返信なし」まで伝えたものは残す
+        for (m, _, marks) in board.held_by(who) {
+            let nudge = match marks.nudge {
+                Nudge::Reminded => Nudge::None,
+                other => other,
+            };
+            let new = Marks {
+                nudge,
+                halted: false,
+            };
+            if new != marks {
+                let mut m = *m;
+                m.set_marks(new);
+                draft.put(m);
+            }
         }
     }
     let result = after_change(&mut draft, who, halted, dropped, back, restarted);

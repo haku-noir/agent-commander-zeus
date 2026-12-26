@@ -413,6 +413,39 @@ fn a_rewound_planned_stop_is_not_resumed_at_restart() {
     }
 }
 
+/// 戻った会話には、依頼をもう一度届けるので、催促もやり直す。「返信なし」まで伝えたものは、繰り返さない。
+#[test]
+fn a_reminder_can_come_again_after_a_rewind() {
+    for silent_told in [false, true] {
+        let mut t = Test::new();
+        let first = talk(&mut t, B);
+        t.send(1, request(false), A, B);
+        let asked = waiting(&t, B)[0].1[0].id;
+        answer(&mut t, B);
+        assert_eq!(t.follow(B), [(B, reminder(1))]);
+        answer(&mut t, B);
+        if silent_told {
+            assert_eq!(t.follow(B), [(A, silent(1))]);
+        }
+        let ties = vec![tie(asked, Since::Nothing, true)];
+        rewind(&mut t, B, first, ties);
+        t.op(
+            B,
+            Op::Release {
+                hold: Hold::Stopped(Stopper::User),
+                by: ReleasedBy::User,
+            },
+        );
+        answer(&mut t, B);
+        let again: &[(ThreadId, Source)] = if silent_told {
+            &[]
+        } else {
+            &[(B, reminder(1))]
+        };
+        assert_eq!(t.follow(B), again, "{silent_told}");
+    }
+}
+
 #[test]
 fn rewind_is_refused() {
     let refuse = |t: &mut Test, to: u64, why: Refusal| {

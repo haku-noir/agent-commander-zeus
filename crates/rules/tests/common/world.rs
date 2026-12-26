@@ -1175,6 +1175,17 @@ impl World {
             self.planned.remove(&who);
             self.paused.remove(&who);
             self.limited.remove(&who);
+            // 催促は、付け直した後にもう一度できる
+            let held = self.s.messages.iter().filter_map(|m| {
+                let (holder, _) = sides(m)?;
+                (holder == who).then_some(m.id)
+            });
+            let held: Vec<_> = held.collect();
+            for id in held {
+                if let Some(told) = self.told.get_mut(&id).filter(|t| t.silent == 0) {
+                    told.reminded = 0;
+                }
+            }
             // もう一度届けるものも、送り直しと同じく、先に送る
             let new = &self.arrived[arrived..];
             for (no, inputs, _) in self.s.thread(who).thread().waiting() {
