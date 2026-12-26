@@ -677,6 +677,27 @@ fn reminder_marks_go_back_only_when_the_turn_passes() {
     db.accept(&set(&format!("stage = 'open', {clear}")));
 }
 
+/// ACZ-13：会話に残る催促がある間は、印を戻さない。その催促を読んだTurnが取り消されたら、戻せる
+#[test]
+fn a_reminder_mark_stays_while_the_reminder_is_in_the_talk() {
+    let db = Db::with_request();
+    let clear = "UPDATE messages SET reminded_at = NULL WHERE id = '#m'";
+    let turn = "WHERE thread_id = '#b' AND number = 2";
+    db.accept("UPDATE messages SET reminded_at = '@6' WHERE id = '#m'");
+    db.waiting("b", 2);
+    db.accept(
+        "INSERT INTO turn_inputs (id, thread_id, turn, kind, message_id, created_at)
+         VALUES ('#r', '#b', 2, 'reminder', '#m', '@5')",
+    );
+    db.refuse("ACZ-13", clear);
+    for step in [SEND, RECEIVE, COMPLETE] {
+        db.accept(&format!("{step} {turn}"));
+    }
+    db.refuse("ACZ-13", clear);
+    db.accept(&format!("UPDATE turns SET undone = 1 {turn}"));
+    db.accept(clear);
+}
+
 /// ACZ-29：済んだ操作は、相手の履歴から消えたと分かったときだけ、送り直せる
 #[test]
 fn a_finished_operation_is_not_sent_again() {

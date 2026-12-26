@@ -205,10 +205,16 @@ fn read(content: &str) -> serde_json::Result<Note> {
 const COLUMNS: &str =
     "version, author, at, written_turn, written_reads, reflected, content, written_thread";
 
-/// 今の版。巻き戻したときに、どの版を今のものとするかも、ここだけで決める
+/// 版を今のものにしてよい条件。巻き戻して取り消したTurnで読んだ中身が混ざる版は、使わない（利用者の直した版も、
+/// 元の版の値の元を引き継ぐので、同じ）。前の版としては読める。`FROM notes` に付ける
+pub(crate) const LIVE: &str = "NOT EXISTS (SELECT 1 FROM turns AS gone
+    WHERE gone.thread_id = ifnull(notes.written_thread, notes.thread_id)
+        AND gone.number = notes.written_turn AND gone.undone = 1)";
+
+/// 今の版
 fn current(conn: &Connection, me: &str) -> Result<Stored, TurnError> {
-    let which = "thread_id = ?1 ORDER BY version DESC LIMIT 1";
-    let found = one(conn, which, params![me])?;
+    let which = format!("thread_id = ?1 AND {LIVE} ORDER BY version DESC LIMIT 1");
+    let found = one(conn, &which, params![me])?;
     Ok(found.unwrap_or_else(Stored::unwritten))
 }
 
@@ -241,8 +247,9 @@ pub(super) fn newest(
     // 続く版は、元が同じことが多い
     let mut known: Option<(Point, bool)> = None;
     loop {
-        let which = "thread_id = ?1 AND version < ?2 ORDER BY version DESC LIMIT 1";
-        let Some(found) = one(conn, which, params![me, before])? else {
+        let which =
+            format!("thread_id = ?1 AND version < ?2 AND {LIVE} ORDER BY version DESC LIMIT 1");
+        let Some(found) = one(conn, &which, params![me, before])? else {
             return Ok(None);
         };
         let fine = found.origin.as_ref().is_none_or(|origin| match &known {
@@ -263,12 +270,14 @@ pub(super) fn newest(
 /// 続きをする会話へ、今の版を写す。書いた人、反映した位置、値の元も引き継ぐ。元を空けると、送れない内容が、送れる
 /// ものに見える（ACZ-24）
 pub(super) fn inherit(tx: &WriteTx<'_>, from: &str, to: &str) -> Result<(), TurnError> {
-    let sql = "INSERT INTO notes (thread_id, version, content, author, written_thread, written_turn,
-                   written_reads, reflected, at)
-               SELECT ?2, 1, content, author, iif(written_turn IS NULL, NULL, ifnull(written_thread, ?1)),
-                   written_turn, written_reads, reflected, at
-               FROM notes WHERE thread_id = ?1 ORDER BY version DESC LIMIT 1";
-    tx.conn().execute(sql, [from, to])?;
+    let sql = format!(
+        "INSERT INTO notes (thread_id, version, content, author, written_thread, written_turn,
+             written_reads, reflected, at)
+         SELECT ?2, 1, content, author, iif(written_turn IS NULL, NULL, ifnull(written_thread, ?1)),
+             written_turn, written_reads, reflected, at
+         FROM notes WHERE thread_id = ?1 AND {LIVE} ORDER BY version DESC LIMIT 1"
+    );
+    tx.conn().execute(&sql, [from, to])?;
     Ok(())
 }
 
@@ -299,7 +308,8 @@ pub(super) fn changed_by_user(conn: &Connection, me: &str) -> Result<Option<Newe
     }
     let sql = "SELECT EXISTS (SELECT 1 FROM given_items AS g JOIN turns AS t
                    ON (t.thread_id, t.number) = (g.thread_id, g.turn)
-               WHERE g.thread_id = ?1 AND g.section = ?2 AND g.range = ?3 AND t.received_at IS NOT NULL)";
+               WHERE g.thread_id = ?1 AND g.section = ?2 AND g.range = ?3 AND t.received_at IS NOT NULL
+                   AND t.undone = 0)";
     let range = format!("v{}", now.version);
     let mut told = conn.prepare_cached(sql)?;
     let told: bool = told.query_row(params![me, GIVEN, range], |row| row.get(0))?;

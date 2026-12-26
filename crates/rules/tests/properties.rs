@@ -73,3 +73,9 @@ fn acz_1_2_8_and_the_rest_hold_when_writes_fail_and_limits_come() {
 fn acz_1_to_51_hold_in_other_orders() {
     explore(6, &["self-start", "abandon", "hold", "time"]);
 }
+
+/// 巻き戻しを混ぜても、一つの入力は二度届かず、失われない。
+#[test]
+fn acz_2_3_and_the_rest_hold_with_rewinds() {
+    explore(8, &["rewind", "chat", "complete"]);
+}

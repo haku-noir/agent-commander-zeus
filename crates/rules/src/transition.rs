@@ -1,4 +1,4 @@
-//! 状態の変更（T1〜T15）。
+//! 状態の変更（T1〜T16）。
 
 use alloc::vec::Vec;
 
@@ -8,6 +8,7 @@ use crate::change::{
 use crate::input::{Input, InputId, Inputs, Mail, Own, Source, ThreadId};
 use crate::next::{NextStep, Reason, blockers, next_step};
 use crate::place::{Slot, place};
+use crate::rewind::{Tie, rewind};
 use crate::turn::{
     Hold, PrepId, Saving, Sending, Sent, SteerFate, Stopper, Thread, Time, Token, Tokens, TurnNo,
     TurnState, Why,
@@ -84,6 +85,9 @@ pub enum Op {
     SelfStart { token: Token, left_out: TurnSet },
     /// T15
     Withdraw { input: InputId, by: Withdrawer },
+    /// T16。`to` より後に応答した、終わったTurnを取り消す。`ties` は、取り消すTurnと待ちのTurnの
+    /// 入力が、何を頼りに届いたか。挙げない入力は、何にも頼らないものとする。
+    Rewind { to: TurnNo, ties: Vec<Tie> },
 }
 
 /// 応答が途中で終わったわけ。
@@ -155,7 +159,7 @@ pub enum Withdrawer {
     Thread(ThreadId),
 }
 
-type Outcome = Result<Decision, (Rule, Refusal)>;
+pub(crate) type Outcome = Result<Decision, (Rule, Refusal)>;
 
 /// 今の状態と操作から、変更か、断る理由と決まりの番号を返す。
 ///
@@ -197,6 +201,7 @@ pub fn decide(thread: &Thread, op: Op, now: Time, ids: &mut dyn FnMut() -> Input
         Op::SteerResult { input, result } => steer_result(thread, input, result, now),
         Op::SelfStart { token, left_out } => self_start(thread, token, &left_out, now),
         Op::Withdraw { input, by } => withdraw(thread, input, by, now),
+        Op::Rewind { to, ties } => rewind(thread, to, &ties, ids, now),
     };
     outcome.unwrap_or_else(|(rule, why)| Decision::Refuse(rule, why))
 }
@@ -216,6 +221,7 @@ fn after_gone(op: &Op) -> Option<Decision> {
         Op::Steer { .. } => refuse(Rule::T13),
         Op::SelfStart { .. } => refuse(Rule::T14),
         Op::Resume { .. } => refuse(Rule::T12),
+        Op::Rewind { .. } => refuse(Rule::T16),
         Op::MoveLimit { .. } => record(Rule::T12),
         Op::Ack { .. } => record(Rule::T5),
         Op::Complete { .. } => record(Rule::T6),
@@ -233,7 +239,10 @@ fn after_gone(op: &Op) -> Option<Decision> {
     }
 }
 
-fn changed(save: impl IntoIterator<Item = Save>, then: impl IntoIterator<Item = Act>) -> Outcome {
+pub(crate) fn changed(
+    save: impl IntoIterator<Item = Save>,
+    then: impl IntoIterator<Item = Act>,
+) -> Outcome {
     Ok(Decision::Change(Change {
         save: save.into_iter().collect(),
         then: then.into_iter().collect(),
@@ -296,7 +305,7 @@ fn prepare(thread: &Thread, prep: PrepId, now: Time) -> Outcome {
 }
 
 /// 準備中なら外す。止めた後や、自分から始まった応答の後は、準備の初めの確かめ直しからやり直す（ACZ-23）。
-fn redo_prep(thread: &Thread) -> (Option<Save>, Option<Act>) {
+pub(crate) fn redo_prep(thread: &Thread) -> (Option<Save>, Option<Act>) {
     match thread.preparing() {
         Some((turn, prep)) => (Some(Save::ClearPrep { turn }), Some(Act::DropPrep(prep))),
         None => (None, None),
@@ -324,7 +333,7 @@ fn abandon_prep(thread: &Thread, prep: PrepId, hold: Option<Hold>) -> Outcome {
 /// 送ったことにならないので、続きは失われない。
 pub(crate) fn unresumed(thread: &Thread) -> Option<TurnNo> {
     let stopped = Why::PlannedStop { resumed: false };
-    let last = thread.last_sent()?;
+    let last = thread.last_sent().filter(|t| !t.undone)?;
     matches!(last.state, TurnState::Interrupted { why, .. } if why == stopped).then_some(last.no)
 }
 

@@ -547,7 +547,15 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-9: 送ったメッセージは変えられない'
 CREATE TRIGGER messages_keep_marks BEFORE UPDATE ON messages
 WHEN CASE NEW.stage WHEN 'open' THEN NEW.to_thread WHEN 'asked' THEN NEW.reply_thread END
      IS CASE OLD.stage WHEN 'open' THEN OLD.to_thread WHEN 'asked' THEN OLD.reply_thread END
-     AND ((OLD.reminded_at IS NOT NULL AND NEW.reminded_at IS NOT OLD.reminded_at)
+     AND ((OLD.reminded_at IS NOT NULL AND NEW.reminded_at IS NOT OLD.reminded_at
+              -- 巻き戻しか取り下げで、番を持つ側の会話に催促が残らないときは、付け直せる
+              AND NOT (NEW.reminded_at IS NULL AND EXISTS (
+                  SELECT 1 FROM turn_inputs AS i
+                  JOIN turns AS t ON t.thread_id = i.thread_id AND t.number = i.turn
+                  WHERE i.message_id = OLD.id AND i.kind = 'reminder'
+                      AND i.thread_id = CASE OLD.stage WHEN 'open' THEN OLD.to_thread
+                                                        ELSE OLD.reply_thread END
+                      AND (t.undone = 1 OR i.withdrawn_at IS NOT NULL))))
           OR (OLD.silence_told_at IS NOT NULL AND NEW.silence_told_at IS NOT OLD.silence_told_at))
 BEGIN SELECT RAISE(ABORT, 'ACZ-13: 番が替わるまで、催促の印は消せない'); END;
 

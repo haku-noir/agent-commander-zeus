@@ -25,6 +25,7 @@ mod pushed;
 mod read;
 mod restart;
 mod resume;
+mod rewind;
 mod save;
 mod screen;
 mod session;
@@ -65,6 +66,7 @@ pub use freeze::RepositoryPlace;
 pub use grants::Together;
 pub use handover::{Again, Before, NoteToGive};
 pub use limit::Limited;
+pub(crate) use notes::LIVE as LIVE_NOTE;
 pub use notes::{NoteBy, NoteEntry, NoteRow, NoteVersion, note_kind_name, note_kind_named};
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
 pub use places::APPROVAL_MODES;
@@ -85,6 +87,7 @@ pub use pushed::{
 };
 pub use restart::Started;
 pub use resume::Resumable;
+pub(crate) use rewind::{Redo, redo as rewind_redo};
 pub(crate) use screen::held;
 pub use screen::{
     ApprovalRow, CutResult, CutTurn, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow, InputRow,
@@ -214,6 +217,8 @@ impl Ask {
                     }
                     Op::Withdraw { input, .. } => want.input = Some(*input),
                     Op::Commit { .. } | Op::SelfStart { .. } => want.past = Past::Answered,
+                    // どのTurnを取り消すかは、応答した順で決まり、中身はもう一度届ける
+                    Op::Rewind { .. } => want.whole = true,
                     Op::Ack { .. } | Op::Complete { .. } => want.past = Past::Late,
                     Op::Resolve { target, .. } => {
                         let (ResolveTarget::Turn(no) | ResolveTarget::Steer(no, _)) = target;
@@ -299,6 +304,8 @@ struct Want {
     input: Option<InputId>,
     turn: Option<TurnNo>,
     past: Past,
+    /// 初めの一つについて、終わったTurnも中身まで読むか
+    whole: bool,
     /// 利用者に知らせた輪も読むか
     told: bool,
 }

@@ -13,7 +13,7 @@ use crate::turn::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[rustfmt::skip]
 pub enum Rule {
-    T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15,
+    T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16,
     M1, M2, M3, M4, M5, M6, M7, M8,
 }
 
@@ -93,6 +93,10 @@ pub enum Save {
         turn: TurnNo,
         why: Why,
         at: Time,
+    },
+    /// 巻き戻しで取り消した印を付ける。終わったTurnだけ（T16）。
+    Undo {
+        turn: TurnNo,
     },
     /// 引き継いだ差し込みを一つも受領しないうちに中断する。入力を、どれも不明の差し込みにする。
     /// 番号は残す。すぐ後に `Interrupt` が続く。
@@ -285,6 +289,12 @@ pub enum Refusal {
     CannotRelease,
     /// 不明のTurnか差し込みではない。
     NotUnknown,
+    /// 届いたか分からないTurnか差し込みがある。先に決める（T11）。
+    Undecided,
+    /// 戻る先は、送って終わった、取り消していないTurnだけ。
+    CannotRewindTo,
+    /// 戻る先より後に応答した、取り消すTurnがない。
+    NothingToRewind,
     /// 利用上限で止まったまま、続きを作っていないTurnがない。
     NothingToResume,
     NoSuchThread,

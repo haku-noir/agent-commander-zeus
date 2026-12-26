@@ -596,6 +596,10 @@ fn copy(op: &Op) -> Op {
             input: *input,
             by: *by,
         },
+        Op::Rewind { to, ties } => Op::Rewind {
+            to: *to,
+            ties: ties.clone(),
+        },
     }
 }
 
@@ -679,7 +683,7 @@ fn permit_for(who: ThreadId, to: WriteTo, token: Token) -> (WritePermit, Thread)
 #[test]
 fn the_database_follows_the_rules_in_any_order() {
     let kinds = Kinds::default();
-    let runs: [(u8, &[&str]); 7] = [
+    let runs: [(u8, &[&str]); 8] = [
         (1, &["arrive", "user-drop"]),
         (2, &["steer", "steer-lost", "steer-reject", "late-proof"]),
         (
@@ -707,6 +711,7 @@ fn the_database_follows_the_rules_in_any_order() {
                 "limit-moved",
             ],
         ),
+        (8, &["rewind", "chat", "complete"]),
     ];
     std::thread::scope(|all| {
         for (seed, often) in runs {
@@ -724,7 +729,7 @@ fn the_database_follows_the_rules_in_any_order() {
     let kinds = kinds.lock().unwrap();
     let wanted = "AddHold AddSteer ClearPrep CloseUnsent Complete Count Gone Interrupt MarkReceived
         MarkResumed MarkSent MarkUnknown Message OpenTurn PutInput RemoveHold ReturnToWaiting SettleSteer
-        StartPrep TakeSteer TellUser WithdrawInput sent-again";
+        StartPrep TakeSteer TellUser Undo WithdrawInput sent-again";
     for name in wanted.split_whitespace().chain(POINTS.iter().copied()) {
         assert!(kinds.contains_key(name), "{name} を試していない: {kinds:?}");
     }

@@ -83,9 +83,9 @@ impl Writer {
 
     /// 最後に応答したTurnから、さかのぼって数える
     fn limits_in_a_row(&self, me: &str) -> Result<u32, TurnError> {
-        let sql = "SELECT count(*) FROM turns WHERE thread_id = ?1 AND answer_order > ifnull((
-                       SELECT max(answer_order) FROM turns
-                       WHERE thread_id = ?1 AND why IS NOT 'usage_limit'), 0)";
+        let sql = "SELECT count(*) FROM turns WHERE thread_id = ?1 AND undone = 0
+                       AND answer_order > ifnull((SELECT max(answer_order) FROM turns
+                           WHERE thread_id = ?1 AND undone = 0 AND why IS NOT 'usage_limit'), 0)";
         let mut read = self.conn.prepare_cached(sql)?;
         Ok(read.query_row([me], |row| row.get(0))?)
     }
