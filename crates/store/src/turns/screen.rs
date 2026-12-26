@@ -375,6 +375,42 @@ pub(super) fn setting(conn: &Connection, key: &str) -> Result<Option<String>, Tu
     Ok(read.query_row([key], |row| row.get(0)).optional()?)
 }
 
+/// 記録の行を読む。`sql` の列は、seq、id、turn、kind、at、text、data、result_head、result_tail、result_size の順
+pub(super) fn event_rows(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<EventRow>, TurnError> {
+    let read = |row: &Row<'_>| {
+        let size: Option<i64> = row.get(9)?;
+        let result = match size {
+            None => None,
+            Some(size) => Some(CutResult {
+                head: row.get(7)?,
+                tail: row.get(8)?,
+                size: size.cast_unsigned(),
+            }),
+        };
+        let event = EventRow {
+            seq: row.get(0)?,
+            id: row.get(1)?,
+            turn: count(row, 2)?,
+            kind: row.get(3)?,
+            at: row.get(4)?,
+            text: row.get(5)?,
+            data: None,
+            result,
+        };
+        Ok((event, row.get::<_, Option<String>>(6)?))
+    };
+    let found = rows(conn, sql, params, read)?;
+    let found = found.into_iter().map(|(event, data)| {
+        let data = data.as_deref().map(json).transpose()?;
+        Ok(EventRow { data, ..event })
+    });
+    found.collect()
+}
+
 impl Reader {
     /// `archived` が偽なら、使っているものだけ
     pub fn workspaces(&self, archived: bool) -> Result<Vec<WorkspaceRow>, TurnError> {
@@ -643,34 +679,8 @@ impl Reader {
                  WHERE thread_id = ?1 AND {part} LIMIT ?3) ORDER BY seq {way}"
         );
         let most = limit as i64 + 1;
-        let read = |row: &Row<'_>| {
-            let size: Option<i64> = row.get(9)?;
-            let result = match size {
-                None => None,
-                Some(size) => Some(CutResult {
-                    head: row.get(7)?,
-                    tail: row.get(8)?,
-                    size: size.cast_unsigned(),
-                }),
-            };
-            let event = EventRow {
-                seq: row.get(0)?,
-                id: row.get(1)?,
-                turn: count(row, 2)?,
-                kind: row.get(3)?,
-                at: row.get(4)?,
-                text: row.get(5)?,
-                data: None,
-                result,
-            };
-            Ok((event, row.get::<_, Option<String>>(6)?))
-        };
-        let found = rows(&self.conn, &sql, params![id(who.0), at, most], read)?;
-        let found = found.into_iter().map(|(event, data)| {
-            let data = data.as_deref().map(json).transpose()?;
-            Ok(EventRow { data, ..event })
-        });
-        Ok(cut(found.collect::<Result<_, TurnError>>()?, limit, back))
+        let found = event_rows(&self.conn, &sql, params![id(who.0), at, most])?;
+        Ok(cut(found, limit, back))
     }
 
     /// 許可と確認を、新しい順に。`waiting` が真なら、答えを待っているものだけ

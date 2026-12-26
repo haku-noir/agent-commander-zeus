@@ -222,8 +222,9 @@ test("生の HTML は解釈せず、文字として出す", () => {
 test("画像は読み込まず、名前だけを出す", () => {
   const out = assertInert("![図 1](https://example.com/a.png) と ![危ない](javascript:alert(1)) と ![](data:image/png;base64,AAAA)");
   assert.doesNotMatch(out, /<img/);
-  assert.match(out, /<a href="https:\/\/example\.com\/a\.png" target="_blank" rel="noopener noreferrer">画像: 図 1<\/a>/);
-  assert.match(out, /と 画像: 危ない と 画像: （名前なし）/);
+  // 外へ取りに行くと会話の中身が漏れるので、リンクにもしない
+  assert.doesNotMatch(out, /<a |example\.com/);
+  assert.match(out, /画像: 図 1 と 画像: 危ない と 画像: （名前なし）/);
 });
 
 test("深い入れ子と長い入力でも止まらない", () => {

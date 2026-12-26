@@ -163,6 +163,17 @@ fn a_talk_is_begun_and_ended_from_the_terminal() {
             "{given}"
         );
 
+        // 一つの応答は、記録と一緒に読める。`after` より後の記録だけも読める
+        let whole = house.get(&house.thread("turns/1"));
+        assert_eq!(whole["turn"], turns["turns"][0]);
+        let all = whole["events"].as_array().unwrap();
+        assert!(all.iter().all(|one| one["turn"] == 1), "{whole}");
+        assert!(whole.to_string().contains("公開しました"), "{whole}");
+        assert_eq!(whole["more"], json!(false));
+        let from = all[0]["seq"].as_i64().unwrap();
+        let rest = house.get(&house.thread(&format!("turns/1?after={from}")));
+        assert_eq!(rest["events"].as_array().unwrap().len(), all.len() - 1);
+
         // 題は、見ていた更新番号と世代を付けて直す。前のものなら、何も変えずに断る
         let rename = |rev: i64, form: &str| {
             let body = json!({ "operation": new_operation(), "title": "公開の準備",
@@ -279,6 +290,7 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", one("rewind")),
         ("GET", one("archive")),
         ("POST", one("archive")),
+        ("GET", one("turns/1")),
         ("GET", "/api/v1/quota".into()),
         ("GET", "/api/v1/usage".into()),
         ("GET", "/api/v1/folders".into()),
@@ -731,6 +743,13 @@ fn a_refusal_says_why_and_nothing_else() {
         (
             "GET",
             format!("{mine}/turns/9/given"),
+            json!({}),
+            404,
+            "not_found",
+        ),
+        (
+            "GET",
+            format!("{mine}/turns/9"),
             json!({}),
             404,
             "not_found",

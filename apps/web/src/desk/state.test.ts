@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { arrange, banner, loadSeen, read, status, unread } from "./state.ts";
+import { arrange, banner, loadSeen, read, status, stoppable, unread } from "./state.ts";
 import type { Approval, Hold, Talk } from "./types.ts";
 
 const talk = (id: string, part: Partial<Talk> = {}): Talk => ({
@@ -106,4 +106,13 @@ test("ある番から後が送れなくなったら、範囲を選び直すか�
   assert.deepEqual(found.actions.map((one) => one.do === "switch" && one.to), ["same", "other"]);
   // 番号が分からないときは、確かめ直すことも選べる
   assert.deepEqual(banner(talk("a"), hold("confirm_send"), clock, { why: "届いたものを送れない", inputs: [] }).actions.map((one) => one.do), ["switch", "switch", "release"]);
+});
+
+test("止めるものがないときは、停止を出さない", () => {
+  assert.equal(stoppable(talk("a"), []), false);
+  assert.equal(stoppable(talk("a"), [{ state: "completed", preparing: false }]), false);
+  for (const part of [{ sent: 1 }, { waiting: 1 }, { holds: [hold("usage_limit")] }, { link: { now: "answering" as const, kept: null, running: 0 } }]) {
+    assert.equal(stoppable(talk("a", part), []), true, JSON.stringify(part));
+  }
+  assert.equal(stoppable(talk("a"), [{ state: "waiting", preparing: true }]), true);
 });

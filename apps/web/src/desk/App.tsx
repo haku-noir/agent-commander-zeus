@@ -1,11 +1,12 @@
 // 画面の枠。上の帯で、画面を選ぶ。
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import { settle, change } from "./api.ts";
 import { type Page, go, pick, useView } from "./live.ts";
-import { Pick, useAct } from "./parts.tsx";
+import { Pick, useAct, useWide } from "./parts.tsx";
 import { Permits } from "./Permits.tsx";
 import { Places } from "./Places.tsx";
+import { Side } from "./Side.tsx";
 import { TalkList, useStatus } from "./TalkList.tsx";
 import { TalkView } from "./TalkView.tsx";
 import { clock, modeWords, nameOf, noticeText, noticeWords } from "./words.ts";
@@ -15,6 +16,11 @@ const PAGES: Record<Page, string> = { talks: "会話", permits: "あなたの番
 export function App() {
   const { phase, why, joined, unread, server, page, picked, talks } = useView();
   const status = useStatus();
+  // 狭い画面で右の欄を開いた会話。閉じても残すのは、書きかけを消さないため
+  const [side, setSide] = useState<{ id: string; open: boolean } | null>(null);
+  const wide = useWide();
+  const sided = !!picked && side?.id === picked && side.open;
+  const talk = talks.find((one) => one.id === picked);
   const yours = talks.filter((one) => !one.archived_at && status(one).yours).length;
   useEffect(() => {
     document.title = `${yours ? `(${yours}) ` : ""}Agent Commander Zeus`;
@@ -43,11 +49,12 @@ export function App() {
       {server && !server.push.broker && <p className="warn">git-remote-acz が働かないので、エージェントのpushは失敗します。</p>}
       {server?.push.broker && !server.push.hook && <p className="warn">Gitのフックが働かないので、pushurl のあるリポジトリのpushを受けられません。</p>}
       {page === "talks" ? (
-        <div className={picked ? "cols v-talk" : "cols v-list"}>
+        <div className={picked ? `cols with-side ${sided ? "v-side" : "v-talk"}` : "cols v-list"}>
           <TalkList />
           {/* DBの世代が分かる前に出すと、分かったときに作り直され、開いた窓と書きかけが消える */}
-          {picked && server ? <TalkView key={`${server.generation} ${picked}`} id={picked} />
+          {picked && server ? <TalkView key={`${server.generation} ${picked}`} id={picked} onSide={() => setSide({ id: picked, open: true })} />
             : <main className="talk"><p className="empty">{picked ? "読んでいます。" : "会話を選ぶか、作ってください。"}</p></main>}
+          {talk && server && (wide || side?.id === picked) && <Side key={`side ${server.generation} ${talk.id}`} talk={talk} onBack={() => setSide({ id: talk.id, open: false })} />}
         </div>
       ) : (
         <main>

@@ -66,6 +66,7 @@
 | `GET /api/v1/actors` | `profile` | 今は使われていない担当（`actors`。最後に使ったものが先）と、新しい担当の初めの名前（`name`） |
 | `GET …/turns`、`…/events` | `before`、`after`、`limit` | 応答と、記録。何も書かなければ、終わりの方から100件。待ちの応答の `line` は、何番目に送るか（1から）。送り直したものが先になるので、番号の順とは違うことがある |
 | `GET …/results/{記録}` | | 大きな結果の全文 |
+| `GET …/turns/{番号}` | `after`（記録の `seq`） | 応答一つ（`turn`）と、その記録（`events`。書いた順に500件まで。まだ後があれば `more`） |
 | `GET …/turns/{番号}/given` | | 応答一つの中身。渡した順の `items`（`how` は `given`、`omitted`、`opened`。`section`、`ref`、`title`、`range`、`bytes`、`count`、`reason`、`text`）、変わったファイル（`files`。作業場所の外は `..`）、使った量（`usage`。知らされていない項目は `null`） |
 | `POST …/inputs` | `text`、`now` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む |
 | `POST …/inputs/{入力}/withdraw` | | まだ送っていない入力を取り下げる |
@@ -228,14 +229,15 @@
 | `api.ts` | 口を呼ぶ。鍵、操作ID、返事がないときの送り直し |
 | `live.ts` | 読んだものと、変化の知らせ。変わったものだけを読み直す |
 | `App.tsx` | 画面の枠（上の帯、あなたの番、知らせ、設定） |
-| `TalkList.tsx`、`TalkView.tsx`、`Turn.tsx` | 会話の一覧と、開いた会話 |
+| `TalkList.tsx`、`TalkView.tsx`、`Turn.tsx`、`Detail.tsx` | 会話の一覧と、開いた会話、応答の「くわしく」 |
+| `Side.tsx`、`Note.tsx` | 右の欄（現在地、この会話を送れる先、CLI、担当） |
 | `Holds.tsx`、`Composer.tsx` | 止めている理由と次にできること、待っている入力と入力欄 |
-| `Dialogs.tsx`、`NewTalk.tsx` | CLIを閉じる前とプロバイダの切替の窓、会話を作る窓と担当を選び直す窓 |
+| `Dialogs.tsx`、`Blocked.tsx`、`NewTalk.tsx` | CLIを閉じる前とプロバイダの切替の窓（送れない番号を選ぶ所）、会話を作る窓と担当を選び直す窓 |
 | `Permits.tsx`、`Places.tsx` | 許可とpush、作業場所と凍結 |
 | `words.ts` | 記号を、画面の言葉にする |
-| `state.ts`、`given.ts` | 会話の様子（言葉、あなたの番、読んでいない返事、一覧の組分け、止めている理由の次の手）と、渡したものの言葉。画面の部品から離してあり、単独で試験する |
+| `state.ts`、`given.ts`、`switching.ts` | 会話の様子（言葉、あなたの番、読んでいない返事、一覧の組分け、止めている理由の次の手）、渡したものの言葉、切替で番号を選ぶ決まり。画面の部品から離してあり、単独で試験する |
 
-利用者、エージェント、リポジトリから来た文は、Reactの文字として出す。
+利用者、エージェント、リポジトリから来た文は、Reactの文字として出す。エージェントの返事は、`src/markdown.ts` でMarkdownの形にする（HTMLは解釈せず、画像は読み込まない）。
 
 ## 試験
 

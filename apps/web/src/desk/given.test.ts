@@ -22,7 +22,7 @@ test("内部の記号は、言葉にする", () => {
 test("渡したもの、省いたもの、開いたものに分ける", () => {
   const { given, omitted, opened } = sorted([
     item({ section: "acz", text: "添えた", bytes: 9 }),
-    item({ section: "note", range: "v4", bytes: 1200 }),
+    item({ section: "note", ref: `acz:thread/${HERE}#turn=7`, range: "v4", bytes: 1200 }),
     item({ section: "rules:shared", range: "v2@acz:workspace/x", reason: "changed" }),
     item({ how: "omitted", section: "talk", ref: `acz:thread/${HERE}#turn=1-4`, reason: "limit", count: 4 }),
     item({ how: "opened", section: "letter", ref: `acz:thread/${THERE}#turn=2` }),

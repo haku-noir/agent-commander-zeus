@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Silent } from "./api.ts";
 import { checkKey } from "./live.ts";
@@ -47,6 +47,17 @@ const SHAPES: Record<Exclude<Tone, "none">, ReactNode> = {
 /** 色だけで伝えないための印。言葉と一緒に使う。 */
 export const Mark = ({ tone }: { tone: Tone }) =>
   tone === "none" ? null : <svg className="mark" viewBox="0 0 10 10" aria-hidden="true">{SHAPES[tone]}</svg>;
+
+/** 現在地の欄を、会話の横に並べられる幅。 */
+const WIDE = "(min-width: 1100px)";
+export const useWide = () => useSyncExternalStore(
+  (tell) => {
+    const media = matchMedia(WIDE);
+    media.addEventListener("change", tell);
+    return () => media.removeEventListener("change", tell);
+  },
+  () => matchMedia(WIDE).matches,
+);
 
 /** キーボードを使う広い画面。狭い画面で欄に焦点を移すと、画面のキーボードが出る。 */
 export const atDesk = () => matchMedia("(min-width: 720px) and (pointer: fine)").matches;

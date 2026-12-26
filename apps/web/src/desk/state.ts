@@ -166,3 +166,8 @@ export function banner(talk: Talk, hold: Hold, clock: (at: string) => string, to
       return made("");
   }
 }
+
+/** 停止で止めるものがある。止めている理由があれば、自動の再開などを止める意味があるので、ある。 */
+export const stoppable = (talk: Talk, turns: { state: string; preparing: boolean }[]) =>
+  talk.sent !== null || talk.link?.now === "answering" || talk.link?.now === "stopping" || talk.waiting > 0 || talk.holds.length > 0 ||
+  turns.some((one) => one.state === "sent" || one.preparing);

@@ -5,6 +5,7 @@ import { change } from "./api.ts";
 import { answered } from "./merge.ts";
 import { atDesk, useAct } from "./parts.tsx";
 import type { Input, Talk, Turn } from "./types.ts";
+import { stoppable } from "./state.ts";
 import { ABOUT_A_LETTER, inputWords } from "./words.ts";
 
 /** 待っている入力の一つ。知らせの本文は、前に届いた依頼のものなので、本文としては出さない。 */
@@ -71,7 +72,7 @@ export function Write({ talk, turns }: { talk: Talk; turns: Turn[] }) {
         <button className="main" disabled={!ready} onClick={() => send(false)}>{answering ? "次に送る" : "送る"}</button>
         {answering && <button disabled={!ready} onClick={() => send(true)}>今の応答に差し込む</button>}
         {talk.holds.some((hold) => hold.reason !== "stopped") && <span className="muted">止まっている理由が解けるまで待つ</span>}
-        <button className={answering ? "end danger" : "end"} disabled={busy} onClick={() => (back(), act(() => change("POST", `${at}/stop`, {})))}>停止</button>
+        {stoppable(talk, turns) && <button className={answering ? "end danger" : "end"} disabled={busy} onClick={() => (back(), act(() => change("POST", `${at}/stop`, {})))}>停止</button>}
       </div>
       {said}
     </footer>

@@ -55,10 +55,11 @@ pub fn web() -> Option<PathBuf> {
     Some(web.join("dist"))
 }
 
-/// 見えているボタンを、書いてある言葉で探して押す。同じものがなければ、初めが同じもの。
+/// 見えているボタンを、書いてある言葉か読み上げの名前で探して押す。同じものがなければ、初めが同じもの。
 const PRESS: &str = "((name) => { const all = [...document.querySelectorAll('button')].filter((one) => !one.disabled);
     const words = (one) => one.textContent.trim();
-    const found = all.find((one) => words(one) === name) ?? all.find((one) => words(one).startsWith(name));
+    const found = all.find((one) => words(one) === name) ?? all.find((one) => one.ariaLabel === name)
+        ?? all.find((one) => words(one).startsWith(name));
     found?.click(); return !!found; })";
 /// 欄に書くか、選ぶ。
 const FILL: &str = "((label, value) => { const found = document.querySelector(`[aria-label='${label}']`);

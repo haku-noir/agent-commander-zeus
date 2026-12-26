@@ -150,12 +150,14 @@ export function parseInline(source: string, depth = 0): Inline[] {
         if (end !== -1) {
           const label = source.slice(open + 1, close);
           const href = safeUrl(linkTarget(source.slice(close + 2, end)));
-          // 画像は読み込まない。名前を出し、安全な URL ならリンクにする。
-          const content: Inline[] = image
-            ? [{ t: "text", v: `画像: ${label === "" ? "（名前なし）" : label}` }]
-            : parseInline(label, depth + 1);
-          if (href !== null) out.push({ t: "link", href, c: content });
-          else content.forEach((node) => (node.t === "text" ? pushText(out, node.v) : out.push(node)));
+          // 画像は読み込まない。名前を文字で出すだけにする。リンクにもしない。
+          if (image) {
+            out.push({ t: "text", v: `画像: ${label === "" ? "（名前なし）" : label}` });
+          } else {
+            const content = parseInline(label, depth + 1);
+            if (href !== null) out.push({ t: "link", href, c: content });
+            else content.forEach((node) => (node.t === "text" ? pushText(out, node.v) : out.push(node)));
+          }
           i = end + 1;
           continue;
         }

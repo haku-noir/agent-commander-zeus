@@ -32,6 +32,7 @@ nav .live.off { color: var(--stop); font-weight: 600; }
 main { flex: 1; min-height: 0; overflow: auto; }
 
 .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.cols.with-side { grid-template-columns: 280px minmax(0, 1fr) 320px; }
 .list { overflow: auto; border-right: 1px solid var(--line); background: var(--side); padding-bottom: 12px; }
 .list > button { margin: 8px 8px 0; }
 .list > input { display: block; width: calc(100% - 16px); margin: 4px 8px; }
@@ -49,8 +50,8 @@ main { flex: 1; min-height: 0; overflow: auto; }
 
 .talk { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .talk > header { padding: 8px 20px 6px; border-bottom: 1px solid var(--line); max-height: 45%; overflow: auto; flex: none; }
-.talk h1 { display: flex; gap: 8px; align-items: center; font-size: 15px; }
-.talk h1 span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.talk h1 { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 15px; }
+.talk h1 span { flex: 1 1 14em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log { flex: 1; min-height: 0; overflow: auto; padding: 0 20px 8px; }
 .turn { max-width: 46em; padding: 12px 0; border-bottom: 1px solid var(--line); content-visibility: auto; contain-intrinsic-size: auto 160px; }
 .turn.undone { opacity: 0.6; }
@@ -104,11 +105,49 @@ dialog .foot { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-e
 .seen { opacity: 0.6; }
 .finding { display: block; }
 
-.back { display: none; }
+.side { min-width: 0; min-height: 0; overflow: auto; overflow-wrap: anywhere; border-left: 1px solid var(--line); background: var(--side); padding: 8px 14px 20px; }
+.side h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; margin: 14px 0 2px; }
+.side h2 span { font-weight: 400; }
+.side h2 button { margin-left: auto; font-weight: 400; font-size: 12.5px; }
+.side section:first-of-type h2 { margin-top: 2px; }
+.side h3 { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+.side h3 button { margin-left: auto; font-weight: 400; }
+.side li { padding: 4px 0; border-bottom: 1px solid var(--line); white-space: pre-wrap; }
+.side .x { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; color: var(--muted); white-space: normal; }
+.side hr { border: 0; border-top: 2px solid var(--line); margin: 16px 0 8px; }
+.side .draft { white-space: normal; }
+.side .draft textarea, .side .draft input { display: block; width: 100%; margin: 2px 0; }
+.small { font-size: 12px; color: var(--muted); }
+
+.detail { border: 1px solid var(--line); border-radius: 4px; padding: 6px 10px; margin: 6px 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.detail dl { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: 2px 8px; margin: 0; }
+.detail dt { color: var(--muted); }
+.detail dd { margin: 0; }
+.detail dd code { display: inline-block; margin-right: 8px; }
+.detail table { width: 100%; border-collapse: collapse; }
+.detail td { padding: 2px 6px 2px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.detail td:first-child { width: 11em; color: var(--muted); }
+.detail td.n { width: 6em; text-align: right; color: var(--muted); }
+
+fieldset { border: 0; margin: 8px 0; padding: 0; }
+fieldset label { display: block; margin: 4px 0; }
+ul.pick { list-style: none; padding: 0; }
+.pick > li { border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; margin: 6px 0; }
+.pick label { margin-right: 10px; font-weight: 600; }
+.inside { max-height: 40vh; overflow: auto; }
+
+.back, .only-narrow { display: none; }
+@media (max-width: 1099px) {
+  .cols.with-side { grid-template-columns: 280px minmax(0, 1fr); }
+  .side { display: none; border-left: 0; }
+  .cols.v-side > .talk { display: none; }
+  .cols.v-side > .side { display: block; }
+  .only-narrow { display: inline-block; }
+}
 @media (max-width: 719px) {
   body { font-size: 15px; }
-  .cols { grid-template-columns: minmax(0, 1fr); }
-  .v-list > .talk, .v-talk > .list { display: none; }
+  .cols, .cols.with-side { grid-template-columns: minmax(0, 1fr); }
+  .v-list > .talk, .v-talk > .list, .v-side > .list { display: none; }
   .list { border: 0; }
   .back { display: inline-block; }
   button { min-height: 40px; }

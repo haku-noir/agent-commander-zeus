@@ -63,7 +63,7 @@ use agents::relations as relations_of;
 pub use archive::{ArchiveError, Leaving, OpenLetter, Seen};
 pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
-pub use detail::{GivenRow, TurnDetail, UsedRow};
+pub use detail::{GivenRow, TurnDetail, UsedRow, WholeTurn};
 pub use feed::{
     Arrival, Fed, FeedSave, Listening, Wait, Waiting, WaitsFound, known_actors, target_of,
     target_ref,

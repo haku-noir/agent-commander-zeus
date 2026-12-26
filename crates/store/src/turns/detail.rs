@@ -9,6 +9,7 @@ use serde::Serialize;
 use super::TurnError;
 use super::names::id;
 use super::read::rows;
+use super::screen::{EventRow, Page, TurnRow, event_rows};
 use crate::db::Reader;
 
 /// 渡したもの、省いたもの、開いたものの一つ
@@ -52,13 +53,57 @@ pub struct TurnDetail {
     pub usage: Vec<UsedRow>,
 }
 
+/// 応答一つと、その記録
+#[derive(Debug, Clone, Serialize)]
+pub struct WholeTurn {
+    pub turn: TurnRow,
+    /// 書いた順
+    pub events: Vec<EventRow>,
+    /// まだ後がある
+    pub more: bool,
+}
+
 impl Reader {
+    /// その応答がなければ（消した会話も）偽
+    fn has_turn(&self, me: &str, no: i64) -> Result<bool, TurnError> {
+        let found = "SELECT 1 FROM turns AS t JOIN threads AS h ON h.id = t.thread_id
+                     WHERE t.thread_id = ?1 AND t.number = ?2 AND h.deleted_at IS NULL";
+        Ok(self.conn.prepare_cached(found)?.exists(params![me, no])?)
+    }
+
+    /// `after` より後の記録を、`limit` 件まで添える。その応答がなければ `None`
+    pub fn whole_turn(
+        &self,
+        who: ThreadId,
+        turn: u64,
+        after: i64,
+        limit: usize,
+    ) -> Result<Option<WholeTurn>, TurnError> {
+        let (me, no) = (id(who.0), i64::try_from(turn).unwrap_or(0));
+        if !self.has_turn(&me, no)? {
+            return Ok(None);
+        }
+        let (found, _) = self.turn_rows(who, Page::After(no - 1), 1)?;
+        let Some(row) = found.into_iter().find(|one| one.number == turn) else {
+            return Ok(None);
+        };
+        let sql = "SELECT seq, id, turn, kind, at, text, data, result_head, result_tail, result_size
+                   FROM events WHERE thread_id = ?1 AND turn = ?2 AND seq > ?3 ORDER BY seq LIMIT ?4";
+        let most = limit as i64 + 1;
+        let mut events = event_rows(&self.conn, sql, params![me, no, after, most])?;
+        let more = events.len() > limit;
+        events.truncate(limit);
+        Ok(Some(WholeTurn {
+            turn: row,
+            events,
+            more,
+        }))
+    }
+
     /// その応答がなければ（消した会話も）`None`
     pub fn turn_detail(&self, who: ThreadId, turn: u64) -> Result<Option<TurnDetail>, TurnError> {
         let (me, no) = (id(who.0), i64::try_from(turn).unwrap_or(0));
-        let found = "SELECT 1 FROM turns AS t JOIN threads AS h ON h.id = t.thread_id
-                     WHERE t.thread_id = ?1 AND t.number = ?2 AND h.deleted_at IS NULL";
-        if !self.conn.prepare_cached(found)?.exists(params![me, no])? {
+        if !self.has_turn(&me, no)? {
             return Ok(None);
         }
         let sql =

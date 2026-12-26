@@ -28,8 +28,9 @@ export interface Input { id: string; kind: string; body: string | null; from_thr
 
 export interface Turn {
   number: number; state: string; why: string | null; preparing: boolean; undone: boolean; end_note: string | null;
-  order: number | null; line: number | null; actual_model: string | null; inputs: Input[]; added: string[];
-  created_at: string; sent_at: string | null;
+  order: number | null; line: number | null; model: string | null; actual_model: string | null; effort: string | null;
+  inputs: Input[]; added: string[];
+  created_at: string; sent_at: string | null; received_at: string | null; ended_at: string | null;
 }
 
 export interface Event {
@@ -82,6 +83,22 @@ export interface Actor { ref: string; name: string | null }
 
 /** 替える前に確かめた結果。番号はTurnの番号。 */
 export interface SwitchView {
-  first_blocked: number | null; blocked: number[]; until: number | null; leave_out: [number, number][]; thread_denied: boolean;
-  sources: { turn: number; title: string; kind?: string }[]; files: string[]; outside: boolean; check: string;
+  /** 応答した順。 */
+  first_blocked: number | null; blocked: number[];
+  /** 利用者が見て渡すと選び、替えるときに許す番号。 */
+  allow: number[];
+  /** 見ても渡せないもの。 */
+  unverified: number[];
+  until: number | null; leave_out: [number, number][]; thread_denied: boolean;
+  sources: { turn: number; title: string; kind?: string }[]; files: string[]; outside: boolean;
+  /** 今の値を確かめ直せず、最後に確かめた値で見たもの。 */
+  unconfirmed: { product: string; count: number; oldest: string | null }[];
+  check: string;
+}
+
+/** 現在地の一つの版。`items` は、欄の名前ごと。 */
+export interface NoteLine { id: number; text: string; about?: string }
+export interface Note {
+  version: number; seen: string; author: string | null; at: string | null; bytes: number; limit: number; unrecorded: number;
+  items: Record<string, NoteLine[] | undefined>; versions: { version: number; author: string; at: string }[];
 }

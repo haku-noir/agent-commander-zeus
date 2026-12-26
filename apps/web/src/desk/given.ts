@@ -41,7 +41,8 @@ export interface Line {
 export function sorted(items: Given[], here: string, titleOf: (talk: string) => string) {
   const line = ({ section, ref, title, range, reason, bytes, count, text }: Given): Line => ({
     section: sectionName(section),
-    what: title ?? (ref ? refName(ref, here, titleOf) : (range?.match(/^v(\d+)/)?.[1] ?? "").replace(/^\d+$/, "第$&版")),
+    // 現在地の参照は、書いた所を指すので、版の方を出す
+    what: title ?? (ref && section !== "note" ? refName(ref, here, titleOf) : (range?.match(/^v(\d+)/)?.[1] ?? "").replace(/^\d+$/, "第$&版")),
     why: reasonName(reason),
     bytes,
     count,

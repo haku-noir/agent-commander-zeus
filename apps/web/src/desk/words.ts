@@ -138,3 +138,26 @@ export function toolWords(names: string[]): string {
   for (const name of names) counts.set(kind(name), (counts.get(kind(name)) ?? 0) + 1);
   return `道具を${names.length}回使った（${[...counts].map(([label, count]) => `${label} ${count}`).join("、")}）`;
 }
+
+/** 現在地の欄。`about` は、項目に添えるものの言い方。添えない欄は `null`。 */
+export const NOTE_KINDS: { kind: string; label: string; about: string | null }[] = [
+  { kind: "goal", label: "目的", about: null },
+  { kind: "decided", label: "決まったこと", about: "記録先" },
+  { kind: "open", label: "未決", about: "何を待っているか" },
+  { kind: "next", label: "次の一手", about: null },
+  { kind: "avoid", label: "触れてはいけないこと", about: null },
+  { kind: "see", label: "参照先", about: "どんなときに開くか" },
+];
+
+/** 送れない元の一つ。届いたものなら `kind` がある。 */
+export const sourceWords = ({ turn, title, kind }: { turn: number; title: string; kind?: string }) =>
+  `${turn}番　${kind ? `${inputWords(kind)}「${title}」` : `渡した「${title}」`}`;
+
+/** 値を確かめ直せなかったもの。取り消されたのではなく、分からない。 */
+export const unconfirmedWords = ({ product, count, oldest }: { product: string; count: number; oldest: string | null }) =>
+  `${product.toUpperCase()}の${count}件は、今の値を確かめられない。最後に確かめた値で見ている（${oldest ? `いちばん古いのは${time(oldest)}` : "いつ確かめたかは分からない"}）。`;
+
+/** 番号の並びを「9番、10番」の形にする。 */
+export const numberWords = (all: number[]) => all.map((no) => `${no}番`).join("、");
+
+export const kb = (bytes: number) => (bytes / 1024).toFixed(1);

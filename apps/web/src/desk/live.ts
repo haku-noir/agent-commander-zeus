@@ -36,6 +36,8 @@ export interface View {
   older: { turns: boolean; events: boolean };
   /** 書いている途中で、まだ保存されていない文章。 */
   writing: { turn: number; text: string } | null;
+  /** 開いた会話が変わったと知らされるたびに増える。会話の行にないものを読み直す印。 */
+  beat: number;
 }
 
 export type Page = "talks" | "permits" | "places" | "notices" | "settings";
@@ -43,7 +45,7 @@ export type Page = "talks" | "permits" | "places" | "notices" | "settings";
 const nothingOpen = { turns: [], events: [], older: { turns: false, events: false }, writing: null };
 let view: View = {
   phase: "opening", why: "", joined: false, server: null, places: [], profiles: [], repositories: [], talks: [], approvals: [],
-  grants: [], works: [], notices: [], unread: 0, seen: { since: "", talks: {} }, page: "talks", listed: false, picked: null, ...nothingOpen,
+  grants: [], works: [], notices: [], unread: 0, seen: { since: "", talks: {} }, page: "talks", listed: false, picked: null, beat: 0, ...nothingOpen,
 };
 const listeners = new Set<() => void>();
 const listen = (tell: () => void) => (listeners.add(tell), () => listeners.delete(tell));
@@ -224,9 +226,13 @@ function hear(change: Change) {
       watch();
       return readAll();
     case "resync":
+      set({ beat: view.beat + 1 });
       return readAll();
     case "thread":
-      if (change.thread === view.picked) void readPicked();
+      if (change.thread === view.picked) {
+        set({ beat: view.beat + 1 });
+        void readPicked();
+      }
       return void readTalk(change.thread);
     case "link":
       set({ talks: view.talks.map((one) => (one.id === change.thread ? { ...one, link: change.link } : one)) });

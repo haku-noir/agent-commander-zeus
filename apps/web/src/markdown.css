@@ -69,6 +69,10 @@
   padding-left: 1.5em;
 }
 
+.md ul {
+  list-style: disc;
+}
+
 .md li > ul,
 .md li > ol {
   margin-bottom: 0;
