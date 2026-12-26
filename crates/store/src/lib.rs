@@ -84,8 +84,8 @@ pub use restore::{
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::{
-    ACTOR_NAME, ActorRefusal, ActorRow, ActorWish, Choosing, Registered, RegisteringRow,
-    Registration, is_actor,
+    ACTOR_NAME, APPROVAL_MODES, ActorRefusal, ActorRow, ActorWish, Choosing, Registered,
+    RegisteringRow, Registration, is_actor,
 };
 pub use turns::{
     AGENT_NOTICE, Allowing, ApprovalRow, ChangeError, CheckList, ContextPolicy, CutResult, CutTurn,

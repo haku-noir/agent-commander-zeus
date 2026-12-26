@@ -56,7 +56,8 @@ pub use handover::{Again, Before, NoteToGive};
 pub use limit::Limited;
 pub use notes::{NoteBy, NoteEntry, NoteRow, NoteVersion, note_kind_name, note_kind_named};
 pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
-pub(crate) use places::PASS_NAMES;
+pub use places::APPROVAL_MODES;
+pub(crate) use places::{APPROVAL_MODE, PASS_NAMES, mode_rank};
 pub use places::{
     ChangeError, GitPlace, NewThread, NewWorkspace, RepositoryChange, SettingChange, ThreadChange,
 };

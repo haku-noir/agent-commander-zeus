@@ -637,6 +637,65 @@ fn acz_44_narrowed_roles_stay_narrow() {
     assert_eq!(text(&place, names), r#"["BBB"]"#);
 }
 
+/// ACZ-44：承認モードは、控えと今の、多く尋ねる方になる。知らない名前は、最も多く尋ねるものとみなす
+#[test]
+fn acz_44_the_approval_mode_asks_no_less_than_either() {
+    let table = [
+        (
+            Some("\"auto\""),
+            Some("\"request_review\""),
+            "\"request_review\"",
+            true,
+        ),
+        (
+            Some("\"full_access\""),
+            Some("\"turbo\""),
+            "\"turbo\"",
+            true,
+        ),
+        (Some("\"auto\""), None, "\"default\"", true),
+        (
+            Some("\"auto\""),
+            Some("\"知らない\""),
+            "\"request_review\"",
+            true,
+        ),
+        (Some("\"auto\""), Some("7"), "\"request_review\"", true),
+        (None, Some("\"request_review\""), "\"request_review\"", true),
+        (None, Some("\"turbo\""), "なし", false),
+        (Some("\"default\""), Some("\"turbo\""), "\"default\"", false),
+        (
+            Some("\"知らない\""),
+            Some("\"turbo\""),
+            "\"知らない\"",
+            false,
+        ),
+    ];
+    let mode = "SELECT max(value) FROM settings WHERE key = 'approval_mode'";
+    for (was, now, want, told) in table {
+        let place = empty();
+        let mut writer = Writer::create(&place.root, SystemSource).unwrap();
+        let set = |writer: &mut Writer, value: Option<&str>| {
+            let new = value.map(|value| {
+                format!("INSERT INTO settings VALUES ('approval_mode', '{value}', '@1');")
+            });
+            let old = "DELETE FROM settings WHERE key = 'approval_mode';";
+            go(writer, &format!("{old}{}", new.unwrap_or_default()));
+        };
+        set(&mut writer, was);
+        let info = take(&mut writer);
+        set(&mut writer, now);
+        drop(writer);
+        let done = back(&place, &info).unwrap();
+        assert_eq!(text(&place, mode), want, "{was:?} {now:?}");
+        let one = Reapplied::Settings {
+            table: "settings".into(),
+            count: 1,
+        };
+        assert_eq!(done.reapplied.contains(&one), told, "{was:?} {now:?}");
+    }
+}
+
 /// 今のDBを読めなければ、狭めたことは分からない。変わっていたことだけを示す
 #[test]
 fn a_role_that_cannot_be_compared_is_told_as_changed() {

@@ -18,7 +18,17 @@ use crate::ai::AiValue;
 use crate::db::{WriteTx, Writer};
 use crate::{Applied, Item, Operation, StoreError, Ulid};
 
-pub(super) const APPROVAL_MODE: &str = "approval_mode";
+pub(crate) const APPROVAL_MODE: &str = "approval_mode";
+/// 承認モードの名前。多く尋ねるものから。`acz-tool-rules` の `ApprovalMode` と、同じ並び
+pub const APPROVAL_MODES: [&str; 5] = ["request_review", "default", "auto", "turbo", "full_access"];
+
+/// 設定の値（JSON）の、[`APPROVAL_MODES`] での位置。決めていなければ `default`、読めない名前なら、最も多く尋ねるもの
+pub(crate) fn mode_rank(value: Option<&str>) -> usize {
+    let Some(value) = value else { return 1 };
+    let name = serde_json::from_str::<String>(value).unwrap_or_default();
+    let mut all = APPROVAL_MODES.iter();
+    all.position(|one| *one == name).unwrap_or(0)
+}
 pub(crate) const PASS_NAMES: &str = "pass_names";
 
 /// 変えられなかったわけ。何も変えていない
