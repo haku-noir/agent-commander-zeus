@@ -77,7 +77,9 @@ pub use flow::{
 };
 pub use follow::{find_cycles, follow_up};
 pub use input::{ApprovalId, Input, InputId, Inputs, Mail, MessageId, Own, Source, ThreadId};
-pub use limit::{AfterLimit, LIMITS_IN_A_ROW, NoResume, QuotaSeen, after_limit_is_lifted};
+pub use limit::{
+    AfterLimit, LIMITS_IN_A_ROW, NoResume, QuotaSeen, after_limit_is_lifted, may_switch, used_up,
+};
 pub use next::{NextStep, Reason, next_step};
 pub use note::{
     NOTE_LIMIT, NOTE_MOST, Note, NoteEdit, NoteItem, NoteKind, NoteLine, NoteRefusal, NoteSpot,

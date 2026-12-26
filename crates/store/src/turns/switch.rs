@@ -3,22 +3,23 @@
 //! 確かめる計算は全部の会話を読むので、保存の外で行う（[`Reader::switch_check`]）。替える保存の中では、計算した時と
 //! 会話が同じことと、利用者の見た確かめが今のものであることだけを見る。
 
-use acz_rules::{Op, SwitchCheck, ThreadId, TurnNo, TurnSet};
+use acz_rules::{Hold, Op, ReleasedBy, SwitchCheck, ThreadId, TurnNo, TurnSet};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::json;
 
 use super::actors::user_actor;
 use super::freeze::{self, Resized};
-use super::handover::{answered, seen};
+use super::handover::{Again, answered, seen};
 use super::names::id;
 use super::places::item;
 use super::port;
+use super::profiles::latest;
 use super::read::rows;
 use super::save::ranges_text;
 use super::with::OUTSIDE;
-use super::{Ask, ChangeError, Fresh, Standing, TurnError, With, with};
-use crate::db::{Reader, Writer};
+use super::{Ask, ChangeError, Fresh, Notice, Standing, TurnError, With, with};
+use crate::db::{Reader, WriteTx, Writer};
 use crate::values::Computed;
 use crate::{AiValue, Applied, Operation, StoreError, clearances, digest};
 
@@ -69,6 +70,15 @@ pub struct Switching {
     allow: TurnSet,
     /// `allow` の「送れないわけ」。保存する形
     denials: String,
+    /// 待っている入力に、替える先へ渡せないものがある
+    waiting: bool,
+}
+
+impl Switching {
+    /// 利用者に尋ねずに替えてよいか。送れないものが一つもないときだけ
+    pub fn goes(&self) -> bool {
+        self.view.blocked.is_empty() && !self.view.thread_denied && !self.waiting
+    }
 }
 
 /// 利用者の選んだこと
@@ -170,11 +180,130 @@ impl Reader {
             leave_out,
             allow,
             denials,
+            waiting: false,
         };
         // わけが変わっていれば、見たものが違う
         let seen = json!([&switching.view, last, &switching.denials]).to_string();
         switching.view.check = digest::hex(&digest::of(seen.as_bytes()));
         Ok(Some(switching))
+    }
+}
+
+impl Reader {
+    /// 利用者に尋ねずに替える（利用上限）前の確かめ。何も選ばずに確かめ、待っている入力も渡せるかを見る
+    pub fn switch_unasked(&self, who: ThreadId, to: &str) -> Result<Option<Switching>, TurnError> {
+        let Some(mut found) = self.switch_check(who, to, &[])? else {
+            return Ok(None);
+        };
+        let sql = "SELECT number FROM turns WHERE thread_id = ?1 AND state = 'waiting'
+                   ORDER BY number LIMIT 1";
+        let mut read = self.conn.prepare_cached(sql)?;
+        let next: Option<i64> = read.query_row([id(who.0)], |row| row.get(0)).optional()?;
+        if let Some(next) = next.filter(|_| found.goes()) {
+            let turn = TurnNo(next.cast_unsigned());
+            let before = self.before_sending(who, turn, to, Again::All, None)?;
+            found.waiting = before.denied || !before.unsendable.is_empty();
+        }
+        Ok(Some(found))
+    }
+}
+
+/// 規則が断るときは、何もしない
+fn if_allowed(tx: &mut WriteTx<'_>, who: ThreadId, op: Op) -> Result<(), TurnError> {
+    let ask = |_: &mut Fresh<'_, '_>| Ask::Op(who, op);
+    match port::run(tx, ask, &With::default()) {
+        Ok(_) | Err(TurnError::Refused(..)) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// 替える中身を書く。確かめは、呼ぶ側が済ませてある。`caller` は、利用者の担当がないときに、許した人として残す
+fn change_provider(
+    tx: &mut WriteTx<'_>,
+    who: ThreadId,
+    found: &Switching,
+    caller: &str,
+) -> Result<(), TurnError> {
+    let (me, from, to) = (&id(who.0), &found.view.from, &found.view.to);
+    // 会話だけのモデルと努力度は、ほかのプロバイダでは意味が違うので、消す
+    let sql = "UPDATE threads SET left_out = ?3, rev = rev + 1,
+                   model = iif(provider IS ?2, model, NULL),
+                   effort = iif(provider IS ?2, effort, NULL),
+                   provider = ?2
+               WHERE id = ?1";
+    let left_out = ranges_text(&found.leave_out);
+    tx.conn().execute(sql, params![me, to, left_out])?;
+    if !found.allow.is_empty() {
+        let actor = user_actor(tx.conn())?.unwrap_or_else(|| caller.into());
+        let sql = "INSERT INTO clearances (id, thread_id, provider, turns, denials, actor, at)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+        let (new, at) = (tx.new_id().map_err(StoreError::from)?.to_string(), tx.now());
+        let turns = ranges_text(&found.allow);
+        let row = params![new, me, to, turns, found.denials, actor, at];
+        tx.conn().execute(sql, row)?;
+    }
+    if from != to || !found.allow.is_empty() {
+        freeze::try_again(tx, &Resized::Thread(me))?;
+    }
+    if from != to {
+        // 中断したTurnがないか、ほかに止める理由があれば、「再開」は作らない
+        if_allowed(tx, who, Op::Resume { switched: true })?;
+    }
+    Ok(())
+}
+
+impl Writer {
+    /// 利用上限のときの、代わりの候補（Profileの `others`）。先のものから。今のプロバイダは入らない
+    pub fn fallbacks(&self, who: ThreadId) -> Result<Vec<String>, TurnError> {
+        let sql = "SELECT profile_id, ifnull(provider, '') FROM threads
+                   WHERE id = ?1 AND archived_at IS NULL AND deleted_at IS NULL";
+        let found: Option<(String, String)> = self
+            .conn
+            .query_row(sql, [id(who.0)], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((profile, current)) = found else {
+            return Ok(vec![]);
+        };
+        let others = latest(&self.conn, &profile)?.map(|profile| profile.content.run.others);
+        let others = others.unwrap_or_default().into_iter();
+        Ok(others
+            .map(|one| one.provider)
+            .filter(|provider| *provider != current)
+            .collect())
+    }
+
+    /// 利用上限で中断した会話を、利用者に尋ねずに替える。`turn` は中断したTurn、`found` は保存の外で確かめた
+    /// 結果（[`Reader::switch_unasked`]）。確かめた後に会話が変わったか、送れないものがあれば、何もせず `false`
+    pub fn switch_for_limit(
+        &mut self,
+        who: ThreadId,
+        turn: TurnNo,
+        found: &Switching,
+    ) -> Result<bool, TurnError> {
+        let mut limited = self.limited()?.into_iter();
+        let limited = limited.any(|one| one.thread == who && one.turn == turn);
+        if !limited || !self.auto_resume()? || !found.goes() {
+            return Ok(false);
+        }
+        self.change(|tx| {
+            let me = id(who.0);
+            let sql = "SELECT ifnull(provider, '') FROM threads WHERE id = ?1";
+            let from: String = tx.conn().query_row(sql, [&me], |row| row.get(0))?;
+            if from != found.view.from || last(tx.conn(), &me)? != found.last {
+                return Ok(false);
+            }
+            change_provider(tx, who, found, "acz")?;
+            let body = json!({ "turn": turn.0, "from": from, "to": found.view.to,
+                               "why": "usage_limit" });
+            let notice = Notice {
+                kind: "provider_switched".into(),
+                thread: Some(who),
+                body,
+                once: None,
+            };
+            with::notify(tx, &notice)?;
+            Ok(true)
+        })
     }
 }
 
@@ -268,37 +397,10 @@ impl Writer {
                 if choice == SwitchChoice::Go && !found.view.blocked.is_empty() {
                     return Err(ChangeError::Unsendable);
                 }
-                let to = &found.view.to;
-                // 会話だけのモデルと努力度は、ほかのプロバイダでは意味が違うので、消す
-                let sql = "UPDATE threads SET left_out = ?3, rev = rev + 1,
-                               model = iif(provider IS ?2, model, NULL),
-                               effort = iif(provider IS ?2, effort, NULL),
-                               provider = ?2
-                           WHERE id = ?1";
-                let left_out = ranges_text(&found.leave_out);
-                tx.conn().execute(sql, params![me, to, left_out])?;
-                if !found.allow.is_empty() {
-                    let actor = user_actor(tx.conn())?.unwrap_or_else(|| operation.caller.into());
-                    let sql = "INSERT INTO clearances
-                                   (id, thread_id, provider, turns, denials, actor, at)
-                               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
-                    let (new, at) = (tx.new_id().map_err(StoreError::from)?.to_string(), tx.now());
-                    let turns = ranges_text(&found.allow);
-                    let row = params![new, me, to, turns, found.denials, actor, at];
-                    tx.conn().execute(sql, row)?;
-                }
-                if from != *to || !found.allow.is_empty() {
-                    freeze::try_again(tx, &Resized::Thread(&me))?;
-                }
-                if from != *to {
-                    let resume =
-                        |_: &mut Fresh<'_, '_>| Ask::Op(who, Op::Resume { switched: true });
-                    match port::run(tx, resume, &With::default()) {
-                        // 中断したTurnがないか、ほかに止める理由がある
-                        Ok(_) | Err(TurnError::Refused(..)) => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                }
+                // 利用者が選んだので、「送ってよいかの確認待ち」は外す。まだ送れなければ、次の準備でまた止まる
+                let (hold, by) = (Hold::ConfirmSend, ReleasedBy::User);
+                if_allowed(tx, who, Op::Release { hold, by })?;
+                change_provider(tx, who, found, operation.caller)?;
             }
             let sql = "SELECT rev FROM threads WHERE id = ?1";
             let rev: i64 = tx

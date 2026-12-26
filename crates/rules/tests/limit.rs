@@ -1,6 +1,8 @@
 //! 利用上限の後に、自動で続けてよいか。
 
-use acz_rules::{AfterLimit, NoResume, QuotaSeen, Time, after_limit_is_lifted};
+use acz_rules::{
+    AfterLimit, NoResume, QuotaSeen, Time, after_limit_is_lifted, may_switch, used_up,
+};
 
 const LIMITED: i64 = 1_000_000;
 const NOW: i64 = 20_000_000;
@@ -61,4 +63,38 @@ fn it_waits_for_the_latest_window_that_is_still_spent() {
 fn it_stops_after_three_limits_in_a_row() {
     let short = window(LIFTED.0, LIFTED.1, LIFTED.2);
     assert_eq!(ask(&[short], 3), AfterLimit::Stop(NoResume::InARow));
+}
+
+/// 替えるのは、解除を待つ間で、続けて上限になったのが3回より少ないときだけ。
+#[test]
+fn a_talk_moves_only_while_waiting_and_before_too_many_limits() {
+    let (until, now) = (Time(NOW + 1), Time(NOW));
+    assert!(may_switch(until, 1, now));
+    assert!(may_switch(until, 2, now));
+    assert!(!may_switch(until, 3, now));
+    assert!(!may_switch(Time(NOW), 1, now));
+}
+
+/// 代わりの候補から外すのは、使い切っていて、まだ戻らないと分かっている枠があるものだけ。
+#[test]
+fn only_a_window_known_to_be_spent_rules_out_a_candidate() {
+    let seen = |spent, resets_at: Option<i64>| QuotaSeen {
+        spent,
+        resets_at: resets_at.map(Time),
+        seen_at: Time(0),
+    };
+    let now = Time(NOW);
+    assert!(used_up(&[seen(Some(true), Some(NOW + 1))], now));
+    assert!(used_up(
+        &[seen(Some(false), None), seen(Some(true), None)],
+        now
+    ));
+    for fine in [
+        seen(Some(true), Some(NOW)),
+        seen(Some(false), Some(NOW + 1)),
+        seen(None, Some(NOW + 1)),
+    ] {
+        assert!(!used_up(&[fine], now));
+    }
+    assert!(!used_up(&[], now));
 }

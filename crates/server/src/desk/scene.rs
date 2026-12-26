@@ -10,7 +10,9 @@ use std::time::Instant;
 use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{Provider, Reader as For, ThreadId, TurnNo, wanted};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
-use acz_store::{Again, CutTurn, Reader, SentLetter, Session, SharedRow, TurnError, Ulid};
+use acz_store::{
+    Again, CutTurn, Reader, SentLetter, Session, SharedRow, Switching, TurnError, Ulid,
+};
 use acz_workspace_git::{Reading, Snapshot};
 
 use super::env::pick;
@@ -159,7 +161,14 @@ impl Scene for TalkScene {
                 true => "この会話を",
                 false => "届いたものか、問いへの答えを",
             };
-            let why = format!("{what}、{provider} に送ってよいか確かめられない");
+            let why = match before.blocked_from {
+                Some(turn) if before.unsendable.is_empty() => format!(
+                    "この会話の Turn {} から後に、{provider} に送ってよいか確かめられない内容がある。\
+                     送る範囲を選び直すか、ほかのプロバイダに替える",
+                    turn.0
+                ),
+                _ => format!("{what}、{provider} に送ってよいか確かめられない"),
+            };
             let inputs = before.unsendable;
             return Err(PrepareError::ConfirmSend { why, inputs });
         }
@@ -309,6 +318,12 @@ impl Scene for TalkScene {
             shared,
             local,
         })
+    }
+
+    fn switch_check(&self, who: ThreadId, to: &str) -> Option<Switching> {
+        self.read(|reader| reader.switch_unasked(who, to))
+            .ok()
+            .flatten()
     }
 
     fn changed(&self, who: ThreadId, turn: TurnNo) -> Vec<String> {

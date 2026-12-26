@@ -39,6 +39,17 @@ pub enum NoResume {
     Unknown,
 }
 
+/// 上限で終わった会話を、代わりのプロバイダに替えてよい時か。解除を待つ間で、続けて上限になっていないときだけ。
+pub fn may_switch(until: Time, in_a_row: u32, now: Time) -> bool {
+    now < until && in_a_row < LIMITS_IN_A_ROW
+}
+
+/// 使い切っていて、まだ戻らないと分かっている枠があるか。代わりの候補から外すのに使う。分からない枠は数えない。
+pub fn used_up(windows: &[QuotaSeen], now: Time) -> bool {
+    let going = |w: &&QuotaSeen| w.resets_at.is_none_or(|at| at > now);
+    windows.iter().filter(going).any(|w| w.spent == Some(true))
+}
+
 /// `limited_at` は、上限で終わった時刻。`in_a_row` は、続けて上限で終わった回数。
 pub fn after_limit_is_lifted(
     windows: &[QuotaSeen],
