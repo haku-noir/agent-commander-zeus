@@ -12,7 +12,9 @@ use serde_json::Value;
 use crate::ai::AiValue;
 use crate::id::{Ids, ms_of, rfc3339};
 use crate::marks::{ACTORS, ERASED, Guarded, Mark, Redaction, VALUES, with_origins};
-use crate::turns::{APPROVAL_MODE, APPROVAL_MODES, PASS_NAMES, common_names, mode_rank, narrowed};
+use crate::turns::{
+    APPROVAL_MODE, APPROVAL_MODES, CheckList, PASS_NAMES, common_names, mode_rank, narrowed,
+};
 use crate::{StoreError, Ulid};
 
 /// 消した文の代わりに置く文字
@@ -943,25 +945,27 @@ impl Fix<'_> {
         )?;
         self.narrowed("profile_versions", count);
 
-        // 全部の会話に渡す名前
-        let names = |db: &str| -> Result<Option<Vec<String>>, StoreError> {
+        // 全部の会話に渡す名前、許すメールアドレス、尋ねてよいホスト。両方にあるものだけにする
+        let names = |db: &str, key: &str| -> Result<Option<Vec<String>>, StoreError> {
             let sql = format!("SELECT value FROM {db}.settings WHERE key = ?1");
             let mut read = self.copy.prepare(&sql)?;
-            let value = read.query_row([PASS_NAMES], |row| row.get::<_, String>(0));
+            let value = read.query_row([key], |row| row.get::<_, String>(0));
             // 読めなければ、何も足していないものとする
             Ok(value
                 .optional()?
                 .map(|value| serde_json::from_str(&value).unwrap_or_default()))
         };
         let mut count = 0;
-        if let Some(was) = names("main")? {
-            let left = common_names(&was, &names("now")?.unwrap_or_default());
+        let lists = [CheckList::Addresses, CheckList::Hosts].map(CheckList::key);
+        for key in [PASS_NAMES].into_iter().chain(lists) {
+            let Some(was) = names("main", key)? else {
+                continue;
+            };
+            let left = common_names(&was, &names("now", key)?.unwrap_or_default());
             if left != was {
                 let sql = "UPDATE main.settings SET value = ?2, updated_at = ?3 WHERE key = ?1";
                 let value = serde_json::to_string(&left)?;
-                count += self
-                    .copy
-                    .execute(sql, params![PASS_NAMES, value, self.at])?;
+                count += self.copy.execute(sql, params![key, value, self.at])?;
             }
         }
         count += self.approval_mode()?;

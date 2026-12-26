@@ -43,6 +43,7 @@ use acz_rules::{
 
 use crate::StoreError;
 use crate::db::WriteTx;
+use crate::error::{bare, rule_in};
 use crate::talk::Unsettled;
 
 pub use actors::{
@@ -122,6 +123,26 @@ pub enum Mismatch {
     Table(String),
     /// 行を読めないか、あるはずの行がない。場所だけを書く
     Row(String),
+}
+
+impl TurnError {
+    /// サーバーの記録に残す、わけの種類と、当たった決まりの名前（[`StoreError::sort`]）
+    pub fn sort(&self) -> String {
+        match self {
+            Self::Refused(rule, why) => format!("Refused.{} {rule:?}", bare(why)),
+            Self::Mismatch(Mismatch::Thread(_, broken)) => {
+                format!("Mismatch.Thread.{}", bare(broken))
+            }
+            Self::Mismatch(Mismatch::Board(broken)) => format!("Mismatch.Board.{}", bare(broken)),
+            Self::Mismatch(Mismatch::Table(why)) => {
+                let rule = rule_in(why).unwrap_or_default();
+                format!("Mismatch.Table {rule}").trim_end().to_owned()
+            }
+            Self::Mismatch(Mismatch::Row(_)) => "Mismatch.Row".into(),
+            Self::Unsettled(_) => "Unsettled".into(),
+            Self::Store(error) => error.sort(),
+        }
+    }
 }
 
 impl From<Mismatch> for TurnError {

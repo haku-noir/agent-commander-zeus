@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::DataRoot;
-use crate::db::{APPLICATION, Writer, bring_up, connect, connect_to_read, forms, generation};
+use crate::db::{APPLICATION, Writer, bring_up, connect, connect_to_read, forms, generation, lock};
 use crate::digest;
 use crate::id::{Ids, SystemSource};
 use crate::keep::{Aged, Day, to_remove};
@@ -80,6 +80,9 @@ pub struct BackupInfo {
     /// 秘密を消した操作のうち、この控えの中まで直し終えたもの。後の印のうち、これらの分は当てない
     #[serde(default)]
     pub(crate) erased: BTreeSet<String>,
+    /// 頼まれて作ったときの操作ID。送り直しで、二つ目を作らないため
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
 }
 
 /// 使えない控えの、わけ
@@ -333,6 +336,12 @@ pub fn backups(root: &DataRoot) -> Result<Vec<Listed>, StoreError> {
     Files::new(root).list()
 }
 
+/// DBを開かずに、控えを確かめる口。DBが壊れていても使える。鍵を取るので、ほかが持っていれば [`StoreError::Busy`]
+pub fn backups_apart(root: &DataRoot) -> Result<Backups, StoreError> {
+    let lock = lock(root)?;
+    Ok(Backups(ResultStore::open(root, lock)?))
+}
+
 /// 今ある控えの、最も大きい番号
 pub(crate) fn newest(root: &DataRoot) -> Result<Option<Ulid>, StoreError> {
     let all = Files::new(root).all()?;
@@ -417,6 +426,32 @@ impl Writer {
         begin(&results, place, id, at, by, reason)
     }
 
+    /// 頼まれた控え。同じ操作IDの送り直しには、前に作ったものを返す
+    pub fn backup_asked(&mut self, op: Ulid, by: &str) -> Result<BackupAsked, StoreError> {
+        self.unused_by_requests(op)?;
+        let root = self.result_store().root().clone();
+        let kept = Files::new(&root).records()?;
+        let op = op.to_string();
+        if let Some(before) = kept.into_iter().find(|one| one.op.as_ref() == Some(&op)) {
+            if before.by.as_deref() != Some(by) {
+                return Err(StoreError::OpMismatch);
+            }
+            return Ok(BackupAsked::Before(Box::new(before)));
+        }
+        let mut backup = self.start_backup(Some(by), BackupReason::Asked)?;
+        backup.info.op = Some(op);
+        Ok(BackupAsked::New(Box::new(backup)))
+    }
+
+    /// DBを変える操作で使った操作IDは、控えと書き出しに使えない
+    pub(crate) fn unused_by_requests(&self, op: Ulid) -> Result<(), StoreError> {
+        let sql = "SELECT 1 FROM requests WHERE op_id = ?1";
+        match self.conn.prepare(sql)?.exists([op.to_string()])? {
+            true => Err(StoreError::OpMismatch),
+            false => Ok(()),
+        }
+    }
+
     /// 控えの確かめと掃除をする口。書く口とは別に持てる
     pub fn backups(&self) -> Backups {
         Backups(self.result_store())
@@ -454,6 +489,7 @@ pub(crate) fn begin(
         series: saved.series,
         mark: saved.mark,
         erased: BTreeSet::new(),
+        op: None,
     };
     Ok(Backup {
         source,
@@ -641,6 +677,14 @@ impl<R: Read> Read for HashingRead<R> {
     }
 }
 
+/// [`Writer::backup_asked`] の答え
+pub enum BackupAsked {
+    /// これから写し終える（[`Backup::finish`]）
+    New(Box<Backup>),
+    /// 同じ操作IDで、前に作ってある
+    Before(Box<BackupInfo>),
+}
+
 /// 控えの確かめと掃除をする口。残っている間は、鍵を放さない
 pub struct Backups(ResultStore);
 
@@ -691,6 +735,11 @@ pub fn broken_dbs(root: &DataRoot) -> Result<Vec<BrokenDb>, StoreError> {
 }
 
 impl Backups {
+    /// 今ある控えの一覧。古い順
+    pub fn list(&self) -> Result<Vec<Listed>, StoreError> {
+        Files::new(self.0.root()).list()
+    }
+
     /// 壊れて移したDBを消す。中身を取り出せるかもしれないので、利用者が選んだときだけ呼ぶ
     pub fn remove_broken(&self, id: Ulid) -> Result<(), StoreError> {
         match fs::remove_dir_all(broken_folder(self.0.root(), id)) {
