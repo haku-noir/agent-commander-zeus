@@ -30,8 +30,10 @@ use super::actors::Registrar;
 use super::first;
 use super::http::{self, Hub};
 use super::keys::new_key;
+use super::materials::FromPeers;
 use super::peers::{Peers, Product, Setup, Version};
 use super::scene::Shared;
+use super::sources::Sources;
 use super::talks::Users;
 use super::web::Web;
 use super::{Desk, Here};
@@ -330,7 +332,7 @@ impl<'a> Server<'a> {
             push_grant: settings.deadlines.push_grant,
             worktrees: settings.worktrees.root.clone(),
             connected: peers.connected(),
-            sources: Default::default(),
+            sources: Sources::new(FromPeers::new(peers.clone(), places.data.at.clone())),
             registrar: Registrar::new(peers.clone()),
             peers: Some(peers),
         };

@@ -20,7 +20,8 @@
 //! | 知識 | 読めなかったとだけ書いて、送る |
 
 use std::fmt;
-use std::sync::Arc;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use acz_rules::{Knowledge, Task, ThreadId, Wants};
@@ -39,6 +40,37 @@ pub struct Ask<'a> {
     /// `given_items` の `section`（`task`、`knowledge`）と `ref` で分かる。[`Wants::Nothing`] では呼ばない。
     pub wants: Wants,
     pub until: Instant,
+    /// Taskの文。知識を探す手がかりにする。[`Sources::read`] が入れる
+    pub task: Option<&'a Later>,
+}
+
+/// 同時に読んでいるTaskの文。読み終えるまで待てる。
+#[derive(Debug, Default)]
+pub struct Later {
+    words: Mutex<Option<Option<Task>>>,
+    told: Condvar,
+}
+
+impl Later {
+    fn tell(&self, task: Option<Task>) {
+        *self.words.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
+        self.told.notify_all();
+    }
+
+    /// Taskがないか、読めないか、`until` までに読み終わらなければ `None`。
+    pub fn wait(&self, until: Instant) -> Option<Task> {
+        let mut words = self.words.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match &*words {
+                Some(task) => return task.clone(),
+                None if left.is_zero() => return None,
+                None => {}
+            }
+            let waited = self.told.wait_timeout(words, left);
+            words = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
 }
 
 /// 読んだものと、その値。
@@ -97,12 +129,25 @@ impl Sources {
         if ask.wants == Wants::Nothing {
             return Both::default();
         }
+        let later = Later::default();
+        let ask = &Ask {
+            task: Some(&later),
+            ..*ask
+        };
         std::thread::scope(|both| {
             let known = both.spawn(|| match knowledge {
                 true => self.0.knowledge(ask),
                 false => None,
             });
-            let task = self.0.task(ask);
+            let task = catch_unwind(AssertUnwindSafe(|| self.0.task(ask)));
+            let task = task.unwrap_or_else(|_| {
+                let why = "読む間に、異常に終わった".into();
+                Some(Err(Unread { why, last: None }))
+            });
+            later.tell(match &task {
+                Some(Ok(read)) => Some(read.what.clone()),
+                _ => None,
+            });
             let known = known.join();
             let known = known.unwrap_or_else(|_| Some(Err("読む間に、異常に終わった".into())));
             Both { task, known }

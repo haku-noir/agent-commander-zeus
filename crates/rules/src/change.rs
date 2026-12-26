@@ -305,6 +305,8 @@ pub enum Refusal {
     NeedsUnderstanding,
     /// 依頼のTaskに足りない項目がある。相談として届いているので、補うまで引き受けも結果も受け付けない。
     TaskIncomplete,
+    /// 担当なしの会話は、Taskの依頼を受けられない。
+    NoActor,
     /// 応答中の会話は、先に止める。
     StillAnswering,
     /// この相手に、この操作をする権限がない（ACZ-15）。

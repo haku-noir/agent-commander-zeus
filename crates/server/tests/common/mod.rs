@@ -171,8 +171,14 @@ impl Desk {
 
     /// 利用者の入力を、送ったところまで進める。
     pub fn say_and_send(&mut self, body: &str) {
+        self.send_from(Source::User, body);
+    }
+
+    /// 利用者か、WMHとKBPの知らせを、送ったところまで進める。
+    pub fn send_from(&mut self, source: Source, body: &str) {
         let content = Content {
             body: Some(body.into()),
+            origin: (source != Source::User).then(|| "wmh:question/1".into()),
             ..Content::default()
         };
         let with = With {
@@ -182,7 +188,7 @@ impl Desk {
         let none = With::default();
         let who = self.who;
         let arrive = |new: &mut acz_store::Fresh<'_, '_>| Op::Arrive {
-            input: new.input(Source::User),
+            input: new.input(source),
             duplicate: false,
         };
         self.writer.turn(who, arrive, &with).unwrap();

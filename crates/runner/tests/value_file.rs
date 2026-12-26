@@ -6,10 +6,13 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use acz_provider_traits::link::{Token, Unwritten, Wrote};
+use acz_provider_traits::TurnInput;
+use acz_provider_traits::link::{Signal, Token, Unwritten, Wrote};
 use acz_rules::{Op, Source, ThreadId};
-use acz_store::{AiValue, Checked, Content, DataRoot, With, value_file};
+use acz_runner::{Request, Steered};
+use acz_store::{AiValue, Checked, Content, DataRoot, Ulid, With, source_file, value_file};
 
 use common::play::*;
 use common::puppet::exited;
@@ -26,6 +29,14 @@ fn file(place: &Place, who: ThreadId) -> PathBuf {
         &DataRoot::new(place.dir.path().join("cosmos")).unwrap(),
         who,
     )
+}
+
+/// 発端のファイルが指すTurnの番号
+fn origin(place: &Place) -> String {
+    let root = DataRoot::new(place.dir.path().join("cosmos")).unwrap();
+    let text = std::fs::read_to_string(source_file(&root, A)).unwrap_or_default();
+    let own = format!("acz:thread/{:026}#turn=", A.0);
+    text.strip_prefix(&own).unwrap_or(&text).to_owned()
 }
 
 fn open(place: &Place, name: &str) {
@@ -79,6 +90,7 @@ fn acz_24_words_are_never_seen_before_the_value_of_what_they_come_from() {
         format!("{{\"ai\":{NO_CODEX}}}\n"),
         "次のTurnの初めの値"
     );
+    assert_eq!(origin(&play.place), "2", "書く前に、発端を替えてある");
     stage.began(second);
     stage.completed(second);
     play.until_states("completed completed");
@@ -99,14 +111,66 @@ fn acz_40_what_the_background_opened_reaches_the_answer_it_begins() {
     play.until_states("completed");
     open(&play.place, "1");
     let own = Token(77);
-    stage.tell(acz_provider_traits::link::Signal::SelfBegan { token: own });
+    stage.tell(Signal::SelfBegan { token: own });
     play.until_states("completed sent");
     assert_eq!(play.place.one(CODEX), "1deny 2deny");
+    // 発端も、始まったTurnに替わる。出力より先に替える
+    stage.text(own, "始まり。");
+    let words = "SELECT count(*) FROM events WHERE turn = 2 AND kind = 'agent'";
+    play.place.until(words, "1");
+    assert_eq!(origin(&play.place), "2");
     stage.text(own, "続き。");
     stage.completed(own);
     play.until_states("completed completed");
     assert_eq!(play.place.one(OPENED), "1wmh:report/1");
     play.finish();
+}
+
+/// 差し込んだ発言は、応答中のTurnのもの。読まれずに、続けて次の応答になれば、発端も値のファイルも、そのTurnに替わる
+#[test]
+fn a_steer_belongs_to_the_turn_that_reads_it() {
+    for read in [true, false] {
+        let play = play();
+        let (stage, first) = play.answering();
+        open(&play.place, "1");
+        let content = Content {
+            body: Some("差".into()),
+            ..Content::default()
+        };
+        let request = Request {
+            id: Ulid::from_number(1 << 100),
+            name: "x".into(),
+            caller: "wmh:actor/1".into(),
+            input: serde_json::json!({}),
+        };
+        let input = TurnInput::text("差");
+        let steered = play.runner.steer(A, Source::User, content, input, request);
+        assert!(matches!(steered, Ok(Ok(Steered::Written(_)))));
+        let more = stage.steered("差");
+        assert_eq!(origin(&play.place), "1");
+        let last = if read {
+            stage.began(more);
+            stage.completed_with(vec![first, more], None);
+            play.until_states("completed");
+            assert_eq!(origin(&play.place), "1");
+            say(&play.runner, A, "二");
+            stage.sent("二")
+        } else {
+            stage.unread(first, more);
+            stage.began(more);
+            more
+        };
+        stage.text(last, "次の返事。");
+        let words = "SELECT count(*) FROM events WHERE turn = 2 AND kind = 'agent'";
+        play.place.until(words, "1");
+        assert_eq!(origin(&play.place), "2", "{read}");
+        assert_eq!(play.place.one(CODEX), "1deny 2deny");
+        open(&play.place, "2");
+        stage.completed(last);
+        play.until_states("completed completed");
+        assert_eq!(play.place.one(OPENED), "1wmh:report/1 2wmh:report/2");
+        play.finish();
+    }
 }
 
 /// 送れずに待ちに戻したTurnの中身を、前のTurnで読んだことにしない
@@ -160,6 +224,11 @@ fn what_was_put_back_is_not_read_as_opened_after_a_restart() {
     restricted(&play);
     play.place.until(HOLDS, "cannot_start");
     assert_eq!(play.place.states(A), "completed waiting");
+    let end = Instant::now() + LIMIT;
+    while origin(&play.place) != "1" {
+        assert!(Instant::now() < end, "送らなかったTurnを指したまま");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     play.runner.close();
     let place = play.place;
     assert!(file(&place, A).exists(), "CLIの終わりを待たずに止めた");

@@ -16,11 +16,13 @@ pub const REPLY_PATH: &str = "/agent/v1/reply";
 pub const WITHDRAW_PATH: &str = "/agent/v1/withdraw";
 
 const USAGE: &str = "使い方:
-  acz send --to <会話> --kind request|question|notice [--confirm] --body <本文>
+  acz send --to <会話> --kind request|question|notice [--confirm] [--task <WMHのTask>] --body <本文>
   acz reply <メッセージ> --as accept|question|answer|decline|result --body <本文>
   acz withdraw <メッセージ>
 長い本文は、--body の代わりに、--input <ファイル> か --input -（標準入力）で渡す。引き受け（accept）では省ける。
 --confirm を付けた依頼では、相手は、着手の前に、理解したことを質問として返す。
+--task を付けた依頼では、相手に、Taskの今の内容が渡る。本文は、補足だけにする（4 KBまで）。Taskに足りない項目があれば、
+相談として届き、相手は、補われるまで引き受けられない。
 どれにも付けられる指定: [--op <操作ID>] [--for ai:<プロバイダ>|ai] [--space main] [--json]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -49,6 +51,9 @@ pub struct Send {
     pub kind: Kind,
     /// 着手の前に、理解を返してもらう。依頼だけ。
     pub confirm: bool,
+    /// 頼む仕事の、WMHのTask。`wmh:task/<ID>` か `wmh:task/<ID>@<版>`。依頼だけ。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     pub body: String,
 }
 
@@ -107,11 +112,15 @@ fn named<T: serde::de::DeserializeOwned>(text: Option<&str>, say: &str) -> Resul
 }
 
 fn send(args: &Args<'_>) -> Result<Done, Denied> {
-    if args.has("--task") {
-        let say = "WMHにつないでいないので、Taskの参照は付けられない";
-        return Err(Refused("unsupported", say.into()).into());
-    }
-    let more = ["--as", "--to", "--kind", "--confirm", "--body", "--input"];
+    let more = [
+        "--as",
+        "--to",
+        "--kind",
+        "--confirm",
+        "--task",
+        "--body",
+        "--input",
+    ];
     check(args, &more, USAGE)?;
     if args.words.len() != 1 {
         return Err(usage("本文は、`--body` か `--input` で渡す").into());
@@ -124,6 +133,10 @@ fn send(args: &Args<'_>) -> Result<Done, Denied> {
     if confirm && kind != Kind::Request {
         return Err(usage("`--confirm` を付けられるのは、依頼だけ").into());
     }
+    let task = args.value("--task").map(str::to_owned);
+    if task.is_some() && kind != Kind::Request {
+        return Err(usage("`--task` を付けられるのは、依頼だけ").into());
+    }
     let to = args
         .value("--to")
         .ok_or_else(|| usage("`--to` で、相手の会話を示す"))?;
@@ -131,6 +144,7 @@ fn send(args: &Args<'_>) -> Result<Done, Denied> {
         to: number(to, "thread"),
         kind,
         confirm,
+        task,
         body: body(args, USAGE)?.ok_or_else(|| usage("本文がない"))?,
     };
     change(SEND_PATH, args, args.value("--as"), ask)

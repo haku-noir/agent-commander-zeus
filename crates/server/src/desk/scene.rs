@@ -282,6 +282,7 @@ impl Scene for TalkScene {
             provider: &provider,
             wants: wanted(scene).work,
             until: Instant::now() + LIMIT,
+            task: None,
         };
         let both = self
             .here

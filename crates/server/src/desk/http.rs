@@ -366,6 +366,11 @@ impl Refused {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", why)
     }
 
+    /// 今のつなぎ方では、できない。
+    pub(super) fn unsupported(say: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_IMPLEMENTED, "unsupported", say)
+    }
+
     /// ほかの製品を、呼べなかったか、断られた。
     pub(super) fn by_peer(failed: &Failed) -> Self {
         match failed {
@@ -513,6 +518,9 @@ fn refusal(why: &Refusal) -> Refused {
         Refusal::AlreadyDone => "もう終わっている",
         Refusal::NeedsUnderstanding => "先に理解の確認が要る。`question` で返し、相手の答えを待つ",
         Refusal::TaskIncomplete => "Taskに足りない項目がある。`question` で相談する",
+        Refusal::NoActor => {
+            "相手の会話に担当がないので、Taskの依頼は受けられない。Taskを付けずに頼むか、担当のある会話に頼む"
+        }
         Refusal::StillAnswering => "応答している。先に止める",
         _ => "今の状態では、できない",
     })

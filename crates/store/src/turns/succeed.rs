@@ -337,7 +337,7 @@ fn first_request(
     request: &str,
     confirm: bool,
 ) -> Result<Vec<Item>, ChangeError> {
-    let with = agents::written(tx, Rule::M1, me, request)?;
+    let with = agents::written(tx, Rule::M1, me, request, None)?;
     let mut fresh = Fresh::new(tx);
     let send = MessageOp::Send {
         id: fresh.message(),

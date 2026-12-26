@@ -29,6 +29,8 @@ use crate::values::{self, from_rules, to_rules};
 use crate::{Access, AiValue, DataRoot, StoreError, Ulid};
 
 const NOW: &str = "ai.jsonl";
+/// 発端
+const SOURCE: &str = "source";
 /// 作りかけ
 const NEW: &str = "ai.jsonl.new";
 /// 参照の長さの上限（バイト）
@@ -39,6 +41,11 @@ const UNREAD: &str = "value_file";
 /// 会話の値のファイルの場所。会話ごとに、いつも同じ
 pub fn value_file(root: &DataRoot, who: ThreadId) -> PathBuf {
     root.sky().join("run").join(id(who.0)).join(NOW)
+}
+
+/// 発端のファイルの場所（11章）。中身は、最後に応答したTurnの参照
+pub fn source_file(root: &DataRoot, who: ThreadId) -> PathBuf {
+    root.sky().join("run").join(id(who.0)).join(SOURCE)
 }
 
 /// すべての会話の、値のファイル
@@ -296,13 +303,28 @@ impl ValueFiles {
         }
     }
 
+    /// 発端を書き換える。書いている途中は見せない。応答したTurnがなければ、消す。古いTurnを指すより、読めない方がよい
+    fn point(&self, who: ThreadId, turn: Option<i64>) -> io::Result<()> {
+        let source = self.folder(who).join(SOURCE);
+        let Some(turn) = turn else {
+            return remove(&source);
+        };
+        let new = source.with_extension("new");
+        let done = fs::write(&new, notes::turn_ref(&id(who.0), turn))
+            .and_then(|()| fs::rename(&new, &source));
+        if done.is_err() {
+            let _ = remove(&source);
+        }
+        done
+    }
+
     /// 消す。消し切れなくても、次に読むときに、同じ行は足さない
     fn clear(&mut self, who: ThreadId) {
         self.seen.remove(&who);
         let folder = self.folder(who);
         let olds = self.olds(who).unwrap_or_default().into_iter();
         let all = olds.map(|(path, _)| path);
-        for path in all.chain([folder.join(NEW), folder.join(NOW)]) {
+        for path in all.chain([NEW, SOURCE, NOW].map(|name| folder.join(name))) {
             let _ = remove(&path);
         }
         // ほかのファイルがあれば、残る
@@ -521,10 +543,15 @@ impl Writer {
         Ok(self.value_files.renew(who, &value, keep))
     }
 
-    /// 最後に応答したTurnに渡したものを、エージェントが開いたものと同じ形で足す。送ると保存した後、書く前に呼ぶ
+    /// 発端のファイルを、最後に応答したTurnに替え、そのTurnに渡したものを、エージェントが開いたものと同じ形で値のファイル
+    /// に足す。送ると保存した後、書く前に呼ぶ
     pub fn tell_given(&mut self, who: ThreadId) -> Result<io::Result<()>, TurnError> {
         let me = id(who.0);
-        let Some(turn) = notes::last_answered(&self.conn, &me)? else {
+        let turn = notes::last_answered(&self.conn, &me)?;
+        if let Err(why) = self.value_files.point(who, turn) {
+            return Ok(Err(why));
+        }
+        let Some(turn) = turn else {
             return Ok(Ok(()));
         };
         let known = known(&self.conn, &me, turn)?;

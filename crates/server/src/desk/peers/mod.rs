@@ -270,19 +270,21 @@ impl Peers {
     /// 呼ぶ。つないでいるかは問わない（つなぐ前にも、一覧を読む）。
     pub fn call(&self, product: Product, call: Call<'_>) -> Result<Reply, Failed> {
         let until = call.until.min(Instant::now() + self.0.setup.limit);
-        match self.version(product, until) {
+        self.call_long(product, Call { until, ..call })
+    }
+
+    /// 長くかかり得る操作（`init` など）を呼ぶ。`call.until` まで待つ。つなぐ前にも呼べる。版を確かめる時間の上限は、
+    /// ほかの呼び出しと同じ。
+    pub fn call_long(&self, product: Product, call: Call<'_>) -> Result<Reply, Failed> {
+        let soon = call.until.min(Instant::now() + self.0.setup.limit);
+        match self.version(product, soon) {
             Version::Fits(_) => {}
             Version::Other(why) => return Err(Failed::OtherVersion(why)),
             Version::Unknown(why) => return Err(Failed::NotCalled(why)),
         }
         let program = self.0.program(product);
         let gone = || Failed::NotCalled(format!("{} の実行ファイルがなくなった", product.name()));
-        let done = run::run(
-            &self.0.setup,
-            product,
-            &program.ok_or_else(gone)?,
-            Call { until, ..call },
-        );
+        let done = run::run(&self.0.setup, product, &program.ok_or_else(gone)?, call);
         if let Err(Failed::OtherVersion(_)) = &done {
             // 確かめた後に、入れ替わった
             *locked(&self.0.checked[product as usize]) = None;

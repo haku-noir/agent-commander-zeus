@@ -36,6 +36,7 @@ mod value;
 mod value_file;
 mod view;
 mod with;
+mod work;
 mod worktrees;
 
 use acz_rules::{
@@ -53,6 +54,7 @@ pub use actors::{
     ACTOR_NAME, ActorRefusal, ActorRow, ActorWish, Choosing, Registered, RegisteringRow,
     Registration, is_actor,
 };
+pub use agents::LetterTask;
 pub(crate) use agents::related;
 use agents::relations as relations_of;
 pub use archive::{ArchiveError, Leaving, OpenLetter, Seen};
@@ -94,14 +96,15 @@ pub use succeed::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role
 pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching};
 pub use usage::{Total, Totals};
 pub use value::ThreadValue;
-pub use value_file::value_file;
 pub(crate) use value_file::{ValueFiles, clear_value_files};
-pub use view::{About, InputText, Standing, Watched};
+pub use value_file::{source_file, value_file};
+pub use view::{About, AboutTask, InputText, Standing, Watched};
 pub(crate) use with::ADDED;
 pub use with::{
     Checked, Content, Event, GivenItem, How, Letter, NewSession, Notice, Records, Removal,
     SendWith, SessionChange, Usage, With,
 };
+pub use work::{GivenTask, OpenTask};
 pub use worktrees::{Making, NewWorktree, UNFIT};
 
 #[derive(Debug, thiserror::Error)]

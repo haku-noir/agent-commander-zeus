@@ -86,7 +86,6 @@ pub use restore::{
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
 pub use turns::Resumable;
-pub use turns::value_file;
 pub use turns::{
     ACTOR_NAME, APPROVAL_MODES, ActorRefusal, ActorRow, ActorWish, Choosing, Registered,
     RegisteringRow, Registration, is_actor,
@@ -108,6 +107,7 @@ pub use turns::{
     Removal, ScanSettings, SendWith, Session, SessionChange, Standing, Startable, Started,
     TurnError, UNFIT, Unscanned, Usage, Watched, With,
 };
+pub use turns::{AboutTask, GivenTask, LetterTask, OpenTask, source_file, value_file};
 pub use turns::{ArchiveError, Leaving, OpenLetter, Seen};
 pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
 pub use turns::{GivenRow, TurnDetail, UsedRow};

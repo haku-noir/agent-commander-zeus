@@ -120,6 +120,26 @@ fn a_call_says_who_it_is_only_by_arguments() {
     assert_eq!(Path::new(all[1]["env"]["KBP_DATA"].as_str().unwrap()), data);
 }
 
+/// 長くかかる操作は、上限を延ばして、つなぐ前にも呼べる。ほかの呼び出しは、いつもの上限で打ち切る
+#[test]
+fn a_long_call_may_take_longer_than_the_usual_limit() {
+    let limit = Duration::from_secs(3);
+    let slow = json!({ "init": { "wait_ms": 4000, "data": { "made": 1 } } });
+    let place = Place::new(limit, &[], &slow);
+    let init = Call {
+        words: &["init"],
+        by: None,
+        reader: None,
+        op: None,
+        input: None,
+        until: Instant::now() + LIMIT,
+    };
+    let cut = place.peers.call(Product::Wmh, init);
+    assert!(matches!(cut, Err(Failed::Unknown(_))), "{cut:?}");
+    let done = place.peers.call_long(Product::Wmh, init).unwrap();
+    assert_eq!(done.data, json!({ "made": 1 }));
+}
+
 /// 登録の答えの読み分け。言い切れないものは、分からないとする
 #[test]
 fn an_answer_that_is_not_sure_is_told_as_unknown() {

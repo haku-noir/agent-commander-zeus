@@ -68,6 +68,7 @@ fn work(
         provider,
         wants: Wants::All,
         until: Instant::now() + LIMIT,
+        task: None,
     };
     let both = desk
         .here

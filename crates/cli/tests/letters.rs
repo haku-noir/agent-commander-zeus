@@ -142,7 +142,7 @@ fn a_wrong_call_is_refused_before_it_is_asked() {
     let url = Some("http://127.0.0.1:9");
     let secret = "合言葉";
     let body = ["--body", "x"];
-    let calls: [(&[&str], &str, i32); 12] = [
+    let calls: [(&[&str], &str, i32); 14] = [
         (
             &["send", "--to", TO, "--kind", "request"],
             "invalid_input",
@@ -193,6 +193,28 @@ fn a_wrong_call_is_refused_before_it_is_asked() {
         ),
         (
             &["send", "--to", TO, "--kind", "notice", "--input", "-"],
+            "invalid_input",
+            2,
+        ),
+        (
+            &[
+                "send",
+                "--to",
+                TO,
+                "--kind",
+                "question",
+                "--task",
+                "wmh:task/1",
+                "--body",
+                "x",
+            ],
+            "invalid_input",
+            2,
+        ),
+        (
+            &[
+                "send", "--to", TO, "--kind", "request", "--task", "--body", "x",
+            ],
             "invalid_input",
             2,
         ),

@@ -38,7 +38,11 @@ async fn send(agent: Agent, Body(asked): Body<Asked<Mail>>) -> Result<Json<Done>
             false => MessageKind::Notice,
         };
         let to = id(&mail.to);
-        acting.message(|id, from| MessageOp::Send { id, kind, from, to }, "本文")
+        acting.message(
+            |id, from| MessageOp::Send { id, kind, from, to },
+            "本文",
+            None,
+        )
     });
     done.await.map(Json)
 }
