@@ -55,8 +55,8 @@ mod values;
 
 pub use ai::{Access, AiValue, AiValueError};
 pub use backup::{
-    Backup, BackupFault, BackupInfo, BackupReason, Backups, BrokenDb, Listed, Tidied, backups,
-    broken_dbs,
+    Backup, BackupAsked, BackupFault, BackupInfo, BackupReason, Backups, BrokenDb, Listed, Tidied,
+    backups, backups_apart, broken_dbs,
 };
 pub use config::{
     ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places, Process,
@@ -64,7 +64,7 @@ pub use config::{
 };
 pub use db::{Reader, WriteTx, Writer, data_form};
 pub use error::StoreError;
-pub use export::{EXPORT_NOTICE, ExportError, ExportPlace, Exported, Exporting};
+pub use export::{EXPORT_NOTICE, ExportError, ExportPlace, Exported, Exporting, Written};
 pub use id::{IdError, Source, SystemSource, Ulid};
 pub use keep::Day;
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
@@ -80,8 +80,8 @@ pub use redact::{
 };
 pub use requests::{Applied, Item, Operation};
 pub use restore::{
-    DataLack, LostResult, LostTurns, MarksLack, Previous, RestoreDone, RestoreFrom, Restored,
-    Restoring, Unsure, restore,
+    DataLack, Database, LostResult, LostTurns, MarksLack, Previous, RestoreDone, RestoreFrom,
+    Restored, Restoring, Unsure, rehearse_restore, restore,
 };
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};

@@ -22,6 +22,7 @@ use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::ai::AiValue;
 use crate::backup::position;
@@ -421,8 +422,8 @@ impl ExportError {
     /// 製品間の約束の、断る記号
     pub fn code(&self) -> &'static str {
         match self {
-            Self::NotAbsolute | Self::Inside | Self::NoFolder => "invalid_input",
-            Self::Exists => "blocked",
+            // もうある書き出し先は、別の名前を渡せば通るので、入力の誤り（約束の `export`）
+            Self::NotAbsolute | Self::Inside | Self::NoFolder | Self::Exists => "invalid_input",
             Self::Store(error) => error.code(),
         }
     }
@@ -448,14 +449,30 @@ pub struct ExportPlace {
     /// 書き終えた。偽なら、途中で止まったものが、`.part` の付いた名前で残っているかもしれない
     #[serde(default)]
     pub done: bool,
+    /// 頼んだ操作ID
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
+    /// 書いたもの。同じ操作IDの送り直しに返す
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<Written>,
 }
 
 /// 書き終えたことを残す。この後に同じ名前で作られたものを、途中のものと取り違えないため
-fn finished(root: &DataRoot, lock: &MarksLock, place: &str, at: &str) -> Result<(), StoreError> {
+fn finished(
+    root: &DataRoot,
+    lock: &MarksLock,
+    (place, at): (&str, &str),
+    op: Option<String>,
+    written: &Written,
+) -> Result<(), StoreError> {
     let _one = locked(lock);
     let mut all = places(root)?;
     for one in &mut all {
-        one.done |= one.place == place && one.at == at;
+        if one.place == place && one.at == at {
+            one.done = true;
+            one.op.clone_from(&op);
+            one.written = Some(written.clone());
+        }
     }
     sealed::write(&root.exports(), &all)
 }
@@ -502,6 +519,17 @@ pub(crate) fn mask(
     Ok(())
 }
 
+/// 書き出したものの中身の数と、`acz.jsonl` の大きさと照合値
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Written {
+    pub counts: BTreeMap<String, u64>,
+    pub results: u64,
+    pub attachments: u64,
+    pub lost: Vec<String>,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
 /// 書き出した結果
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Exported {
@@ -514,8 +542,27 @@ pub struct Exported {
     pub attachments: u64,
     /// 失われたか壊れていて、写せなかったもの
     pub lost: Vec<String>,
+    /// `acz.jsonl` の大きさと照合値
+    pub bytes: u64,
+    pub sha256: String,
     /// [`EXPORT_NOTICE`]
     pub notice: &'static str,
+}
+
+impl Exported {
+    fn new(place: PathBuf, at: String, written: Written) -> Self {
+        Self {
+            place,
+            at,
+            counts: written.counts,
+            results: written.results,
+            attachments: written.attachments,
+            lost: written.lost,
+            bytes: written.bytes,
+            sha256: written.sha256,
+            notice: EXPORT_NOTICE,
+        }
+    }
 }
 
 /// 書き出す時点を決めたもの。別のスレッドで仕上げられる。その間も、会話の記録は続けられる
@@ -524,10 +571,27 @@ pub struct Exporting {
     store: ResultStore,
     to: PathBuf,
     at: String,
+    op: Option<String>,
     _working: Working,
 }
 
 impl Writer {
+    /// 同じ操作IDで、`to` へ書き終えていれば、そのときの結果。別の場所へ書いた番号なら断る
+    pub fn exported_before(&self, op: Ulid, to: &Path) -> Result<Option<Exported>, ExportError> {
+        self.unused_by_requests(op)?;
+        let store = self.result_store();
+        let op = op.to_string();
+        let mut known = places(store.root())?.into_iter();
+        let Some(known) = known.find(|one| one.op.as_ref() == Some(&op)) else {
+            return Ok(None);
+        };
+        if known.place != to.to_string_lossy() {
+            return Err(StoreError::OpMismatch.into());
+        }
+        let written = known.written.filter(|_| known.done);
+        Ok(written.map(|written| Exported::new(to.to_owned(), known.at, written)))
+    }
+
     /// 書き出し始める。`to` は、まだないフォルダ。その一つ上は、あるもの。
     /// 終わるまで、結果と添付のファイルが消えないように、掃除と消去は断る
     pub fn start_export(&mut self, to: &Path) -> Result<Exporting, ExportError> {
@@ -575,6 +639,8 @@ impl Writer {
                 place: shown,
                 at: at.clone(),
                 done: false,
+                op: None,
+                written: None,
             });
             sealed::write(&root.exports(), &known)?;
         }
@@ -586,6 +652,7 @@ impl Writer {
             store,
             to,
             at,
+            op: None,
             _working: working,
         })
     }
@@ -679,6 +746,12 @@ impl Lines {
 }
 
 impl Exporting {
+    /// この操作IDで頼まれた書き出し。送り直しに、同じ結果を返せる
+    pub fn for_op(mut self, op: Ulid) -> Self {
+        self.op = Some(op.to_string());
+        self
+    }
+
     pub fn finish(self) -> Result<Exported, ExportError> {
         let part = unfinished(&self.to);
         let mut lines = Lines {
@@ -786,6 +859,16 @@ impl Exporting {
             .map_err(|error| error.into_error())?;
         file.sync_all()?;
         drop(file);
+        let mut hash = Sha256::new();
+        let bytes = std::io::copy(&mut File::open(part.join("acz.jsonl"))?, &mut hash)?;
+        let written = Written {
+            counts,
+            results,
+            attachments,
+            lost,
+            bytes,
+            sha256: digest::hex(&hash.finalize()),
+        };
         for folder in ["results", "attachments"] {
             if part.join(folder).try_exists()? {
                 acz_os_platform::sync_dir(&part.join(folder))?;
@@ -806,16 +889,9 @@ impl Exporting {
         crate::stop::at("export:renamed");
         let root = self.store.root();
         let shown = self.to.to_string_lossy();
-        finished(root, self.store.marks_lock(), &shown, &self.at)?;
-        Ok(Exported {
-            place: self.to,
-            at: self.at,
-            counts,
-            results,
-            attachments,
-            lost,
-            notice: EXPORT_NOTICE,
-        })
+        let which = (&*shown, &*self.at);
+        finished(root, self.store.marks_lock(), which, self.op, &written)?;
+        Ok(Exported::new(self.to, self.at, written))
     }
 }
 
