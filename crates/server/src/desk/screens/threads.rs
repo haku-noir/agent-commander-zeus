@@ -39,7 +39,7 @@ pub(super) fn router() -> Router<Hub> {
         .route(&one("/resolve"), post(resolve))
 }
 
-fn talk(text: &str) -> Result<ThreadId, Refused> {
+pub(super) fn talk(text: &str) -> Result<ThreadId, Refused> {
     number(text, "会話").map(|id| ThreadId(id.number()))
 }
 
@@ -84,7 +84,7 @@ async fn list(screen: Screen) -> Result<Json<All>, Refused> {
     blocking(work).await?
 }
 
-fn row(screen: &Screen, who: ThreadId) -> Result<ThreadRow, Refused> {
+pub(super) fn row(screen: &Screen, who: ThreadId) -> Result<ThreadRow, Refused> {
     let found = screen.desk.read(|reader| reader.thread_row(who))?;
     found.ok_or_else(|| Refused::not_found("その会話はない"))
 }
