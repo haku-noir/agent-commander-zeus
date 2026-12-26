@@ -51,6 +51,31 @@ fn what_another_talk_read_is_an_origin_too() {
     assert_eq!(origins(&place, B), [DOC.into(), format!("{TASK}@3")]);
 }
 
+/// 前のTurnで読んだものも、会話に入っているので、元に入る。会話から抜いて送ったのなら、入らない
+#[test]
+fn what_was_read_in_an_earlier_turn_is_an_origin_of_what_is_asked_now() {
+    for left_out in [false, true] {
+        let place = talk();
+        let mut writer = place.open().unwrap();
+        say(&mut writer, A, "読んで");
+        let token = answering(&mut writer, A);
+        add(&mut writer, A, 1, vec![opened(DOC, Some(OPEN))]);
+        complete(&mut writer, A, token);
+        say(&mut writer, A, "頼んで");
+        answering(&mut writer, A);
+        ask(&mut writer, A, 2, 0, B);
+        let mut want = vec![DOC];
+        if left_out {
+            // 送った後の `included` は変えられないので、守りを外して書く
+            place.raw(
+                "DROP TRIGGER turns_keep_value; UPDATE turns SET included = '[]' WHERE number = 2",
+            );
+            want.clear();
+        }
+        assert_eq!(origins(&place, B), want);
+    }
+}
+
 /// 厳しくなった分だけを反映し、渡した先のTurnまで伝える。緩んでも、使う値は緩めない
 #[test]
 fn acz_22_only_what_became_stricter_is_taken() {
@@ -81,6 +106,8 @@ fn acz_22_only_what_became_stricter_is_taken() {
             format!("{read}1"),
             "相手から読んだ値は、いつも新しくする"
         );
+        let used = "SELECT enforced_ai FROM given_items WHERE position = 1";
+        assert_eq!(place.one(used), want, "使う値は、緩めない");
     }
     assert_eq!(blocked(&place, B, vec![]), (vec![1], false));
 }
