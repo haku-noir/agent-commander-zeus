@@ -5,7 +5,7 @@
 //! - `scene`：会話の開き方。`handover`：渡す文章の材料。`sources`：WMHとKBPから読む口。`now`：今の仕事を取り直す口。`rules`：「守ること」の組み立て。`first`：初めのProfile。`keys`：会話の鍵。
 //! - `gate`：道具の許可の判断。10章の規則（`acz-tool-rules`）を、DBの今の設定で聞く。
 //! - `shell`：Claudeのシェルの現在地。
-//! - `http`：受け付けの入口。`agents`：会話からの操作の入口。`letters`：会話の間のやり取り。`others`：ほかの会話の起動、停止、様子。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。`redact`：秘密を消す、端末の口。
+//! - `http`：受け付けの入口。`agents`：会話からの操作の入口。`letters`：会話の間のやり取り。`others`：ほかの会話の起動、停止、様子。`places`：作業場所を作る。`screens`：画面の口。`open`：画面を開く人の確かめ。`pushes`：pushの口。`redact`：秘密を消す、端末の口。
 //! - `changes`：画面への、変わったことの知らせ。`works`：長くかかる仕事の様子。
 //! - `talks`：実行係を使う、ただ一つの口。`web`：画面のファイル。
 
@@ -23,6 +23,7 @@ pub mod notes;
 mod now;
 pub mod open;
 mod others;
+mod places;
 pub mod pushes;
 mod redact;
 pub mod rules;
@@ -36,7 +37,7 @@ pub mod web;
 mod works;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -85,6 +86,8 @@ pub struct Here {
     pub push_hook: bool,
     /// pushをまとめて許す時間の、初めの値。
     pub push_grant: Duration,
+    /// 会話が作る作業場所の、置く先の根元。`None` なら、元のリポジトリの隣。
+    pub worktrees: Option<PathBuf>,
     /// つないでいて、版も合う製品（`wmh`、`kbp`）。
     pub connected: Vec<&'static str>,
     /// WMHとKBPから、渡す材料を読む口。
@@ -142,9 +145,16 @@ impl Desk {
         here: &Here,
         shared: &scene::Shared,
         settings: &Settings,
-        writer: Writer,
+        mut writer: Writer,
         news: impl Fn(News) + Send + Sync + 'static,
     ) -> Result<(Self, Started), String> {
+        // 見られないものも、残っているとみなす
+        let there = |path: &str| match Path::new(path).symlink_metadata() {
+            Ok(_) => true,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        };
+        let settled = writer.settle_worktrees(there);
+        settled.map_err(|error| format!("作りかけの作業場所を片付けられない: {error}"))?;
         let read = || Reader::open(&here.data).map_err(|error| error.to_string());
         let keys = Keys::default();
         let scene = TalkScene::new(here.clone(), shared.clone(), read()?, keys.clone());

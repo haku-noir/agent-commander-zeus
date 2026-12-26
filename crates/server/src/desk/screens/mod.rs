@@ -13,6 +13,7 @@ mod repositories;
 mod settings;
 mod threads;
 
+pub(super) use places::git_place;
 pub(super) use threads::title_of;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

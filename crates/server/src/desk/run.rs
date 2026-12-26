@@ -303,6 +303,7 @@ impl<'a> Server<'a> {
             push_broker: equipment.helper,
             push_hook: equipment.hook,
             push_grant: settings.deadlines.push_grant,
+            worktrees: settings.worktrees.root.clone(),
             connected: vec![],
             sources: Default::default(),
         };

@@ -26,7 +26,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "作業場所の名前と場所。守りではない",
         "workspaces",
-        "id name kind path path_key repository_id made_from created_at archived_at",
+        "id name kind path path_key repository_id made_from making created_at archived_at",
     ),
     (
         "作業場所とProjectの対応。守りではない",

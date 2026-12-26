@@ -92,7 +92,7 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "workspaces",
         "workspace",
         Belongs::Nowhere(Some(("workspace", "id"))),
-        "id name kind path repository_id made_from rev created_at archived_at",
+        "id name kind path repository_id made_from making rev created_at archived_at",
         "id",
     ),
     kind(

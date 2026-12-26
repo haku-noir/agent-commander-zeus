@@ -43,6 +43,14 @@ pub enum Applied {
 }
 
 impl Writer {
+    /// 前に受けた操作なら、最初の結果。長くかかる仕事の前に、送り直しかを見る
+    pub fn done_before(
+        &mut self,
+        operation: &Operation<'_>,
+    ) -> Result<Option<Vec<Item>>, StoreError> {
+        recorded(&self.begin()?, operation.id, &operation.digest())
+    }
+
     /// 操作を一度だけ行う。変更と操作IDの記録は、両方残るか、どちらも残らない。
     /// `change` が断れば何も残さないので、同じ操作IDで送り直せる
     pub fn apply<E: From<StoreError>>(

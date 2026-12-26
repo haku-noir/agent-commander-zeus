@@ -1004,7 +1004,7 @@ pub(super) struct Wide {
 }
 
 /// `key` が、`folder` か、その中にあるか
-pub(super) fn within(key: &str, folder: &str) -> bool {
+pub(crate) fn within(key: &str, folder: &str) -> bool {
     let rest = key.strip_prefix(folder.trim_end_matches('/'));
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }

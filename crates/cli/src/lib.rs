@@ -4,6 +4,7 @@
 //!   会話を番号で指して読む操作は、ほかの製品とエージェントも使う（`read`）。
 //! - `acz` の `send`、`reply`、`withdraw`：エージェントが、ほかの会話とやり取りする（`letters`）。
 //!   ほかの会話の起動、停止、様子は `threads`。サーバーに頼む
+//! - `acz workspace create`：エージェントが、worktreeを作る（`workspaces`）。サーバーに頼む
 //! - `acz` の `ask`、`notify`：エージェントが、利用者に尋ねる、知らせる（`asks`）。
 //!   共通の部分は `ask`。
 //! - `acz redact`：利用者が、書いてしまった秘密を消す（`redact`）。サーバーの口も、同じ部品で答える。
@@ -25,6 +26,7 @@ pub mod terminal;
 pub mod threads;
 mod value_file;
 pub mod version;
+pub mod workspaces;
 
 /// サーバーの、このPCの中の口。
 pub const ENV_URL: &str = "ACZ_URL";

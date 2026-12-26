@@ -229,6 +229,11 @@ impl Writer {
     ) -> Result<Applied, ChangeError> {
         self.apply(operation, |tx| {
             let key = workspace_path_key(&new.path);
+            let making = "SELECT 1 FROM workspaces WHERE path_key = ?1 AND making = 'now'";
+            if tx.conn().prepare(making)?.exists([&key])? {
+                let say = "その場所には、会話が、作業場所を作っている途中";
+                return Err(ChangeError::Blocked(say));
+            }
             let sql = "SELECT id, repository_id FROM workspaces WHERE path_key = ?1";
             let known = tx.conn().query_row(sql, [&key], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
@@ -249,7 +254,7 @@ impl Writer {
                     // Gitだったものが普通のフォルダに見えても、前のリポジトリの禁止を外さない
                     let changed = repository.is_some() && repository != before;
                     tx.conn().execute(
-                        "UPDATE workspaces SET archived_at = NULL, rev = rev + 1,
+                        "UPDATE workspaces SET archived_at = NULL, making = NULL, rev = rev + 1,
                              kind = iif(?2, ?3, kind), repository_id = iif(?2, ?4, repository_id)
                          WHERE id = ?1 AND (?2 OR archived_at IS NOT NULL)",
                         params![me, changed, kind, repository],
@@ -472,7 +477,7 @@ pub(super) fn item(kind: &str, me: &str, rev: Option<i64>, created: bool) -> Ite
 ///
 /// - コミットのないときに割り当てたIDの行のほかに、同じ最初のコミットの行が、もうある。
 /// - 前のコミットが一つも見つからない。別のリポジトリに置き換わったので、利用者にも知らせる。
-fn repository_of(
+pub(super) fn repository_of(
     tx: &mut WriteTx<'_>,
     git: &GitPlace,
     before: Option<String>,

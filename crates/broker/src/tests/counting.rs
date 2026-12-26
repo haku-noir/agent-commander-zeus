@@ -143,7 +143,8 @@ fn looking_for_what_to_freeze_starts_only_a_few_gits() {
     broker.check_frozen(&id).unwrap();
     place.counted("凍結の場所の調べ", 6);
     broker.before_freeze(&id).unwrap();
-    place.counted("凍結の前の調べ", 10);
+    // 場所ごとに四つ：開く、今の番号、改行などの設定、変更。設定に書いたプログラムを動かさないために、二つ多い
+    place.counted("凍結の前の調べ", 14);
 }
 
 /// 混んだPCでの、一回のpushの時間。`ACZ_PUSHES_AT_ONCE` 人が、同時に続けてpushする。

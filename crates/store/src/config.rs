@@ -207,8 +207,18 @@ pub struct Settings {
     pub deadlines: Deadlines,
     pub process: Process,
     pub push: Push,
+    pub worktrees: Worktrees,
     /// Tailscaleの口。書いていなければ開かない
     pub remote: Option<Remote>,
+}
+
+/// 会話が作る作業場所
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Worktrees {
+    /// 置く先の根元。書いていなければ、元のリポジトリの隣
+    #[serde(deserialize_with = "folder")]
+    pub root: Option<PathBuf>,
 }
 
 /// Tailscale Serve から転送されてくる要求だけを受ける口
@@ -341,6 +351,7 @@ impl Default for Settings {
             deadlines: Deadlines::default(),
             process: Process::default(),
             push: Push::default(),
+            worktrees: Worktrees::default(),
             remote: None,
         }
     }
@@ -466,6 +477,15 @@ fn program<'de, D: Deserializer<'de>>(input: D) -> Result<Option<PathBuf>, D::Er
         Ok(Some(path))
     } else {
         Err(serde::de::Error::custom("実行ファイルは、絶対パスで書く"))
+    }
+}
+
+fn folder<'de, D: Deserializer<'de>>(input: D) -> Result<Option<PathBuf>, D::Error> {
+    let path = PathBuf::deserialize(input)?;
+    if path.is_absolute() {
+        Ok(Some(path))
+    } else {
+        Err(serde::de::Error::custom("フォルダは、絶対パスで書く"))
     }
 }
 
