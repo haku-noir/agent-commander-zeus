@@ -5,7 +5,7 @@
 //!
 //! | 項目 | 動き |
 //! |---|---|
-//! | `data`、`more` | 成功 |
+//! | `data`、`more`、`warnings` | 成功 |
 //! | `error` | `[<記号>, <文>]` で断る |
 //! | `raw` | この文字列を、そのまま出す |
 //! | `exit` | 終了コード |
@@ -123,7 +123,8 @@ pub fn run(name: &str) {
         }
         None => {
             all["data"] = say["data"].clone();
-            all["warnings"] = json!([]);
+            let warnings = say["warnings"].as_array().cloned();
+            all["warnings"] = warnings.unwrap_or_default().into();
             let none = json!({ "limited": 0, "withheld": 0, "next": null });
             all["more"] = if say["more"].is_null() {
                 none

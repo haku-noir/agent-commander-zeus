@@ -33,6 +33,7 @@ mod value;
 mod value_file;
 mod view;
 mod with;
+mod work;
 mod worktrees;
 
 use acz_rules::{
@@ -95,6 +96,7 @@ pub use with::{
     Checked, Content, Event, GivenItem, How, Letter, NewSession, Notice, Records, Removal,
     SendWith, SessionChange, Usage, With,
 };
+pub use work::{GivenTask, OpenTask};
 pub use worktrees::{Making, NewWorktree, UNFIT};
 
 #[derive(Debug, thiserror::Error)]

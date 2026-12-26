@@ -1,0 +1,102 @@
+//! 会話の今の仕事を、WMHとKBPから集めるために、DBから読むもの（docs/DETAIL.md 8章）。
+
+use acz_rules::ThreadId;
+use rusqlite::OptionalExtension;
+
+use super::names::id;
+use super::read::rows;
+use super::{Checked, TurnError};
+use crate::AiValue;
+use crate::db::Reader;
+
+/// 会話が受けている依頼のTask
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenTask {
+    /// 版を付けない参照
+    pub reference: String,
+    /// 依頼したときの版
+    pub asked: i64,
+}
+
+/// 前に会話に渡したTask
+#[derive(Debug, Clone)]
+pub struct GivenTask {
+    /// 版の付いた参照
+    pub reference: String,
+    pub title: String,
+    pub value: Checked,
+}
+
+impl Reader {
+    /// 会話の「今の仕事」のTask。終わっていない依頼のうち、いちばん後に受け取ったもの。準備中のTurnの依頼も入れる。まだ
+    /// 待ちのTurnにある依頼は、今の仕事ではない
+    pub fn open_task(&self, who: ThreadId) -> Result<Option<OpenTask>, TurnError> {
+        let sql = "SELECT m.task_ref, m.task_version FROM messages AS m
+                   JOIN turn_inputs AS i ON i.message_id = m.id AND i.thread_id = m.to_thread
+                       AND i.kind = 'request' AND i.withdrawn_at IS NULL
+                   JOIN turns AS t ON (t.thread_id, t.number) = (i.thread_id, i.turn)
+                   WHERE m.to_thread = ?1 AND m.kind = 'request' AND m.stage <> 'closed'
+                       AND (t.answer_order IS NOT NULL OR t.prep_id IS NOT NULL)
+                   ORDER BY t.answer_order IS NOT NULL, t.answer_order DESC, i.id DESC LIMIT 1";
+        let mut find = self.conn.prepare_cached(sql)?;
+        let found = find.query_row([id(who.0)], |row| Ok((row.get(0)?, row.get(1)?)));
+        let found: Option<(Option<String>, Option<i64>)> = found.optional()?;
+        // いちばん新しい依頼にTaskがなければ、その前の依頼のTaskは、今の仕事ではない
+        let found = found.and_then(|(reference, asked)| reference.zip(asked));
+        Ok(found.map(|(reference, asked)| OpenTask { reference, asked }))
+    }
+
+    /// この会話に、最後に渡したTask。`reference` は、版を付けない参照
+    pub fn given_task(
+        &self,
+        who: ThreadId,
+        reference: &str,
+    ) -> Result<Option<GivenTask>, TurnError> {
+        let sql = "SELECT g.ref, ifnull(g.title, ''), g.enforced_ai FROM given_items AS g
+                   JOIN turns AS t ON (t.thread_id, t.number) = (g.thread_id, g.turn)
+                   WHERE g.thread_id = ?1 AND g.section = 'task' AND g.how = 'given'
+                       AND substr(g.ref, 1, length(?2) + 1) = ?2 || '@' AND t.received_at IS NOT NULL
+                   ORDER BY t.answer_order DESC, g.position DESC LIMIT 1";
+        let mut find = self.conn.prepare_cached(sql)?;
+        let found = find.query_row([&id(who.0), reference], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?))
+        });
+        Ok(found
+            .optional()?
+            .map(|(reference, title, value)| GivenTask {
+                reference,
+                title,
+                value: Checked {
+                    source: None,
+                    // 読めない値は、どこにも送れないものとして扱う
+                    enforced: value.and_then(|value| value.parse::<AiValue>().ok()),
+                },
+            }))
+    }
+
+    /// この会話に渡してある知識の参照。版が付いている
+    pub fn given_knowledge(&self, who: ThreadId) -> Result<Vec<String>, TurnError> {
+        let sql = "SELECT DISTINCT g.ref FROM given_items AS g
+                   JOIN turns AS t ON (t.thread_id, t.number) = (g.thread_id, g.turn)
+                   WHERE g.thread_id = ?1 AND g.section = 'knowledge' AND g.how = 'given'
+                       AND g.ref NOT NULL AND t.received_at IS NOT NULL";
+        rows(&self.conn, sql, [id(who.0)], |row| row.get(0))
+    }
+
+    /// 知識を探す手がかりにする文。会話の題と、準備中か、最後に応答したTurnの、利用者の入力と依頼
+    pub fn words_of_work(&self, who: ThreadId) -> Result<(Option<String>, String), TurnError> {
+        let me = id(who.0);
+        let sql = "SELECT title FROM threads WHERE id = ?1";
+        let title = self.conn.query_row(sql, [&me], |row| row.get(0));
+        let sql = "SELECT iif(i.kind = 'user', i.body, m.body) FROM turn_inputs AS i
+                   LEFT JOIN messages AS m ON m.id = i.message_id
+                   WHERE i.thread_id = ?1 AND i.withdrawn_at IS NULL AND i.kind IN ('user', 'request', 'question')
+                       AND i.turn = (SELECT number FROM turns WHERE thread_id = ?1
+                           AND (prep_id IS NOT NULL OR answer_order IS NOT NULL)
+                           ORDER BY prep_id IS NOT NULL DESC, answer_order DESC LIMIT 1)
+                   ORDER BY i.id";
+        let all: Vec<Option<String>> = rows(&self.conn, sql, [&me], |row| row.get(0))?;
+        let all: Vec<String> = all.into_iter().flatten().collect();
+        Ok((title.optional()?.flatten(), all.join("\n\n")))
+    }
+}

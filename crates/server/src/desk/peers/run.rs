@@ -13,6 +13,8 @@ use super::{Call, Failed, Product, Reply, Setup, json, same_contract};
 
 /// 読む返事の大きさの上限（バイト）。
 const MOST: u64 = 16 << 20;
+/// 返事を閉じた相手が、終わるまで待つ時間。`until` を、これだけ過ぎることがある。
+const CLOSING: Duration = Duration::from_millis(200);
 /// 使う領域。
 const SPACE: &str = "main";
 /// 引き継がない環境変数の始まり。名乗り、読む相手、値のファイル、発端、鍵が入っている。
@@ -90,7 +92,7 @@ pub(super) fn run(
     let mut exit = None;
     if heard.is_ok() {
         // 返事を閉じてから、終わるまで。返事の途中で止まったものと、見分ける
-        let until = call.until.max(Instant::now() + Duration::from_millis(200));
+        let until = call.until.max(Instant::now() + CLOSING);
         while exit.is_none() && Instant::now() < until {
             exit = child.try_wait().ok().flatten();
             if exit.is_none() {
@@ -101,7 +103,10 @@ pub(super) fn run(
     if let Some(group) = group {
         let _ = group.stop();
     }
-    let _ = child.wait();
+    if exit.is_none() {
+        // 止めたものが消えるまでは、混んでいると時間がかかる。待つ人を、上限より長く待たせない
+        std::thread::spawn(move || child.wait());
+    }
     let unknown = |why: &str| Failed::Unknown(format!("{name} の返事{why}"));
     let all = heard.map_err(|_| unknown("が、決めた時間に届かない"))?;
     let all = all.filter(|all| all.len() as u64 <= MOST);
