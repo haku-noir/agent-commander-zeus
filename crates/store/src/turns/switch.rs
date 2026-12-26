@@ -3,7 +3,7 @@
 //! 確かめる計算は全部の会話を読むので、保存の外で行う（[`Reader::switch_check`]）。替える保存の中では、計算した時と
 //! 会話が同じことと、利用者の見た確かめが今のものであることだけを見る。
 
-use acz_rules::{Hold, Op, ReleasedBy, SwitchCheck, ThreadId, TurnNo, TurnSet};
+use acz_rules::{Hold, Op, ReleasedBy, SwitchCheck, ThreadId, TurnNo, TurnSet, may_switch};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::json;
@@ -280,9 +280,12 @@ impl Writer {
         turn: TurnNo,
         found: &Switching,
     ) -> Result<bool, TurnError> {
-        let mut limited = self.limited()?.into_iter();
-        let limited = limited.any(|one| one.thread == who && one.turn == turn);
-        if !limited || !self.auto_resume()? || !found.goes() {
+        // 確かめる間に、解除の時刻を過ぎることがある
+        let now = self.now()?;
+        let waiting = self.limited()?.into_iter().any(|one| {
+            one.thread == who && one.turn == turn && may_switch(one.until, one.in_a_row, now)
+        });
+        if !waiting || !self.auto_resume()? || !found.goes() {
             return Ok(false);
         }
         self.change(|tx| {

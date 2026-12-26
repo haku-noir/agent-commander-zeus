@@ -282,6 +282,26 @@ fn a_talk_is_switched_unasked_only_when_everything_can_be_sent() {
 
     let found = unasked(&place);
     assert!(found.goes());
+    // 会話の値が替える先を禁じていれば、替えない
+    let ai = "UPDATE threads SET ai = '{\"all\":\"allow\"}' WHERE id LIKE '%1'";
+    place.raw(&ai.replace("}'", ",\"except\":{\"codex\":\"deny\"}}'"));
+    assert!(!unasked(&place).goes());
+    place.raw(ai);
+    // 解除の時刻を過ぎていれば、替えずに続ける
+    let past = Some(Time(1));
+    op(&mut writer, A, Op::MoveLimit { until: past });
+    assert!(!writer.switch_for_limit(A, turn, &found).unwrap());
+    op(&mut writer, A, Op::MoveLimit { until });
+    // 代わりの候補に、今のプロバイダは入らない
+    place.raw(
+        "INSERT INTO profile_versions
+         SELECT profile_id, version + 1, instructions, with_kbp,
+                json_set(run, '$.others', json('[{\"provider\":\"claude\"},{\"provider\":\"codex\"}]')),
+                permissions, skills, context, at
+         FROM profile_versions AS p
+         WHERE version = (SELECT max(version) FROM profile_versions WHERE profile_id = p.profile_id)",
+    );
+    assert_eq!(writer.fallbacks(A).unwrap(), ["codex"]);
     // 中断していないTurn、切った「自動で続ける」、止める理由があれば、替えない
     assert!(!writer.switch_for_limit(A, TurnNo(9), &found).unwrap());
     writer.set_auto_resume(false).unwrap();
