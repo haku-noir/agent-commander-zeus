@@ -1,11 +1,11 @@
-//! 元の値が厳しくなった分を、渡した先の会話まで伝え、`acz changes` に出す（docs/DETAIL.md 9章「後からたどれるように
+//! 値が変わったことを、厳しくなった分は渡した先の会話まで伝え、`acz changes` に出す（docs/DETAIL.md 9章「後からたどれるように
 //! する」、ACZ-22・23）。
 //!
 //! 値の列が変わると、表のトリガーが `value_moves` に、会話とTurnと、変わる前の値を書く。確定する前に
 //! （[`WriteTx::commit`]）、それを会話ごとに見直す。
 //!
 //! 1. その会話のTurnを、保存してある元の値と合わせ直す。同じ会話の、後のTurnまで。
-//! 2. 厳しくなったTurnがあれば、`changes` に、最初のTurnの番号を付けて1行足す。
+//! 2. 値の変わったTurnがあれば、`changes` に、最初のTurnの番号を付けて1行足す。利用者が会話の値を緩めたときも出す。
 //! 3. 渡した先（届いた依頼と返信、開いた参照）のうち、まだ緩いものを、`value_moves` に足す。
 //!
 //! 一度の保存で待たせる分には、上限がある。残りは `value_moves` に残り、次の保存か、実行係の探す係が続ける。落ちても
@@ -174,7 +174,7 @@ fn look(
         Some(op) => op.clone(),
         None => ids.next()?.to_string(),
     };
-    if let Some(first) = tightened(conn, thread, &own, &now)? {
+    if let Some(first) = first_changed(conn, thread, &own, &now)? {
         let sql = "INSERT INTO changes (type, thread_id, first_turn, actor, op_id, at)
                    VALUES ('visibility', ?1, ?2, ?3, ?4, ?5)";
         conn.prepare_cached(sql)?
@@ -382,8 +382,8 @@ fn refresh(conn: &Connection, thread: &str, turn: i64) -> Result<(), StoreError>
     Ok(())
 }
 
-/// 前より厳しくなった、最初のTurn
-fn tightened(
+/// 使うときの値（会話の値と、Turnの値を合わせたもの）が、前と違う最初のTurn。厳しくなったか、緩んだかは分けない
+fn first_changed(
     conn: &Connection,
     thread: &str,
     own: &Visibility,
@@ -394,36 +394,47 @@ fn tightened(
         old.map(values::to_rules)
     };
     let before = old(0);
-    let changed = |turn: i64, now: Option<String>| {
-        let now = read(now).unwrap_or_else(Visibility::open);
+    let changed = |turn: i64, now: &Visibility| {
         let was = old(turn).unwrap_or_else(|| now.clone());
         let was = combine([&was, before.as_ref().unwrap_or(own)]);
-        !covers(&was, &combine([&now, own]))
+        was != combine([now, own])
     };
-    if before.is_none() && moves.turns.values().all(Option::is_none) {
-        return Ok(None);
-    }
-    let sql = "SELECT number, ai FROM turns WHERE thread_id = ?1 ORDER BY number";
-    let one = "SELECT number, ai FROM turns WHERE thread_id = ?1 AND number = ?2";
-    if before.is_some() {
+    // 会話の値が変わったなら、すべてのTurnが変わり得る
+    let turns: Vec<i64> = if before.is_some() {
+        let sql = "SELECT number FROM turns WHERE thread_id = ?1 ORDER BY number";
         let mut find = conn.prepare_cached(sql)?;
-        let mut rows = find.query([thread])?;
-        while let Some(row) = rows.next()? {
-            let turn = row.get(0)?;
-            if changed(turn, row.get(1)?) {
-                return Ok(Some(turn));
-            }
-        }
-        return Ok(None);
-    }
-    for turn in moves.turns.iter().filter(|(_, old)| old.is_some()) {
-        let mut find = conn.prepare_cached(one)?;
-        let now = find.query_row(params![thread, turn.0], |row| row.get(1))?;
-        if changed(*turn.0, now) {
-            return Ok(Some(*turn.0));
+        let turns = find.query_map([thread], |row| row.get(0))?;
+        turns.collect::<Result<_, _>>()?
+    } else {
+        let known = moves.turns.iter().filter(|(_, old)| old.is_some());
+        known.map(|(turn, _)| *turn).collect()
+    };
+    for turn in turns {
+        if changed(turn, &combine(&read_by(conn, thread, turn)?)) {
+            return Ok(Some(turn));
         }
     }
     Ok(None)
+}
+
+/// Turnが読んだものの値。会話自身の値は入れない
+fn read_by(conn: &Connection, thread: &str, turn: i64) -> Result<Vec<Visibility>, StoreError> {
+    let sql = "SELECT ai, answer_order IS NOT NULL FROM turns WHERE thread_id = ?1 AND number = ?2";
+    let mut find = conn.prepare_cached(sql)?;
+    let found = find.query_row(params![thread, turn], |row| {
+        Ok((read(row.get(0)?), row.get::<_, bool>(1)?))
+    });
+    Ok(match found.optional()? {
+        None => vec![closed()],
+        Some((value, true)) => vec![value.unwrap_or_else(closed)],
+        // まだ送っていないTurnは、入力の値だけを見る
+        Some((value, false)) => {
+            let mut parts: Vec<_> = value.into_iter().collect();
+            parts.extend(values::inputs_of(conn, thread, turn)?);
+            parts.extend(values::items(conn, thread, turn, None)?);
+            parts
+        }
+    })
 }
 
 /// 渡した先のうち、まだ緩いものを、見直す所に足す。上限で止めたら、続きのTurnを返す
@@ -566,25 +577,11 @@ impl<'c> Known<'c> {
         if let Some(all) = &self.all {
             return Ok(all.turn(thread, turn));
         }
-        let sql = "SELECT h.ai, t.ai, answer_order IS NOT NULL FROM turns AS t
-                   JOIN threads AS h ON h.id = thread_id WHERE thread_id = ?1 AND number = ?2";
+        let sql = "SELECT ai FROM threads WHERE id = ?1";
         let mut find = self.conn.prepare_cached(sql)?;
-        let found = find.query_row(params![thread, turn], |row| {
-            Ok((read(row.get(0)?), read(row.get(1)?), row.get::<_, bool>(2)?))
-        });
-        let Some((own, value, sent)) = found.optional()? else {
-            return Ok(AiValue::closed());
-        };
-        let mut parts = vec![own.unwrap_or_else(closed)];
-        match (value, sent) {
-            (value, true) => parts.push(value.unwrap_or_else(closed)),
-            // まだ送っていないTurnは、入力の値だけを見る
-            (value, false) => {
-                parts.extend(value);
-                parts.extend(values::inputs_of(self.conn, thread, turn)?);
-                parts.extend(values::items(self.conn, thread, turn, None)?);
-            }
-        }
+        let own = find.query_row([thread], |row| Ok(read(row.get(0)?)));
+        let mut parts = read_by(self.conn, thread, turn)?;
+        parts.push(own.optional()?.flatten().unwrap_or_else(closed));
         Ok(from_rules(&combine(&parts)))
     }
 

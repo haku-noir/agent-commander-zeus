@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::values::*;
 use super::*;
 use crate::follow::{self, Known};
-use crate::values::{Computed, covers, to_rules};
+use crate::values::{Computed, to_rules};
 use crate::{AiValue, Operation};
 
 const C: ThreadId = ThreadId(3);
@@ -31,6 +31,11 @@ fn reread(writer: &mut Writer, who: ThreadId, turn: u64, ai: &str) {
 
 fn set(writer: &mut Writer, who: ThreadId, ai: &str) -> String {
     let op = Ulid::from_number(new_id(writer));
+    set_as(writer, op, who, ai)
+}
+
+/// 操作IDを決めて変える。IDを作るときにも保存するので、間に見直しを進めたくないときに使う
+fn set_as(writer: &mut Writer, op: Ulid, who: ThreadId, ai: &str) -> String {
     let input = json!({ "ai": ai });
     let operation = Operation {
         id: op,
@@ -414,8 +419,15 @@ fn a_person_tightens_and_loosens_a_talk() {
 
     reread(&mut writer, A, 1, NO_CODEX);
     let before = told(&place).len();
-    set(&mut writer, B, OPEN);
-    assert_eq!(told(&place).len(), before, "緩めたことは知らせない");
+    let op = set(&mut writer, B, OPEN);
+    let mine = Some(USER.to_owned());
+    assert_eq!(
+        told(&place)[before..],
+        [(2, 1, mine)],
+        "渡した先は緩まないので、知らせない"
+    );
+    let last = "SELECT op_id FROM changes ORDER BY seq DESC LIMIT 1";
+    assert_eq!(place.one(last), op);
     assert_eq!(now(&place, B, 1), NO_CODEX, "読んだものの分は残る");
     assert_eq!(now(&place, C, 2), NEITHER, "もう渡した先は緩まない");
     let value = Reader::open(&place.root).unwrap().thread_value(B).unwrap();
@@ -424,9 +436,56 @@ fn a_person_tightens_and_loosens_a_talk() {
         [value.own.to_string(), value.whole.to_string()],
         [OPEN, NO_CODEX]
     );
-    // 前から禁じていたものだけなら、値は変わっていない
+    // 読んだものが前から禁じているプロバイダだけなら、使うときの値は、厳しくしても、緩めても、変わっていない
     set(&mut writer, B, NO_CODEX);
-    assert_eq!(told(&place).len(), before);
+    set(&mut writer, B, OPEN);
+    assert_eq!(told(&place).len(), before + 1);
+}
+
+/// 値の変わらないTurnは数えない。一部で厳しくなり、一部で緩んだ形も、1行で知らせる
+#[test]
+fn a_change_of_a_talk_is_told_from_the_first_turn_that_differs() {
+    let place = talk();
+    follow::limit(Some(100));
+    let mut writer = place.open().unwrap();
+    for (ai, turn) in [(NO_CODEX, 1), (OPEN, 2)] {
+        arrive(&mut writer, A, Some(ai));
+        // 2つ目は、1つ目を会話から抜いて送る
+        let token = match turn {
+            1 => answering(&mut writer, A),
+            _ => answering_without(&mut writer, A, &[1]),
+        };
+        complete(&mut writer, A, token);
+    }
+    // Turn 1は、前からcodexに送れない
+    set(&mut writer, A, NO_CODEX);
+    set(&mut writer, A, NO_AGY);
+    set(&mut writer, A, NO_CODEX);
+    set(&mut writer, A, OPEN);
+    let first: Vec<i64> = told(&place).iter().map(|one| one.1).collect();
+    assert_eq!(first, [2, 1, 1, 2]);
+}
+
+/// 厳しくした分が、渡した先に届き切らないうちに緩めても、渡した先を読んだ相手に、厳しすぎる値が残らない
+#[test]
+fn loosening_waits_for_what_is_left_to_follow() {
+    let place = chain();
+    let mut writer = place.open().unwrap();
+    let ops = [(); 2].map(|()| Ulid::from_number(new_id(&mut writer)));
+    follow::limit(Some(0));
+    set_as(&mut writer, ops[0], A, NO_CODEX);
+    assert_eq!(
+        (now(&place, B, 1).as_str(), stored(&place, B, 1).as_str()),
+        (NO_CODEX, OPEN)
+    );
+    set_as(&mut writer, ops[1], A, OPEN);
+    while writer.follow_on().unwrap() {}
+    let talks: Vec<u128> = told(&place).iter().map(|one| one.0).collect();
+    assert!([2, 3].iter().all(|who| talks.contains(who)), "{talks:?}");
+    assert_eq!(
+        (now(&place, A, 1).as_str(), now(&place, C, 2).as_str()),
+        (OPEN, NO_CODEX)
+    );
 }
 
 /// 上限で止まっても、落ちても、残りは分かる。続けると、抜けなく伝わる。残りがある間も、緩い値を答えない
@@ -540,13 +599,14 @@ impl Watcher {
         }
     }
 
-    /// 覚えている値が、今の値より緩いところ
-    fn loose(&self, conn: &Connection) -> Vec<(String, i64)> {
+    /// 覚えている値が、今の値と違うところ。緩くても、厳しすぎてもいけない
+    fn wrong(&self, conn: &Connection) -> Vec<(String, i64)> {
         let all = Computed::read(conn).unwrap();
-        let loose = self.known.iter().filter(|((thread, turn), kept)| {
-            !covers(&to_rules(kept), &to_rules(&all.turn(thread, *turn)))
-        });
-        loose.map(|(at, _)| at.clone()).collect()
+        let wrong = self
+            .known
+            .iter()
+            .filter(|((thread, turn), kept)| to_rules(kept) != to_rules(&all.turn(thread, *turn)));
+        wrong.map(|(at, _)| at.clone()).collect()
     }
 }
 
@@ -597,7 +657,8 @@ fn steps() -> impl Strategy<Value = Vec<(usize, Step)>> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// 渡した先だけをたどって保存した値は、全部の会話をたどった値と同じ。変化だけを頼りに値を覚える側に、緩い値が残らない
+    /// 渡した先だけをたどって保存した値は、全部の会話をたどった値と同じ。変化だけを頼りに値を覚える側に、緩い値も、厳しすぎる値も
+    /// 残らない
     #[test]
     fn acz_22_following_ends_where_the_whole_record_does(steps in steps(), limit in 0..6_usize) {
         let place = talk();
@@ -690,9 +751,9 @@ proptest! {
         for id in &messages {
             prop_assert_eq!(known.message(id).unwrap(), whole.message(id), "{}", id);
         }
-        // 最後の変化まで読めば、覚えている値に、緩いものはない
+        // 最後の変化まで読めば、覚えている値は、今の値と同じ
         watcher.look(&conn);
-        prop_assert_eq!(watcher.loose(&conn), vec![]);
+        prop_assert_eq!(watcher.wrong(&conn), vec![]);
     }
 }
 

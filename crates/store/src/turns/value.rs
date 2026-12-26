@@ -11,6 +11,7 @@ use super::{ChangeError, Standing};
 use crate::db::{Reader, Writer};
 use crate::follow::Known;
 use crate::open::person;
+use crate::values::{covers, to_rules};
 use crate::{AiValue, Applied, OpenError, Operation, StoreError};
 
 /// 会話の値
@@ -50,6 +51,13 @@ impl Writer {
             let me = id(who.0);
             if with::standing(tx.conn(), &me)? == Standing::Erased {
                 return Err(ChangeError::NotThere("会話"));
+            }
+            let old = "SELECT ai FROM threads WHERE id = ?1";
+            let old: AiValue = tx.conn().query_row(old, [&me], |row| row.get(0))?;
+            // 前に厳しくした分が、まだ渡した先に届いていないうちに緩めると、届かないまま消える。渡した先を「送れない」と
+            // 読んだ相手に、知らせないまま値が戻る
+            if !covers(&to_rules(value), &to_rules(&old)) {
+                tx.follow_all()?;
             }
             let conn = tx.conn();
             let sql = "UPDATE threads SET ai = ?2, rev = rev + 1 WHERE id = ?1 AND ai IS NOT ?2";

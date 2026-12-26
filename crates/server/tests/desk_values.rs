@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use common::live::*;
 
-/// 厳しくすると、すぐ送れなくなり、初めのTurnと、変えた人を知らせる。緩めると戻り、知らせない
+/// 厳しくすると、すぐ送れなくなり、初めのTurnと、変えた人を知らせる。緩めると戻り、同じように知らせる
 #[test]
 fn a_person_changes_who_may_read_a_talk() {
     let kind = Kind::Claude;
@@ -79,8 +79,19 @@ fn a_person_changes_who_may_read_a_talk() {
         json!({ "own": strict, "whole": strict })
     );
 
-    set(json!({ "all": "allow" }));
-    assert_eq!((status().as_str(), changes()), ("ok", told));
+    let operation = set(json!({ "all": "allow" }));
+    assert_eq!(status(), "ok");
+    let told = changes();
+    assert_eq!(told.as_array().unwrap().len(), 2, "{told}");
+    let one = &told[1];
+    assert_eq!(
+        (&one["type"], &one["first_turn"]),
+        (&json!("visibility"), &json!(1))
+    );
+    assert_eq!(
+        (&one["actor"], &one["op"]),
+        (&json!(user), &json!(operation))
+    );
     // 形の違う値は、断る
     let wrong = json!({ "operation": new_operation(), "ai": { "all": "maybe" } });
     assert_eq!(
