@@ -1,5 +1,6 @@
 //! 分岐の保存（docs/DETAIL.md「巻き戻しと分岐」）。
 
+use super::clearance::{allow, answering as answering_as, denies, read, reads_itself};
 use super::erased::erase;
 use super::follow::{answering_without, set};
 use super::guarded::{place_of, rule};
@@ -56,6 +57,8 @@ pub(super) fn fork(
     Ok(ThreadId(id.parse::<Ulid>().unwrap().number()))
 }
 
+const PLACE: &str = "Z:/work/closed";
+
 /// AのTurn 1が資料を読んでBに頼む。Bは応答し、次の応答で別の資料を開き、もう一度応答する
 fn asked_talk() -> (Place, Writer) {
     let place = a_is_answering();
@@ -64,6 +67,9 @@ fn asked_talk() -> (Place, Writer) {
     ask(&mut writer, A, 1, 1, B);
     let token = answering(&mut writer, B);
     complete(&mut writer, B, token);
+    // Turn 1が場所を開く。今の規則では、どこにも送れる
+    let opens = Opens::Places(vec![place_of(PLACE, OPEN)]);
+    writer.open_places(B, &opens).unwrap();
     say(&mut writer, B, "調べて");
     let token = answering(&mut writer, B);
     add(&mut writer, B, 2, vec![opened("wmh:task/2", Some(OPEN))]);
@@ -85,16 +91,22 @@ enum Stricter {
     Asker,
     /// 元の会話を消す
     Erased,
+    /// 元のTurn 1が開いた場所の規則。元を消しても、写した行に効く
+    Place,
 }
 
 impl Stricter {
-    fn run(self, writer: &mut Writer, erased: bool) {
+    fn run(self, place: &Place, writer: &mut Writer, erased: bool) {
         match self {
             // 消した会話の中身は、もうない。値も変えられない
             Self::Opened if !erased => reread(writer, B, 2, NO_CODEX),
             Self::Talk if !erased => drop(set(writer, B, NO_AGY)),
             Self::Asker => reread(writer, A, 1, NO_CLAUDE),
             Self::Erased => drop(erase(writer, B, 1).unwrap()),
+            Self::Place => {
+                rule(place, PLACE, NO_CODEX);
+                writer.follow_places().unwrap();
+            }
             Self::Opened | Self::Talk => {}
         }
     }
@@ -121,80 +133,102 @@ fn orders(ops: &[Stricter]) -> Vec<Vec<Stricter>> {
 /// 分岐できない）
 #[test]
 fn a_fork_is_never_looser_than_its_source() {
-    use Stricter::{Asker, Erased, Opened, Talk};
-    let mut ran = 0;
-    for order in orders(&[Opened, Talk, Asker, Erased]) {
-        for split in [0, 3] {
-            let (place, mut writer) = asked_talk();
-            follow::limit(Some(100));
-            let mut erased = false;
-            let mut denied: Vec<(u64, &str)> = vec![];
-            let mut forked = None;
-            for at in 0..=order.len() {
-                if at == split {
-                    match fork(&mut writer, B, None) {
-                        Ok(made) => forked = Some(made),
-                        Err(why) => assert!(erased, "{order:?}: {why}"),
-                    }
-                }
-                let Some(&op) = order.get(at) else {
-                    continue;
-                };
-                op.run(&mut writer, erased);
-                match op {
-                    // 開いたTurnから後
-                    Opened if !erased => denied.extend([(2, "codex"), (3, "codex")]),
-                    Talk if !erased => denied.extend([(1, "agy"), (2, "agy"), (3, "agy")]),
-                    Asker => denied.extend([(1, "claude"), (2, "claude"), (3, "claude")]),
-                    Erased => erased = true,
-                    Opened | Talk => {}
-                }
+    use Stricter::{Asker, Erased, Opened, Place, Talk};
+    let all = orders(&[Opened, Talk, Asker, Erased, Place]);
+    // 1通りごとに別のDBを作るので、分けて走らせる
+    let ran: usize = std::thread::scope(|scope| {
+        let each = |part: &[Vec<Stricter>]| {
+            let both = part.iter().flat_map(|order| [(order, 0), (order, 3)]);
+            both.filter(|(order, split)| stays(order, *split)).count()
+        };
+        let parts = all.chunks(30);
+        let running: Vec<_> = parts.map(|part| scope.spawn(move || each(part))).collect();
+        running.into_iter().map(|one| one.join().unwrap()).sum()
+    });
+    assert_eq!(
+        ran,
+        120 + 48,
+        "4つ目より後に消す順だけ、3つの後に分岐できる"
+    );
+}
+
+/// `split` 個の操作の後で分岐し、残りもかけて、分岐先が元より緩くないことを見る。分岐できなければ偽
+fn stays(order: &[Stricter], split: usize) -> bool {
+    use Stricter::{Asker, Erased, Opened, Place, Talk};
+    let (place, mut writer) = asked_talk();
+    follow::limit(Some(100));
+    let mut erased = false;
+    let mut denied: Vec<(u64, &str)> = vec![];
+    let mut forked = None;
+    for at in 0..=order.len() {
+        if at == split {
+            match fork(&mut writer, B, None) {
+                Ok(made) => forked = Some(made),
+                Err(why) => assert!(erased, "{order:?}: {why}"),
             }
-            let Some(forked) = forked else {
-                continue;
-            };
-            ran += 1;
-            let conn = place.direct();
-            let stored = Known::read(&conn).unwrap();
-            let computed = Known::whole(&conn).unwrap();
-            for turn in 1..=3 {
-                for provider in ["codex", "agy", "claude"] {
-                    let can = !denied.contains(&(turn, provider));
-                    for (way, known) in [("保存", &stored), ("計算", &computed)] {
-                        let value = known.turn(&name(forked), turn.cast_signed()).unwrap();
-                        assert_eq!(
-                            value.allows(provider),
-                            can,
-                            "{order:?} {split}: Turn {turn} を {provider} に送れるか（{way}）"
-                        );
-                    }
-                }
+        }
+        let Some(&op) = order.get(at) else {
+            continue;
+        };
+        op.run(&place, &mut writer, erased);
+        match op {
+            // 開いたTurnから後
+            Opened if !erased => denied.extend([(2, "codex"), (3, "codex")]),
+            Talk if !erased => denied.extend([(1, "agy"), (2, "agy"), (3, "agy")]),
+            Asker => denied.extend([(1, "claude"), (2, "claude"), (3, "claude")]),
+            Place => denied.extend([(1, "codex"), (2, "codex"), (3, "codex")]),
+            Erased => erased = true,
+            Opened | Talk => {}
+        }
+    }
+    let Some(forked) = forked else {
+        return false;
+    };
+    let conn = place.direct();
+    let stored = Known::read(&conn).unwrap();
+    let computed = Known::whole(&conn).unwrap();
+    for turn in 1..=3 {
+        for provider in ["codex", "agy", "claude"] {
+            let can = !denied.contains(&(turn, provider));
+            for (way, known) in [("保存", &stored), ("計算", &computed)] {
+                let value = known.turn(&name(forked), turn.cast_signed()).unwrap();
+                assert_eq!(
+                    value.allows(provider),
+                    can,
+                    "{order:?} {split}: Turn {turn} を {provider} に送れるか（{way}）"
+                );
             }
         }
     }
-    assert_eq!(ran, 24 + 6, "3つ目より後に消す順だけ、3つの後に分岐できる");
+    true
 }
 
-/// 元が開いた送らない場所は、写した行にも残る。規則が後から厳しくなれば、分岐先の行と値も厳しくなる
+/// 元で許したから送れていた、自分の会話を番号つきで指す行は、写すと元の会話を指す。許しは写らないので、分岐先では
+/// 止まる。分岐先の、写した元のTurnを許しただけでは、その行のあるTurnは渡らない
 #[test]
-fn a_fork_follows_the_places_its_source_opened() {
-    let (place, mut writer) = asked_talk();
-    let opens = Opens::Places(vec![place_of("Z:/work/closed", NO_CODEX)]);
-    writer.open_places(B, &opens).unwrap();
-    let forked = fork(&mut writer, B, None).unwrap();
-    let neither = r#"{"all":"allow","except":{"agy":"deny","codex":"deny"}}"#;
-    rule(&place, "Z:/work/closed", neither);
-    assert!(writer.follow_places().unwrap());
-    let copied = format!(
-        "SELECT enforced_ai FROM given_items WHERE section = 'place' AND thread_id = '{}'",
-        name(forked)
-    );
-    assert_eq!(place.one(&copied), neither);
-    let conn = place.direct();
-    for known in [Known::read(&conn), Known::whole(&conn)] {
-        let value = known.unwrap().turn(&name(forked), 3).unwrap();
-        assert!(!value.allows("codex") && !value.allows("agy"));
+fn what_was_allowed_in_the_source_is_not_allowed_in_its_fork() {
+    let place = talk();
+    place.raw("UPDATE threads SET provider = 'claude'");
+    let mut writer = place.open().unwrap();
+    for (no, denied) in [(1, None), (2, Some("codex"))] {
+        let token = answering_as(&mut writer, "claude", &format!("入力{no}"));
+        read(&mut writer, no, &format!("wmh:doc/{no}@1"), denied);
+        complete(&mut writer, A, token);
     }
+    allow(&mut writer, &place, 11, &[2]);
+    let token = answering_as(&mut writer, "codex", "替えた後");
+    reads_itself(&mut writer, &place, "#turn=2", &denies("codex"));
+    complete(&mut writer, A, token);
+    let blocked = |who: ThreadId, allow: &[u64]| {
+        let reader = Reader::open(&place.root).unwrap();
+        let found = reader.switch_check(who, "codex", allow, vec![]).unwrap();
+        found.unwrap().view.blocked
+    };
+    assert_eq!(blocked(A, &[]), [0u64; 0]);
+    let forked = fork(&mut writer, A, None).unwrap();
+    assert_eq!(blocked(forked, &[]), [2, 3]);
+    assert_eq!(blocked(forked, &[2]), [3]);
+    assert_eq!(blocked(forked, &[2, 3]), [0u64; 0]);
 }
 
 /// 分岐する前に元の会話の値で送れなくしていたものは、分岐先の会話の値を緩めても、写したTurnでは送れないまま
