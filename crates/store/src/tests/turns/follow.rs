@@ -6,8 +6,11 @@ use proptest::prelude::*;
 use rusqlite::Connection;
 use serde_json::Value;
 
+use super::actors::seated;
+use super::succeed::{self, go, stop};
 use super::values::*;
 use super::*;
+use crate::Again;
 use crate::follow::{self, Known};
 use crate::values::{Computed, to_rules};
 use crate::{AiValue, Operation};
@@ -277,6 +280,63 @@ fn an_answer_in_the_next_talk_is_followed_from_the_asker() {
     assert_eq!(stored(&place, B, 1), NEITHER);
     let all = Computed::read(&place.direct()).unwrap();
     assert_eq!(all.turn(&thread(B), 1).to_string(), NEITHER);
+}
+
+/// 本物の「担当を続ける」を通す。続きの会話が渡された、前の会話の現在地と、前の会話で尋ねた問いの答えは、どちらも、
+/// 前の会話の資料が後から厳しくなると、そのTurnから厳しくなる
+#[test]
+fn acz_24_the_note_and_the_answer_of_the_former_talk_are_followed() {
+    let place = seated();
+    follow::limit(Some(100));
+    let mut writer = place.open().unwrap();
+    say(&mut writer, A, "始めて");
+    let token = answering(&mut writer, A);
+    add(&mut writer, A, 1, vec![opened("wmh:task/1", Some(OPEN))]);
+    let asked = question(&mut writer, A).unwrap();
+    complete(&mut writer, A, token);
+    place.raw(
+        r#"INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at)
+               VALUES (printf('%026d', 1), 1, '{"goal":[{"id":1,"text":"古い写真を並べる"}],"last":1}', 'agent',
+                   1, 1, 5, 'x')"#,
+    );
+    stop(&mut writer);
+    let new = go(&mut writer, 900, &succeed::ask(true, None)).unwrap();
+
+    // Turn 1に現在地を渡す。Turn 2には答えだけが届き、Turn 1は会話から抜いてある
+    say(&mut writer, new, "続けて");
+    let reader = Reader::open(&place.root).unwrap();
+    let before = reader.before_sending(new, TurnNo(1), "claude", Again::All, None);
+    let given = before.unwrap().note.unwrap().given(new);
+    prepare(&mut writer, new);
+    let given = vec![given];
+    let records = Records {
+        given,
+        ..Records::default()
+    };
+    let with = With {
+        records: Some((TurnNo(1), records)),
+        ..With::default()
+    };
+    let then = commit(&mut writer, new, &with);
+    let [(_, Act::Write(permit))] = &then[..] else {
+        panic!("{then:?}")
+    };
+    let token = permit.token();
+    op(&mut writer, new, Op::Ack { token });
+    complete(&mut writer, new, token);
+    writer.reply_question(asked, Some("甲")).unwrap();
+    let token = answering_without(&mut writer, new, &[1]);
+    complete(&mut writer, new, token);
+    let new = succeed::ids(new);
+    let values = format!(
+        "SELECT group_concat(ai, ' ') FROM (SELECT ai FROM turns WHERE thread_id = '{new}' ORDER BY number)"
+    );
+    assert_eq!(place.one(&values), format!("{OPEN} {OPEN}"));
+
+    reread(&mut writer, A, 1, NO_CODEX);
+    assert_eq!(place.one(&values), format!("{NO_CODEX} {NO_CODEX}"));
+    let told = "SELECT group_concat(first_turn, ' ') FROM changes WHERE type = 'visibility' AND thread_id = ";
+    assert_eq!(place.one(&format!("{told} '{new}'")), "1");
 }
 
 /// 引き継ぎ文は、自分の会話を参照で指す。抜いたTurnを指していても伝わり、会話自身の値は、緩めれば戻る
