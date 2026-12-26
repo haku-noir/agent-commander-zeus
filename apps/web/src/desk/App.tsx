@@ -45,7 +45,9 @@ export function App() {
       {page === "talks" ? (
         <div className={picked ? "cols v-talk" : "cols v-list"}>
           <TalkList />
-          {picked ? <TalkView key={`${server?.generation} ${picked}`} id={picked} /> : <main className="talk"><p className="empty">会話を選ぶか、作ってください。</p></main>}
+          {/* DBの世代が分かる前に出すと、分かったときに作り直され、開いた窓と書きかけが消える */}
+          {picked && server ? <TalkView key={`${server.generation} ${picked}`} id={picked} />
+            : <main className="talk"><p className="empty">{picked ? "読んでいます。" : "会話を選ぶか、作ってください。"}</p></main>}
         </div>
       ) : (
         <main>
