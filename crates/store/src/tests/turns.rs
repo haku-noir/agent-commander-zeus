@@ -18,6 +18,7 @@ mod checks;
 mod clearance;
 mod detail;
 mod erased;
+mod feed;
 mod follow;
 mod freeze;
 mod grants;

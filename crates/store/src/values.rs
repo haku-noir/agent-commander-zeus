@@ -276,6 +276,28 @@ fn kept(row: &Row<'_>, source: usize) -> Result<Kept, StoreError> {
     ))
 }
 
+/// このTurnに入る、WMHとKBPからの入力のうち、`provider` に送れないか、確かめたことのないもの
+pub(crate) fn outside_denied(
+    conn: &Connection,
+    me: &str,
+    turn: i64,
+    provider: &str,
+) -> Result<Vec<String>, StoreError> {
+    let sql =
+        "SELECT id, source_ai, enforced_ai FROM turn_inputs WHERE thread_id = ?1 AND turn = ?2
+               AND withdrawn_at IS NULL AND origin_ref NOT NULL ORDER BY id";
+    let mut find = conn.prepare_cached(sql)?;
+    let mut rows = find.query(params![me, turn])?;
+    let provider = Provider(provider.into());
+    let mut denied = vec![];
+    while let Some(row) = rows.next()? {
+        if !kept(row, 1)?.usable().allows(&provider) {
+            denied.push(row.get(0)?);
+        }
+    }
+    Ok(denied)
+}
+
 fn messages(conn: &Connection) -> Result<BTreeMap<String, Message>, StoreError> {
     let sql = "SELECT id, from_thread, from_turn, written_reads, task_ref IS NOT NULL, source_ai,
                       enforced_ai, (SELECT deleted_at IS NOT NULL FROM threads WHERE id = from_thread)

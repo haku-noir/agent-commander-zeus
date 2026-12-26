@@ -10,6 +10,7 @@ mod archive;
 mod asks;
 mod checks;
 mod detail;
+mod feed;
 mod freeze;
 mod grants;
 mod handover;
@@ -61,6 +62,10 @@ pub use archive::{ArchiveError, Leaving, OpenLetter, Seen};
 pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use detail::{GivenRow, TurnDetail, UsedRow};
+pub use feed::{
+    Arrival, Fed, FeedSave, Listening, Wait, Waiting, WaitsFound, known_actors, target_of,
+    target_ref,
+};
 pub use freeze::RepositoryPlace;
 pub use grants::Together;
 pub use handover::{Again, Before, NoteToGive};

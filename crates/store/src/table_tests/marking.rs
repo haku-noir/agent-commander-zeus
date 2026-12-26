@@ -72,7 +72,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "Turnの進み。戻すと、どの会話も止まる。渡してよいかは、値の列を拾う",
         "turns",
-        "thread_id state why stopped_by prep_id returned tokens created_at sent_at received_at ended_at session_id model actual_model effort profile_id profile_version resumed answer_order included undone end_note",
+        "thread_id state why stopped_by prep_id returned tokens created_at sent_at received_at ended_at session_id model actual_model effort profile_id profile_version resumed answer_order included undone end_note wmh_links kbp_links",
     ),
     (
         "入力までの値。Turnの値の一部で、送るか差し込むときに、一緒に書く。その後の分は、入力も書いた文も、戻すとなくなる",
