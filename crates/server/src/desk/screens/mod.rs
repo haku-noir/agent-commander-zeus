@@ -12,6 +12,7 @@ mod pushes;
 mod repositories;
 mod settings;
 mod threads;
+mod values;
 
 pub(super) use threads::title_of;
 
@@ -41,6 +42,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(places::router())
         .merge(profiles::router())
         .merge(threads::router())
+        .merge(values::router())
         .merge(notes::router())
         .merge(permits::router())
         .merge(pushes::router())
