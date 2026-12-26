@@ -12,6 +12,7 @@ use crate::config::DataRoot;
 use crate::id::{Ids, Source, Ulid};
 use crate::ledger::Ledger;
 use crate::results::{ResultStore, Results};
+use crate::turns::ValueFiles;
 use crate::{IdError, StoreError};
 
 /// DBの形。並びの番号（1から）が、DBに残す形の版になる。配った形は書き換えず、後ろに足す
@@ -68,6 +69,7 @@ pub struct Writer {
     pub(crate) ledger: Ledger,
     // 鍵は、結果を置く口と一緒に持つ。口が残っている間は、ほかのプロセスが開けない
     pub(crate) results: ResultStore,
+    pub(crate) value_files: ValueFiles,
 }
 
 /// 読むだけの口。鍵を取らず、書いている間も読める
@@ -82,6 +84,7 @@ pub struct WriteTx<'w> {
     ids: &'w mut Ids,
     ledger: &'w mut Ledger,
     pub(crate) results: &'w Results,
+    pub(crate) value_files: &'w ValueFiles,
 }
 
 impl Writer {
@@ -144,6 +147,7 @@ impl Writer {
             ids,
             ledger,
             results,
+            value_files: ValueFiles::new(root),
         })
     }
 
@@ -155,6 +159,7 @@ impl Writer {
             ids: &mut self.ids,
             ledger: &mut self.ledger,
             results: self.results.files(),
+            value_files: &self.value_files,
         })
     }
 
@@ -172,6 +177,15 @@ impl Writer {
         #[cfg(test)]
         crate::stop::at("change:committed");
         Ok(done)
+    }
+
+    /// 値の見直しの残りを、一回分だけ進める。まだ残っていれば真。鍵を放してから、もう一度呼ぶ
+    pub fn follow_on(&mut self) -> Result<bool, StoreError> {
+        if !crate::follow::is_left(&self.conn)? {
+            return Ok(false);
+        }
+        self.begin()?.commit()?;
+        crate::follow::is_left(&self.conn)
     }
 
     /// 大きなツールの結果を置く口。`Writer` とは別に持てるので、置く間も、ほかの会話を保存できる。
@@ -226,8 +240,14 @@ impl WriteTx<'_> {
         &self.tx
     }
 
-    /// 変更を確定する、ただ一つの所。確定する前に、上限と印を `backup/` に書く
+    /// 値が厳しくなった分を、渡した先の終わりまで伝える。元を消す前に使う
+    pub(crate) fn follow_all(&mut self) -> Result<(), StoreError> {
+        crate::follow::settle(&self.tx, self.ids, true)
+    }
+
+    /// 変更を確定する、ただ一つの所。確定する前に、値が厳しくなった分を渡した先へ伝え、上限と印を `backup/` に書く
     pub(crate) fn commit(self) -> Result<(), StoreError> {
+        crate::follow::settle(&self.tx, self.ids, false)?;
         self.ledger.before_commit(&self.tx, self.ids)?;
         self.tx.commit()?;
         self.ledger.committed();

@@ -17,6 +17,7 @@ mod asks;
 mod checks;
 mod clearance;
 mod erased;
+mod follow;
 mod freeze;
 mod grants;
 mod handover;
@@ -31,6 +32,7 @@ mod same;
 mod status;
 mod succeed;
 mod switch;
+mod value_file;
 mod values;
 mod worktrees;
 

@@ -347,7 +347,8 @@ fn give(tx: &mut WriteTx<'_>, me: &str, no: i64, all: &[GivenItem]) -> Result<()
         let reference = given.reference.as_deref();
         let mut value = given.value.clone();
         if given.how != How::Omitted {
-            value.enforced = values::of_reference(tx.conn(), reference, value.enforced.as_ref())?;
+            value.enforced =
+                values::of_reference(tx.conn(), me, reference, value.enforced.as_ref())?;
             read.push(values::of_item(reference, value.enforced.as_ref()));
         }
         add_given(tx, me, no, given, &value)?;

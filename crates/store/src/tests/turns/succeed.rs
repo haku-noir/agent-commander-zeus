@@ -97,7 +97,7 @@ pub(super) fn half_done() -> Place {
     place
 }
 
-fn stop(writer: &mut Writer) {
+pub(super) fn stop(writer: &mut Writer) {
     let by = Stopper::User;
     let unwritten = None;
     op(writer, A, Op::Stop { by, unwritten });

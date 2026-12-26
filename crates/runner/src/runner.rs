@@ -347,8 +347,11 @@ fn looking(shared: &Arc<Shared>, waking: &Receiver<Wake>) -> Result<(), End> {
                 shared.tell(who, Msg::Check);
             }
         }
+        // 値の見直しの残り。一回ごとに鍵を放し、ほかの保存を待たせない
+        let more = shared.db.with(|writer| Ok(writer.follow_on()?))?;
+        let wait = if more { Duration::ZERO } else { rescan };
         // 時刻だけで外れる理由も、間隔を超えて遅れない
-        let first = match waking.recv_timeout(rescan) {
+        let first = match waking.recv_timeout(wait) {
             Ok(wake) => Some(wake),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
