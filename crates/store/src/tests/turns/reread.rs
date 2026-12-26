@@ -3,7 +3,7 @@
 use super::super::backup::take;
 use super::super::restore::{back, break_db};
 use super::*;
-use crate::{Rereading, base_of};
+use crate::{Object, Rereading};
 
 const DOC: &str = "wmh:doc/00000000000000000000000001";
 
@@ -31,6 +31,7 @@ fn told() -> (Place, Writer) {
         given: vec![
             given(&format!("{DOC}@1"), "秘密の題"),
             given(&format!("{DOC}@2"), "後の題"),
+            given(&format!("{DOC}@1#sec=%E6%AC%A1"), "秘密の節"),
             given("wmh:doc/00000000000000000000000002@1", "ほかの題"),
         ],
         ..Records::default()
@@ -98,7 +99,7 @@ fn acz_46_copies_of_what_a_product_erased_are_erased_for_good() {
     let titles =
         "SELECT group_concat(title, ' ') FROM (SELECT * FROM given_items ORDER BY position)";
     assert!(writer.erase_copies(&format!("{DOC}@1"), None).unwrap());
-    assert_eq!(place.one(titles), "［消去］ 後の題 ほかの題");
+    assert_eq!(place.one(titles), "［消去］ 後の題 ［消去］ ほかの題");
     assert!(
         !writer.erase_copies(&format!("{DOC}@1"), None).unwrap(),
         "二度は消さない"
@@ -112,17 +113,13 @@ fn acz_46_copies_of_what_a_product_erased_are_erased_for_good() {
     assert_eq!(place.one(changes), "redacted1 redacted2");
     drop(writer);
     back(&place, &info).unwrap();
-    assert_eq!(place.one(titles), "［消去］ 後の題 ほかの題");
+    assert_eq!(place.one(titles), "［消去］ 後の題 ［消去］ ほかの題");
     let lost = "SELECT count(*) FROM turn_inputs WHERE body = '秘密の答え'";
     assert_eq!(place.one(lost), "0");
     // 版を付けずに知らされたら、どの版も
     let mut writer = place.open().unwrap();
     assert!(writer.erase_copies(DOC, None).unwrap());
-    assert_eq!(place.one(titles), "［消去］ ［消去］ ほかの題");
-    assert_eq!(
-        (base_of("wmh:doc/1@2"), base_of("kbp:knowledge/1")),
-        ("wmh:doc/1", "kbp:knowledge/1")
-    );
+    assert_eq!(place.one(titles), "［消去］ ［消去］ ［消去］ ほかの題");
 }
 
 /// 戻す前のDBが壊れていても、印から当て直す。`redacted` の変化も、続きに書く
@@ -136,9 +133,31 @@ fn acz_46_the_marks_alone_keep_the_copies_erased() {
     back(&place, &info).unwrap();
     let titles =
         "SELECT group_concat(title, ' ') FROM (SELECT * FROM given_items ORDER BY position)";
-    assert_eq!(place.one(titles), "［消去］ 後の題 ほかの題");
+    assert_eq!(place.one(titles), "［消去］ 後の題 ［消去］ ほかの題");
     let changes =
         "SELECT group_concat(type || first_turn, ' ') FROM changes WHERE type = 'redacted'";
     assert_eq!(place.one(changes), "redacted1");
     assert_eq!(place.one("SELECT count(*) FROM erasures"), "1");
+}
+
+/// 箇所と版を除いて、同じ対象かを見る。Gitの文書のコミットは、途中に入る
+#[test]
+fn an_object_is_the_same_whatever_its_section_and_version() {
+    let of = |reference: &str| {
+        let Object { base, version } = Object::of(reference);
+        format!("{base} {}", version.unwrap_or_default())
+    };
+    for (reference, want) in [
+        ("wmh:doc/1@2", "wmh:doc/1 2"),
+        ("wmh:doc/1@2#sec=%E6%AC%A1", "wmh:doc/1 2"),
+        ("wmh:task/1#line=1-2", "wmh:task/1 "),
+        ("kbp:knowledge/1@3#sec=a@4", "kbp:knowledge/1 3"),
+        ("git:r@c1:docs/a@2/b#line=1", "git:r:docs/a@2/b c1"),
+        ("git:r@c2:docs/a@2", "git:r:docs/a@2 c2"),
+        ("git:odd@1", "git:odd@1 "),
+        ("ad:thread/0a#seq=1..2", "ad:thread/0a "),
+        ("odd@x", "odd@x "),
+    ] {
+        assert_eq!(of(reference), want, "{reference}");
+    }
 }

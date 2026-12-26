@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
-use acz_store::{Notice, Reader, StoreError, TurnError, base_of};
+use acz_store::{Notice, Object, Reader, StoreError, TurnError};
 use serde_json::{Value, json};
 
 use super::peers::{Call, Failed, Mark, Product, Reply};
@@ -170,12 +170,13 @@ impl Reopener {
                 .collect::<BTreeSet<_>>()
         };
         // 古い版の値も、いちばん新しい版の参照だけで知らされる
-        let moved: BTreeSet<&str> = of("visibility").into_iter().map(base_of).collect();
+        let base = |reference: &str| Object::of(reference).base;
+        let moved: BTreeSet<String> = of("visibility").into_iter().map(base).collect();
         let mut all = match whole || !moved.is_empty() {
             true => reader.outside_refs(name)?,
             false => vec![],
         };
-        all.retain(|one| whole || moved.contains(base_of(&one.reference)));
+        all.retain(|one| whole || moved.contains(&base(&one.reference)));
         let answers = self.look(name, all, by.as_deref(), until);
         let (mut values, mut gone, mut unheard) = (vec![], vec![], false);
         for (origin, answer) in answers {

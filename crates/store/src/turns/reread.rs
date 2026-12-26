@@ -7,7 +7,8 @@
 
 use std::collections::BTreeSet;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::json;
 
 use super::read::rows;
 use super::with::{self, Notice};
@@ -27,12 +28,59 @@ pub struct Rereading {
     pub done: bool,
 }
 
-/// 版を除いた参照
-pub fn base_of(reference: &str) -> &str {
-    match reference.rsplit_once('@') {
-        Some((base, version)) if version.parse::<u64>().is_ok() => base,
-        _ => reference,
+/// 参照が指す対象。箇所（`#sec=…` など）は見ない。KBPの `resolve` は、渡された箇所を付けたまま、値のファイルに書く
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Object {
+    /// 版を除いたもの。Gitの文書（`git:<リポジトリ>@<コミット>:<道>`）では、コミットを除いたもの
+    pub base: String,
+    pub version: Option<String>,
+}
+
+impl Object {
+    pub fn of(reference: &str) -> Self {
+        let whole = reference.split('#').next().unwrap_or(reference);
+        let git = || {
+            let (repository, rest) = whole.strip_prefix("git:")?.split_once('@')?;
+            let (commit, path) = rest.split_once(':')?;
+            Some((format!("git:{repository}:{path}"), commit.to_owned()))
+        };
+        let plain = || {
+            let (base, version) = whole.rsplit_once('@')?;
+            let number = version.parse::<u64>().is_ok();
+            number.then(|| (base.to_owned(), version.to_owned()))
+        };
+        match if whole.starts_with("git:") {
+            git()
+        } else {
+            plain()
+        } {
+            Some((base, version)) => Self {
+                base,
+                version: Some(version),
+            },
+            None => Self {
+                base: whole.into(),
+                version: None,
+            },
+        }
     }
+
+    /// 同じ対象の、同じ版か。どちらかの版が分からなければ、同じとみなす
+    fn may_be(&self, other: &Self) -> bool {
+        self.base == other.base
+            && (self.version == other.version || self.version.is_none() || other.version.is_none())
+    }
+}
+
+/// 残してある参照のうち、`reference` の対象を指すもの。JSONの配列で返す
+pub(crate) fn spellings(conn: &Connection, reference: &str) -> Result<String, TurnError> {
+    let sql = "SELECT ref FROM given_items WHERE ref NOTNULL
+               UNION SELECT origin_ref FROM turn_inputs WHERE origin_ref NOTNULL
+               UNION SELECT body ->> '$.ref' FROM notifications WHERE body ->> '$.ref' NOTNULL";
+    let wanted = Object::of(reference);
+    let mut all: Vec<String> = rows(conn, sql, [], |row| row.get(0))?;
+    all.retain(|one| wanted.may_be(&Object::of(one)));
+    Ok(json!(all).to_string())
 }
 
 impl Reader {
@@ -84,14 +132,11 @@ impl Reader {
 
     /// この対象を渡したか、開いた会話とTurn。版が書いてあれば、その版と、版の分からないもの
     pub fn given_in(&self, reference: &str) -> Result<BTreeSet<(String, i64)>, TurnError> {
-        let sql = "SELECT thread_id, turn FROM given_items
-                       WHERE how <> 'omitted' AND (ref IN (?1, ?2) OR (?1 = ?2 AND ref GLOB ?2 || '@*'))
-                   UNION SELECT thread_id, turn FROM turn_inputs
-                       WHERE origin_ref IN (?1, ?2) OR (?1 = ?2 AND origin_ref GLOB ?2 || '@*')";
-        let base = base_of(reference);
-        let all = rows(&self.conn, sql, [reference, base], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
+        let sql = "WITH own AS (SELECT value FROM json_each(?1))
+                   SELECT thread_id, turn FROM given_items WHERE how <> 'omitted' AND ref IN own
+                   UNION SELECT thread_id, turn FROM turn_inputs WHERE origin_ref IN own";
+        let own = spellings(&self.conn, reference)?;
+        let all = rows(&self.conn, sql, [own], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(all.into_iter().collect())
     }
 }

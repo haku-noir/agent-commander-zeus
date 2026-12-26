@@ -850,7 +850,10 @@ impl World {
             })
         });
         saved.unwrap().unwrap().unwrap();
-        for (at, reference) in [&format!("{DOC}@1"), DOC2, KNOWN].into_iter().enumerate() {
+        for (at, reference) in [&format!("{DOC}@1#line=1-2"), DOC2, KNOWN]
+            .into_iter()
+            .enumerate()
+        {
             world.sql(&format!(
                 "INSERT INTO given_items (thread_id, turn, position, how, ref, source_ai, source_checked_at, enforced_ai)
                  VALUES ('{}', 1, {}, 'opened', '{reference}', '{OPEN}', '2030-01-01T00:00:00.000Z', '{OPEN}')",
@@ -902,7 +905,7 @@ impl World {
 /// ふだんは、変化に出た参照だけを開き直す。知らされた版が違っても、同じ対象なら見る。答えが出なければ、位置を進めない
 #[test]
 fn acz_22_what_changed_is_reopened_whatever_its_version() {
-    let doc = format!("{DOC}@1");
+    let doc = format!("{DOC}@1#line=1-2");
     let wmh = json!({ "changes": [moved("後:2", &[&format!("{DOC}@2")]), moved("後:2", &[&format!("{DOC}@2")]), page("後:2", &[], 0)],
         "resolve": [answers(&[(&doc, "unavailable")]), answers(&[(&doc, "ok")])] });
     let world = World::that_read(&wmh, &Value::Null, false);
@@ -919,7 +922,7 @@ fn acz_22_what_changed_is_reopened_whatever_its_version() {
 /// 答えのないものが一つでもあれば、まだ。途中までに分かった厳しさは残る
 #[test]
 fn acz_24_after_a_restore_everything_is_reopened() {
-    let doc = format!("{DOC}@1");
+    let doc = format!("{DOC}@1#line=1-2");
     let wmh = json!({ "changes": page("後:2", &[], 0),
         "resolve": [answers(&[(&doc, "ok")]), answers(&[(&doc, "ok"), (DOC2, "unavailable")]), answers(&[(&doc, "open"), (DOC2, "ok")])] });
     let kbp = json!({ "changes": [json!({ "error": ["busy", "架空"] }), page("後:5", &[], 0)], "resolve": answers(&[(KNOWN, "open")]) });
@@ -954,7 +957,7 @@ fn acz_24_after_a_restore_everything_is_reopened() {
 /// なくなっていた対象は、最後に確かめた値を使い、数と、いつの値かを利用者に示す
 #[test]
 fn what_is_gone_after_a_restore_is_told_with_the_time_of_its_value() {
-    let doc = format!("{DOC}@1");
+    let doc = format!("{DOC}@1#line=1-2");
     let wmh = json!({ "changes": page("後:2", &[], 0), "resolve": answers(&[(&doc, "not_found"), (DOC2, "lost")]) });
     let world = World::that_read(&wmh, &Value::Null, true);
     assert_eq!(world.caught(Product::Wmh), (false, true));
@@ -996,7 +999,7 @@ fn a_product_without_changes_is_read_by_reopening_everything() {
 /// 相手が控えから戻ったら、今の位置を取ってから、全部を開き直す。値が緩んで戻っていても、ACZの値は緩まない
 #[test]
 fn acz_22_a_restored_product_does_not_loosen_what_acz_knows() {
-    let doc = format!("{DOC}@1");
+    let doc = format!("{DOC}@1#line=1-2");
     let wmh = json!({ "changes": [refuse("resync"), page("新:7", &[], 0), refuse("resync"), page("新:7", &[], 0)],
         "resolve": [answers(&[(&doc, "ok")]), answers(&[(&doc, "open"), (DOC2, "open")])] });
     let world = World::that_read(&wmh, &Value::Null, false);
