@@ -252,8 +252,14 @@ fn succeed(
         let say = "前の会話に、届いたか分からないものが残っている。先に、利用者が画面で決める";
         return Err(ChangeError::Blocked(say));
     }
-    if really {
-        at_rest(conn, from)?;
+    match really {
+        true => at_rest(conn, from)?,
+        // 下読みの間も、前の会話は次を準備していることがある。止めれば、準備もなくなる
+        false => {
+            let sql =
+                "UPDATE turns SET prep_id = NULL WHERE thread_id = ?1 AND prep_id IS NOT NULL";
+            conn.execute(sql, [from])?;
+        }
     }
     let choosing = match ask.keep {
         false => ask.choosing.clone(),

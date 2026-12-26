@@ -40,7 +40,7 @@ fn add(writer: &mut Writer, who: ThreadId, turn: u64, given: Vec<GivenItem>) {
 }
 
 /// WMHから届いた入力
-fn arrive(writer: &mut Writer, who: ThreadId, ai: Option<&str>) {
+pub(super) fn arrive(writer: &mut Writer, who: ThreadId, ai: Option<&str>) {
     let input = Input::new(InputId(new_id(writer)), Source::Wmh);
     let with = With {
         input: Some(Content {
