@@ -43,6 +43,8 @@ export const noticeWords = table({
   mismatch: "会話の記録が食い違っている", limit_not_resumed: "利用上限の後、自動では続けなかった", cannot_start: "起動できない", too_large: "渡すものが上限に収まらない。作業を分けるか、指示を縮めるか、上限を変えると、もう一度試す", confirm_send: "会話の内容か、届いたものを、送ってよいか確かめられない", agent: "エージェントからの知らせ", left_behind: "CLIを閉じて、裏の処理が失われた",
   rescued: "固まっていたものを片付けた", self_stopped: "停止中に始まった応答を止めた", value_file_unread: "会話で何を開いたかの記録を読めない。今のプロバイダのほかには送れない", owner_failed: "会話の受け持ちが、異常に終わった",
   repository_replaced: "作業場所が、別のリポジトリに替わった", freeze_incomplete: "凍結を、一部の場所に付けられない", freeze_left: "凍結の設定が、解除した場所に残っている", worktree_left: "作業場所を作る途中で止まり、作りかけのフォルダとブランチが残っている",
+  task_unchecked: "WMHのTaskを確かめ直せないので、前に渡した版で続けた", provider_switched: "利用上限のため、プロバイダを替えた", provider_not_switched: "利用上限になったが、送れないものか、確かめ直せないものがあるので、プロバイダを替えなかった",
+  ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "会話が答えを待っているものは、どのプロバイダにも送れない。答えが出ても、会話には届かない",
   round_trip: "往復が上限に達した", cycle: "依頼が、輪になって待っている",
   backup_failed: "今日の控えを作れなかった", backup_unusable: "使えない控えがある（自動では消さない）", backup_broken: "壊れて移したDBが残っている（自動では消さない）",
 });

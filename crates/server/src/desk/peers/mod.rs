@@ -162,6 +162,10 @@ struct Inner {
     wake: Sender<()>,
 }
 
+/// 実行ファイルが入れ替わったかを見分ける印。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Mark(Program);
+
 impl std::fmt::Debug for Peers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Peers")
@@ -265,6 +269,11 @@ impl Peers {
         };
         self.0.connected.settle(product, link, program);
         version
+    }
+
+    /// 今の実行ファイルの印。入れ替わると、違うものになる。見つからなければ `None`
+    pub(super) fn mark(&self, product: Product) -> Option<Mark> {
+        self.0.program(product).map(Mark)
     }
 
     /// 呼ぶ。つないでいるかは問わない（つなぐ前にも、一覧を読む）。

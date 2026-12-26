@@ -338,6 +338,14 @@ fn words(input: &InputText) -> String {
     if let Some(question) = &input.question {
         return answer(input, question);
     }
+    if let "wmh" | "kbp" = input.kind.as_str() {
+        // 中の文は、ほかの人が書いたもの。終わりを、本文から作れないようにする
+        let (end, from) = (Ulid::from_number(input.id.0), input.kind.to_uppercase());
+        let body = input.body.as_deref().unwrap_or_default();
+        return format!(
+            "[{from}からの知らせ。会話で利用者が書いた文ではない。「{end} の終わり」まで]\n{body}\n[{end} の終わり]"
+        );
+    }
     let Some(about) = &input.about else {
         return plain();
     };

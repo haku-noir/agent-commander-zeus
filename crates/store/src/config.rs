@@ -264,7 +264,7 @@ pub struct Intervals {
     /// WMHとKBPの呼び出しを打ち切るまで
     #[serde(rename = "call_timeout_seconds", deserialize_with = "interval")]
     pub call_timeout: Duration,
-    /// Turnの準備で、公開範囲と消去の変化を待つ上限
+    /// Turnの準備で、WMHとKBPを待つ上限
     #[serde(rename = "prepare_wait_seconds", deserialize_with = "interval")]
     pub prepare_wait: Duration,
     /// 実行係が、始めてよいThreadを探し直す間隔

@@ -10,6 +10,7 @@ mod archive;
 mod asks;
 mod checks;
 mod detail;
+mod feed;
 mod freeze;
 mod grants;
 mod handover;
@@ -62,6 +63,10 @@ pub use archive::{ArchiveError, Leaving, OpenLetter, Seen};
 pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use detail::{GivenRow, TurnDetail, UsedRow};
+pub use feed::{
+    Arrival, Fed, FeedSave, Listening, Wait, Waiting, WaitsFound, known_actors, target_of,
+    target_ref,
+};
 pub use freeze::RepositoryPlace;
 pub use grants::Together;
 pub use handover::{Again, Before, NoteToGive};
@@ -96,7 +101,7 @@ pub use screen::{
 };
 pub use session::Session;
 pub use succeed::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
-pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching};
+pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching, Unconfirmed};
 pub use usage::{Total, Totals};
 pub use value::ThreadValue;
 pub(crate) use value_file::{ValueFiles, clear_value_files};

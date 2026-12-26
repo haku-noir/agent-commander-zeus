@@ -83,7 +83,8 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-30: 届けた記録は消せない'); END;
 -- Threadが、利用者の答えや判断を待っている対象。使い道は二つ：
 -- 1. 問いの答えを待つ間は、催促しない（ACZ-50）。問いかどうかは、参照の種類から分かる。
 -- 2. 相手が控えから戻ったら（resync）、終わっていない行の対象を読み直す。
--- 対象は、版と箇所を付けずに書く。担当が新しいThreadへ移ったら、終わっていない行の thread_id を移す
+-- 対象は、版と箇所を付けずに書く。担当が新しいThreadへ移ったら、終わっていない行の thread_id を移す。
+-- 届け先を決めるときは、終わった行も見る。受入の取り消しのように、後から変わる判断があるため
 CREATE TABLE awaited (
     id         TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
     thread_id  TEXT NOT NULL REFERENCES threads (id),

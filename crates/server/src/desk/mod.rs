@@ -17,6 +17,7 @@ pub mod changes;
 pub mod daily;
 mod data;
 pub mod env;
+pub mod feed;
 pub mod first;
 mod folders;
 pub mod gate;
@@ -33,6 +34,7 @@ pub mod peers;
 mod places;
 pub mod pushes;
 mod redact;
+pub mod reopen;
 pub mod rules;
 pub mod run;
 pub mod scene;
@@ -65,10 +67,12 @@ use acz_workspace_git::UserConfig;
 use actors::{Actors, Registrar};
 use changes::Changes;
 use daily::Daily;
+use feed::{Feeds, Rhythm};
 use gate::RuleGate;
 use keys::Keys;
 use peers::{Connected, Peers};
 use pushes::Pushes;
+use reopen::Reopener;
 use scene::TalkScene;
 use talks::Talks;
 use works::Works;
@@ -178,6 +182,8 @@ pub struct Desk {
     pub keys: Keys,
     pub talks: Talks,
     pub actors: Actors,
+    pub feeds: Feeds,
+    pub reopener: Reopener,
     pub pushes: Pushes,
     pub links: open::Codes,
     pub tickets: open::Codes,
@@ -217,12 +223,21 @@ impl Desk {
         let changes = Changes::default();
         let daily = Daily::new(changes.clone(), Arc::new(acz_store::local_day));
         let scene = TalkScene::new(here.clone(), shared.clone(), read()?, keys.clone());
-        let scene = scene.with_daily(daily.clone());
+        let reopener = Reopener::new(here.peers.clone());
+        let scene = scene
+            .with_daily(daily.clone())
+            .with_reopener(reopener.clone(), settings.intervals.prepare_wait);
         let gate = RuleGate::new(here.clone(), read()?);
         let reader = Mutex::new(read()?);
         let telling = changes.clone();
+        // Turnが終わったら、何を待っているかを尋ねる
+        let (feeds, waking) = Feeds::new();
+        let feeding = feeds.clone();
         let told = move |one: News| {
             telling.hear(&one);
+            if matches!(one, News::Changed { .. } | News::Linked { now: None, .. }) {
+                feeding.wake();
+            }
             news(one);
         };
         let parts = Parts {
@@ -236,8 +251,14 @@ impl Desk {
         let (runner, started) = started?;
         let talks = Talks::new(runner, changes.clone());
         daily.attach(talks.users());
+        reopener.attach(talks.users());
         // つないでいなければ、待っている登録もない。動いている間につなぐこともある
         let actors = Actors::start(here.registrar.clone(), talks.clone(), read()?)?;
+        let rhythm = Rhythm {
+            viewing: settings.intervals.changes_viewing,
+            waiting: settings.intervals.changes_waiting,
+        };
+        waking.start(here.peers.as_ref(), &talks, rhythm, read)?;
         let broker = Broker::new(acz_broker::Parts {
             books: talks.clone(),
             data: here.data.clone(),
@@ -254,6 +275,8 @@ impl Desk {
             keys,
             talks,
             actors,
+            feeds,
+            reopener,
             pushes,
             links: open::Codes::links(),
             tickets: open::Codes::tickets(),

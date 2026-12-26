@@ -362,6 +362,11 @@ pub(crate) const LEFT_OUT: &[(&str, &str, &str)] = &[
         "id thread_id target_ref asked_at ended_at",
     ),
     (
+        "ほかの製品に出したものを、尋ねたかの印",
+        "turns",
+        "wmh_links kbp_links",
+    ),
+    (
         "ほかの製品への知らせ。世代が変わると、意味を持たない",
         "changes",
         "seq type thread_id first_turn source actor op_id at",

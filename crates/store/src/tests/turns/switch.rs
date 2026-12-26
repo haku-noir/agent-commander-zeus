@@ -46,7 +46,7 @@ fn answering_in_a_session(writer: &mut Writer) -> (Ulid, Token) {
 
 fn found(place: &Place, to: &str) -> crate::Switching {
     let reader = Reader::open(&place.root).unwrap();
-    reader.switch_check(A, to, &[]).unwrap().unwrap()
+    reader.switch_check(A, to, &[], vec![]).unwrap().unwrap()
 }
 
 /// 上限で中断したTurnは、替えると「再開」の入力が一度だけできる。同じプロバイダのままなら、できない
@@ -272,7 +272,7 @@ fn a_talk_is_switched_unasked_only_when_everything_can_be_sent() {
     let (_, token) = answering_in_a_session(&mut writer);
     let unasked = |place: &Place| {
         let reader = Reader::open(&place.root).unwrap();
-        reader.switch_unasked(A, "codex").unwrap().unwrap()
+        reader.switch_unasked(A, "codex", vec![]).unwrap().unwrap()
     };
     let until = Some(Time(4_000_000_000_000));
     let cause = Cause::UsageLimit { until };

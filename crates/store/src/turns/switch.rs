@@ -23,7 +23,7 @@ use super::with::OUTSIDE;
 use super::{Ask, ChangeError, Fresh, Notice, Standing, TurnError, With, with};
 use crate::db::{Reader, WriteTx, Writer};
 use crate::open::UNNAMED;
-use crate::values::Computed;
+use crate::values::{self, Computed, OutsideOrigin, Reread};
 use crate::{AiValue, Applied, Operation, StoreError, clearances, digest};
 
 /// 見せる、送れない元と、変わったファイルの数の上限
@@ -39,6 +39,16 @@ pub struct SwitchSource {
     /// 届いたものの種類（`request`、`question`、`reply`、`notice`）。渡したものにはない
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+}
+
+/// 値を開き直せず、最後に確かめた値を使ったもの
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unconfirmed {
+    /// `wmh` か `kbp`
+    pub product: String,
+    pub count: usize,
+    /// 最後に確かめた時刻のうち、いちばん古いもの。どれも覚えていなければ `None`
+    pub oldest: Option<String>,
 }
 
 /// 替える前に、利用者に示すもの。番号はTurnの番号
@@ -64,6 +74,8 @@ pub struct SwitchView {
     pub files: Vec<String>,
     /// 抜くTurnの間に、作業場所の外のファイルも変わった
     pub outside: bool,
+    /// WMHとKBPに、今の値を確かめ直せなかったもの
+    pub unconfirmed: Vec<Unconfirmed>,
     /// この確かめの印。替えるときに返す
     pub check: String,
 }
@@ -82,9 +94,19 @@ pub struct Switching {
 }
 
 impl Switching {
-    /// 利用者に尋ねずに替えてよいか。送れないものが一つもないときだけ
+    /// 利用者に尋ねずに替えてよいか。送れないものも、確かめ直せないものも、一つもないときだけ
     pub fn goes(&self) -> bool {
-        self.view.blocked.is_empty() && !self.view.thread_denied && !self.waiting
+        self.view.blocked.is_empty()
+            && !self.view.thread_denied
+            && !self.waiting
+            && self.view.unconfirmed.is_empty()
+    }
+}
+
+impl Switching {
+    /// 今の値を確かめ直せれば、尋ねずに替えられるか
+    pub fn is_only_unconfirmed(&self) -> bool {
+        !self.goes() && self.view.blocked.is_empty() && !self.view.thread_denied && !self.waiting
     }
 }
 
@@ -103,12 +125,13 @@ impl Reader {
     /// この会話を `to` に替えられるかを確かめる。開いている会話がなければ `None`。
     ///
     /// `allow` は、利用者が見て渡してよいと選んだTurn。そのうち、今は送れなくて、記録の足りているものを、
-    /// 許したとして確かめる。
+    /// 許したとして確かめる。`unconfirmed` は、呼ぶ前に開き直して、確かめられなかったもの（[`Writer::reopened`]）。
     pub fn switch_check(
         &self,
         who: ThreadId,
         to: &str,
         allow: &[u64],
+        unconfirmed: Vec<Unconfirmed>,
     ) -> Result<Option<Switching>, TurnError> {
         let me = &id(who.0);
         let tx = self.conn.unchecked_transaction()?;
@@ -176,6 +199,7 @@ impl Reader {
             thread_denied: check.as_ref().is_none_or(SwitchCheck::thread_denied),
             files,
             outside,
+            unconfirmed,
             sources,
             blocked,
             check: String::new(),
@@ -198,8 +222,13 @@ impl Reader {
 
 impl Reader {
     /// 利用者に尋ねずに替える（利用上限）前の確かめ。何も選ばずに確かめ、待っている入力も渡せるかを見る
-    pub fn switch_unasked(&self, who: ThreadId, to: &str) -> Result<Option<Switching>, TurnError> {
-        let Some(mut found) = self.switch_check(who, to, &[])? else {
+    pub fn switch_unasked(
+        &self,
+        who: ThreadId,
+        to: &str,
+        unconfirmed: Vec<Unconfirmed>,
+    ) -> Result<Option<Switching>, TurnError> {
+        let Some(mut found) = self.switch_check(who, to, &[], unconfirmed)? else {
             return Ok(None);
         };
         let sql = "SELECT number FROM turns WHERE thread_id = ?1 AND state = 'waiting'
@@ -214,6 +243,30 @@ impl Reader {
             found.waiting = before.denied || !before.unsendable.is_empty();
         }
         Ok(Some(found))
+    }
+}
+
+// ── 元の値を開き直す ──
+
+impl Reader {
+    /// この会話の中身の、WMHとKBPにある元。ほかの会話から届いたものも、元までたどる
+    pub fn origins(&self, who: ThreadId) -> Result<Vec<OutsideOrigin>, TurnError> {
+        let tx = self.conn.unchecked_transaction()?;
+        Ok(values::origins(&tx, who)?)
+    }
+}
+
+impl Writer {
+    /// 開き直した値を反映する。使う値は、厳しくなる向きにしか変えない。厳しくなったものがあれば真
+    pub fn reopened(&mut self, all: &[(String, Reread)]) -> Result<bool, TurnError> {
+        self.change(|tx| {
+            let now = tx.now();
+            let mut tightened = false;
+            for (reference, read) in all {
+                tightened |= values::reopened(tx.conn(), reference, read, &now)?;
+            }
+            Ok(tightened)
+        })
     }
 }
 

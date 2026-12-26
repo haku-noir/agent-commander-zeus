@@ -158,6 +158,16 @@ WHEN OLD.ended_at IS NOT NULL AND (NOT EXISTS (SELECT 1 FROM erase_gate)
          OLD.shared_version, OLD.workspace_version, OLD.instructed_from, OLD.pid, OLD.pid_started, OLD.needs_context, OLD.opened, OLD.created_at, OLD.ended_at))
 BEGIN SELECT RAISE(ABORT, 'ACZ-43: 終わったSessionは続けられない'); END;
 
+-- CLIが終わったら、もう何も書かれない。最後のTurnが出したものを、もう一度尋ねる
+CREATE TRIGGER sessions_ask_outside AFTER UPDATE OF pid ON sessions
+WHEN OLD.pid IS NOT NULL AND NEW.pid IS NULL
+BEGIN
+    UPDATE turns SET wmh_links = iif(wmh_links IS NULL, NULL, 'wanted'),
+        kbp_links = iif(kbp_links IS NULL, NULL, 'wanted')
+    WHERE thread_id = NEW.thread_id AND state IN ('completed', 'interrupted')
+        AND answer_order = (SELECT max(answer_order) FROM turns WHERE thread_id = NEW.thread_id);
+END;
+
 CREATE TRIGGER sessions_no_delete BEFORE DELETE ON sessions
 BEGIN SELECT RAISE(ABORT, 'sessions: 記録は消せない'); END;
 
@@ -239,6 +249,10 @@ CREATE TABLE turns (
                         OR (json_valid(ai_start)
                         AND ifnull(json_extract(ai_start, '$.all') IN ('allow', 'deny'), 0)
                         AND ifnull(json_type(ai_start, '$.except'), 'object') = 'object')),
+    -- このTurnが、WMHとKBPに何を出したかを尋ねたか（awaited）。wanted は、まだ分からない。hidden は、送れないものが
+    -- あって、何を待っているかが分からない。つないでいなければNULL
+    wmh_links       TEXT CHECK (wmh_links IN ('wanted', 'seen', 'hidden')),
+    kbp_links       TEXT CHECK (kbp_links IN ('wanted', 'seen', 'hidden')),
     PRIMARY KEY (thread_id, number),
     UNIQUE (thread_id, answer_order),
     FOREIGN KEY (profile_id, profile_version) REFERENCES profile_versions (profile_id, version),
@@ -269,6 +283,10 @@ CREATE UNIQUE INDEX turns_one_active ON turns (thread_id)
 
 -- 実行係が、始めてよいThreadを、見るたびに探す
 CREATE INDEX turns_waiting ON turns (thread_id, number) WHERE state = 'waiting';
+
+-- 催促を決めるたびに見る
+CREATE INDEX turns_wmh_links ON turns (thread_id) WHERE wmh_links IN ('wanted', 'hidden');
+CREATE INDEX turns_kbp_links ON turns (thread_id) WHERE kbp_links IN ('wanted', 'hidden');
 
 CREATE TRIGGER turns_new_number BEFORE INSERT ON turns
 WHEN NEW.number <= max(
@@ -417,6 +435,21 @@ WHEN (OLD.ai IS NOT NULL AND NEW.ai IS NULL)
      OR (OLD.state <> 'waiting' AND NEW.state <> 'waiting'
          AND (NEW.answer_order, NEW.included) IS NOT (OLD.answer_order, OLD.included))
 BEGIN SELECT RAISE(ABORT, 'ACZ-24: 決めた値は空にできず、応答した順と会話の中身は変えられない'); END;
+
+-- 応答が終わったら、WMHとKBPに出したものを尋ねる。どの終わり方でも漏れないように、ここで印を付ける。前のTurnも
+-- 尋ね直す。応答の後に裏の処理が書いたものは、次のTurnが始まるまで、前のTurnを発端にするため
+CREATE TRIGGER turns_ask_outside AFTER UPDATE OF state ON turns
+WHEN NEW.state <> OLD.state AND NEW.state IN ('completed', 'interrupted') AND NEW.answer_order IS NOT NULL
+BEGIN
+    UPDATE turns SET
+        wmh_links = iif(EXISTS (SELECT 1 FROM settings WHERE key = 'linked_products'
+            AND instr(value, '"wmh"') > 0), 'wanted', wmh_links),
+        kbp_links = iif(EXISTS (SELECT 1 FROM settings WHERE key = 'linked_products'
+            AND instr(value, '"kbp"') > 0), 'wanted', kbp_links)
+    WHERE thread_id = NEW.thread_id AND state IN ('completed', 'interrupted')
+        AND answer_order IN (NEW.answer_order, (SELECT max(answer_order) FROM turns
+            WHERE thread_id = NEW.thread_id AND answer_order < NEW.answer_order));
+END;
 
 CREATE TRIGGER turns_no_delete BEFORE DELETE ON turns
 BEGIN SELECT RAISE(ABORT, 'ACZ-6: Turnの行は消せない'); END;
@@ -569,6 +602,8 @@ WHEN OLD.stage = 'closed' AND (NEW.stage, NEW.ending, NEW.closed_at, NEW.accepte
      IS NOT (OLD.stage, OLD.ending, OLD.closed_at, OLD.accepted_at)
 BEGIN SELECT RAISE(ABORT, 'messages: 終わった段階は変えられない'); END;
 
+CREATE INDEX messages_task ON messages (task_ref) WHERE task_ref IS NOT NULL;
+
 CREATE TRIGGER messages_no_delete BEFORE DELETE ON messages
 BEGIN SELECT RAISE(ABORT, 'ACZ-9: メッセージの行は消せない'); END;
 
@@ -665,6 +700,8 @@ CREATE TABLE turn_inputs (
 CREATE INDEX turn_inputs_turn ON turn_inputs (thread_id, turn, kind, from_thread, message_id, about_turn,
     approval_id, delivery, token, steer_state, carried, resent_from, withdrawn_at);
 CREATE INDEX turn_inputs_message ON turn_inputs (message_id) WHERE message_id IS NOT NULL;
+-- 元の値を開き直したとき、同じ元のものをすべて直す
+CREATE INDEX turn_inputs_origin ON turn_inputs (origin_ref) WHERE origin_ref IS NOT NULL;
 CREATE INDEX turn_inputs_approval ON turn_inputs (approval_id) WHERE approval_id IS NOT NULL;
 CREATE INDEX turn_inputs_resent ON turn_inputs (resent_from) WHERE resent_from IS NOT NULL;
 
