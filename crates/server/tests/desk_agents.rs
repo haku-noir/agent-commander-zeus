@@ -8,7 +8,7 @@ use std::time::Duration;
 use acz_fake_provider::harness::Script;
 use acz_rules::{MessageKind, MessageOp, ThreadId};
 use acz_server::desk::agents::{Agent, Asked, Claims, Done};
-use acz_server::desk::http::{Body, Hub, Json, Refused};
+use acz_server::desk::http::{Body, Hub, Json, Refused, whole};
 use acz_server::desk::scene::Shared;
 use acz_server::desk::{Desk, Here};
 use acz_store::{NewThread, Operation, SystemSource, Ulid, Writer};
@@ -126,6 +126,8 @@ fn stage() -> (Stage, [String; 3]) {
         .route("/send", post(send))
         .route("/stop", post(stop))
         .route("/who", post(who))
+        // 本物の口と同じく、本文を受け取り終えてから断る。先に閉じると、断った答えが届かないことがある
+        .layer(axum::middleware::from_fn(whole))
         .with_state(hub);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let listener = runtime

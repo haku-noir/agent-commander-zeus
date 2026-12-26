@@ -12,6 +12,7 @@ use serde_json::json;
 use super::{Done, number, short};
 use crate::desk::Desk;
 use crate::desk::changes::Change;
+use crate::desk::folders;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::talks::settled;
 
@@ -78,9 +79,9 @@ fn place(desk: &Desk, path: &str, name: Option<String>) -> Result<NewWorkspace, 
     let real = acz_os_platform::real_place(path).ok();
     let real = real.filter(|real| real.is_dir());
     let real = real.ok_or_else(|| Refused::invalid("そのフォルダがないか、開けない"))?;
-    let data = acz_os_platform::real_place(desk.here.data.path());
-    if data.is_ok_and(|data| real.starts_with(data)) {
-        return Err(Refused::blocked("3製品のデータの中は、作業場所にできない"));
+    if folders::is_within(&real, &folders::products(desk)) {
+        let say = "3製品のデータと設定の場所の中は、作業場所にできない";
+        return Err(Refused::blocked(say));
     }
     let git = git_place(&desk.here.data.sky().join("push"), &real)?;
     let git = git.map(|(git, _)| git);

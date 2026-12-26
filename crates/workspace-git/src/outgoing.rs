@@ -416,6 +416,11 @@ impl Piped {
         })
     }
 
+    /// 出力を、少しずつ読む。終わりまで読んだら [`Self::finish`]。途中で捨てれば、`git` も止まる
+    pub(crate) fn output(&mut self) -> &mut BufReader<Heard> {
+        &mut self.output
+    }
+
     pub(crate) fn all(mut self) -> Result<Vec<u8>, ReadError> {
         let mut out = Vec::new();
         self.output
@@ -425,7 +430,7 @@ impl Piped {
         Ok(out)
     }
 
-    fn finish(&mut self) -> Result<(), ReadError> {
+    pub(crate) fn finish(&mut self) -> Result<(), ReadError> {
         match self.running.succeeded() {
             true => Ok(()),
             false => Err(ReadError::Failed(self.name)),

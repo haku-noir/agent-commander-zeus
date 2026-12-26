@@ -505,7 +505,12 @@ fn an_unused_process_is_closed_only_when_nothing_is_inside() {
                 assert!(runner.links().contains_key(&A), "予約があるのに閉じた");
                 put("cancel");
                 place.until("SELECT count(pid) FROM sessions", "0");
-                assert!(!runner.links().contains_key(&A));
+                // 一覧からは、DBに残した後に消える
+                let end = std::time::Instant::now() + LIMIT;
+                while runner.links().contains_key(&A) {
+                    assert!(std::time::Instant::now() < end, "閉じたのに、一覧に残った");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
             Codex | Agy => place.until("SELECT count(pid) FROM sessions", "0"),
         }

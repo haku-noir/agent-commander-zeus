@@ -101,6 +101,14 @@ pub(crate) fn is_in_use(_: &std::io::Error) -> bool {
     false
 }
 
+pub(crate) fn is_network_place(_path: &Path) -> bool {
+    false
+}
+
+pub(crate) fn drive_roots() -> Vec<std::path::PathBuf> {
+    vec!["/".into()]
+}
+
 pub(crate) fn sync_dir(path: &Path) -> std::io::Result<()> {
     std::fs::File::open(path)?.sync_all()
 }
