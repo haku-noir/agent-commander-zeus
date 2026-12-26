@@ -143,6 +143,11 @@ pub(crate) fn ms_of(text: &str) -> Option<u64> {
     (rfc3339(ms) == text).then_some(ms)
 }
 
+/// 1970年からのミリ秒を、このDBが書く時刻の形にする
+pub fn time_text(ms: i64) -> String {
+    rfc3339(u64::try_from(ms).unwrap_or_default())
+}
+
 /// UTCのRFC 3339形式。ミリ秒まで
 pub(crate) fn rfc3339(ms: u64) -> String {
     let (seconds, ms) = (ms / 1000, ms % 1000);

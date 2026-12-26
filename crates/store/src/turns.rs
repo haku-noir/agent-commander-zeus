@@ -6,6 +6,7 @@
 
 mod actors;
 mod agents;
+mod archive;
 mod asks;
 mod checks;
 mod detail;
@@ -23,12 +24,14 @@ mod push;
 mod pushed;
 mod read;
 mod restart;
+mod resume;
 mod save;
 mod screen;
 mod session;
 mod succeed;
 mod switch;
 mod time;
+mod usage;
 mod value;
 mod value_file;
 mod view;
@@ -52,6 +55,7 @@ pub use actors::{
 };
 pub(crate) use agents::related;
 use agents::relations as relations_of;
+pub use archive::{ArchiveError, Leaving, OpenLetter, Seen};
 pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use detail::{GivenRow, TurnDetail, UsedRow};
@@ -78,6 +82,7 @@ pub use pushed::{
     Allowing, SendEnd, StoredRef, ToSend, UnsettledPush, push_step_name, send_why_words,
 };
 pub use restart::Started;
+pub use resume::Resumable;
 pub(crate) use screen::held;
 pub use screen::{
     ApprovalRow, CutResult, CutTurn, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow, InputRow,
@@ -87,6 +92,7 @@ pub use screen::{
 pub use session::Session;
 pub use succeed::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
 pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching};
+pub use usage::{Total, Totals};
 pub use value::ThreadValue;
 pub use value_file::value_file;
 pub(crate) use value_file::{ValueFiles, clear_value_files};

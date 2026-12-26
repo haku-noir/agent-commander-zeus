@@ -3,6 +3,7 @@
 //! 変更の口は、画面が作る操作ID（`operation`）を受ける。返事がなければ、同じ操作IDで送り直す。二度は行わない。
 
 mod actors;
+mod archive;
 mod backups;
 mod checks;
 mod given;
@@ -14,9 +15,11 @@ mod products;
 mod profiles;
 mod pushes;
 mod repositories;
+mod resume;
 mod settings;
 mod switch;
 mod threads;
+mod usage;
 mod values;
 
 pub(super) use places::git_place;
@@ -43,6 +46,7 @@ const MOST: usize = 500;
 
 pub fn router(hub: Hub) -> Router<Hub> {
     Router::new()
+        .merge(archive::router())
         .merge(backups::router())
         .merge(settings::router())
         .merge(notices::router())
@@ -50,6 +54,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(products::router())
         .merge(profiles::router())
         .merge(threads::router())
+        .merge(usage::router())
         .merge(values::router())
         .merge(actors::router())
         .merge(switch::router())
@@ -57,6 +62,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(permits::router())
         .merge(pushes::router())
         .merge(repositories::router())
+        .merge(resume::router())
         .merge(checks::router())
         .merge(given::router())
         .route_layer(middleware::from_fn_with_state(hub, known_screen))

@@ -46,6 +46,8 @@
 | `POST /api/v1/tickets` | | 変化の知らせにつなぐ札を受け取る。20秒の間に、一度だけ使える |
 | `GET /api/v1/backups` | | 控えの様子。最後に作れた時刻（`last`）、今日の分が作れていないわけ（`failed`。`no_space`、`cannot_read`、`cannot_write`、`damaged`、`busy`、`internal`）、使えない控えの数（`unusable`）、壊れて移したDBの数（`broken`） |
 | `POST /api/v1/backups` | | 今すぐ取る。写し終えてから、同じ形を返す。送り直しても、控えは一つ |
+| `GET /api/v1/quota` | | プロバイダごとの利用枠（`providers` の `windows`）。枠の名前（`label`）、長さ（`window_mins`。分）、使った割合（`used_percent`）、戻る時刻（`resets_at`）、状態（`status`。`ok`、`warning`、`exhausted`、`unknown`）、知らされた時刻（`seen_at`）。知らされていない値は `null`。プロバイダへは読みに行かず、覚えている値を返すので、サーバーを起動し直すと空になる |
+| `GET /api/v1/usage` | | 使用量の合計。会話ごと（`threads`。消した会話は入らない）、プロバイダごと（`providers`）、PCの暦の日ごと（`days`）。応答の数（`responses`）、入力か出力の数が分からない応答の数（`unknown`）、`input_tokens`、`cached_tokens`、`output_tokens`。合計には分かる分だけが入り、一つも分からなければ `null` |
 | `GET /api/v1/notices` | `unread`、`limit` | 利用者への知らせ。新しい順 |
 | `POST /api/v1/notices/read` | `notices`（番号の並び） | 読んだことにする。何度行っても同じなので、`operation` は要らない |
 | `GET /api/v1/workspaces` | `archived` | 作業場所の一覧 |
@@ -69,6 +71,10 @@
 | `POST …/close` | | 使っていないCLIを閉じる。裏の処理と予約は失われる（`link.kept`） |
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |
 | `POST …/resolve` | `turn`、`input`、`resend` | 届いたか分からないものを、もう一度送るか、届いたものとする |
+| `GET …/archive` | | 保管する前に知らせるもの。応答中か（`answering`）、終わりになる依頼と質問（`letters`。`id`、`kind`、この会話が出したものかの `mine`、相手の会話の `peer`）、未記録の決定の数（`unrecorded`）、まだ送っていない入力（`inputs`）、担当（`actor`。WMHにつないでいるときだけ） |
+| `POST …/archive` | `letters`（番号の並び）、`inputs`、`unrecorded` | 保管する。渡すのは、見る口が返したもの。見た後に増えていれば `conflict`。応答中は `blocked`。依頼と質問の取り下げや知らせ、入力の取り下げは、同じ保存で行う。開いているCLIは閉じる。戻す操作はない |
+| `GET /api/v1/resume` | | 受領の後に中断して、ほかに止めている理由のない会話（`threads` の `thread`、`turn`、中断したわけの `why`、時刻の `at`）。利用者が止めたもの、利用上限、届いたか分からないもの、別の会話が続きをしているものは入らない |
+| `POST /api/v1/resume` | `threads`（会話の番号の並び。500件まで） | 渡した会話のうち、今も上の対象のものだけに、続きの入力を一度の保存で入れる。会話ごとに、再開したか（`resumed`）を返す。変わった対象の `items` は返さない |
 | `GET …/note` | `version` | 現在地。欄ごとの項目（`items`）、見ていたものとして渡す `seen`、大きさ（`bytes`）と上限（`limit`）、未記録の決定の数（`unrecorded`）、版の並び（`versions`）。`version` を書くと、前の版 |
 | `PUT …/note` | `seen`、`items`（下の欄の並び） | 全体を置き換える。前からある項目は、`id` を付けると、その番号のまま残る |
 | `POST …/note/items` | `seen`、`kind`、`text`、`about` | 1件足す |

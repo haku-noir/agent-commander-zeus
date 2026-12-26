@@ -1,6 +1,6 @@
 //! 実行係の始まり、終わりと、探す係。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
@@ -16,7 +16,7 @@ use crate::db::{Db, End, Fault};
 use crate::limits::Limits;
 use crate::owner::{Msg, Steer};
 use crate::shared::{Made, Shared, Wake};
-use crate::{Gate, LinkState, News, NotClosed, Request, Scene, Steered, Waits};
+use crate::{Gate, LinkState, News, NotClosed, Request, Scene, Steered, Told, Waits};
 
 /// 外から渡すもの。
 pub struct Parts {
@@ -203,6 +203,11 @@ impl Runner {
         work: impl FnOnce(&mut Writer) -> T,
     ) -> Result<Option<T>, Stopped> {
         self.save(|writer| (!self.shared.seated().contains(&who)).then(|| work(writer)))
+    }
+
+    /// プロバイダごとの利用枠の、最後に知らされた値。プロバイダへは読みに行かない。起動し直すと空になる。
+    pub fn told_quotas(&self) -> BTreeMap<String, Vec<Told>> {
+        self.shared.quotas().told()
     }
 
     /// 開いているCLIの、今の様子。ない会話は、開いていない。

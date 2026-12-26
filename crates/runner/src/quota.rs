@@ -2,20 +2,32 @@
 
 use std::collections::BTreeMap;
 
-use acz_provider_traits::{ProviderQuotaSnapshot, QuotaStatus};
+use acz_provider_traits::{ProviderQuotaSnapshot, QuotaStatus, QuotaWindow};
 use acz_rules::{QuotaSeen, Time};
 use serde_json::{Value, json};
 
 /// 枠の名前ごと。プロバイダの分をまとめて渡されても、いつの値かは枠ごとに違う。
 pub(crate) type Windows = BTreeMap<String, QuotaSeen>;
 
+/// 画面に出す、枠の値。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Told {
+    pub window: QuotaWindow,
+    /// 知らされた時刻（1970年からのミリ秒）。値を一度も知らされていなければ `None`
+    pub seen_at_ms: Option<i64>,
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct Quotas(BTreeMap<String, Windows>);
+pub(crate) struct Quotas {
+    seen: BTreeMap<String, Windows>,
+    told: BTreeMap<String, BTreeMap<String, Told>>,
+}
 
 impl Quotas {
     /// `fresh` は、今の知らせに値のあった枠。ほかは前に知らされたままなので、時刻を進めない。
     pub fn learn(&mut self, provider: &str, snapshot: &ProviderQuotaSnapshot, fresh: &[String]) {
-        let known = self.0.entry(provider.to_string()).or_default();
+        let known = self.seen.entry(provider.to_string()).or_default();
+        let told = self.told.entry(provider.to_string()).or_default();
         for window in snapshot.windows.iter().filter(|w| fresh.contains(&w.label)) {
             let seen = QuotaSeen {
                 spent: match window.status {
@@ -27,6 +39,11 @@ impl Quotas {
                 seen_at: Time(snapshot.observed_at_ms),
             };
             known.insert(window.label.clone(), seen);
+            let value = Told {
+                window: window.clone(),
+                seen_at_ms: Some(snapshot.observed_at_ms),
+            };
+            told.insert(window.label.clone(), value);
         }
         // 値を一度も知らされていない枠。ないことにすると、空いていると取り違える
         for window in &snapshot.windows {
@@ -36,11 +53,24 @@ impl Quotas {
                 seen_at: Time(0),
             };
             known.entry(window.label.clone()).or_insert(unknown);
+            told.entry(window.label.clone()).or_insert_with(|| Told {
+                window: QuotaWindow::unknown(&window.label, window.window_mins),
+                seen_at_ms: None,
+            });
         }
     }
 
     pub fn of(&self, provider: &str) -> Windows {
-        self.0.get(provider).cloned().unwrap_or_default()
+        self.seen.get(provider).cloned().unwrap_or_default()
+    }
+
+    /// プロバイダごとの、覚えている値。
+    pub fn told(&self) -> BTreeMap<String, Vec<Told>> {
+        let each = self
+            .told
+            .iter()
+            .map(|(provider, windows)| (provider.clone(), windows.values().cloned().collect()));
+        each.collect()
     }
 }
 
@@ -73,8 +103,6 @@ pub(crate) fn merged(kept: Option<&Value>, mut now: Windows) -> Vec<QuotaSeen> {
 
 #[cfg(test)]
 mod tests {
-    use acz_provider_traits::QuotaWindow;
-
     use super::*;
 
     fn snapshot(at: i64, windows: &[(&str, Option<f64>)]) -> ProviderQuotaSnapshot {
@@ -112,6 +140,16 @@ mod tests {
         assert_eq!(seen("weekly"), (Some(false), 1));
         assert_eq!(seen("other"), (None, 0));
         assert!(quotas.of("q").is_empty());
+
+        // 画面に出す値も、知らされた時刻のまま。知らされていない値は、0にしない
+        let told = &quotas.told()["p"];
+        let told = |label: &str| {
+            let one = told.iter().find(|one| one.window.label == label).unwrap();
+            (one.window.used_percent, one.seen_at_ms)
+        };
+        assert_eq!(told("5h"), (Some(100.0), Some(5)));
+        assert_eq!(told("weekly"), (Some(20.0), Some(1)));
+        assert_eq!(told("other"), (None, None));
 
         // 会話に残し、起動し直した後に読む
         let kept = write(&known, None);
