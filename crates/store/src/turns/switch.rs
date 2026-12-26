@@ -15,6 +15,7 @@ use super::places::item;
 use super::port;
 use super::read::rows;
 use super::save::ranges_text;
+use super::with::OUTSIDE;
 use super::{Ask, ChangeError, Fresh, Standing, TurnError, With, with};
 use crate::db::{Reader, Writer};
 use crate::values::Computed;
@@ -50,6 +51,8 @@ pub struct SwitchView {
     pub sources: Vec<SwitchSource>,
     /// 抜くTurnの間に変わったファイル
     pub files: Vec<String>,
+    /// 抜くTurnの間に、作業場所の外のファイルも変わった
+    pub outside: bool,
     /// この確かめの印。替えるときに返す
     pub check: String,
 }
@@ -112,6 +115,7 @@ impl Reader {
         };
         let until = check.as_ref().and_then(SwitchCheck::sendable_until);
         let sources = sources(&tx, me, to, &blocked)?;
+        let (files, outside) = files(&tx, me, &leave_out)?;
         let view = SwitchView {
             from,
             to: to.into(),
@@ -123,7 +127,8 @@ impl Reader {
             leave_out: leave_out.ranges().iter().map(|(a, b)| (a.0, b.0)).collect(),
             // 記録を読めない会話は、確かめられないので、替えない
             thread_denied: check.as_ref().is_none_or(SwitchCheck::thread_denied),
-            files: files(&tx, me, &leave_out)?,
+            files,
+            outside,
             sources,
             blocked,
             check: String::new(),
@@ -172,7 +177,7 @@ fn sources(
     Ok(found.take(SOURCES).collect())
 }
 
-fn files(conn: &Connection, me: &str, turns: &TurnSet) -> Result<Vec<String>, TurnError> {
+fn files(conn: &Connection, me: &str, turns: &TurnSet) -> Result<(Vec<String>, bool), TurnError> {
     let sql = "SELECT turn, path FROM turn_files WHERE thread_id = ?1 ORDER BY path, turn";
     let found = rows(conn, sql, [me], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
@@ -184,8 +189,11 @@ fn files(conn: &Connection, me: &str, turns: &TurnSet) -> Result<Vec<String>, Tu
         .map(|(_, path)| path)
         .collect();
     all.dedup();
+    let before = all.len();
+    all.retain(|path| path != OUTSIDE);
+    let outside = all.len() < before;
     all.truncate(FILES);
-    Ok(all)
+    Ok((all, outside))
 }
 
 impl Writer {

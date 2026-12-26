@@ -1,5 +1,8 @@
 //! 規則が知らないもの。変更と同じ保存で書く。
 
+use std::path::{Component, Path};
+
+use acz_os_platform::workspace_path_key;
 use acz_rules::{ThreadId, Time, TurnNo};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -80,6 +83,8 @@ pub struct Records {
     pub usage: Vec<Usage>,
     /// プロバイダの知らせた、実際のモデル
     pub actual_model: Option<String>,
+    /// このTurnで変わったファイル。届いたままの名前（絶対か、作業フォルダからの相対）
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -282,6 +287,7 @@ pub(super) fn records(
         });
     }
     give(tx, &me, no, &records.given)?;
+    files(tx, &me, no, &records.files)?;
     for usage in &records.usage {
         let (id, at) = (tx.new_id().map_err(StoreError::from)?, tx.now());
         let count = |n: Option<u64>| n.map(u64::cast_signed);
@@ -309,6 +315,27 @@ pub(super) fn records(
         one(tx, "実際のモデル", sql, params![me, no, model])?;
     }
     Ok(made)
+}
+
+/// 変わったファイルの名前を、作業フォルダからの相対で足す。外のものは、外とだけ残す
+fn files(tx: &mut WriteTx<'_>, me: &str, no: i64, all: &[String]) -> Result<(), TurnError> {
+    if all.is_empty() {
+        return Ok(());
+    }
+    // そのTurnを送ったときの作業場所。まだ送っていなければ、会話の今の作業場所
+    let sql = "SELECT w.path FROM turns AS t JOIN threads AS h ON h.id = t.thread_id
+               LEFT JOIN sessions AS s ON s.id = t.session_id
+               JOIN workspaces AS w ON w.id = ifnull(s.workspace_id, h.workspace_id)
+               WHERE t.thread_id = ?1 AND t.number = ?2";
+    let folder: String = tx
+        .conn()
+        .query_row(sql, params![me, no], |row| row.get(0))?;
+    let sql = "INSERT OR IGNORE INTO turn_files (thread_id, turn, path) VALUES (?1, ?2, ?3)";
+    let mut add = tx.conn().prepare_cached(sql)?;
+    for path in all {
+        add.execute(params![me, no, inside(&folder, path)])?;
+    }
+    Ok(())
 }
 
 /// 渡したものと開いたものを足し、同じ保存でTurnの値も厳しくする。**`given_items` に足すのは、ここだけ**
@@ -554,5 +581,64 @@ pub(super) fn mismatch(who: ThreadId, found: &Mismatch) -> Notice {
         thread: Some(who),
         once: Some(format!("mismatch:{}:{found}", id(who.0))),
         body: json!({ "found": found }),
+    }
+}
+
+/// [`turn_files`](Records::files) で、作業フォルダの外のファイルを表す名前。外の名前は残さない
+pub(crate) const OUTSIDE: &str = "..";
+
+/// `path` の、作業フォルダ `folder` からの相対の名前。区切りは `/`。外なら [`OUTSIDE`]
+fn inside(folder: &str, path: &str) -> String {
+    let under = Path::new(path);
+    let skip = match under.has_root() || under.is_absolute() {
+        true => {
+            let (key, base) = (workspace_path_key(path), workspace_path_key(folder));
+            let rest = key.strip_prefix(base.trim_end_matches('/'));
+            match rest.is_some_and(|rest| rest.starts_with('/')) {
+                true => Path::new(folder).components().count(),
+                false => return OUTSIDE.into(),
+            }
+        }
+        false => 0,
+    };
+    let mut parts = vec![];
+    for part in under.components().skip(skip) {
+        match part {
+            Component::Normal(name) => parts.push(name.to_string_lossy()),
+            Component::CurDir => {}
+            Component::ParentDir if parts.pop().is_some() => {}
+            _ => return OUTSIDE.into(),
+        }
+    }
+    match parts.is_empty() {
+        true => OUTSIDE.into(),
+        false => parts.join("/"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inside;
+
+    #[test]
+    fn only_names_under_the_folder_are_kept() {
+        let folder = match cfg!(windows) {
+            true => "C:/work/app",
+            false => "/work/app",
+        };
+        let under = |rest: &str| inside(folder, &format!("{folder}/{rest}"));
+        assert_eq!(under("src/a.rs"), "src/a.rs");
+        assert_eq!(under("src/../a.rs"), "a.rs");
+        assert_eq!(inside(folder, "./src/a.rs"), "src/a.rs");
+        if cfg!(windows) {
+            assert_eq!(inside(folder, r"c:\Work\App\src\a.rs"), "src/a.rs");
+            assert_eq!(inside(folder, r"src\a.rs"), "src/a.rs");
+            assert_eq!(inside(folder, r"\other\a.rs"), "..");
+        }
+        for outside in [under("../secret"), inside(folder, "../secret"), under("")] {
+            assert_eq!(outside, "..");
+        }
+        assert_eq!(inside(folder, &format!("{folder}-2/a.rs")), "..");
+        assert_eq!(inside(folder, "a/../.."), "..");
     }
 }

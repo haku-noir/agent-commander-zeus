@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use acz_fake_provider::harness::Script;
 use acz_rules::TurnNo;
-use acz_store::{GivenItem, How, Records, SystemSource, Writer};
+use acz_store::{GivenItem, How, Records, SystemSource, Ulid, Writer};
 use serde_json::{Value, json};
 
 use common::live::*;
@@ -300,4 +300,78 @@ fn the_provider_is_not_switched_while_answering() {
     assert_eq!(house.one("SELECT provider FROM threads"), "claude");
     house.go("go");
     done(&house, 1);
+}
+
+fn git(at: &std::path::Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .arg("-C")
+        .arg(at)
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "git {args:?}");
+}
+
+/// 道具が書いたファイルと、応答の間にGitの状態が変わったファイルが、Turnごとに残り、替える前に示される。
+/// 作業場所の外は、名前を残さない
+#[test]
+fn files_changed_in_a_turn_are_kept_and_shown_before_switching() {
+    each(|kind| {
+        let tool = |path: &str| json!({ "do": "tool", "path": path, "output": "" });
+        let house = House::new(kind, &Script::new());
+        // 会話の一時フォルダは、作業場所の外で、確かめずに書ける
+        let who = Ulid::from_number(house.who.0).to_string();
+        let outside = house
+            .root
+            .sky()
+            .join("scratch")
+            .join(who)
+            .join("秘密の置き場.txt");
+        house.set_script(
+            &kind
+                .begin(Script::new())
+                .with(tool("by-tool.txt"))
+                .with(tool(&outside.to_string_lossy()))
+                .with(json!({ "do": "wait", "file": "go" }))
+                .then("complete"),
+        );
+        let live = house.start();
+        house.say("一番の依頼");
+        house.wait_do("wait");
+        let work = house.at("work");
+        std::fs::write(work.join("by-command.txt"), "x").unwrap();
+        std::fs::write(work.join("committed.txt"), "x").unwrap();
+        git(&work, &["add", "committed.txt"]);
+        git(&work, &["commit", "-q", "-m", "during"]);
+        house.go("go");
+        done(&house, 1);
+        // 偽のCLIの記録と合図のファイルも作業フォルダにあるので、除いて見る
+        let kept = "SELECT group_concat(path, ' ') FROM (SELECT path FROM turn_files
+                    WHERE path NOT LIKE 'fake-%' AND path <> 'go' ORDER BY path)";
+        house.until(kept, ".. by-command.txt by-tool.txt committed.txt");
+
+        let to = match kind {
+            Kind::Claude => Kind::Codex,
+            _ => Kind::Claude,
+        };
+        live.kill();
+        read_secret(&house, 1, to);
+        house.sql("UPDATE meta SET crashed_at = NULL");
+        let _live = house.start();
+        let seen = check(&house, to);
+        assert_eq!(seen["leave_out"], json!([[1, 1]]), "{seen}");
+        assert_eq!(seen["outside"], json!(true), "{seen}");
+        let files = seen["files"].as_array().unwrap();
+        for name in ["by-command.txt", "by-tool.txt", "committed.txt"] {
+            assert!(files.contains(&json!(name)), "{seen}");
+        }
+        assert!(!seen.to_string().contains("秘密の置き場"), "{seen}");
+    });
 }

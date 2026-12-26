@@ -1,15 +1,17 @@
 //! 会話の開き方と、渡す文章。入力の文章は、そのまま渡す。前の応答が途中で終わっているか、「守ること」が変わって
 //! いれば、ACZからの文を前に添える。
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use acz_provider_traits::link::{Aside, EnvVars};
-use acz_rules::{ThreadId, wanted};
+use acz_rules::{ThreadId, TurnNo, wanted};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
 use acz_store::{Again, CutTurn, Reader, SentLetter, Session, SharedRow, TurnError, Ulid};
+use acz_workspace_git::{Reading, Snapshot};
 
 use super::env::pick;
 use super::handover::{self, Dropped, Work};
@@ -54,6 +56,8 @@ pub struct TalkScene {
     shared: Shared,
     reader: Mutex<Reader>,
     keys: Keys,
+    /// 送る前の作業フォルダの様子。Turnが終わったら、比べて捨てる
+    watched: Mutex<HashMap<(ThreadId, TurnNo), (Reading, Snapshot)>>,
 }
 
 /// `all` に重ねる。Windowsでは `Path` のように書かれているので、大文字と小文字は区別しない。
@@ -69,6 +73,7 @@ impl TalkScene {
             shared,
             reader: Mutex::new(reader),
             keys,
+            watched: Mutex::default(),
         }
     }
 
@@ -85,6 +90,23 @@ impl TalkScene {
             put(&mut all, &name, value);
         }
         EnvVars::new(all)
+    }
+
+    /// 送る前の作業フォルダの様子を控える。Gitで管理していないか、読めなければ、控えない
+    fn look(&self, who: ThreadId, turn: TurnNo, place: &Path) {
+        let managed = place.ancestors().any(|at| at.join(".git").exists());
+        let seen = managed
+            .then(|| Reading::open(&self.here.data.sky().join("push"), place).ok())
+            .flatten()
+            .and_then(|reading| {
+                let before = reading.snapshot().ok()?;
+                Some((reading, before))
+            });
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        match seen {
+            Some(seen) => watched.insert((who, turn), seen),
+            None => watched.remove(&(who, turn)),
+        };
     }
 }
 
@@ -235,6 +257,7 @@ impl Scene for TalkScene {
             Some(changed) => given.extend(rules::given(changed, true)),
             None => given.extend(rules::given(rules, false)),
         }
+        self.look(who, turn.turn, &cwd);
         Ok(Ready {
             open: OpenAs {
                 env: self.env(&names, self.here.given(who, &provider)),
@@ -257,6 +280,14 @@ impl Scene for TalkScene {
             shared,
             local,
         })
+    }
+
+    fn changed(&self, who: ThreadId, turn: TurnNo) -> Vec<String> {
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = watched.remove(&(who, turn));
+        drop(watched);
+        let changed = seen.and_then(|(reading, before)| reading.changed_since(&before).ok());
+        changed.unwrap_or_default()
     }
 
     fn opening(&self, who: ThreadId) -> Opening {
