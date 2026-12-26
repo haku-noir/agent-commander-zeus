@@ -46,7 +46,7 @@ fn answering_in_a_session(writer: &mut Writer) -> (Ulid, Token) {
 
 fn found(place: &Place, to: &str) -> crate::Switching {
     let reader = Reader::open(&place.root).unwrap();
-    reader.switch_check(A, to).unwrap().unwrap()
+    reader.switch_check(A, to, &[]).unwrap().unwrap()
 }
 
 /// 上限で中断したTurnは、替えると「再開」の入力が一度だけできる。同じプロバイダのままなら、できない

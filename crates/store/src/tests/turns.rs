@@ -15,6 +15,7 @@ mod actors;
 mod agents;
 mod asks;
 mod checks;
+mod clearance;
 mod erased;
 mod freeze;
 mod grants;

@@ -272,7 +272,7 @@ pub(super) fn current(conn: &Connection, who: &str) -> Result<Option<String>, Tu
     Ok(read.query_row([who], |row| row.get(0)).optional()?)
 }
 
-fn user_actor(conn: &Connection) -> Result<Option<String>, TurnError> {
+pub(super) fn user_actor(conn: &Connection) -> Result<Option<String>, TurnError> {
     let value = screen::setting(conn, "user_actor")?;
     let value = value.and_then(|value| serde_json::from_str::<Option<String>>(&value).ok());
     Ok(value.flatten().filter(|actor| actor_id(actor).is_some()))

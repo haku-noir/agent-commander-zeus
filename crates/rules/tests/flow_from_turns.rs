@@ -71,7 +71,7 @@ impl World {
         let ok = |no: &TurnNo| {
             self.talk.items[no].iter().all(|i| match i {
                 Item::Source(kept) => kept.usable().allows(to),
-                Item::Written { .. } => unreachable!(),
+                Item::Written { .. } | Item::Carried { .. } => unreachable!(),
             })
         };
         // 会話に入っていたTurnの、そのまた会話に入っていたものまで含める

@@ -12,13 +12,13 @@
 use std::collections::BTreeMap;
 
 use acz_rules::{
-    BrokenFlow, CanGive, Item, Kept, Provider, Sending, SwitchCheck, ThreadFlow, ThreadId,
-    TurnFlow, TurnNo, TurnSet, Values, Visibility, Written, combine, compute,
+    BrokenFlow, CanGive, CarriedOf, Clearance, Item, Kept, Provider, Sending, SwitchCheck,
+    ThreadFlow, ThreadId, TurnFlow, TurnNo, TurnSet, Values, Visibility, Written, combine, compute,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::ai::{Access, AiValue};
-use crate::{StoreError, Ulid, digest};
+use crate::{StoreError, Ulid, clearances, digest};
 
 fn access(value: Access) -> acz_rules::Access {
     match value {
@@ -53,7 +53,7 @@ fn read(text: Option<String>) -> Option<Visibility> {
 }
 
 /// 規則の側の番号。ACZの作った形でなければ、照合値から作る。計算の中で見分けるだけで、保存しない
-fn thread_id(text: &str) -> ThreadId {
+pub(crate) fn thread_id(text: &str) -> ThreadId {
     let made = |_| {
         let digest = digest::of(text.as_bytes());
         let half: [u8; 16] = std::array::from_fn(|at| digest[at]);
@@ -68,6 +68,8 @@ type At = (ThreadId, TurnNo);
 #[derive(Clone)]
 enum Read {
     Source(Kept),
+    /// 同じ会話のTurnを指す参照に写した値。元は、並べて積む `Written` でもたどれる
+    Carried(Visibility, TurnSet),
     Written {
         at: At,
         /// `None` は、そのTurnのすべて
@@ -108,9 +110,10 @@ impl Computed {
         let mut reads = inputs(conn, &messages)?;
         given(conn, &messages, &mut reads)?;
         let mut flows = flows(conn, &reads)?;
+        let cleared = clearances::active(conn)?;
         // 記録の食い違った会話は外す。どこにも送れないものになり、そこから届いたものも、元をたどれない
         let values = loop {
-            match compute(&flows, &[]) {
+            match compute(&flows, &cleared) {
                 Ok(values) => break values,
                 Err(
                     BrokenFlow::DuplicateThread(id)
@@ -198,6 +201,15 @@ impl Computed {
 }
 
 impl Computed {
+    /// 利用者がこのTurnを許したとしたら、の計算にする。保存はしない
+    pub(crate) fn allow(&mut self, thread: ThreadId, to: &str, turns: TurnSet) {
+        self.values.allow(Clearance {
+            thread,
+            provider: Provider(to.into()),
+            turns,
+        });
+    }
+
     /// これまでの会話を、このプロバイダに渡せるか。`left_out` は、もう抜いてあるTurn
     pub(crate) fn check(&self, who: ThreadId, to: &str, left_out: &TurnSet) -> Option<SwitchCheck> {
         self.values
@@ -343,7 +355,12 @@ fn given(
             // ACZの中のものは、元のTurnから分かる。確かめた値もあれば、両方を使う
             (_, Some(_)) | (None, _) if own.enforced().is_none() => {}
             // 確かめたことのない参照は、どこにも送れない
-            _ => reads.all.push(Read::Source(own)),
+            _ => reads.all.push(
+                match reference.as_deref().and_then(|one| turns_of(one, at.0)) {
+                    Some(turns) if own.enforced().is_some() => Read::Carried(own.usable(), turns),
+                    _ => Read::Source(own),
+                },
+            ),
         }
         reads.all.extend(inside.into_iter().flatten());
         reads.upto.push(reads.all.len());
@@ -372,6 +389,16 @@ fn acz(reference: &str) -> Option<Inside<'_>> {
             let (first, end): (u64, u64) = (first.parse().ok()?, end.parse().ok()?);
             // 広すぎる範囲は、たどらずに、確かめた値だけを使う
             (end.checked_sub(first)? < 1000).then_some(Inside::Turns(thread, first, end))
+        }
+        _ => None,
+    }
+}
+
+/// この会話のTurnを指す参照なら、その範囲
+fn turns_of(reference: &str, here: ThreadId) -> Option<TurnSet> {
+    match acz(reference)? {
+        Inside::Turns(thread, first, end) if thread_id(thread) == here => {
+            Some(TurnSet::from_ranges([(TurnNo(first), TurnNo(end))]))
         }
         _ => None,
     }
@@ -443,22 +470,28 @@ fn flows(conn: &Connection, reads: &BTreeMap<At, Reads>) -> Result<Vec<ThreadFlo
         let end = read(row.get(2)?);
         let start = match (read(row.get(6)?).or_else(|| end.clone()), order) {
             // 送ったのに値がなければ、確かめたことがない
-            (None, Some(_)) => Kept::default(),
-            (None, None) => Kept::new(None, Some(Visibility::open())),
-            (value, _) => Kept::new(None, value),
+            (None, Some(_)) => Item::Source(Kept::default()),
+            (None, None) => Item::Source(Kept::new(None, Some(Visibility::open()))),
+            (Some(value), _) => stored(value),
         };
-        let mut items = vec![Item::Source(start)];
+        let mut items = vec![start];
         for one in reads.get(&(id, no)).map_or(&[][..], |reads| &reads.all) {
             items.push(match one.clone() {
                 Read::Source(kept) => Item::Source(kept),
+                Read::Carried(value, turns) => Item::Carried {
+                    value,
+                    of: CarriedOf::Turns(turns),
+                },
                 Read::Written { at, rows, last } => Item::Written {
                     from: resolve(&upto, at, rows),
                     last,
                 },
             });
         }
-        let end = end.unwrap_or_else(Visibility::open);
-        items.push(Item::Source(Kept::new(None, Some(end))));
+        items.push(match end {
+            Some(value) => stored(value),
+            None => Item::Source(Kept::new(None, Some(Visibility::open()))),
+        });
         flow.turns.push(TurnFlow {
             no,
             sending,
@@ -467,6 +500,12 @@ fn flows(conn: &Connection, reads: &BTreeMap<At, Reads>) -> Result<Vec<ThreadFlo
         });
     }
     Ok(threads.into_values().collect())
+}
+
+/// 保存したTurnの値。会話に入っていた前のTurnと、読んだものの値の写し
+fn stored(value: Visibility) -> Item {
+    let of = CarriedOf::Stored;
+    Item::Carried { value, of }
 }
 
 /// 番号の範囲の列（`turns.included` と `threads.left_out` の書き方）
@@ -496,6 +535,7 @@ fn tighten(
     if (Some(&start), Some(&end)) == (old_start.as_ref(), old_end.as_ref()) {
         return Ok(());
     }
+    clearances::end_if_newly_denied(conn, thread, turn, old_end.as_ref(), &end)?;
     let sql = "UPDATE turns SET ai_start = ?3, ai = ?4 WHERE thread_id = ?1 AND number = ?2";
     let (start, end) = (from_rules(&start), from_rules(&end));
     conn.prepare_cached(sql)?
@@ -555,7 +595,11 @@ pub(crate) fn opened(
     let mut find = conn.prepare_cached(sql)?;
     let start = find.query_row(params![thread, turn], |row| Ok(read(row.get(0)?)));
     match start.optional()?.flatten() {
-        Some(start) => tighten(conn, (thread, turn), &start, &combine(all)),
+        Some(start) => {
+            // 保存した値が前から送れないTurnでも、足したものが送れなければ、利用者の見ていないもの
+            clearances::end_if_newly_denied(conn, thread, turn, None, &combine(all))?;
+            tighten(conn, (thread, turn), &start, &combine(all))
+        }
         // まだ送っていないTurnでは、送るときに合わせる。送ったのに値がなければ、もうどこにも送れない
         None => Ok(()),
     }
