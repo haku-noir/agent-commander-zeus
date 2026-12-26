@@ -4,9 +4,24 @@ export interface Hold { reason: string; peer: string | null; until: string | nul
 export interface Link { now: "idle" | "answering" | "stopping" | "closing"; kept: string | null; running: number | null }
 
 export interface Talk {
-  id: string; title: string | null; workspace: string; provider: string | null; model: string | null; effort: string | null;
-  created_at: string; archived_at: string | null; last_at: string | null;
-  sent: number | null; waiting: number; unknown: number; holds: Hold[]; link: Link | null;
+  id: string; title: string | null; workspace: string; profile: string; provider: string | null; model: string | null; effort: string | null;
+  rev: number; created_at: string; archived_at: string | null; last_at: string | null; answered_at: string | null;
+  sent: number | null; waiting: number; unknown: number; approvals: number; holds: Hold[]; link: Link | null;
+  /** WMHにつないでいなければ、欄ごとない。 */
+  actor?: { ref: string; name: string } | null;
+  registering?: { name: string; state: string; code: string | null; message: string | null; trouble: string | null } | null;
+}
+
+export interface Profile { id: string; name: string; archived: boolean; run: { provider?: string | null; model?: string | null; effort?: string | null } }
+
+export interface Given {
+  how: "given" | "omitted" | "opened"; section: string | null; ref: string | null; title: string | null; range: string | null;
+  bytes: number | null; count: number; reason: string | null; text: string | null;
+}
+
+export interface TurnDetail {
+  items: Given[]; files: string[];
+  usage: { provider: string; model: string | null; input: number | null; cached: number | null; output: number | null }[];
 }
 
 export interface Input { id: string; kind: string; body: string | null; from_thread: string | null; steer: string | null; withdrawn: boolean }
@@ -56,7 +71,7 @@ export interface Work {
 }
 
 export interface Server {
-  version: string; providers: string[]; started: string; approval_mode: string; auto_resume: boolean;
+  version: string; generation: string; connected: { wmh: boolean; kbp: boolean }; providers: string[]; started: string; approval_mode: string; auto_resume: boolean;
   push: { broker: boolean; hook: boolean; grant_seconds: number }; withheld: { name: string; why: string }[];
 }
 

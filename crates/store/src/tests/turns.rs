@@ -16,6 +16,7 @@ mod agents;
 mod asks;
 mod checks;
 mod clearance;
+mod detail;
 mod erased;
 mod follow;
 mod freeze;

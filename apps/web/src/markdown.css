@@ -1,36 +1,12 @@
-/* Markdownの表示の見た目。`MarkdownView.tsx` を使う画面が読み込む。 */
-
-:root {
-  --surface: #ffffff;
-  --surface-2: #eff1f5;
-  --border: #e3e6ec;
-  --text: #1b2130;
-  --muted: #667085;
-  --accent: #4338ca;
-  --accent-soft: #eceafc;
-  --warn: #b45309;
-  --warn-soft: #fff7e8;
-  --radius: 8px;
-}
-
-:root[data-theme="dark"] {
-  --surface: #1b1f26;
-  --surface-2: #232832;
-  --border: #303745;
-  --text: #e4e8ef;
-  --muted: #98a2b3;
-  --accent: #8e97ff;
-  --accent-soft: #2a2e52;
-  --warn: #e3b566;
-  --warn-soft: #2e2818;
-}
+/* Markdownの表示の見た目。`MarkdownView.tsx` を使う画面が読み込む。色は `colors.css` の名前だけを使う。 */
+@import "./colors.css";
 
 /* ---- Markdown ---- */
 
 .md-toggle {
   display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
   overflow: hidden;
 }
 
@@ -40,12 +16,12 @@
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 0.7rem;
+  font-size: 12px;
   cursor: pointer;
 }
 
 .md-toggle button[aria-pressed="true"] {
-  background: var(--surface-2);
+  background: var(--pick);
   color: var(--text);
 }
 
@@ -65,7 +41,10 @@
 
 .md {
   min-width: 0;
+  max-width: 46em;
   overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.75;
 }
 
 .md > :first-child {
@@ -102,38 +81,27 @@
   letter-spacing: 0;
 }
 
+/* 会話の中の見出しは、大きくしない */
 .md-h1 {
-  font-size: 1.2rem;
-}
-
-.md-h2 {
-  font-size: 1.1rem;
-}
-
-.md-h3 {
-  font-size: 1rem;
-}
-
-.md-h4,
-.md-h5,
-.md-h6 {
-  font-size: 0.9rem;
+  font-size: 1.1em;
 }
 
 .md blockquote {
   padding: 2px 12px;
-  border-left: 3px solid var(--border);
+  border-left: 3px solid var(--line);
   color: var(--muted);
 }
 
 .md hr {
   border: 0;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line);
   margin: 12px 0;
 }
 
 .md a {
-  color: var(--accent);
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .md-inline-code,
@@ -146,7 +114,7 @@
 .md-inline-code {
   padding: 1px 4px;
   border-radius: 4px;
-  background: var(--surface-2);
+  background: var(--code);
 }
 
 .md-code,
@@ -157,8 +125,8 @@
 }
 
 .md-code {
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  border-radius: 4px;
   overflow: hidden;
 }
 
@@ -166,26 +134,26 @@
   display: flex;
   justify-content: space-between;
   padding: 2px 8px;
-  background: var(--surface-2);
+  background: var(--code);
   color: var(--muted);
-  font-size: 0.72rem;
+  font-size: 12px;
 }
 
 .mm-scroll {
   overflow: auto;
   max-height: 75vh;
-  background: var(--surface);
+  background: var(--bg);
 }
 
 .mm-scroll svg { display: block; margin: auto; }
 
 .mm-scroll text { fill: var(--text); font: 13px system-ui, sans-serif; text-anchor: middle; }
 
-.mm-node { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+.mm-node { fill: var(--code); stroke: var(--muted); stroke-width: 1.5; }
 
-.mm-detail { fill: none; stroke: var(--accent); }
+.mm-detail { fill: none; stroke: var(--muted); }
 
-.mm-note { fill: var(--warn-soft); stroke: var(--warn); }
+.mm-note { fill: var(--side); stroke: var(--muted); }
 
 .mm-frame { fill: none; stroke: var(--muted); stroke-dasharray: 5 3; }
 
@@ -197,7 +165,7 @@
 
 .mm-dash { stroke-dasharray: 5 4; }
 
-.mm-bg { fill: var(--surface); }
+.mm-bg { fill: var(--bg); }
 
 .mm-help { padding: 6px 8px; color: var(--muted); font-size: 0.85em; }
 
@@ -226,12 +194,12 @@
 .md th,
 .md td {
   padding: 4px 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   vertical-align: top;
 }
 
 .md th {
-  background: var(--surface-2);
+  background: var(--code);
 }
 
 legend .md p {

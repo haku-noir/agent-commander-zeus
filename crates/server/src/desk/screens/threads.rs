@@ -252,6 +252,9 @@ fn written<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Option<String>>,
 struct Change {
     operation: String,
     title: Option<String>,
+    /// 題を書くときは要る。見ていた会話の更新番号と、DBの世代
+    rev: Option<i64>,
+    generation: Option<String>,
     /// 最初の入力を送るまで。
     provider: Option<String>,
     /// 次の応答から効く。
@@ -270,6 +273,8 @@ async fn change(
     let mut input = json!({ "thread": thread });
     let written = [
         ("title", ask.title.clone().map(Value::from)),
+        ("rev", ask.rev.map(Value::from)),
+        ("generation", ask.generation.clone().map(Value::from)),
         ("provider", ask.provider.clone().map(Value::from)),
         ("model", ask.model.clone().map(Value::from)),
         ("effort", ask.effort.clone().map(Value::from)),
@@ -283,11 +288,20 @@ async fn change(
     if ask.title.is_some() && title.is_none() {
         return Err(Refused::invalid("題が空"));
     }
+    let form = ask.generation.as_deref();
+    let form = form.map(|text| number(text, "世代")).transpose()?;
+    let seen = ask.rev.zip(form);
+    if title.is_some() && seen.is_none() {
+        return Err(Refused::invalid(
+            "題を直すには、`rev` と `generation` が要る",
+        ));
+    }
     let word = |given: Option<Option<String>>, what| {
         let given = given.map(|given| short(given.as_deref(), what));
         given.transpose()
     };
     let change = ThreadChange {
+        seen,
         title,
         title_if_none: None,
         provider: ask.provider.map(provider).transpose()?,

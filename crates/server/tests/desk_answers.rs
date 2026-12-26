@@ -327,15 +327,23 @@ fn without_its_cli_a_talk_stops_and_keeps_its_input() {
     });
 }
 
+/// 題を直すときに付ける、今の更新番号と世代。
+fn seen(house: &House) -> (Value, Value) {
+    let rev = house.get(&house.thread(""))["rev"].clone();
+    (rev, house.get("/api/v1/state")["generation"].clone())
+}
+
 /// 手で付けた題は、最初の発言でも変わらない。付けられない題は断る
 #[test]
 fn a_title_given_by_hand_stays() {
     let kind = Kind::Claude;
     let house = House::new(kind, &kind.begin(Script::new()).then("complete"));
     let _live = house.start();
+    let (rev, form) = seen(&house);
     let name = |house: &House, what: Value| {
         let mut body = what;
         body["operation"] = json!(new_operation());
+        (body["rev"], body["generation"]) = (rev.clone(), form.clone());
         house.change("PATCH", &house.thread(""), &body).status
     };
     assert_eq!(name(&house, json!({ "title": "  手で付けた題  " })), 200);
@@ -388,9 +396,11 @@ fn an_archived_talk_can_only_be_read() {
     house.say("一番");
     house.until(STATES, "completed");
     house.sql("UPDATE threads SET archived_at = '2026-01-01T00:00:00.000Z'");
+    let (rev, form) = seen(&house);
+    let title = json!({ "title": "x", "rev": rev, "generation": form });
     for (method, path, mut body) in [
         ("POST", house.thread("inputs"), json!({ "text": "二番" })),
-        ("PATCH", house.thread(""), json!({ "title": "x" })),
+        ("PATCH", house.thread(""), title),
     ] {
         body["operation"] = json!(new_operation());
         let told = house.change(method, &path, &body);
