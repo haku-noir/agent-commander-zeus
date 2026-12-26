@@ -12,61 +12,210 @@ use super::names::{id, number};
 use super::read::{full, rows};
 use super::{Answer, Ask, ChangeError, Standing, TurnError, With, step, with};
 use crate::db::{WriteTx, Writer};
-use crate::{Applied, Item, Operation, StoreError};
+use crate::{Applied, Item, Operation, StoreError, Ulid};
 
 /// Sessionを終えたわけ
 const WHY: &str = "巻き戻した";
 
+/// 巻き戻しの前に見たもの。行うときに、そのまま渡す。今と違えば、何も変えずに断る
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindSeen {
+    /// 会話の更新番号と、DBの世代
+    pub rev: i64,
+    pub generation: Ulid,
+    /// 取り消すTurn
+    pub turns: Vec<u64>,
+    /// もう一度届ける、元の入力
+    pub again: Vec<String>,
+    /// 取り下げる、待ちの入力と、相手がまだ読んでいないメッセージ
+    pub withdrawn: Vec<String>,
+}
+
+/// 巻き戻しで動くもの一つ
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    /// 入力かメッセージの番号
+    pub id: String,
+    pub kind: String,
+    /// 相手の会話
+    pub peer: Option<String>,
+}
+
+/// 巻き戻しで変えたもの
+pub(super) struct Undone {
+    pub items: Vec<Item>,
+    pub seen: RewindSeen,
+    /// もう一度届けるもの。元の順で、番号は元の入力
+    pub again: Vec<Moved>,
+    /// 取り下げた待ちの入力
+    pub withdrawn: Vec<Moved>,
+    /// 取り下げた、相手がまだ読んでいないもの
+    pub called_off: Vec<Moved>,
+    /// 取り下げた許可と問いの、種類と数
+    pub approvals: Vec<(String, u64)>,
+}
+
+/// 下読みを、確定させずに終える
+enum Rehearse {
+    Stop,
+    Failed(ChangeError),
+}
+
+impl From<StoreError> for Rehearse {
+    fn from(error: StoreError) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 impl Writer {
-    /// `to` より後に応答したTurnを取り消し済みにする。利用者だけの操作。戻した会話は止まるので、利用者が
-    /// 確かめて再開する
+    /// `to` より後に応答したTurnを取り消し済みにする。利用者だけの操作。戻した会話の待ちの入力は、利用者が確かめて
+    /// 再開するまで送らない。`seen` があれば、見たものと同じときだけ行う
     pub fn rewind(
         &mut self,
         operation: &Operation<'_>,
         who: ThreadId,
         to: TurnNo,
+        seen: Option<&RewindSeen>,
     ) -> Result<Applied, ChangeError> {
-        self.apply(operation, |tx| {
-            let me = &id(who.0);
-            match with::standing(tx.conn(), me)? {
-                Standing::Open => {}
-                Standing::Archived => return Err(ChangeError::Closed),
-                Standing::Erased => return Err(ChangeError::NotThere("会話")),
-            }
-            // 続きの会話は、ここまでの現在地を引き継いでいる。前を取り消すと、引き継いだものと合わなくなる
-            let sql = "SELECT 1 FROM threads WHERE id = ?1 AND continued_by IS NOT NULL";
-            if exists(tx.conn(), sql, [me])? {
-                return Err(ChangeError::Blocked(
-                    "担当を続けたか替えた前の会話は、巻き戻せない",
-                ));
-            }
-            let undone = undone_by(tx.conn(), me, to)?;
-            let turns = json!(undone).to_string();
-            let sql = "SELECT 1 FROM approvals WHERE thread_id = ?1 AND kind = 'push'
-                       AND send_state = 'sending' AND turn IN (SELECT value FROM json_each(?2))";
-            if exists(tx.conn(), sql, [me, &turns])? {
-                return Err(ChangeError::Blocked(
-                    "取り消すTurnのpushを送っている途中。終わってから巻き戻す",
-                ));
-            }
-            let ties = ties(tx.conn(), who, &turns)?;
-            let ask = Ask::Op(who, Op::Rewind { to, ties });
-            let mut items = changed(step(tx, ask, &With::default())?);
-
-            let at = tx.now();
-            let sql = "UPDATE approvals SET state = 'withdrawn', decided_at = ?3
-                       WHERE thread_id = ?1 AND state = 'waiting'
-                       AND turn IN (SELECT value FROM json_each(?2))";
-            run(tx, sql, params![me, turns, at])?;
-            call_off(tx, who, &turns, &mut items)?;
-            // プロバイダの会話には、取り消した分が残っている。次は、新しいSessionに、残った分を渡して始める
-            let sql = "UPDATE sessions SET ended_at = ?2, end_reason = ?3, pid = NULL,
-                              pid_started = NULL
-                       WHERE thread_id = ?1 AND ended_at IS NULL";
-            run(tx, sql, params![me, at, WHY])?;
-            Ok(items)
-        })
+        self.apply(operation, |tx| Ok(undo(tx, who, to, seen)?.items))
     }
+
+    /// 下読み。断るなら、会話を止めてCLIを閉じる前に断る。もう行っていれば、そのときの結果
+    pub fn rehearse_rewind(
+        &mut self,
+        operation: &Operation<'_>,
+        who: ThreadId,
+        to: TurnNo,
+        seen: &RewindSeen,
+    ) -> Result<Option<Vec<Item>>, ChangeError> {
+        let done = self.apply(operation, |tx| {
+            undo(tx, who, to, Some(seen)).map_err(Rehearse::Failed)?;
+            Err(Rehearse::Stop)
+        });
+        match done {
+            Ok(Applied::First(items) | Applied::Again(items)) => Ok(Some(items)),
+            Err(Rehearse::Stop) => Ok(None),
+            Err(Rehearse::Failed(why)) => Err(why),
+        }
+    }
+}
+
+/// 巻き戻しの本体。行うのも、下読みも、前に見る答えも、これで決める
+pub(super) fn undo(
+    tx: &mut WriteTx<'_>,
+    who: ThreadId,
+    to: TurnNo,
+    seen: Option<&RewindSeen>,
+) -> Result<Undone, ChangeError> {
+    let me = &id(who.0);
+    match with::standing(tx.conn(), me)? {
+        Standing::Open => {}
+        Standing::Archived => return Err(ChangeError::Closed),
+        Standing::Erased => return Err(ChangeError::NotThere("会話")),
+    }
+    // 続きの会話は、ここまでの現在地を引き継いでいる。前を取り消すと、引き継いだものと合わなくなる
+    let sql = "SELECT 1 FROM threads WHERE id = ?1 AND continued_by IS NOT NULL";
+    if exists(tx.conn(), sql, [me])? {
+        return Err(ChangeError::Blocked(
+            "担当を続けたか替えた前の会話は、巻き戻せない",
+        ));
+    }
+    let undone = undone_by(tx.conn(), me, to)?;
+    let turns = json!(undone).to_string();
+    let sql = "SELECT 1 FROM approvals WHERE thread_id = ?1 AND kind = 'push'
+               AND send_state = 'sending' AND turn IN (SELECT value FROM json_each(?2))";
+    if exists(tx.conn(), sql, [me, &turns])? {
+        return Err(ChangeError::Blocked(
+            "取り消すTurnのpushを送っている途中。終わってから巻き戻す",
+        ));
+    }
+
+    // 変える前に覚える
+    let sql = "SELECT rev FROM threads WHERE id = ?1";
+    let rev: i64 = one(tx.conn(), sql, [me])?;
+    let generation = crate::db::generation(tx.conn())?;
+    let sql = "SELECT ifnull(max(number), 0) FROM turns WHERE thread_id = ?1";
+    let last: i64 = one(tx.conn(), sql, [me])?;
+    let sql = "SELECT i.id FROM turn_inputs AS i
+               JOIN turns AS t ON t.thread_id = i.thread_id AND t.number = i.turn
+               WHERE i.thread_id = ?1 AND t.state = 'waiting' AND i.withdrawn_at IS NULL";
+    let waiting: Vec<String> = rows(tx.conn(), sql, [me], |row| row.get(0))?;
+    let sql = "SELECT kind, count(*) FROM approvals WHERE thread_id = ?1 AND state = 'waiting'
+               AND turn IN (SELECT value FROM json_each(?2)) GROUP BY kind ORDER BY kind";
+    let approvals = rows(tx.conn(), sql, [me, &turns], |row| {
+        Ok((row.get(0)?, row.get::<_, i64>(1)?.cast_unsigned()))
+    })?;
+
+    let ties = ties(tx.conn(), who, &turns)?;
+    let ask = Ask::Op(who, Op::Rewind { to, ties });
+    let mut items = changed(step(tx, ask, &With::default())?);
+
+    let at = tx.now();
+    let sql = "UPDATE approvals SET state = 'withdrawn', decided_at = ?3
+               WHERE thread_id = ?1 AND state = 'waiting'
+               AND turn IN (SELECT value FROM json_each(?2))";
+    run(tx, sql, params![me, turns, at])?;
+    let called_off = call_off(tx, who, &turns, &mut items)?;
+    // プロバイダの会話には、取り消した分が残っている。次は、新しいSessionに、残った分を渡して始める
+    let sql = "UPDATE sessions SET ended_at = ?2, end_reason = ?3, pid = NULL,
+                      pid_started = NULL
+               WHERE thread_id = ?1 AND ended_at IS NULL";
+    run(tx, sql, params![me, at, WHY])?;
+
+    let sql = "SELECT id, kind, from_thread FROM turn_inputs
+               WHERE id IN (SELECT value FROM json_each(?1)) AND withdrawn_at IS NOT NULL
+               ORDER BY id";
+    let withdrawn = moved(tx.conn(), sql, [json!(waiting).to_string()])?;
+    let sql = "SELECT resent_from, kind, from_thread FROM turn_inputs
+               WHERE thread_id = ?1 AND turn > ?2 AND resent_from IS NOT NULL ORDER BY turn, id";
+    let again = moved(tx.conn(), sql, params![me, last])?;
+
+    let ids = |moved: &[Moved]| moved.iter().map(|one| one.id.clone()).collect::<Vec<_>>();
+    let mut gone = ids(&withdrawn);
+    gone.extend(ids(&called_off));
+    let now = RewindSeen {
+        rev,
+        generation,
+        turns: undone,
+        again: ids(&again),
+        withdrawn: gone,
+    };
+    // 見た後に、動くものが変わっていたら、何も変えない（保存ごと戻る）
+    if seen.is_some_and(|seen| *seen != now) {
+        return Err(ChangeError::Stale);
+    }
+    Ok(Undone {
+        items,
+        seen: now,
+        again,
+        withdrawn,
+        called_off,
+        approvals,
+    })
+}
+
+fn one<T: rusqlite::types::FromSql>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<T, TurnError> {
+    let mut read = conn.prepare_cached(sql)?;
+    Ok(read.query_row(params, |row| row.get(0))?)
+}
+
+/// 番号、種類、相手の会話の3列を読む
+fn moved(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<Moved>, TurnError> {
+    rows(conn, sql, params, |row| {
+        Ok(Moved {
+            id: row.get(0)?,
+            kind: row.get(1)?,
+            peer: row.get(2)?,
+        })
+    })
 }
 
 fn exists(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> Result<bool, TurnError> {
@@ -246,7 +395,7 @@ fn tie(me: &str, found: &Found) -> Result<Tie, TurnError> {
 #[derive(Debug)]
 pub(crate) struct Unread {
     pub message: String,
-    pub notice: bool,
+    pub kind: String,
     /// 受け手と、その待ちの入力
     pub to: String,
     pub turn: u64,
@@ -254,7 +403,7 @@ pub(crate) struct Unread {
 }
 
 fn unread(conn: &Connection, me: &str, turns: &str) -> Result<Vec<Unread>, TurnError> {
-    let sql = "SELECT m.id, m.kind = 'notice', m.to_thread, i.turn, i.id FROM messages AS m
+    let sql = "SELECT m.id, m.kind, m.to_thread, i.turn, i.id FROM messages AS m
                JOIN turn_inputs AS i ON i.message_id = m.id AND i.thread_id = m.to_thread
                    AND i.kind = m.kind AND i.withdrawn_at IS NULL
                JOIN turns AS t ON t.thread_id = i.thread_id AND t.number = i.turn
@@ -269,7 +418,7 @@ fn unread(conn: &Connection, me: &str, turns: &str) -> Result<Vec<Unread>, TurnE
     rows(conn, sql, params![me, turns], |row| {
         Ok(Unread {
             message: row.get(0)?,
-            notice: row.get(1)?,
+            kind: row.get(1)?,
             to: row.get(2)?,
             turn: row.get::<_, i64>(3)?.cast_unsigned(),
             input: row.get(4)?,
@@ -283,9 +432,15 @@ fn call_off(
     who: ThreadId,
     turns: &str,
     items: &mut Vec<Item>,
-) -> Result<(), ChangeError> {
+) -> Result<Vec<Moved>, ChangeError> {
+    let mut called_off = Vec::new();
     for one in unread(tx.conn(), &id(who.0), turns)? {
-        let ask = if one.notice {
+        called_off.push(Moved {
+            id: one.message.clone(),
+            kind: one.kind.clone(),
+            peer: Some(one.to.clone()),
+        });
+        let ask = if one.kind == "notice" {
             let to = ThreadId(number(&one.to)?);
             let input = InputId(number(&one.input)?);
             let by = Withdrawer::Thread(who);
@@ -300,5 +455,5 @@ fn call_off(
             }
         }
     }
-    Ok(())
+    Ok(called_off)
 }

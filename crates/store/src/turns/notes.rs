@@ -218,6 +218,12 @@ fn current(conn: &Connection, me: &str) -> Result<Stored, TurnError> {
     Ok(found.unwrap_or_else(Stored::unwritten))
 }
 
+/// 今の版の番号と、項目の数
+pub(super) fn shown(conn: &Connection, me: &str) -> Result<(i64, usize), TurnError> {
+    let now = current(conn, me)?;
+    Ok((now.version, now.note.items().len()))
+}
+
 /// 会話に渡す版
 pub(super) struct Newest {
     pub note: Note,
