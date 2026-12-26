@@ -16,6 +16,7 @@ use rusqlite::{OptionalExtension, Params, params};
 use serde_json::json;
 
 use super::names::{self, id};
+use super::succeed::LINE;
 use super::with::{self, checked};
 use super::{Checked, Mismatch, Notice, Removal, Reply, TurnError, With, port, time};
 use crate::db::WriteTx;
@@ -690,6 +691,12 @@ impl Saver<'_, '_> {
         };
         self.one("片付けるThread", sql, params![me, self.now])?;
         self.withdraw_approvals(me, None)?;
+        // 続きをしていた仕事も終わるので、前の会話に残る問いも、答えの届く先がない
+        let sql = format!(
+            "{LINE} UPDATE approvals SET state = 'withdrawn', decided_at = ?2
+             WHERE kind = 'ask' AND state = 'waiting' AND thread_id IN (SELECT id FROM line)"
+        );
+        self.run(&sql, params![me, self.now])?;
         // 答えを待つ対象を終え、担当を空ける（7章）
         for sql in [
             "UPDATE awaited SET ended_at = ?2 WHERE thread_id = ?1 AND ended_at IS NULL",

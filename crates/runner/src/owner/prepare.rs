@@ -502,7 +502,10 @@ impl Owner {
             _keep: keep,
         });
         let resumed = session.as_ref().is_some_and(|s| s.name.is_some());
-        self.shared.gate.hear(self.who, Heard::Opened { resumed });
+        let open = &ready.open;
+        self.shared
+            .gate
+            .hear(self.who, Heard::Opened { resumed, open });
         let me = self.me.clone();
         let relay = move || {
             for signal in signals {

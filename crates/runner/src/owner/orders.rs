@@ -219,6 +219,14 @@ impl Owner {
         Ok(())
     }
 
+    /// 担当を、ほかの会話へ移す。止めた後に頼まれるので、応答が終わりしだい閉じる。
+    pub(super) fn on_let_go(&mut self) {
+        self.drop_reopening();
+        // 開いている途中のものも、開いたら閉じる
+        self.letting_go = self.live.is_some() || self.prep.is_some();
+        self.show_link();
+    }
+
     // ── 差し込み ──
 
     /// 差し込めなければ、同じ操作IDで、待ちに入れる。どちらかで必ず一度だけ残る。

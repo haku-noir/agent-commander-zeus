@@ -216,7 +216,7 @@ impl World {
                  ('{DIR}', 'wmh:actor/01QAP32P707WWXBGT8WPVST1Q8', '{start}', NULL),
                  ('{LEAD}', 'wmh:actor/01QAP34GT0EBFWZC64E2P2AQ6Y', '{start}', NULL),
                  ('{WORK}', 'wmh:actor/01QAP36BD0GTZ9MNBP5MRPMC16', '{start}', NULL);
-             INSERT INTO notes VALUES ('{LEAD}', 1, json('{{\"last\":1,\"goal\":[{{\"id\":1,
+             INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at) VALUES ('{LEAD}', 1, json('{{\"last\":1,\"goal\":[{{\"id\":1,
                  \"text\":\"撮影日の読み取りと一覧の並べ替えを分けて進める\"}}]}}'), 'user', NULL, NULL, 0, '{start}')"
         ));
     }

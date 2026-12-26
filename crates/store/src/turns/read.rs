@@ -14,6 +14,7 @@ use acz_rules::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::names::{self, id, number, unknown};
+use super::succeed::LINE;
 use super::{Mismatch, Past, TurnError, Want};
 use crate::StoreError;
 
@@ -250,12 +251,17 @@ fn counts(conn: &Connection) -> Result<Vec<(Pair, u32)>, TurnError> {
     found.into_iter().map(pair).collect()
 }
 
-/// 利用者の答えを待っているか：答えのないWMHの問いか、許可待ち
+/// 利用者の答えを待っているか：答えのないWMHの問いか、許可待ち。続きをしている会話なら、前の会話で尋ねたことの答えも
+/// 待っている
 fn asking(conn: &Connection, who: ThreadId) -> Result<bool, TurnError> {
-    let sql = "SELECT EXISTS (SELECT 1 FROM approvals WHERE thread_id = ?1 AND state = 'waiting')
-               OR EXISTS (SELECT 1 FROM awaited WHERE thread_id = ?1 AND ended_at IS NULL
-                          AND target_ref GLOB 'wmh:question/*')";
-    let mut found = conn.prepare_cached(sql)?;
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM approvals WHERE thread_id = ?1 AND state = 'waiting')
+         OR EXISTS (SELECT 1 FROM awaited WHERE thread_id = ?1 AND ended_at IS NULL
+                    AND target_ref GLOB 'wmh:question/*')
+         OR EXISTS ({LINE} SELECT 1 FROM line JOIN approvals ON thread_id = line.id
+                    WHERE state = 'waiting' AND kind = 'ask')"
+    );
+    let mut found = conn.prepare_cached(&sql)?;
     Ok(found.query_row([id(who.0)], |row| row.get(0))?)
 }
 

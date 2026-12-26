@@ -4,6 +4,8 @@ use acz_provider_traits::link::{Ask, Item};
 use acz_rules::ThreadId;
 use acz_store::ApprovalKind;
 
+use crate::OpenAs;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ruling {
     Allow,
@@ -21,8 +23,9 @@ pub enum Ruling {
 /// 判断に要る、許可の問い合わせのほかの出来事。
 #[derive(Debug, Clone, Copy)]
 pub enum Heard<'a> {
-    /// CLIを開いた。`resumed` なら、前の会話の続き。
-    Opened { resumed: bool },
+    /// CLIを開いた。`resumed` なら、前の会話の続き。`open` は、実際に渡したもの。閉じるまで変わらないので、設定が
+    /// 途中で変わっても、動いているCLIの名乗りと作業フォルダは、これで分かる。鍵は入っていない。
+    Opened { resumed: bool, open: &'a OpenAs },
     /// 道具の呼び出しか、その結果。
     Tool(&'a Item),
     /// 応答が終わった。途中で終わったものも含む。

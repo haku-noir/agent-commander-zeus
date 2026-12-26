@@ -25,6 +25,7 @@ mod restart;
 mod save;
 mod screen;
 mod session;
+mod succeed;
 mod switch;
 mod time;
 mod view;
@@ -76,6 +77,7 @@ pub use screen::{
     WorkspaceRow,
 };
 pub use session::Session;
+pub use succeed::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
 pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching};
 pub use view::{About, InputText, Standing, Watched};
 pub(crate) use with::ADDED;

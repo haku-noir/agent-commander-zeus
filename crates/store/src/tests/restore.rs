@@ -125,7 +125,7 @@ pub(super) fn story() -> (Place, BackupInfo) {
         sql += &done(thread, 1);
         sql += &format!(
             "INSERT INTO events (id, thread_id, turn, kind, at, text) VALUES ('#e{thread}', '#{thread}', 1, 'agent', '@3', '発言{thread}');
-             INSERT INTO notes VALUES ('#{thread}', 1, '{{\"x\":\"現在地{thread}\"}}', 'agent', 1, 0, 0, '@4');
+             INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at) VALUES ('#{thread}', 1, '{{\"x\":\"現在地{thread}\"}}', 'agent', 1, 0, 0, '@4');
              INSERT INTO given_texts VALUES ('#g{thread}', randomblob(32), '引き継ぎ{thread}', '@1');
              INSERT INTO given_items (thread_id, turn, position, how, ref, enforced_ai) VALUES ('#{thread}', 1, 1, 'given', 'wmh:doc/1', '{ALLOW}');
              INSERT INTO given_items (thread_id, turn, position, how, text_id) VALUES ('#{thread}', 1, 2, 'given', '#g{thread}');

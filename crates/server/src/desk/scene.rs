@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use acz_provider_traits::link::{Aside, EnvVars};
-use acz_rules::{ThreadId, TurnNo, wanted};
+use acz_rules::{Provider, Reader as For, ThreadId, TurnNo, wanted};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
 use acz_store::{Again, CutTurn, Reader, SentLetter, Session, SharedRow, TurnError, Ulid};
 use acz_workspace_git::{Reading, Snapshot};
@@ -17,7 +17,7 @@ use super::env::pick;
 use super::handover::{self, Dropped, Work};
 use super::rules::{self, Now, Opened};
 use super::sources::{Ask, LIMIT};
-use super::{Here, Keys, asks, letters};
+use super::{Here, Keys, asks, letters, succeed};
 
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
 #[derive(Clone)]
@@ -205,6 +205,21 @@ impl Scene for TalkScene {
         let instructions = rules::field(&rules);
         let asks = self.read(|reader| asks::added(reader, who));
         let asks = asks.map_err(PrepareError::Materials)?;
+        // 続きをする会話に、引き継いだものを伝える。値の計算は長いので、初めに読まれるまでだけ行う
+        let from = self.read(|reader| {
+            let Some(from) = reader.inherited(who)? else {
+                return Ok(None);
+            };
+            let to = For::Ai(Provider(provider.clone()));
+            // 確かめられなければ、場所を示さない
+            let readable = reader.is_readable(ThreadId(from.from.number()), &to);
+            Ok(Some(succeed::words(&from, readable.unwrap_or(false))))
+        });
+        let from = from.map_err(PrepareError::Materials)?;
+        let asks = [from, asks]
+            .into_iter()
+            .flatten()
+            .reduce(|a, b| format!("{a}\n\n{b}"));
         let versions = |shared: &SharedRow| (shared.version > 0).then_some(shared.version);
         let (shared, local) = (versions(&now.shared), versions(&now.local));
         let changed = told.map(|told| rules::changed(&now, &rules, &told));

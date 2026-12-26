@@ -107,7 +107,7 @@ pub(super) fn caller(conn: &Connection, me: &str, rule: Rule) -> Result<Seat, Tu
 }
 
 /// 相手のある操作
-fn reach(
+pub(super) fn reach(
     conn: &Connection,
     rule: Rule,
     me: ThreadId,
@@ -183,6 +183,7 @@ pub(super) fn writing_point(
         true => None,
         false => notes::last_received(tx.conn(), &me)?,
     };
+    let before = before.map(|turn| notes::turn_ref(&me, turn));
     let reads = notes::read_with(tx, who, turn, before.as_slice(), section)?;
     Ok(Some((turn, reads)))
 }
@@ -255,6 +256,31 @@ fn may_start(
     })
 }
 
+/// 起動する側と、起動してよいと分かった場所
+pub(super) struct Starting {
+    own: ProfileContent,
+    place: StartPlace,
+}
+
+impl Starting {
+    /// このProfileで起動してよいか
+    pub(super) fn may(&self, conn: &Connection, role: &ProfileContent) -> Result<(), ChangeError> {
+        may_start(conn, self.place, &self.own, role)
+    }
+}
+
+/// 作業場所とProfileの有無を答える前に、起動してよい場所かを決める
+pub(super) fn starting(
+    conn: &Connection,
+    me: ThreadId,
+    workspace: &Ulid,
+) -> Result<Starting, ChangeError> {
+    let mine = caller(conn, &id(me.0), Rule::M1)?;
+    let own = content(conn, &mine)?;
+    let place = start_place(conn, &mine, &own, &workspace.to_string())?;
+    Ok(Starting { own, place })
+}
+
 impl Writer {
     /// 会話が、別の会話を起動し、最初の依頼を送る。起動の権限だけで足りる。会話、依頼、操作IDを、一度に保存する。
     /// `request` は、依頼の本文。`profile` は、起動するProfileの名前で、`new.profile` は見ない。
@@ -274,12 +300,8 @@ impl Writer {
     ) -> Result<Once, ChangeError> {
         let mut answer = None;
         let applied = self.apply(operation, |tx| {
-            // 作業場所とProfileの有無を答える前に、起動してよい場所かを決める
-            let mine = caller(tx.conn(), &id(me.0), Rule::M1)?;
-            let own = content(tx.conn(), &mine)?;
-            let place = start_place(tx.conn(), &mine, &own, &new.workspace.to_string())?;
-            let check =
-                |conn: &Connection, role: &ProfileContent| may_start(conn, place, &own, role);
+            let to = starting(tx.conn(), me, &new.workspace)?;
+            let check = |conn: &Connection, role: &ProfileContent| to.may(conn, role);
             let sql = "SELECT id, (SELECT provider FROM threads WHERE id = ?2) FROM profiles
                        WHERE name = ?1 AND archived_at IS NULL";
             let found = tx.conn().query_row(sql, params![profile, id(me.0)], |row| {

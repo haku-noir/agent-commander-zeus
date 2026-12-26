@@ -245,10 +245,18 @@ fn a_wrong_call_is_refused_before_it_is_asked() {
 #[test]
 fn a_wrong_thread_call_is_refused_before_it_is_asked() {
     let url = Some("http://127.0.0.1:9");
-    let calls: [(&[&str], &str); 10] = [
+    let calls: [(&[&str], &str); 12] = [
         (&["start", "--body", "x"], "invalid_input"),
         (&["start", "--profile", "担当"], "invalid_input"),
         (&["start-without-actor"], "invalid_input"),
+        (
+            &["start", "--continue", TO, "--replace", TO, "--body", "x"],
+            "invalid_input",
+        ),
+        (
+            &["start", "--profile", "担当", "--accept", "--body", "x"],
+            "invalid_input",
+        ),
         (
             &["start", "--profile", "担当", "x", "--body", "x"],
             "invalid_input",

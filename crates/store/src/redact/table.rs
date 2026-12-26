@@ -63,7 +63,11 @@ const TURN_OF: &[(&str, &str, &str)] = &[
     ("turn_inputs", "thread_id", "turn"),
     ("messages", "from_thread", "from_turn"),
     ("events", "thread_id", "turn"),
-    ("notes", "thread_id", "written_turn"),
+    (
+        "notes",
+        "thread_id",
+        "iif(written_thread IS NULL, written_turn, NULL)",
+    ),
     ("given_items", "thread_id", "turn"),
     ("turn_files", "thread_id", "turn"),
     ("clearances", "thread_id", "NULL"),

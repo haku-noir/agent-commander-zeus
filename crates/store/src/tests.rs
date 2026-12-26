@@ -610,6 +610,9 @@ fn child() {
         "make-actor" => {
             turns::make_actor(&mut Writer::open(&root, SystemSource).unwrap());
         }
+        "keep-actor" => {
+            turns::keep_actor(&mut Writer::open(&root, SystemSource).unwrap());
+        }
         "answer-actor" => {
             turns::answer_actor(&mut Writer::open(&root, SystemSource).unwrap());
         }

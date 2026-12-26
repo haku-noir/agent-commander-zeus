@@ -3,7 +3,9 @@
 //! 問いは、`approvals` の `ask` の行。`allowed` は答えた、`denied` は答えずに閉じた。取り下げは、実行の許可と
 //! 同じ所で起きる（尋ねたTurnの中断と不明、会話の片付け、控えから戻したとき）。
 //!
-//! 答えは、利用者の発言として、待ちのTurnに入れる。入力は問いの行を指すので、何への答えかと、値の元が分かる。
+//! 答えは、利用者の発言として、待ちのTurnに入れる。入力は問いの行を指すので、何への答えかと、値の元が分かる。担当を
+//! 続けるか替えた後は、問いは前の会話に残し、答えだけを、続きをする会話へ届ける（ACZ-48）。前の会話に入れると、止めた
+//! 会話が動き出す。
 
 use acz_rules::{Input, InputId, Op, Source, ThreadId, TurnNo};
 use rusqlite::{OptionalExtension, params};
@@ -12,6 +14,7 @@ use serde_json::json;
 use super::names::{id, number};
 use super::places::{ChangeError, item};
 use super::read::rows;
+use super::succeed::end_of;
 use super::with::{self, Content, Notice, With};
 use super::{Ask, Standing, TurnError, agents, step};
 use crate::db::{Reader, WriteTx, Writer};
@@ -133,7 +136,7 @@ impl Writer {
             tx.conn()
                 .execute(sql, params![approval.to_string(), to, text, at])?;
             if let Some(text) = text {
-                let who = ThreadId(number(&thread)?);
+                let who = ThreadId(number(&end_of(tx.conn(), &thread)?)?);
                 let input = InputId(tx.new_id().map_err(StoreError::from)?.number());
                 let arrive = Op::Arrive {
                     input: Input::new(input, Source::User),
