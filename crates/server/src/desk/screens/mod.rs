@@ -9,6 +9,7 @@ mod notes;
 mod notices;
 mod permits;
 mod places;
+mod products;
 mod profiles;
 mod pushes;
 mod repositories;
@@ -44,6 +45,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(settings::router())
         .merge(notices::router())
         .merge(places::router())
+        .merge(products::router())
         .merge(profiles::router())
         .merge(threads::router())
         .merge(values::router())

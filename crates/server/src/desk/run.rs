@@ -26,9 +26,11 @@ use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use super::actors::Registrar;
 use super::first;
 use super::http::{self, Hub};
 use super::keys::new_key;
+use super::peers::{Peers, Product, Setup, Version};
 use super::scene::Shared;
 use super::talks::Users;
 use super::web::Web;
@@ -275,7 +277,7 @@ impl<'a> Server<'a> {
         let helper = own.with_file_name(helper);
         // どちらも、ほかのプログラムを動かして待つ
         let (equipment, shared) = std::thread::scope(|both| {
-            let shared = both.spawn(|| Shared::find(&helper));
+            let shared = both.spawn(|| Shared::find(&helper, &settings.programs));
             (acz_broker::check_equipment(&data, &helper), shared.join())
         });
         let shared = shared.map_err(|_| "エージェントに渡す `PATH` を決められない")?;
@@ -285,6 +287,26 @@ impl<'a> Server<'a> {
             eprintln!(
                 "Gitが送る直前のフックを動かせないので、`pushurl` のあるリポジトリのpushを受けられない"
             );
+        }
+        let linked = acz_store::Reader::open(&data).map_err(acz_store::TurnError::from);
+        let linked = linked.and_then(|reader| reader.linked_products());
+        let linked = linked.map_err(|error| format!("つないだ製品を読めない: {error}"))?;
+        let linked: Vec<Product> = linked
+            .iter()
+            .filter_map(|name| Product::named(name))
+            .collect();
+        let setup = Setup {
+            data: data.clone(),
+            config: places.config.at.clone(),
+            programs: settings.programs.clone(),
+            path: shared.path(),
+            limit: settings.intervals.call_timeout,
+        };
+        let peers = Peers::start(setup, &linked).map_err(not_started)?;
+        for product in linked {
+            if let Version::Other(why) | Version::Unknown(why) = peers.state(product).version {
+                eprintln!("{} を使えない: {why}", product.name());
+            }
         }
         let screen = format!("127.0.0.1:{}", settings.port);
         let mut screens = vec![screen.clone()];
@@ -304,9 +326,10 @@ impl<'a> Server<'a> {
             push_hook: equipment.hook,
             push_grant: settings.deadlines.push_grant,
             worktrees: settings.worktrees.root.clone(),
-            connected: vec![],
+            connected: peers.connected(),
             sources: Default::default(),
-            registrar: Default::default(),
+            registrar: Registrar::new(peers.clone()),
+            peers: Some(peers),
         };
         Ok(Self {
             settings,

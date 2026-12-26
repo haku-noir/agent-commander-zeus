@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 pub mod harness;
+pub mod peer;
 mod script;
 
 /// 台本の場所。

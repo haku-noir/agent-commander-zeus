@@ -182,6 +182,15 @@ pub struct SettingChange {
     pub pass_names: Option<Vec<String>>,
 }
 
+/// 製品をつなぐときに結ぶ、WMHの担当。書いたものだけを変える
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkSeats {
+    /// 利用者。`wmh:actor/<ID>`
+    pub user: Option<String>,
+    /// ACZ自身の、自動処理の担当
+    pub automation: Option<String>,
+}
+
 impl Writer {
     /// 設定を変える。遅れて届いた送り直しで、後の変更を元に戻さないよう、操作IDで一度だけ行う
     pub fn change_settings(
@@ -204,6 +213,32 @@ impl Writer {
             for (key, value) in all {
                 if let Some(value) = value {
                     write_setting(tx, key, &value)?;
+                }
+            }
+            Ok(vec![])
+        })
+    }
+
+    /// 製品をつなぐか、外す。結んだ担当も、同じ保存で決める。操作IDで一度だけ行う
+    pub fn link_product(
+        &mut self,
+        operation: &Operation<'_>,
+        product: &str,
+        on: bool,
+        seats: &LinkSeats,
+    ) -> Result<Applied, TurnError> {
+        self.apply(operation, |tx| {
+            let mut linked = actors::linked(tx.conn())?;
+            linked.retain(|one| one != product);
+            linked.extend(on.then(|| product.to_owned()));
+            linked.sort();
+            write_setting(tx, actors::LINKED, &json!(linked))?;
+            for (key, actor) in [
+                (actors::USER, &seats.user),
+                (actors::AUTOMATION, &seats.automation),
+            ] {
+                if let Some(actor) = actor {
+                    write_setting(tx, key, &json!(actor))?;
                 }
             }
             Ok(vec![])

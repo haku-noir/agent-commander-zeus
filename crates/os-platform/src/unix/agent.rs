@@ -64,6 +64,16 @@ pub(crate) fn spawn_agent(
     }
 }
 
+pub(crate) fn spawn_helper(command: &mut Command) -> Result<(Child, Option<Group>), PlatformError> {
+    super::configure_agent_process(command);
+    let child = command.spawn()?;
+    let group = Group {
+        leader: child.id(),
+        stopped: AtomicBool::new(false),
+    };
+    Ok((child, Some(group)))
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn process_started_at(pid: u32) -> Option<i64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;

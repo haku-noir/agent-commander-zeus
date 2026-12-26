@@ -374,10 +374,18 @@ fn keep(tx: &mut WriteTx<'_>, who: ThreadId, told: Told) -> Result<(), TurnError
     let Some(turn) = notes::last_answered(tx.conn(), &me)? else {
         return Ok(());
     };
+    // 残りの見直しがある間は、自分のTurnの値が、まだ緩いことがある
+    if told.opened.keys().any(|one| one.starts_with("acz:")) {
+        tx.follow_all()?;
+    }
     let known = known(tx.conn(), &me, turn)?;
     let now = time::read(&tx.now())?;
     let mut given = vec![];
     for (reference, ai) in told.opened {
+        let ai = match values::read_of_own(tx.conn(), &me, &reference)? {
+            Some(read) => denied_by_both(&ai, &from_rules(&read)),
+            None => ai,
+        };
         if known
             .get(&reference)
             .is_some_and(|known| to_rules(&known.strictest(&ai)) == to_rules(known))
@@ -418,6 +426,24 @@ fn keep(tx: &mut WriteTx<'_>, who: ThreadId, told: Told) -> Result<(), TurnError
     };
     with::records(tx, who, TurnNo(turn.cast_unsigned()), &records)?;
     Ok(())
+}
+
+/// どちらも送れないとするプロバイダだけに、送れない値。
+///
+/// 自分の会話を読むと、返された値には、会話自身の値も入っている。それを読んだものの値として残すと、利用者が会話の値を
+/// 緩めても戻らない。読んだTurnの値にもあるものだけを残す。抜いたTurnを読んだ分は、残る
+fn denied_by_both(told: &AiValue, read: &AiValue) -> AiValue {
+    let both = |a, b| match (a, b) {
+        (Access::Deny, Access::Deny) => Access::Deny,
+        _ => Access::Allow,
+    };
+    let names = told.except().chain(read.except()).map(|(name, _)| name);
+    let except: BTreeMap<_, _> = names
+        .map(|name| (name.to_owned(), both(told.of(name), read.of(name))))
+        .collect();
+    let all = both(told.all(), read.all());
+    let except = except.into_iter().filter(|(_, access)| *access != all);
+    AiValue::new(all, except).unwrap_or_else(|_| AiValue::closed())
 }
 
 fn is_marked(conn: &Connection, me: &str, turn: i64) -> Result<bool, TurnError> {

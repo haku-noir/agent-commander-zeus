@@ -231,8 +231,9 @@ pub(super) fn wish(actor: Option<&str>, named: Option<&str>) -> Result<Option<Ac
 }
 
 impl super::Desk {
+    /// 利用者がつないだか。今は使えないこともある
     pub(super) fn is_connected(&self, product: &str) -> bool {
-        self.here.connected.contains(&product)
+        self.here.connected.is_linked(product)
     }
 
     pub(super) fn choosing(&self, wish: Option<ActorWish>) -> Choosing {

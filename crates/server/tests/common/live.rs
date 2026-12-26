@@ -77,6 +77,8 @@ pub struct House {
     pub records: Records,
     /// 画面のファイルのフォルダ
     pub web: Option<PathBuf>,
+    /// サーバーに渡す、ほかの環境変数
+    pub env: Vec<(String, String)>,
     kind: Kind,
     port: AtomicU32,
     /// Tailscaleの口の番号。設定の `REMOTE_PORT` に入れる
@@ -202,6 +204,7 @@ impl House {
             key: String::new(),
             records,
             web: None,
+            env: vec![],
             kind,
             port: AtomicU32::new(free_port()),
             remote: AtomicU32::new(free_port()),
@@ -248,7 +251,9 @@ impl House {
         let web = self.web.as_deref().map(text);
         let mut args = vec!["--data", &data];
         args.extend(web.iter().flat_map(|web| ["--web", web]));
-        self.spawn_with(&args, &[])
+        let env = self.env.iter();
+        let env: Vec<_> = env.map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        self.spawn_with(&args, &env)
     }
 
     pub fn spawn_with(&self, args: &[&str], env: &[(&str, &str)]) -> Live {

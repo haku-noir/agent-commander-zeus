@@ -89,7 +89,8 @@ impl Desk {
             push_hook: true,
             push_grant: std::time::Duration::from_secs(4 * 3600),
             worktrees: None,
-            connected: vec![],
+            connected: Default::default(),
+            peers: None,
             sources: Default::default(),
             registrar: Default::default(),
         };

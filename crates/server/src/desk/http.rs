@@ -20,6 +20,7 @@ use tokio::time::{Instant, timeout_at};
 
 pub use axum::Json;
 
+use super::peers::Failed;
 use super::web::Web;
 use super::{
     Desk, asks, changes, keys, letters, now, open, others, places, pushes, redact, screens,
@@ -357,6 +358,18 @@ impl Refused {
 
     pub fn unavailable_because(why: impl Into<String>) -> Self {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", why)
+    }
+
+    /// ほかの製品を、呼べなかったか、断られた。
+    pub(super) fn by_peer(failed: &Failed) -> Self {
+        match failed {
+            Failed::OtherVersion(why) => Self::new(StatusCode::NOT_IMPLEMENTED, "unsupported", why),
+            failed if failed.is_for_now() => Self::unavailable_because(failed.why()),
+            Failed::Refused { code, message } => {
+                Self::blocked(message).with(serde_json::json!({ "code": code }))
+            }
+            failed => Self::unavailable_because(failed.why()),
+        }
     }
 
     pub fn internal() -> Self {

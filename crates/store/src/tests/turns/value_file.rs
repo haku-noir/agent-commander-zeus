@@ -118,13 +118,13 @@ fn acz_24_a_letter_carries_what_was_opened_before_it() {
 #[test]
 fn acz_40_what_was_told_is_kept_once_however_often_it_is_read() {
     let (place, mut writer, token) = answering_with_file();
-    append(&place, A, &line("acz:thread/x#turn=1", NO_CODEX));
+    append(&place, A, &line("wmh:report/1", NO_CODEX));
     to_b(&mut writer, 901, "依頼");
     writer.take_in(A, false).unwrap();
-    append(&place, A, &line("acz:thread/x#turn=1", OPEN));
-    append(&place, A, &line("acz:thread/x#turn=1", NO_AGY));
+    append(&place, A, &line("wmh:report/1", OPEN));
+    append(&place, A, &line("wmh:report/1", NO_AGY));
     end(&mut writer, A, token);
-    let once = "1acz:thread/x#turn=1 1acz:thread/x#turn=1";
+    let once = "1wmh:report/1 1wmh:report/1";
     assert_eq!(place.one(OPENED), once, "値が厳しくなった分だけ、足す");
 
     go(&mut writer, B);
@@ -385,4 +385,57 @@ fn what_was_opened_after_the_backup_is_not_put_on_an_older_turn() {
     assert_eq!(place.one(OPENED), "なし");
     let one: AiValue = stored(&place, A, 1).parse().unwrap();
     assert!(one.is_open());
+}
+
+/// 自分の会話を読んでも、会話自身の値は、読んだものの値に混ざらない。利用者が緩めれば戻る。抜いたTurnを読んだ分は残る
+#[test]
+fn acz_24_reading_its_own_talk_does_not_keep_what_a_person_loosens() {
+    let own = |rest: &str| format!("acz:thread/{:026}{rest}", 1);
+    // 現在地、今のTurn、待ちのTurn、会話の題（全部のTurnを合わせた値）、抜いたTurn
+    for (reference, told, left) in [
+        (own(""), NO_AGY, OPEN),
+        (own("#turn=2"), NO_AGY, OPEN),
+        (own("#turn=3"), NO_AGY, OPEN),
+        (own(""), NEITHER, NO_CODEX),
+        (own("#turn=1"), NEITHER, NO_CODEX),
+        (own("#turn=1-2"), NEITHER, NO_CODEX),
+        (own("#turn=1-5000"), NEITHER, NO_CODEX),
+    ] {
+        let (place, mut writer, token) = answering_with_file();
+        append(&place, A, &line("wmh:report/1", NO_CODEX));
+        end(&mut writer, A, token);
+        follow::set(&mut writer, A, NO_AGY);
+        say(&mut writer, A, "続けて");
+        follow::answering_without(&mut writer, A, &[1]);
+        writer.begin_values(A, None).unwrap().unwrap();
+        say(&mut writer, A, "待つ");
+        assert_eq!(follow::now(&place, A, 2), NO_AGY);
+        append(&place, A, &line(&reference, told));
+        for _ in 0..2 {
+            writer.take_in(A, true).unwrap();
+        }
+        assert_eq!(stored(&place, A, 2), left, "{reference} {told}");
+        follow::set(&mut writer, A, OPEN);
+        assert_eq!(follow::now(&place, A, 2), left, "{reference} {told}");
+        assert_eq!(place.one(OPENED), format!("1wmh:report/1 2{reference}"));
+    }
+}
+
+/// 自分の書いた依頼を読んだときも同じ。書いた時までに読んだものの分だけが残る
+#[test]
+fn acz_24_reading_its_own_letter_keeps_only_what_was_read_for_it() {
+    let (place, mut writer, _) = answering_with_file();
+    follow::set(&mut writer, A, NO_AGY);
+    let early = to_b(&mut writer, 901, "一つ目");
+    append(&place, A, &line(&format!("acz:message/{early}"), NO_AGY));
+    writer.take_in(A, false).unwrap();
+    assert_eq!(stored(&place, A, 1), OPEN);
+    follow::set(&mut writer, A, OPEN);
+    assert_eq!(follow::now(&place, A, 1), OPEN);
+    append(&place, A, &line("wmh:report/1", NO_CODEX));
+    let late = to_b(&mut writer, 902, "二つ目");
+    append(&place, A, &line(&format!("acz:message/{late}"), NO_CODEX));
+    writer.take_in(A, false).unwrap();
+    let kept = format!("SELECT enforced_ai FROM given_items WHERE ref = 'acz:message/{late}'");
+    assert_eq!(place.one(&kept), NO_CODEX);
 }

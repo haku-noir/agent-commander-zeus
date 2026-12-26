@@ -20,7 +20,8 @@ struct Bundle {
     contract: String,
 }
 
-pub(crate) fn contract() -> String {
+/// ACZの、約束の版
+pub fn contract() -> String {
     let bundle: Bundle = serde_json::from_str(BUNDLE).expect("約束の写しの、束の番号と版");
     bundle.contract
 }

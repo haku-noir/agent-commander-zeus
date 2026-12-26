@@ -63,7 +63,8 @@ pub use permit::{Approval, ApprovalKind, Handed, NewApproval};
 pub use places::APPROVAL_MODES;
 pub(crate) use places::{APPROVAL_MODE, PASS_NAMES, mode_rank};
 pub use places::{
-    ChangeError, GitPlace, NewThread, NewWorkspace, RepositoryChange, SettingChange, ThreadChange,
+    ChangeError, GitPlace, LinkSeats, NewThread, NewWorkspace, RepositoryChange, SettingChange,
+    ThreadChange,
 };
 pub use port::{Answer, Fresh, Once, Startable};
 pub use profiles::{

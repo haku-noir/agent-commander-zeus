@@ -31,6 +31,10 @@ use crate::{Applied, Operation, StoreError, Ulid};
 
 /// 登録の、約束の操作の名前
 const ADD: &str = "actor add";
+/// 設定の名前。利用者の担当、ACZ自身の自動処理の担当、つないだ製品
+pub(super) const USER: &str = "user_actor";
+pub(super) const AUTOMATION: &str = "automation_actor";
+pub(super) const LINKED: &str = "linked_products";
 /// 担当の名前の、約束の上限（文字）
 pub const ACTOR_NAME: usize = 120;
 /// 断られたわけの文を残す長さ（文字）
@@ -279,7 +283,20 @@ pub(super) fn current(conn: &Connection, who: &str) -> Result<Option<String>, Tu
 }
 
 pub(super) fn user_actor(conn: &Connection) -> Result<Option<String>, TurnError> {
-    let value = screen::setting(conn, "user_actor")?;
+    actor_setting(conn, USER)
+}
+
+pub(super) fn linked(conn: &Connection) -> Result<Vec<String>, TurnError> {
+    let value = screen::setting(conn, LINKED)?;
+    let value = value.map(|value| serde_json::from_str(&value));
+    Ok(value
+        .transpose()
+        .map_err(StoreError::from)?
+        .unwrap_or_default())
+}
+
+fn actor_setting(conn: &Connection, key: &str) -> Result<Option<String>, TurnError> {
+    let value = screen::setting(conn, key)?;
     let value = value.and_then(|value| serde_json::from_str::<Option<String>>(&value).ok());
     Ok(value.flatten().filter(|actor| actor_id(actor).is_some()))
 }
@@ -603,6 +620,16 @@ fn is_seated(conn: &Connection, me: &str, actor: &str) -> Result<bool, TurnError
 }
 
 impl Reader {
+    /// 利用者がつないだ製品の名前（`wmh`、`kbp`）
+    pub fn linked_products(&self) -> Result<Vec<String>, TurnError> {
+        linked(&self.conn)
+    }
+
+    /// 変化を読むときなどに名乗る、ACZ自身の、自動処理の担当
+    pub fn automation_actor(&self) -> Result<Option<String>, TurnError> {
+        actor_setting(&self.conn, AUTOMATION)
+    }
+
     /// 答えを待っている登録。頼んだ順
     pub fn registrations(&self) -> Result<Vec<Registration>, TurnError> {
         let sql = "SELECT op_id, input ->> '$.name', actor FROM outbox

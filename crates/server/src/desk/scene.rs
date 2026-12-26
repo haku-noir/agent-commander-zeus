@@ -11,7 +11,7 @@ use acz_provider_traits::link::{Aside, EnvVars};
 use acz_rules::{Provider, Reader as For, ThreadId, TurnNo, wanted};
 use acz_runner::{OpenAs, Opening, PrepareError, Ready, Scene, ToPrepare};
 use acz_store::{
-    Again, CutTurn, Reader, SentLetter, Session, SharedRow, Switching, TurnError, Ulid,
+    Again, CutTurn, Programs, Reader, SentLetter, Session, SharedRow, Switching, TurnError, Ulid,
 };
 use acz_workspace_git::{Reading, Snapshot};
 
@@ -31,13 +31,23 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// `helper` は `git-remote-acz` の場所。開発の道具を探すので、数秒かかることがある。
-    pub fn find(helper: &Path) -> Self {
+    /// `helper` は `git-remote-acz` の場所、`programs` は設定した場所。開発の道具を探すので、数秒かかることがある。
+    pub fn find(helper: &Path, programs: &Programs) -> Self {
         let path = acz_os_platform::agent_search_path().map(OsString::from);
         let path = path
             .or_else(|| std::env::var_os("PATH"))
             .unwrap_or_default();
-        Self::of(helper, path)
+        // ACZとエージェントが、同じ `wmh` と `kbp` を使う
+        let set = [&programs.wmh, &programs.kbp].into_iter().flatten();
+        let set = set.filter_map(|program| program.parent().map(PathBuf::from));
+        let all = set.chain(std::env::split_paths(&path));
+        let all = std::env::join_paths(all).unwrap_or_else(|_| path.clone());
+        Self::of(helper, all)
+    }
+
+    /// エージェントに渡す `PATH`。
+    pub fn path(&self) -> OsString {
+        self.path.clone().into()
     }
 
     /// `path` は、`PATH` の元にするもの。
@@ -206,7 +216,7 @@ impl Scene for TalkScene {
             &now,
             Opened {
                 provider: &provider,
-                connected: &self.here.connected,
+                connected: &self.here.connected.names(),
                 scratch: Some(&scratch),
                 permissions: &now.profile.content.permissions,
             },
