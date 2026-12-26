@@ -596,8 +596,11 @@ fn nothing_is_written_to_a_cli_that_is_being_closed() {
 
 #[test]
 fn a_steer_nobody_answers_is_unsure() {
-    let script = begin()
+    // 答え方は、応答を始める前に決める。始めた知らせの後だと、差し込みが先に届くことがある
+    let script = Script::new()
         .with(json!({ "do": "steer_policy", "mode": "silent" }))
+        .then("await_input")
+        .then("ack")
         .then("await_input")
         .with(json!({ "do": "wait", "file": "unsure" }))
         .then("ack")
