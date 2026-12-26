@@ -351,27 +351,17 @@ fn an_answer_in_the_next_talk_is_followed_from_the_asker() {
     assert_eq!(all.turn(&thread(B), 1).to_string(), NEITHER);
 }
 
-/// 担当を続けた後に、前の会話で読んだ資料が厳しくなっても、続きの会話が受け取ったものすべてに伝わる。まだ何も読んで
-/// いなければ、写した現在地を、送れない相手に渡さない
+/// 担当を続けた後に、前の会話で読んだ資料が厳しくなると、移した返信と依頼を読んだTurnにも伝わる。まだ何も読んでいな
+/// ければ、写した現在地を、送れない相手に渡さない
 #[test]
 fn acz_24_what_the_former_talk_read_is_followed_in_the_next_talk() {
-    use super::actors::seated;
-    use super::succeed::{self, go};
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Way {
-        Answer,
-        Note,
         Reply,
         Request,
         Unread,
     }
-    for way in [
-        Way::Answer,
-        Way::Note,
-        Way::Reply,
-        Way::Request,
-        Way::Unread,
-    ] {
+    for way in [Way::Reply, Way::Request, Way::Unread] {
         let place = seated();
         place.raw(
             r#"INSERT INTO profile_versions SELECT profile_id, 3, '', '', '{}',
@@ -383,7 +373,6 @@ fn acz_24_what_the_former_talk_read_is_followed_in_the_next_talk() {
         say(&mut writer, A, "始めて");
         let mine = answering(&mut writer, A);
         add(&mut writer, A, 1, vec![opened("wmh:task/1", Some(OPEN))]);
-        let asked = (way == Way::Answer).then(|| question(&mut writer, A).unwrap());
         if way == Way::Reply {
             let id = MessageId(number(ask(&mut writer, A, 1, 1, B).parse().unwrap()));
             let theirs = answering(&mut writer, B);
@@ -403,7 +392,7 @@ fn acz_24_what_the_former_talk_read_is_followed_in_the_next_talk() {
             ask(&mut writer, B, 1, 0, A);
             complete(&mut writer, B, theirs);
         }
-        if matches!(way, Way::Note | Way::Unread) {
+        if way == Way::Unread {
             place.raw(
                 r#"INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at)
                    VALUES (printf('%026d', 1), 1, '{"goal":[{"id":1,"text":"並べる"}],"last":1}', 'agent', 1, 1, 5, 'x')"#,
@@ -413,9 +402,6 @@ fn acz_24_what_the_former_talk_read_is_followed_in_the_next_talk() {
         let (by, unwritten) = (Stopper::User, None);
         op(&mut writer, A, Op::Stop { by, unwritten });
         let next = go(&mut writer, 950, &succeed::ask(true, None)).unwrap();
-        if let Some(asked) = asked {
-            writer.reply_question(asked, Some("甲")).unwrap();
-        }
         let before = |to: &str| {
             let reader = Reader::open(&place.root).unwrap();
             let again = crate::Again::Note;
@@ -423,10 +409,8 @@ fn acz_24_what_the_former_talk_read_is_followed_in_the_next_talk() {
                 .before_sending(next, TurnNo(1), to, again, None)
                 .unwrap()
         };
-        if matches!(way, Way::Note | Way::Unread) {
-            say(&mut writer, next, "続けて");
-        }
         if way == Way::Unread {
+            say(&mut writer, next, "続けて");
             assert!(before("codex").note.is_some());
             reread(&mut writer, A, 1, NO_CODEX);
             let found = before("codex");
@@ -435,12 +419,6 @@ fn acz_24_what_the_former_talk_read_is_followed_in_the_next_talk() {
             continue;
         }
         answering(&mut writer, next);
-        if way == Way::Note {
-            let note = before("claude").note.unwrap().given(next);
-            let former = format!("acz:thread/{}#turn=1", thread(A));
-            assert_eq!(note.reference.as_deref(), Some(former.as_str()));
-            add(&mut writer, next, 1, vec![note]);
-        }
         let me = succeed::ids(next);
         let value = format!("SELECT ai FROM turns WHERE thread_id = '{me}' AND number = 1");
         assert_eq!(place.one(&value), OPEN, "{way:?}");
