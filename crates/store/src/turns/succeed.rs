@@ -8,7 +8,9 @@
 //!
 //! 3まで進まずに落ちたら、前の会話が止まっているだけで、何も移っていない。同じ操作IDで、初めから行える。
 
-use acz_rules::{BindScene, Chooser, MessageKind, MessageOp, Permit, Refusal, Rule, ThreadId};
+use acz_rules::{
+    BindScene, Chooser, MessageKind, MessageOp, Permit, Refusal, Rule, ThreadId, TurnNo,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::actors::{self, ActorRefusal, ActorWish, Choosing};
@@ -80,6 +82,21 @@ pub struct Inherited {
     pub asks: u64,
     /// 前の会話を止めたので、取り下げた問いの数
     pub dropped: u64,
+    /// 前の会話の最後の応答が、途中で終わっていれば、そのTurn
+    pub cut: Option<TurnNo>,
+    /// その応答が読んでいた、ほかから届いたもの。読んだだけで、使われていないかもしれない。もう一度は届かない
+    pub reading: Vec<CutReading>,
+}
+
+/// 途中で終わった応答が、読んでいたもの
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CutReading {
+    /// `reply`、`notice`、`wmh`、`kbp`
+    pub kind: String,
+    /// 返信では、返した先の依頼か質問。連絡では、その番号。WMHとKBPでは、箇所を除いた参照
+    pub about: String,
+    /// 相手の会話
+    pub other: Option<Ulid>,
 }
 
 /// 引き継いだ、終わっていない依頼か質問
@@ -453,8 +470,32 @@ impl Reader {
         let (asks, dropped): (i64, i64) = self
             .conn
             .query_row(sql, [&from], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let sql = "SELECT number, state = 'interrupted' FROM turns
+                   WHERE thread_id = ?1 AND answer_order IS NOT NULL ORDER BY answer_order DESC LIMIT 1";
+        let last = self
+            .conn
+            .query_row(sql, [&from], |row| Ok((row.get(0)?, row.get(1)?)));
+        let last: Option<(i64, bool)> = last.optional()?;
+        let cut = last.filter(|(_, cut)| *cut).map(|(turn, _)| turn);
+        let sql = "SELECT i.kind, ifnull(ifnull(m.reply_to, m.id), i.origin_ref), i.from_thread
+                   FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
+                   WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL
+                   AND i.kind IN ('reply', 'notice', 'wmh', 'kbp') ORDER BY i.id";
+        type Read = (String, String, Option<String>);
+        let reading: Vec<Read> = rows(&self.conn, sql, params![from, cut], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        let reading = reading.into_iter().map(|(kind, about, other)| {
+            Ok(CutReading {
+                kind,
+                about: about.split('#').next().unwrap_or_default().into(),
+                other: other.as_deref().map(ulid).transpose()?,
+            })
+        });
         Ok(Some(Inherited {
             from: ulid(&from)?,
+            cut: cut.map(|turn| TurnNo(turn.cast_unsigned())),
+            reading: reading.collect::<Result<_, TurnError>>()?,
             messages: messages.collect::<Result<_, TurnError>>()?,
             asks: asks.unsigned_abs(),
             dropped: dropped.unsigned_abs(),

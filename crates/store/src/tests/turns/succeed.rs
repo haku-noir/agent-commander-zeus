@@ -212,7 +212,10 @@ fn acz_37_everything_unfinished_goes_with_the_actor() {
         messages,
         asks,
         dropped,
+        cut,
+        reading,
     } = inherited;
+    assert_eq!((cut, reading), (None, vec![]));
     assert_eq!((from.number(), asks, dropped), (A.0, 1, 0));
     let seen: Vec<_> = messages
         .iter()
@@ -700,6 +703,34 @@ fn asked_and_stopped() -> Place {
                VALUES (printf('%026d', 1), 1, '{{"goal":[{{"id":1,"text":"古い写真を並べる"}}],"last":1}}', 'agent', 2, 0, 5, 'x')"#
     ));
     place
+}
+
+/// 返信を読んでいる途中で止めたら、その返信は、もう届かない。続きの会話に、番号と相手を伝える
+#[test]
+fn a_reply_read_by_a_cut_answer_is_not_forgotten() {
+    let place = half_done();
+    let mut writer = place.open().unwrap();
+    let by = ReleasedBy::User;
+    let hold = Hold::Stopped(Stopper::User);
+    op(&mut writer, A, Op::Release { hold, by });
+    // 受領を確かめる前に止めても、読まれたかもしれない
+    send(&mut writer, A);
+    stop(&mut writer);
+    let new = go(&mut writer, 900, &ask(true, None)).unwrap();
+    let reader = Reader::open(&place.root).unwrap();
+    let inherited = reader.inherited(new).unwrap().unwrap();
+    assert_eq!(inherited.cut, Some(TurnNo(2)));
+    let sent = place.one("SELECT id FROM messages WHERE kind = 'question' AND ending = 'answer'");
+    let read: Vec<_> = inherited
+        .reading
+        .iter()
+        .map(|one| (one.kind.as_str(), one.about.clone(), one.other.map(number)))
+        .collect();
+    let want = [
+        ("reply", sent, Some(B.0)),
+        ("wmh", "wmh:report/1".into(), None),
+    ];
+    assert_eq!(read, want);
 }
 
 /// まだ何も読んでいない続きの会話は、どこにも送れるように見える。写した現在地の目的は、会話の値より厳しいので、出さない

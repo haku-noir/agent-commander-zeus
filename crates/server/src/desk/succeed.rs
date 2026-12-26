@@ -186,6 +186,29 @@ pub(super) fn words(from: &Inherited, readable: bool) -> String {
         };
         lines.push(format!("- {kind} {id}（{role}。相手：acz:thread/{other}）"));
     }
+    if let Some(turn) = from.cut {
+        lines.push(format!(
+            "前の会話の最後の応答（Turn {}）は、途中で終わっている。行っていた操作は、済んだか分からない。",
+            turn.0
+        ));
+    }
+    if !from.reading.is_empty() {
+        lines.push(
+            "その応答が読んでいたもの（使われていないかもしれない。もう一度は届かない）：".into(),
+        );
+    }
+    for one in &from.reading {
+        let kind = match one.kind.as_str() {
+            "reply" => "返信。返した先は",
+            "notice" => "連絡",
+            _ => "知らせ",
+        };
+        let other = one
+            .other
+            .map(|other| format!("（相手：acz:thread/{other}）"));
+        let other = other.unwrap_or_default();
+        lines.push(format!("- {kind} {}{other}", one.about));
+    }
     if from.asks > 0 {
         let count = from.asks;
         lines.push(format!("前の会話が利用者に尋ねて、答えを待っていることが{count}件ある。答えは、この会話に届く。"));
@@ -201,7 +224,8 @@ pub(super) fn words(from: &Inherited, readable: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use acz_store::HandedOver;
+    use acz_rules::TurnNo;
+    use acz_store::{CutReading, HandedOver};
 
     use super::*;
 
@@ -239,12 +263,19 @@ mod tests {
             }],
             asks: 1,
             dropped: 2,
+            cut: Some(TurnNo(5)),
+            reading: vec![CutReading {
+                kind: "reply".into(),
+                about: id(6).to_string(),
+                other: Some(id(9)),
+            }],
         };
         let (open, closed) = (words(&from, true), words(&from, false));
         assert!(open.contains(&id(7).to_string()) && !closed.contains(&id(7).to_string()));
         assert!(!closed.contains("読めない"));
         for words in [open, closed] {
             assert!(words.contains(&format!("acz reply {}", id(8))), "{words}");
+            assert!(words.contains("Turn 5") && words.contains(&id(6).to_string()));
             assert!(words.contains("答えは、この会話に届く") && words.contains("取り下げた"));
         }
     }

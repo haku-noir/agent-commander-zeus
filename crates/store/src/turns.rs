@@ -76,7 +76,7 @@ pub use screen::{
     WorkspaceRow,
 };
 pub use session::Session;
-pub use succeed::{HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
+pub use succeed::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
 pub use view::{About, InputText, Standing, Watched};
 pub(crate) use with::ADDED;
 pub use with::{

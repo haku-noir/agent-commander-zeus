@@ -228,6 +228,13 @@ fn acz_37_a_reply_that_meets_the_move_is_not_lost() {
         let turn =
             format!("SELECT count(*) FROM turns WHERE thread_id = '{old}' AND sent_at IS NOT NULL");
         assert_eq!(house.one(&turn), "2");
+        // もう一度は届かないので、続きの会話に、番号で伝える
+        say(&house, &new, "続けて");
+        let first = format!("SELECT state FROM turns WHERE thread_id = '{new}' AND number = 1");
+        house.until(&first, "completed");
+        let about = house.one("SELECT reply_to FROM messages WHERE kind = 'reply'");
+        let told = format!("- 返信。返した先は {about}（相手：acz:thread/{child}）");
+        assert_eq!(house.arrivals(&told), 1);
     } else {
         house.until(
             &format!("SELECT state FROM turns WHERE thread_id = '{new}' AND number = 1"),

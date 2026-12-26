@@ -104,4 +104,4 @@ pub use turns::{
     ScanSettings, SendWith, Session, SessionChange, Standing, Startable, Started, TurnError,
     Unscanned, Usage, Watched, With,
 };
-pub use turns::{HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
+pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
