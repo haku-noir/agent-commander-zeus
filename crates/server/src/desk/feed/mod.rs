@@ -40,6 +40,8 @@ const FIRST: Duration = Duration::from_secs(1);
 const LONGEST: Duration = Duration::from_secs(60);
 /// 控えから戻した後に、読み終えられなかったとき、次に読むまで。会話が止まっているので、短くする。
 const AGAIN: Duration = Duration::from_secs(5);
+/// 1件だけ確かめ直せていないものを、また尋ねるまで。
+const UNSURE: Duration = Duration::from_secs(20);
 /// 一回の呼び出しで返させる件数と、続けて読むページの上限。
 const PAGES: usize = 1000;
 /// `show` に一度に渡せる参照の数。
@@ -216,7 +218,8 @@ impl Feed {
             let every = self.every(rhythm);
             let due = every.is_some_and(|every| last.is_none_or(|last| last.elapsed() >= every));
             let unread = self.is_unread();
-            if due || unread || self.has_no_position() {
+            let unsure = self.has_unsure() && last.is_none_or(|last| last.elapsed() >= UNSURE);
+            if due || unread || unsure || self.has_no_position() {
                 if self.read() == Round::Over || self.values() == Round::Over {
                     return;
                 }
@@ -227,6 +230,8 @@ impl Feed {
             let next = self.tries.values().map(|(_, at)| *at).min();
             if unread {
                 wait = wait.min(AGAIN);
+            } else if self.has_unsure() {
+                wait = wait.min(UNSURE);
             }
             if let Some(next) = next {
                 wait = wait.min(next.saturating_duration_since(Instant::now()));
@@ -542,6 +547,12 @@ impl Feed {
             Err(_) if self.talks.ask(|_| ()).is_none() => Round::Over,
             Err(_) => Round::Again,
         }
+    }
+
+    /// 控えから戻した後に、確かめ直せていない参照が残っている
+    fn has_unsure(&self) -> bool {
+        let unsure = self.reader.unsure_refs(self.product.name());
+        self.is_on("links") && unsure.is_ok_and(|unsure| !unsure.is_empty())
     }
 
     fn is_unread(&self) -> bool {

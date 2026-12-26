@@ -924,7 +924,7 @@ fn acz_22_what_changed_is_reopened_whatever_its_version() {
 fn acz_24_after_a_restore_everything_is_reopened() {
     let doc = format!("{DOC}@1#line=1-2");
     let wmh = json!({ "changes": page("後:2", &[], 0),
-        "resolve": [answers(&[(&doc, "ok")]), answers(&[(&doc, "ok"), (DOC2, "unavailable")]), answers(&[(&doc, "open"), (DOC2, "ok")])] });
+        "resolve": [answers(&[(&doc, "ok")]), refuse("busy"), answers(&[(&doc, "open"), (DOC2, "ok")])] });
     let kbp = json!({ "changes": [json!({ "error": ["busy", "架空"] }), page("後:5", &[], 0)], "resolve": answers(&[(KNOWN, "open")]) });
     let world = World::that_read(&wmh, &kbp, true);
     let read = |reader| {
@@ -952,6 +952,45 @@ fn acz_24_after_a_restore_everything_is_reopened() {
     assert_eq!(world.unread(), 0);
     read(acz_rules::Reader::Index).unwrap();
     assert_eq!(world.one(READ), "kbp後:51 wmh後:21");
+}
+
+/// 製品が「この1件は、今は確かめられない」と答えたら、読み終える。その対象を持つ会話だけが残り、値が分かるまで、それだけを
+/// 開き直す。製品の側が、ACZの答えを待っていることがあるため
+#[test]
+fn acz_24_one_value_that_cannot_be_confirmed_holds_only_its_talks() {
+    let doc = format!("{DOC}@1#line=1-2");
+    let wmh = json!({ "changes": page("後:2", &[], 0),
+        "resolve": [answers(&[(&doc, "ok"), (DOC2, "unavailable")]), answers(&[(DOC2, "unavailable")]), refuse("busy"), answers(&[(DOC2, "ok")])] });
+    let world = World::that_read(&wmh, &Value::Null, true);
+    let held = || {
+        let reader = Reader::open(&world.root).unwrap();
+        let held = |who: ThreadId| reader.unsure_products(who).unwrap().len();
+        world.who.map(held)
+    };
+    assert_eq!(world.caught(Product::Wmh), (true, true));
+    assert_eq!(
+        world.one("SELECT group_concat(product || ref) FROM unsure_refs"),
+        format!("wmh{DOC2}")
+    );
+    assert_eq!(
+        (world.unread(), held()),
+        (1, [1, 0, 0]),
+        "残るのは、KBPだけ"
+    );
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    assert_eq!(
+        world.caught(Product::Wmh),
+        (false, true),
+        "呼べない間も、読み終えたまま"
+    );
+    assert_eq!(held(), [1, 0, 0]);
+    assert_eq!(world.caught(Product::Wmh), (true, true));
+    assert_eq!(
+        (held(), world.one(VALUES)),
+        ([0; 3], "allow deny deny".into())
+    );
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    assert_eq!(world.reopened("wmh"), [&doc, DOC2, DOC2, DOC2, DOC2]);
 }
 
 /// なくなっていた対象は、最後に確かめた値を使い、数と、いつの値かを利用者に示す

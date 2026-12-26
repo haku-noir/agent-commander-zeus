@@ -266,7 +266,13 @@ async fn unlink(
     let (product, op) = (product(&name)?, number(&ask.operation, "操作")?);
     let work = move || {
         let input = json!({ "unlink": name });
-        let unread = screen.desk.read(|reader| reader.unread_products())?;
+        let unread = screen.desk.read(|reader| {
+            let mut unread = reader.unread_products()?;
+            if !reader.unsure_refs(&name)?.is_empty() && reader.linked_products()?.contains(&name) {
+                unread.push(name.clone());
+            }
+            Ok(unread)
+        })?;
         let mut done = save(&screen, op, &input, &LinkSeats::default(), product, false)?;
         if unread.contains(&name) {
             // 止まっている会話が抜ける、ただ一つの道

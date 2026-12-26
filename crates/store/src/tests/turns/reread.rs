@@ -59,9 +59,13 @@ fn acz_24_a_restore_leaves_every_product_unread() {
     let place = talk();
     let mut writer = place.open().unwrap();
     assert!(reading(&place, "wmh").done, "控えから戻したことがない");
-    writer.reread_to("wmh", Some("g:3"), true, &[]).unwrap();
+    writer
+        .reread_to("wmh", Some("g:3"), true, None, &[])
+        .unwrap();
     let info = take(&mut writer);
-    writer.reread_to("wmh", Some("g:9"), true, &[]).unwrap();
+    writer
+        .reread_to("wmh", Some("g:9"), true, None, &[])
+        .unwrap();
     drop(writer);
     back(&place, &info).unwrap();
     for (product, position) in [("wmh", Some("g:3".to_owned())), ("kbp", None)] {
@@ -84,10 +88,14 @@ fn acz_24_a_restore_leaves_every_product_unread() {
     assert_eq!(unread(), ["kbp", "wmh"]);
     let mut writer = place.open().unwrap();
     // 途中までなら、位置だけが進む
-    writer.reread_to("wmh", Some("g:9"), false, &[]).unwrap();
+    writer
+        .reread_to("wmh", Some("g:9"), false, None, &[])
+        .unwrap();
     assert_eq!(unread(), ["kbp", "wmh"]);
-    writer.reread_to("wmh", Some("g:9"), true, &[]).unwrap();
-    writer.reread_to("kbp", None, true, &[]).unwrap();
+    writer
+        .reread_to("wmh", Some("g:9"), true, None, &[])
+        .unwrap();
+    writer.reread_to("kbp", None, true, None, &[]).unwrap();
     assert!(unread().is_empty());
 }
 
@@ -160,4 +168,73 @@ fn an_object_is_the_same_whatever_its_section_and_version() {
     ] {
         assert_eq!(of(reference), want, "{reference}");
     }
+}
+
+/// 確かめ直せていない参照は、読み終えた印と一緒に残る。持つ会話と、そこから渡った会話だけが止まり、中身も読ませない。つないで
+/// いない製品は待たない。値が分かれば、終わる
+#[test]
+fn acz_24_only_the_talks_that_hold_an_unsure_value_are_held() {
+    let place = super::actors::seated();
+    place.raw(
+        r#"INSERT INTO profile_versions SELECT profile_id, 3, '', '', '{}',
+               '{"instruct":["same_workspace"],"contact":["same_workspace"]}', '[]', '{}', 'x'
+               FROM profile_versions WHERE version = 2"#,
+    );
+    let mut writer = place.open().unwrap();
+    say(&mut writer, A, "始めて");
+    let mine = answering(&mut writer, A);
+    let own = format!("{DOC}@1");
+    let open = super::values::OPEN;
+    super::values::add(
+        &mut writer,
+        A,
+        1,
+        vec![super::values::opened(&own, Some(open))],
+    );
+    // Bは、受けた依頼を、まだ読んでいない
+    super::values::ask(&mut writer, A, 1, 1, B);
+    place.raw(
+        r#"INSERT INTO notes (thread_id, version, content, author, written_turn, written_reads, reflected, at)
+           VALUES (printf('%026d', 1), 1, '{"goal":[{"id":1,"text":"並べる"}],"last":1}', 'agent', 1, 1, 5, 'x')"#,
+    );
+    complete(&mut writer, A, mine);
+    super::succeed::stop(&mut writer);
+    let next = super::succeed::go(&mut writer, 950, &super::succeed::ask(true, None)).unwrap();
+    let held = |who: ThreadId| {
+        let reader = Reader::open(&place.root).unwrap();
+        reader.unsure_products(who).unwrap()
+    };
+    let read = |who: ThreadId, by| {
+        let reader = Reader::open(&place.root).unwrap();
+        let reference = format!("acz:thread/{}", Ulid::from_number(who.0));
+        let read = reader.read_thread(&reference, None, None, &crate::Reading::by(by));
+        read.map(|_| ()).map_err(|error| error.code())
+    };
+    let unsure = [own.clone()];
+    writer
+        .reread_to("wmh", Some("g:3"), true, Some(&unsure), &[])
+        .unwrap();
+    assert_eq!(held(A), [""; 0], "つないでいない");
+    place.raw(r#"INSERT INTO settings VALUES ('linked_products', '["kbp","wmh"]', 'x')"#);
+    assert_eq!([held(A), held(B), held(next)], [["wmh"]; 3]);
+    let other = ThreadId(3);
+    say(&mut writer, other, "別の仕事");
+    answering(&mut writer, other);
+    assert_eq!(held(other), [""; 0]);
+    for by in [acz_rules::Reader::Index, acz_rules::Reader::AnyAi] {
+        assert_eq!(read(A, by), Err("unavailable"));
+    }
+    assert_eq!(read(A, acz_rules::Reader::Human), Ok(()));
+    // 落ちて開き直しても残り、ふだんの読みでは消えない
+    drop(writer);
+    let mut writer = place.open().unwrap();
+    writer
+        .reread_to("wmh", Some("g:4"), true, None, &[])
+        .unwrap();
+    assert_eq!(held(B), ["wmh"]);
+    writer.no_longer_unsure(&[format!("{DOC}@2")]).unwrap();
+    assert_eq!(held(B), ["wmh"], "ほかの版");
+    writer.no_longer_unsure(&unsure).unwrap();
+    assert_eq!([held(A), held(B), held(next)], [[""; 0]; 3]);
+    assert_eq!(read(A, acz_rules::Reader::Index), Ok(()));
 }

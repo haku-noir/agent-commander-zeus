@@ -16,6 +16,7 @@
 //! | `wait_ms` | 答える前に待つ |
 //! | `hang` | 子を起動し、どちらも終わらない。子の番号は `fake-<名前>.child` に書く |
 //! | `reads` | 会話の値のファイルに、1件ずつ書き足す |
+//! | `asks` | 答える前に、`argv` を `env` で動かす。断られたら、`else` で答える |
 //! | `flood` | このバイト数を出す |
 //!
 //! 呼ばれたことは、`fake-<名前>.calls` に、一回一つのファイルで残す。鍵は書かない。
@@ -65,6 +66,19 @@ fn named(script: &Value, operation: &str, argv: &[String]) -> String {
     let all = [both, one].into_iter().flatten();
     let mut all = all.filter(|key| !script[key].is_null());
     all.next().unwrap_or_else(|| operation.into())
+}
+
+/// ほかの製品に尋ねて、答えがあったか。
+fn answered(asks: &Value) -> bool {
+    let words = asks["argv"].as_array().unwrap().iter();
+    let words: Vec<&str> = words.map(|word| word.as_str().unwrap()).collect();
+    let mut command = std::process::Command::new(words[0]);
+    command.args(&words[1..]);
+    for (name, value) in asks["env"].as_object().into_iter().flatten() {
+        command.env(name, value.as_str().unwrap());
+    }
+    acz_os_platform::configure_background(&mut command);
+    command.output().unwrap().status.success()
 }
 
 fn hang() -> ! {
@@ -117,6 +131,10 @@ pub fn run(name: &str) {
         Value::Array(all) => all[count.min(all.len() - 1)].clone(),
         Value::Null => usual(name, &operation, &argv),
         one => one.clone(),
+    };
+    let say = match say["asks"].is_object() && !answered(&say["asks"]) {
+        true => say["asks"]["else"].clone(),
+        false => say,
     };
     if let Some(wait) = say["wait_ms"].as_u64() {
         std::thread::sleep(Duration::from_millis(wait));

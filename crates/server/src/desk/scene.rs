@@ -164,7 +164,7 @@ impl TalkScene {
     }
 
     /// 控えから戻した後に、つないだ製品の値を、すべて読み直し終えたか。終わっていなければ、続きを読んでみる
-    fn read_after_restore(&self) -> Result<(), String> {
+    fn read_after_restore(&self, who: ThreadId) -> Result<(), String> {
         let failed = |error: TurnError| error.to_string();
         let reader = Reader::open(&self.here.data).map_err(|error| error.to_string())?;
         for product in self.reopener.unread(&reader).map_err(failed)? {
@@ -180,6 +180,25 @@ impl TalkScene {
                 "控えから戻した後の、{}の値をまだ読み直せていない。控えの後に送れなくなったものを、送ってしまうおそれがある",
                 product.shown()
             ));
+        }
+        // 1件だけ確かめられなかったものは、値の元に持つ会話だけを止める
+        for name in reader.unsure_products(who).map_err(failed)? {
+            let Some(product) = Product::named(&name) else {
+                continue;
+            };
+            let until = Instant::now() + self.wait;
+            self.reopener
+                .catch_up(&reader, product, until)
+                .map_err(failed)?;
+            if reader.unsure_products(who).map_err(failed)?.contains(&name) {
+                self.reopener
+                    .tell_unsure(&reader, who, product)
+                    .map_err(failed)?;
+                return Err(format!(
+                    "控えから戻した後の、{}の値に、確かめ直せないものがある。この会話に入っているので、確かめられるまで送らない",
+                    product.shown()
+                ));
+            }
         }
         Ok(())
     }
@@ -225,7 +244,8 @@ impl TalkScene {
         let was_read = was_read.map_err(PrepareError::Materials)?.unwrap_or(false);
         let again = handover::again(session, was_read);
         // 控えから戻した後は、値を読み直し終えるまで、どの会話も送らない
-        self.read_after_restore().map_err(PrepareError::Materials)?;
+        self.read_after_restore(who)
+            .map_err(PrepareError::Materials)?;
         // 準備の初めに確かめる。送れないか、確かめられない依頼と返信があれば、何も渡さない（ACZ-23、ACZ-24）
         let held = session.map(|session| session.id);
         let before =

@@ -92,6 +92,7 @@ pub(crate) const ERASABLE: &[(&str, &str, &str)] = &[
     ("path_rules", "path_key", "秘密"),
     ("path_rules", "path", "秘密"),
     ("outbox", "input", "{\"x\":\"秘密\"}"),
+    ("unsure_refs", "ref", "git:a@1:秘密"),
     ("outbox", "result", "{\"x\":\"秘密\"}"),
     ("changes", "source", "wmh:doc/1#sec=秘密"),
     ("erasures", "reason", "秘密"),
@@ -111,6 +112,7 @@ const NO_SECRET: &[(&str, &[&str])] = &[
         &[
             "meta.generation",
             "feed_positions.generation",
+            "unsure_refs.id",
             "meta.mark_series",
             "workspaces.id",
             "profiles.id",
@@ -233,6 +235,7 @@ pub(super) fn filled() -> Db {
          INSERT INTO workspace_projects VALUES ('#w', 'wmh:project/1');
          INSERT INTO attachments VALUES ('#at', '#a', '図', 'text/plain', 1, zeroblob(32), '@1');
          INSERT INTO awaited VALUES ('#aw', '#a', 'wmh:question/1', '@5', NULL);
+         INSERT INTO unsure_refs VALUES ('#un', 'kbp', 'git:a@1:x', '@1');
          INSERT INTO value_moves VALUES ('#a', 0, NULL, NULL, NULL);
          INSERT INTO browsers VALUES ('#br', '机', zeroblob(32), '@1', '@1');
          INSERT INTO delivered VALUES ('op', 'wmh:question/1', '#a', 'ruling', '@1');

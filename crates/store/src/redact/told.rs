@@ -56,7 +56,7 @@ impl Field {
             ("turn_files", _) => Self::FileName,
             ("notes", _) => Self::Note,
             ("messages", _) => Self::Message,
-            ("given_texts" | "given_items", _) => Self::Handover,
+            ("given_texts" | "given_items" | "unsure_refs", _) => Self::Handover,
             ("attachments", _) => Self::Attachment,
             ("approvals" | "push_grants", _) => Self::Approval,
             ("outbox" | "changes", _) => Self::Outside,

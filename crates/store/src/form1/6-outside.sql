@@ -58,6 +58,15 @@ CREATE TABLE feed_positions (
     PRIMARY KEY (product, purpose)
 ) STRICT, WITHOUT ROWID;
 
+-- 控えから戻した後の読み直しで、相手が「今は確かめられない」と答えた参照。値の元にこれを持つ会話だけを、確かめられる
+-- まで止める。値か、なくなったことが分かれば、行を消す
+CREATE TABLE unsure_refs (
+    id      TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
+    product TEXT NOT NULL CHECK (product IN ('wmh', 'kbp')),
+    ref     TEXT NOT NULL UNIQUE,
+    at      TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
 -- 届けた知らせの鍵。about は、決まったこと（ruling）か、それが履歴から消えたこと（vanished）か。
 -- thread_id がNULLなら、届ける相手のThreadがなく、利用者にだけ示した。対象は、版と箇所を付けずに書く
 CREATE TABLE delivered (

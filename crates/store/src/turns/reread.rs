@@ -7,14 +7,16 @@
 
 use std::collections::BTreeSet;
 
+use acz_rules::ThreadId;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
+use super::names::{id, number};
 use super::read::rows;
 use super::with::{self, Notice};
 use super::{TurnError, actors};
-use crate::OutsideOrigin;
 use crate::db::{Reader, Writer};
+use crate::{OutsideOrigin, StoreError};
 
 /// `feed_positions` の、値のための読み方
 const VALUES: &str = "visibility";
@@ -141,16 +143,72 @@ impl Reader {
     }
 }
 
+impl Reader {
+    /// 控えから戻した後に、確かめ直せていない参照
+    pub fn unsure_refs(&self, product: &str) -> Result<Vec<String>, TurnError> {
+        let sql = "SELECT ref FROM unsure_refs WHERE product = ?1 ORDER BY ref";
+        rows(&self.conn, sql, [product], |row| row.get(0))
+    }
+
+    /// 会話 `who` の値の元に、確かめ直せていない参照を持つ、つないだ製品。ほかの会話から、依頼や返信で渡ったものも見る。担当を
+    /// 続けて写した現在地は、まだ渡していなくても、書いた会話の元を見る
+    pub fn unsure_products(&self, who: ThreadId) -> Result<Vec<String>, TurnError> {
+        let mut found = vec![];
+        for product in actors::linked(&self.conn)? {
+            let unsure = self.unsure_refs(&product)?;
+            if !unsure.is_empty() {
+                found.push((product, unsure));
+            }
+        }
+        if found.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut own = self.origins(who)?;
+        let sql =
+            "SELECT written_thread FROM notes WHERE thread_id = ?1 ORDER BY version DESC LIMIT 1";
+        let writer: Option<Option<String>> = self
+            .conn
+            .query_row(sql, [id(who.0)], |row| row.get(0))
+            .optional()?;
+        if let Some(writer) = writer.flatten() {
+            own.extend(self.origins(ThreadId(number(&writer)?))?);
+        }
+        found.retain(|(_, unsure)| own.iter().any(|one| unsure.contains(&one.reference)));
+        Ok(found.into_iter().map(|(product, _)| product).collect())
+    }
+}
+
 impl Writer {
-    /// 読み終えた所を残す。`done` なら、控えから戻した後の読み直しも終えた。知らせと、一度に保存する
+    /// 値か、なくなったことが分かった参照を、確かめ直せていないものから外す
+    pub fn no_longer_unsure(&mut self, all: &[String]) -> Result<(), TurnError> {
+        let all = json!(all).to_string();
+        self.change(|tx| {
+            let sql = "DELETE FROM unsure_refs WHERE ref IN (SELECT value FROM json_each(?1))";
+            tx.conn().execute(sql, [all])?;
+            Ok(())
+        })
+    }
+
+    /// 読み終えた所を残す。`done` なら、控えから戻した後の読み直しも終えた。`unsure` は、そのときに確かめられなかった参照の
+    /// すべて。知らせと、一度に保存する
     pub fn reread_to(
         &mut self,
         product: &str,
         position: Option<&str>,
         done: bool,
+        unsure: Option<&[String]>,
         notices: &[Notice],
     ) -> Result<(), TurnError> {
         self.change(|tx| {
+            if let Some(unsure) = unsure {
+                let sql = "DELETE FROM unsure_refs WHERE product = ?1";
+                tx.conn().execute(sql, [product])?;
+                for reference in unsure {
+                    let (id, at) = (tx.new_id().map_err(StoreError::from)?.to_string(), tx.now());
+                    let sql = "INSERT INTO unsure_refs (id, product, ref, at) VALUES (?1, ?2, ?3, ?4)";
+                    tx.conn().execute(sql, params![id, product, reference, at])?;
+                }
+            }
             let sql = "INSERT INTO feed_positions (product, purpose, position, generation, updated_at)
                        VALUES (?1, ?2, ?3, iif(?4, (SELECT generation FROM meta), NULL), ?5)
                        ON CONFLICT DO UPDATE SET position = excluded.position, updated_at = excluded.updated_at,

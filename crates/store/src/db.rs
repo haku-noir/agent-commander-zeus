@@ -450,6 +450,7 @@ pub(crate) const ID_TABLES: &[&str] = &[
     "approvals",
     "scan_words",
     "awaited",
+    "unsure_refs",
     "browsers",
     "usage_records",
     "notifications",

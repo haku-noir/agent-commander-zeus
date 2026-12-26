@@ -112,6 +112,15 @@ impl Reader {
             return Err(OpenError::Invalid("会話の参照を渡してください"));
         };
         self.is_settled(reading)?;
+        // 確かめ直せていないものを持つ会話の中身は、止めている間、ほかの会話にも製品にも渡さない
+        let held = !matches!(reading.reader, acz_rules::Reader::Human)
+            && !self
+                .unsure_products(crate::values::thread_id(&id))
+                .map_err(super::status::store)?
+                .is_empty();
+        if held {
+            return Err(OpenError::Unread);
+        }
         let from: Option<i64> = after.map(str::parse).transpose().unwrap_or(Some(0));
         if from.is_some_and(|from| from < 1) || limit == Some(0) {
             let say = "--after には前の返事の next を、--limit には1以上の数を渡してください";

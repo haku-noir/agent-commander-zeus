@@ -17,6 +17,7 @@ use acz_store::{
 use serde_json::{Value, json};
 
 use super::peers::{Call, Failed, Mark, Peers, Product, Reply};
+use super::reread::known;
 use super::talks::Users;
 
 /// `resolve` に一度に渡せる参照の数。
@@ -51,7 +52,9 @@ pub(super) enum Heard {
     Value(Reread),
     /// なくなっていたか、相手が扱えない参照。待っても値は決まらないので、最後に確かめた値を使う
     Gone,
-    /// 答えがないか、今は確かめられない
+    /// 製品は答えたが、この対象は、今は確かめられない
+    Later,
+    /// 答えがない
     Nothing,
 }
 
@@ -112,7 +115,6 @@ impl Reopener {
             return Ok(done);
         }
         let by = reader.automation_actor()?;
-        drop(reader);
         let mut of: BTreeMap<&'static str, Vec<OutsideOrigin>> = BTreeMap::new();
         for one in all {
             // 旧い参照とGitの参照も、KBPが受ける
@@ -137,6 +139,7 @@ impl Reopener {
         });
         // 読む間に落ちた。保存できなかったのと同じに、決めない
         let found = found.map_err(|_| TurnError::from(StoreError::Busy))?;
+        let known: Vec<String> = found.iter().flat_map(|(_, all)| known(all)).collect();
         let mut values = vec![];
         for (name, all) in found {
             let mut unknown = Unconfirmed {
@@ -162,6 +165,7 @@ impl Reopener {
             }
         }
         done.tightened |= self.save(&values)?;
+        self.settle(&reader, &known)?;
         Ok(done)
     }
 
@@ -283,7 +287,7 @@ fn resolve(
             "not_found" | "lost" => return Some((reference.to_owned(), Heard::Gone)),
             _ => None,
         };
-        let now = now.map_or(Heard::Nothing, Heard::Value);
+        let now = now.map_or(Heard::Later, Heard::Value);
         some.contains(&reference)
             .then(|| (reference.to_owned(), now))
     };

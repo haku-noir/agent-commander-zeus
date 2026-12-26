@@ -387,16 +387,18 @@ fn acz_22_a_new_session_leaves_out_what_became_unsendable() {
 
 const HELD: &str = "SELECT ifnull(group_concat(reason), '') FROM thread_holds";
 
+/// 控えから戻した後の様子にする
+const FROM_A_BACKUP: &str =
+    "UPDATE meta SET crashed_at = NULL; DELETE FROM feed_positions WHERE purpose = 'visibility';
+     INSERT INTO feed_positions SELECT column1, 'visibility', '試験:1', 'x', NULL FROM (VALUES ('wmh'), ('kbp'))";
+
 /// 2回読んで引いた会話を、控えから戻した後の様子で始める。`kbp` は答えない
 fn restored(more: &[&str]) -> (House, Live) {
     let (house, live) = quoted(more);
     live.kill();
     let busy = json!({ "resolve": refuse("busy") });
     script(&house.at("conf"), "kbp", &busy);
-    house.sql(
-        "UPDATE meta SET crashed_at = NULL; DELETE FROM feed_positions WHERE purpose = 'visibility';
-         INSERT INTO feed_positions SELECT column1, 'visibility', '試験:1', 'x', NULL FROM (VALUES ('wmh'), ('kbp'))",
-    );
+    house.sql(FROM_A_BACKUP);
     let live = house.start();
     (house, live)
 }
@@ -445,6 +447,88 @@ fn acz_24_nothing_is_sent_after_a_restore_until_every_value_is_read() {
     let unread = "SELECT count(*) FROM feed_positions WHERE purpose = 'visibility'
                   AND generation IS NOT (SELECT generation FROM meta)";
     assert_eq!(house.one(unread), "0");
+}
+
+/// KBPが、ACZの答えを待って「この1件は、今は確かめられない」と答えても、待ち合いにならない。ACZが先に読み終え、KBPも確かめ
+/// られて、会話が動く
+#[test]
+fn acz_24_products_that_wait_for_each_other_both_go_on() {
+    let (house, live) = quoted(&["三番の返答"]);
+    live.kill();
+    let who = house.one("SELECT id FROM threads");
+    let own = format!("acz:thread/{who}");
+    let argv = [acz().as_str(), "resolve", &own, "--for", "index", "--json"].map(str::to_owned);
+    let env = json!({ "ACZ_CONFIG": house.at("conf"), "ACZ_DATA": house.root.path() });
+    let known = |status: &str| {
+        let mut one = item(KNOWN, open());
+        one["status"] = json!(status);
+        data(json!({ "items": [one] }))
+    };
+    let mut resolve = known("ok");
+    resolve["asks"] = json!({ "argv": argv, "env": env, "else": known("unavailable") });
+    script(&house.at("conf"), "kbp", &json!({ "resolve": resolve }));
+    house.sql(FROM_A_BACKUP);
+    let before = calls(&house.at("conf"), "kbp").len();
+    let _live = house.start();
+    house.say("三番の依頼");
+    done(&house, 3);
+    assert!(sent(&house, "三番の依頼"));
+    let after = calls(&house.at("conf"), "kbp").split_off(before);
+    let asked = after.iter().filter(|call| call["operation"] == "resolve");
+    assert!(asked.count() >= 2, "一度は、確かめられないと答えた");
+    assert_eq!(house.one("SELECT count(*) FROM unsure_refs"), "0");
+}
+
+/// 確かめ直せない1件を持つ会話は、確かめられるまで止まり、わけは一度だけ知らせる。落ちても、外してつなぎ直しても残る
+#[test]
+fn acz_24_a_talk_with_an_unsure_value_waits_until_it_is_known() {
+    let (house, live) = quoted(&["三番の返答"]);
+    live.kill();
+    let say = |known: Value| {
+        let mut say = now(&[item(DOC, open()), known]);
+        // つなぎ直すときに、データがあるかを確かめられる
+        say["kinds"] = data(json!({ "items": [] }));
+        set(&house, &say);
+    };
+    say(json!({ "ref": KNOWN, "status": "unavailable" }));
+    house.sql(FROM_A_BACKUP);
+    let live = house.start();
+    house.say("三番の依頼");
+    house.until(HELD, "materials");
+    let again =
+        "UPDATE thread_holds SET until = '2020-01-01T00:00:00.000Z' WHERE reason = 'materials'";
+    live.kill();
+    house.sql(&format!("UPDATE meta SET crashed_at = NULL; {again}"));
+    let _live = house.start();
+    house.until("SELECT max(tries) FROM thread_holds", "2");
+    let told = "SELECT group_concat(kind || (body ->> 'product') || (thread_id NOTNULL)) FROM notifications WHERE kind LIKE 'restored%'";
+    assert_eq!(house.one(told), "restored_unsurekbp1");
+    assert!(!sent(&house, "三番の依頼"));
+    let change = |what: &str| {
+        let body = json!({ "operation": new_operation() });
+        let told = house.change("POST", &format!("/api/v1/products/kbp/{what}"), &body);
+        assert_eq!(told.status, 200, "{told:?}");
+        told.body
+    };
+    // 止まっている間に外すと、続ける道になる。おそれは知らせる
+    house.sql(
+        "UPDATE thread_holds SET until = '2099-01-01T00:00:00.000Z' WHERE reason = 'materials'",
+    );
+    let told = change("unlink");
+    assert_eq!(
+        told["warnings"][0]["code"],
+        json!("restored_unread"),
+        "{told}"
+    );
+    change("link");
+    assert_eq!(
+        house.one("SELECT group_concat(ref) FROM unsure_refs"),
+        KNOWN
+    );
+    say(item(KNOWN, open()));
+    house.sql(again);
+    done(&house, 3);
+    assert_eq!(house.one("SELECT count(*) FROM unsure_refs"), "0");
 }
 
 /// 読み終えないまま続ける道は、製品を外すことだけ。外すときに、おそれを知らせる。つなぎ直せば、また止まる

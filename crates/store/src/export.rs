@@ -353,6 +353,11 @@ pub(crate) const LEFT_OUT: &[(&str, &str, &str)] = &[
         "product purpose position updated_at generation",
     ),
     (
+        "控えから戻した後に、確かめ直せていない参照の印",
+        "unsure_refs",
+        "id product ref at",
+    ),
+    (
         "届けた知らせの控え",
         "delivered",
         "op_id target_ref thread_id about at",

@@ -94,6 +94,7 @@ const WRITTEN: &[(&str, &str)] = &[
     ("tool_classes", "decided_at"),
     ("path_rules", "added_at"),
     ("outbox", "created_at"),
+    ("unsure_refs", "at"),
     ("changes", "at"),
     ("usage_records", "at"),
     ("notifications", "at"),

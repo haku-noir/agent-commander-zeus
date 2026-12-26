@@ -9,9 +9,11 @@ use std::collections::BTreeSet;
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
-use acz_store::{Notice, Object, Reader, StoreError, TurnError};
+use acz_rules::ThreadId;
+use acz_store::{Notice, Object, OutsideOrigin, Reader, StoreError, TurnError};
 use serde_json::{Value, json};
 
+use super::changes::thread;
 use super::peers::{Call, Failed, Mark, Product, Reply};
 use super::reopen::{Heard, INDEX, Reopener};
 
@@ -75,11 +77,37 @@ fn notice(kind: &str, body: Value, once: String) -> Notice {
     }
 }
 
+/// 値か、なくなったことが分かった参照。
+pub(super) fn known(answers: &[(OutsideOrigin, Heard)]) -> Vec<String> {
+    let known = |heard: &Heard| matches!(heard, Heard::Value(_) | Heard::Gone);
+    let all = answers.iter().filter(|(_, heard)| known(heard));
+    all.map(|(origin, _)| origin.reference.clone()).collect()
+}
+
 impl Reopener {
     /// 控えから戻した後の読み直しが終わっていない製品。空でない間は、どの会話も送らない。
     pub fn unread(&self, reader: &Reader) -> Result<Vec<Product>, TurnError> {
         let all = reader.unread_products()?;
         Ok(all.iter().filter_map(|name| Product::named(name)).collect())
+    }
+
+    /// 会話 `who` の値の元に、確かめ直せていないものが残るので止めていることを、会話ごとに一度だけ知らせる。
+    pub fn tell_unsure(
+        &self,
+        reader: &Reader,
+        who: ThreadId,
+        product: Product,
+    ) -> Result<(), TurnError> {
+        let name = product.name();
+        let once = format!(
+            "restored_unsure:{}:{name}:{}",
+            reader.generation()?,
+            thread(who)
+        );
+        let mut told = notice("restored_unsure", json!({ "product": name }), once);
+        told.thread = Some(who);
+        self.tell(&told);
+        Ok(())
     }
 
     /// 読み終えていないので止めていることを、利用者に一度だけ知らせる。
@@ -172,21 +200,34 @@ impl Reopener {
         // 古い版の値も、いちばん新しい版の参照だけで知らされる
         let base = |reference: &str| Object::of(reference).base;
         let moved: BTreeSet<String> = of("visibility").into_iter().map(base).collect();
-        let mut all = match whole || !moved.is_empty() {
+        let unsure: BTreeSet<String> = reader.unsure_refs(name)?.into_iter().collect();
+        let mut all = match whole || !moved.is_empty() || !unsure.is_empty() {
             true => reader.outside_refs(name)?,
             false => vec![],
         };
-        all.retain(|one| whole || moved.contains(&base(&one.reference)));
+        all.retain(|one| {
+            let reference = &one.reference;
+            whole || unsure.contains(reference) || moved.contains(&base(reference))
+        });
+        // もうどの会話も持たない参照の印は、確かめずに外す
+        let held: BTreeSet<&str> = all.iter().map(|one| one.reference.as_str()).collect();
+        let dropped = unsure.iter().filter(|one| !held.contains(one.as_str()));
+        let mut settled: Vec<String> = dropped.cloned().collect();
         let answers = self.look(name, all, by.as_deref(), until);
-        let (mut values, mut gone, mut unheard) = (vec![], vec![], false);
+        settled.extend(known(&answers));
+        let (mut values, mut gone, mut unheard, mut later) = (vec![], vec![], false, vec![]);
         for (origin, answer) in answers {
             match answer {
                 Heard::Value(value) => values.push((origin.reference, value)),
                 Heard::Gone => gone.push(origin.checked_at),
+                // 控えから戻した後だけ、持つ会話を止めて、先へ進む。ふだんは、位置を進めずに取り直す
+                Heard::Later if !state.done => later.push(origin.reference),
+                Heard::Later => unheard |= !unsure.contains(&origin.reference),
                 Heard::Nothing => unheard = true,
             }
         }
         let tightened = self.save(&values)?;
+        self.settle(reader, &settled)?;
         if unheard {
             return Ok(so_far(tightened));
         }
@@ -199,11 +240,25 @@ impl Reopener {
             let once = format!("values_unconfirmed:{}:{name}", reader.generation()?);
             notices.push(notice("values_unconfirmed", body, once));
         }
-        self.keep(|writer| writer.reread_to(name, position.as_deref(), true, &notices))?;
+        self.keep(|writer| {
+            let unsure = (!state.done).then_some(&later[..]);
+            writer.reread_to(name, position.as_deref(), true, unsure, &notices)
+        })?;
         Ok(Caught {
             tightened,
             done: true,
         })
+    }
+
+    /// `known` を、確かめ直せていないものから外す。値を保存した後に呼ぶ。先に外すと、間に落ちたとき、厳しくなった値を失う
+    pub(super) fn settle(&self, reader: &Reader, known: &[String]) -> Result<(), TurnError> {
+        let mut unsure = reader.unsure_refs(Product::Wmh.name())?;
+        unsure.extend(reader.unsure_refs(Product::Kbp.name())?);
+        unsure.retain(|one| known.contains(one));
+        match unsure.is_empty() {
+            true => Ok(()),
+            false => self.keep(|writer| writer.no_longer_unsure(&unsure)),
+        }
     }
 
     /// 相手で本文が消されたか、実体が失われたもの。渡したか開いた会話があれば、利用者に示す。消されたものは、写しも消す

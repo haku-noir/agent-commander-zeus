@@ -50,7 +50,7 @@ export const noticeWords = closed({
   provider_switched: "利用上限で、プロバイダを替えた", provider_not_switched: "利用上限の後、プロバイダを替えなかった",
   actor_refused: "担当の登録を断られた", actor_free: "担当を登録できた",
   task_unchecked: "WMHのTaskを確かめ直せない", ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "待っている答えは、会話に届かない",
-  restored_unread: "控えから戻した後の確かめが終わるまで、会話を止めている", values_unconfirmed: "控えから戻した後に、確かめ直せない値がある",
+  restored_unread: "控えから戻した後の確かめが終わるまで、会話を止めている", restored_unsure: "控えから戻した後に、確かめ直せないものがあるので、この会話を止めている", values_unconfirmed: "控えから戻した後に、確かめ直せない値がある",
   source_redacted: "渡したものが、WMHかKBPで消された", source_lost: "渡したものの実体が失われた",
   backup_failed: "今日の控えを作れなかった", backup_unusable: "使えない控えがある（自動では消さない）", backup_broken: "壊れて移したDBが残っている（自動では消さない）",
 }, "お知らせ（この画面が知らない種類）");
@@ -101,6 +101,8 @@ export function noticeText(kind: string, body: unknown): string | null {
       return `わけ：${BACKUP_FAILED(text("why"))}。`;
     case "restored_unread":
       return `${PRODUCT(text("product"))}の値を、まだ読み直せていない。控えの後に送れなくなったものを、送ってしまうおそれがあるので止めている。使えるようになると、自動で続ける。`;
+    case "restored_unsure":
+      return `${PRODUCT(text("product"))}に、今は確かめられない資料か知識がある。この会話に入っている。確かめられると、自動で続ける。ほかの会話は止めない。`;
     case "values_unconfirmed":
       return `${PRODUCT(text("product"))}の${of.count ?? ""}件は、なくなっているか扱えない。${text("oldest") ? `${time(text("oldest")!)}から後の、` : ""}控えの前に確かめた値を使う。`;
     case "source_redacted":
