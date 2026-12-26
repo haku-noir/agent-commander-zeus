@@ -50,6 +50,8 @@ export const noticeWords = closed({
   provider_switched: "利用上限で、プロバイダを替えた", provider_not_switched: "利用上限の後、プロバイダを替えなかった",
   actor_refused: "担当の登録を断られた", actor_free: "担当を登録できた",
   task_unchecked: "WMHのTaskを確かめ直せない", ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "待っている答えは、会話に届かない",
+  restored_unread: "控えから戻した後の確かめが終わるまで、会話を止めている", values_unconfirmed: "控えから戻した後に、確かめ直せない値がある",
+  source_redacted: "渡したものが、WMHかKBPで消された", source_lost: "渡したものの実体が失われた",
   backup_failed: "今日の控えを作れなかった", backup_unusable: "使えない控えがある（自動では消さない）", backup_broken: "壊れて移したDBが残っている（自動では消さない）",
 }, "お知らせ（この画面が知らない種類）");
 
@@ -60,6 +62,7 @@ export const readable = (text: string) =>
   text.replace(/ ?Turn (\d+)〜(\d+) ?/g, "$1〜$2番").replace(/ ?Turn (\d+) ?/g, "$1番").replace(/ ?\b(claude|codex)\b ?/g, (_, name: string) => providerName(name));
 
 const NOT_RESUMED = closed({ no_time: "戻る時刻が分からない", in_a_row: "続けて上限に当たった", unknown: "利用枠を読めない" }, "わけは分からない");
+const PRODUCT = closed({ wmh: "WMH", kbp: "KBP" }, "つないだ製品");
 const BACKUP_FAILED = closed({
   no_space: "空きが足りない", cannot_read: "読めない", cannot_write: "書けない", damaged: "壊れている", busy: "ほかの操作がデータを使っている",
 }, "中で誤りが起きた");
@@ -96,8 +99,16 @@ export function noticeText(kind: string, body: unknown): string | null {
       return `${turn}の後、自動では続けない。わけ：${NOT_RESUMED(text("why"))}。`;
     case "backup_failed":
       return `わけ：${BACKUP_FAILED(text("why"))}。`;
+    case "restored_unread":
+      return `${PRODUCT(text("product"))}の値を、まだ読み直せていない。控えの後に送れなくなったものを、送ってしまうおそれがあるので止めている。使えるようになると、自動で続ける。`;
+    case "values_unconfirmed":
+      return `${PRODUCT(text("product"))}の${of.count ?? ""}件は、なくなっているか扱えない。${text("oldest") ? `${time(text("oldest")!)}から後の、` : ""}控えの前に確かめた値を使う。`;
+    case "source_redacted":
+      return `${text("ref") ?? ""}。渡したか開いた応答が${of.count ?? ""}件ある。題と、届けた知らせの文は消した。発言の中の写しは、秘密の消去で消す。`;
+    case "source_lost":
+      return `${text("ref") ?? ""}。渡したか開いた応答が${of.count ?? ""}件ある。会話の中の写しは残る。`;
     case "restored":
-      return `${text("backup_at") ? time(text("backup_at")!) : "前"}の控えから戻した。${of.unsure ? "控えの後に消したものと送れなくしたものが、すべては分からない。" : ""}`;
+      return `${text("backup_at") ? time(text("backup_at")!) : "前"}の控えから戻した。${of.unsure ? "控えの後に消したものと送れなくしたものが、すべては分からない。" : ""}${Array.isArray(of.changed) && of.changed.includes("path_rules") ? "送らない場所の、控えの後に厳しくしたものが失われた。会話を続ける前に登録し直す。登録し直せば、前に読んだ会話にも効く。" : ""}`;
     default:
       return null;
   }

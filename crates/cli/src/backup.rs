@@ -801,6 +801,13 @@ fn about_restore(data: &Value, dry: bool) -> String {
             "控えの後に変わっていた設定（控えの時点に戻るので、見直す）: {}",
             changed.join("、")
         ));
+        if list("changed").iter().any(|one| one == "path_rules") {
+            lines.push(
+                "送らない場所の、控えの後に厳しくしたものが失われる。会話を続ける前に登録し直す。登録し直せば、\
+                 前に読んだ会話にも効く"
+                    .into(),
+            );
+        }
     }
     let repositories = list("repositories").len();
     if repositories > 0 {

@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use acz_store::{LinkSeats, Operation, Ulid};
+use acz_store::{LinkSeats, Operation, Ulid, Warning};
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::{get, post};
@@ -266,7 +266,21 @@ async fn unlink(
     let (product, op) = (product(&name)?, number(&ask.operation, "操作")?);
     let work = move || {
         let input = json!({ "unlink": name });
-        save(&screen, op, &input, &LinkSeats::default(), product, false)
+        let unread = screen.desk.read(|reader| reader.unread_products())?;
+        let mut done = save(&screen, op, &input, &LinkSeats::default(), product, false)?;
+        if unread.contains(&name) {
+            // 止まっている会話が抜ける、ただ一つの道
+            done.0.warnings.push(Warning {
+                code: "restored_unread",
+                message: format!(
+                    "控えから戻した後の、{}の値を読み直していない。控えの後に送れなくなったものを、送ってしまうおそれがある。\
+                     つなぎ直せば、読み終えるまで、また会話を止める",
+                    product.shown()
+                ),
+                reference: None,
+            });
+        }
+        Ok(done)
     };
     blocking(work).await?
 }

@@ -43,7 +43,7 @@ pub(super) fn bare() -> Db {
          INSERT INTO tool_classes VALUES ('t', 'read', '@1');
          INSERT INTO path_rules VALUES ('k', 'x', '{\"all\":\"deny\"}', '@1');
          INSERT INTO outbox VALUES ('#o', 'wmh', 'x', '{}', 'x', NULL, 'done', '{}', '@1', '@2');
-         INSERT INTO feed_positions VALUES ('wmh', 'inputs', 'x', '@1');
+         INSERT INTO feed_positions VALUES ('wmh', 'inputs', 'x', '@1', NULL);
          INSERT INTO changes (type, thread_id, first_turn, op_id, at)
              VALUES ('redacted', '#a', 1, 'op', '@6');
          INSERT INTO usage_records VALUES ('#u', '#a', 1, 'claude', NULL, 1, 1, 1, '@5');
