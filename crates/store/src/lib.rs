@@ -111,6 +111,6 @@ pub use turns::{AboutTask, GivenTask, LetterTask, OpenTask, source_file, value_f
 pub use turns::{ArchiveError, Leaving, OpenLetter, Seen};
 pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
 pub use turns::{GivenRow, TurnDetail, UsedRow};
-pub use turns::{Moved, RewindPreview, RewindSeen, SentPush};
+pub use turns::{Moved, RewindPreview, RewindRehearsal, RewindSeen, SentPush};
 pub use turns::{SwitchChoice, SwitchSource, SwitchView, Switching};
 pub use turns::{Total, Totals};

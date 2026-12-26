@@ -8,7 +8,7 @@ use crate::tests::restore;
 use crate::turns::whole_board;
 use crate::{
     Again, BackupReason, ChangeError, Moved, NoteBy, Operation, Reading, Reapplied, RestoreFrom,
-    SentPush,
+    RewindRehearsal, SentPush,
 };
 
 const C: ThreadId = ThreadId(3);
@@ -625,7 +625,7 @@ fn what_is_seen_beforehand_is_what_is_done() {
     assert_eq!(seen.called_off, []);
     assert_eq!(seen.received, [(Ulid::from_number(3).to_string(), 2)]);
     let fine = writer.rehearse_rewind(&operation, A, TurnNo(1), &seen.seen);
-    assert_eq!(fine.unwrap(), None);
+    assert_eq!(fine.unwrap(), RewindRehearsal::Fine);
     assert_eq!(place.one(undone), "0", "下読みでは変えない");
     writer
         .rewind(&operation, A, TurnNo(1), Some(&seen.seen))
@@ -633,7 +633,7 @@ fn what_is_seen_beforehand_is_what_is_done() {
     assert_eq!(place.one(undone), "1");
     // 送り直された操作は、もう行ったと分かる
     let done = writer.rehearse_rewind(&operation, A, TurnNo(1), &seen.seen);
-    assert!(done.unwrap().is_some());
+    assert!(matches!(done, Ok(RewindRehearsal::Again(_))), "{done:?}");
 }
 
 /// 戻らないものと、ほかの会話が受け取ったものを示す

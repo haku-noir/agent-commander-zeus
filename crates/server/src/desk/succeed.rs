@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use acz_rules::{Chooser, Stopper, ThreadId};
 use acz_runner::{Kept, Request, Runner};
 use acz_store::{
-    Inherited, LeftBehind, Operation, Rehearsal, Source as _, Succeeding, SystemSource, Ulid,
+    ChangeError, Inherited, LeftBehind, Operation, Rehearsal, Source as _, Succeeding,
+    SystemSource, Ulid, Writer,
 };
 use serde_json::json;
 
@@ -50,12 +51,7 @@ fn to_accept(
 ) -> Option<(String, serde_json::Value)> {
     // 担当の交代でだけ知らせる（6章）。続けるときは、同じ担当が、写した現在地で続きを行う
     let unrecorded = if keep { 0 } else { left.unrecorded };
-    let background = match kept {
-        None => None,
-        Some(Kept::Working(count)) => Some(format!("裏の処理（{count}件）が失われる")),
-        Some(Kept::Booked) => Some("後で始める予約が失われる".into()),
-        Some(Kept::Unknown) => Some("裏の処理が残っているかもしれず、あれば失われる".into()),
-    };
+    let background = background_words(kept);
     let detail = json!({
         "inputs": left.inputs, "unrecorded": unrecorded, "background": background.is_some(),
     });
@@ -68,6 +64,15 @@ fn to_accept(
         .flatten()
         .collect();
     (!all.is_empty()).then(|| (all.join("。"), detail))
+}
+
+/// CLIを閉じると失われる、裏の処理のこと。
+pub(super) fn background_words(kept: Option<Kept>) -> Option<String> {
+    match kept? {
+        Kept::Working(count) => Some(format!("裏の処理（{count}件）が失われる")),
+        Kept::Booked => Some("後で始める予約が失われる".into()),
+        Kept::Unknown => Some("裏の処理が残っているかもしれず、あれば失われる".into()),
+    }
 }
 
 /// 残した利用者の入力のこと。
@@ -103,32 +108,43 @@ impl Desk {
             Chooser::User => Stopper::User,
             Chooser::Agent(me) => Stopper::Thread(me),
         };
+        let unfinished = "前の会話を止めたが、CLIがまだ終わっていない。担当は、まだ移していない";
+        let done = self.stop_then_alone(operation, from, stopper, unfinished, |writer| {
+            writer.succeed(operation, ask)
+        })?;
+        self.succeeded(from, done.into())
+    }
+
+    /// 会話を止め、CLIが終わるのを待ち、持ち主がいない間に `work` の保存をする。待ち切れなければ `unfinished` の
+    /// わけで `unavailable` にする。止まったままになるだけなので、同じ操作IDで、続きから行える
+    pub(super) fn stop_then_alone<T>(
+        &self,
+        operation: &Operation<'_>,
+        who: ThreadId,
+        by: Stopper,
+        unfinished: &str,
+        work: impl Fn(&mut Writer) -> Result<T, ChangeError>,
+    ) -> Result<T, Refused> {
         // 送り直されたら、もう一度止める。止めるだけなので、何度行ってもよい
         let request = Request {
             id: new_id()?,
             name: "stop".into(),
             caller: operation.caller.into(),
-            input: json!({ "thread": thread(from), "for": operation.id.to_string() }),
+            input: json!({ "thread": thread(who), "for": operation.id.to_string() }),
         };
-        settled(self.talks.ask(|runner| runner.stop(from, stopper, request)))?;
-        self.changes.thread(from);
+        settled(self.talks.ask(|runner| runner.stop(who, by, request)))?;
+        self.changes.thread(who);
         let end = Instant::now() + WAIT;
         loop {
             self.talks.ask(|runner| {
-                runner.let_go(from);
-                runner.still_going(&[from], Duration::from_millis(500))
+                runner.let_go(who);
+                runner.still_going(&[who], Duration::from_millis(500))
             });
-            let moved = self
-                .talks
-                .ask(|runner| runner.save_alone(from, |writer| writer.succeed(operation, ask)));
-            match moved {
-                Some(Ok(Some(done))) => return self.succeeded(from, done?.into()),
+            let done = self.talks.ask(|runner| runner.save_alone(who, &work));
+            match done {
+                Some(Ok(Some(done))) => return Ok(done?),
                 Some(Ok(None)) if Instant::now() < end => {}
-                Some(Ok(None)) => {
-                    let say =
-                        "前の会話を止めたが、CLIがまだ終わっていない。担当は、まだ移していない";
-                    return Err(Refused::unavailable_because(say));
-                }
+                Some(Ok(None)) => return Err(Refused::unavailable_because(unfinished)),
                 Some(Err(_)) | None => return Err(Refused::unavailable()),
             }
         }

@@ -55,6 +55,15 @@ pub(super) struct Undone {
     pub approvals: Vec<(String, u64)>,
 }
 
+/// 巻き戻しの下読み
+#[derive(Debug, PartialEq, Eq)]
+pub enum RewindRehearsal {
+    /// もう行った操作。そのときの結果
+    Again(Vec<Item>),
+    /// 行える
+    Fine,
+}
+
 /// 下読みを、確定させずに終える
 enum Rehearse {
     Stop,
@@ -69,15 +78,28 @@ impl From<StoreError> for Rehearse {
 
 impl Writer {
     /// `to` より後に応答したTurnを取り消し済みにする。利用者だけの操作。戻した会話の待ちの入力は、利用者が確かめて
-    /// 再開するまで送らない。`seen` があれば、見たものと同じときだけ行う
+    /// 再開するまで送らない。`seen` があれば、見たものと同じときだけ行う。返す会話は、まだ読んでいないものを
+    /// 取り下げた相手
     pub fn rewind(
         &mut self,
         operation: &Operation<'_>,
         who: ThreadId,
         to: TurnNo,
         seen: Option<&RewindSeen>,
-    ) -> Result<Applied, ChangeError> {
-        self.apply(operation, |tx| Ok(undo(tx, who, to, seen)?.items))
+    ) -> Result<(Applied, Vec<ThreadId>), ChangeError> {
+        let mut peers = Vec::new();
+        let applied = self.apply(operation, |tx| {
+            let done = undo(tx, who, to, seen)?;
+            let called_off = done.called_off.iter().filter_map(|one| one.peer.as_deref());
+            for peer in called_off {
+                let peer = ThreadId(number(peer)?);
+                if !peers.contains(&peer) {
+                    peers.push(peer);
+                }
+            }
+            Ok::<_, ChangeError>(done.items)
+        })?;
+        Ok((applied, peers))
     }
 
     /// 下読み。断るなら、会話を止めてCLIを閉じる前に断る。もう行っていれば、そのときの結果
@@ -87,14 +109,14 @@ impl Writer {
         who: ThreadId,
         to: TurnNo,
         seen: &RewindSeen,
-    ) -> Result<Option<Vec<Item>>, ChangeError> {
+    ) -> Result<RewindRehearsal, ChangeError> {
         let done = self.apply(operation, |tx| {
             undo(tx, who, to, Some(seen)).map_err(Rehearse::Failed)?;
             Err(Rehearse::Stop)
         });
         match done {
-            Ok(Applied::First(items) | Applied::Again(items)) => Ok(Some(items)),
-            Err(Rehearse::Stop) => Ok(None),
+            Ok(Applied::First(items) | Applied::Again(items)) => Ok(RewindRehearsal::Again(items)),
+            Err(Rehearse::Stop) => Ok(RewindRehearsal::Fine),
             Err(Rehearse::Failed(why)) => Err(why),
         }
     }

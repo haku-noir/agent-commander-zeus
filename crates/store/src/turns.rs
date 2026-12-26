@@ -88,7 +88,7 @@ pub use pushed::{
 };
 pub use restart::Started;
 pub use resume::Resumable;
-pub use rewind::{Moved, RewindSeen};
+pub use rewind::{Moved, RewindRehearsal, RewindSeen};
 pub(crate) use rewind::{Redo, redo as rewind_redo};
 pub use rewind_preview::{RewindPreview, SentPush};
 pub(crate) use screen::held;

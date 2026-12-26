@@ -33,6 +33,7 @@ pub mod peers;
 mod places;
 pub mod pushes;
 mod redact;
+mod rewind;
 pub mod rules;
 pub mod run;
 pub mod scene;

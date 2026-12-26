@@ -18,6 +18,7 @@ mod profiles;
 mod pushes;
 mod repositories;
 mod resume;
+mod rewind;
 mod settings;
 mod switch;
 mod threads;
@@ -67,6 +68,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(pushes::router())
         .merge(repositories::router())
         .merge(resume::router())
+        .merge(rewind::router())
         .merge(checks::router())
         .merge(given::router())
         .route_layer(middleware::from_fn_with_state(hub, known_screen))
