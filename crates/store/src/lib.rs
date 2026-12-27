@@ -117,6 +117,7 @@ pub use turns::{
     target_of, target_ref,
 };
 pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
+pub use turns::{DecideError, Decided, DecisionRow, NewDecision, ToDecide};
 pub use turns::{GivenRow, TurnDetail, UsedRow, WholeTurn};
 pub use turns::{GuardedPlace, Object, Opens, Rereading};
 pub use turns::{Moved, RewindPreview, RewindRehearsal, RewindSeen, SentPush};

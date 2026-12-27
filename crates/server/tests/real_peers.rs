@@ -863,3 +863,138 @@ fn the_persons_turn_is_read_whole_from_the_real_products() {
         "{none}"
     );
 }
+
+/// 画面からの判断が、本物の製品で一度だけ行われる。返事を失って送り直しても増えず、見た後に変わったものには当たらない
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn acz_29_decisions_from_the_screen_are_made_once_in_the_real_products() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let _live = real.house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let actor = |name: &str, kind: &str| {
+        let new = json!({ "name": name, "kind": kind });
+        real.made("wmh", &["actor", "add", "--as", &admin], new)
+    };
+    let (agent, index) = (actor("担当", "agent"), actor("索引", "automation"));
+    let data = real.house.root.path().to_string_lossy().into_owned();
+    let people = json!({ "admin": admin, "automation": index });
+    real.run("kbp", &["init", "--data", &data], people);
+    real.post("/api/v1/products/kbp/link", json!({}));
+    let base = |made: String| made.split('@').next().unwrap().to_owned();
+    let ask = |title: &str| {
+        let new = json!({ "kind": "decide", "to": admin, "title": title, "text": "どちらにするか",
+            "options": [{ "label": "甲" }, { "label": "乙" }] });
+        base(real.made("wmh", &["question", "ask", "--as", &agent], new))
+    };
+    let person = ["--as", &admin, "--for", "human"];
+    let state = |reference: &str| {
+        let shown = real.run(
+            "wmh",
+            &[&["show", reference], &person[..]].concat(),
+            Value::Null,
+        );
+        shown["items"][0]["state"].as_str().unwrap().to_owned()
+    };
+    let decide = |what: &str, reference: &str, expect: Value, input: Value| {
+        let body = json!({ "what": what, "ref": reference, "expect": expect, "input": input });
+        real.post("/api/v1/decisions", body)
+    };
+    let (first, second, third) = (ask("一つ目"), ask("二つ目"), ask("三つ目"));
+    let done = decide(
+        "question.conclude",
+        &first,
+        json!(1),
+        json!({ "choice": 2 }),
+    );
+    assert_eq!(
+        (&done["state"], &*state(&first)),
+        (&json!("done"), "resolved"),
+        "{done}"
+    );
+    // 返事を保存する前に落ちたのと同じ様子にする。次の判断で係が起き、同じ操作IDで送り直す
+    let op = done["op"].as_str().unwrap();
+    real.house.sql(&format!(
+        "DROP TRIGGER outbox_stay_done; UPDATE outbox SET state = 'pending', result = NULL, finished_at = NULL WHERE op_id = '{op}'"
+    ));
+    let stale = decide(
+        "question.conclude",
+        &second,
+        json!(9),
+        json!({ "choice": 1 }),
+    );
+    assert_eq!(
+        (&stale["state"], &*state(&second)),
+        (&json!("conflict"), "open"),
+        "{stale}"
+    );
+    let again = format!("SELECT state FROM outbox WHERE op_id = '{op}'");
+    real.house.until(&again, "done");
+    let past = real.run(
+        "wmh",
+        &[&["history", &first], &person[..]].concat(),
+        Value::Null,
+    );
+    let events = past["events"].as_array().unwrap();
+    let ends = events.iter().filter(|one| one["to"] == "resolved");
+    assert_eq!(
+        ends.map(|one| one["op"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [op]
+    );
+
+    let source = "acz:thread/00000000000000000000000021#turn=3";
+    let proxy = [
+        "--expect",
+        "1",
+        "--decided-by",
+        &admin,
+        "--source",
+        source,
+        "--as",
+        &agent,
+    ];
+    let conclude = [&["question", "conclude", &third], &proxy[..]].concat();
+    real.run("wmh", &conclude, json!({ "choice": 1 }));
+    let turns = real.house.get("/api/v1/inbox?product=wmh")["products"][0]["items"].clone();
+    let review = turns
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["kind"] == "proxy_review");
+    let input = json!({ "record": review.unwrap()["record"], "reason": "まだ決めていない" });
+    let done = decide("review.cancel", &third, Value::Null, input);
+    assert_eq!(
+        (&done["state"], &*state(&third)),
+        (&json!("done"), "open"),
+        "{done}"
+    );
+
+    let new = json!({ "title": "作業", "purpose": "目的", "scope": "範囲", "conditions": ["動く"],
+        "assignee": agent, "ready": true });
+    let task = base(real.made("wmh", &["task", "add", "--as", &admin], new));
+    for words in [["task", "take"], ["run", "start"]] {
+        let words = [&words[..], &[&task, "--as", &agent]].concat();
+        real.run("wmh", &words, Value::Null);
+    }
+    let report = json!({ "result": "succeeded", "summary": "終えた", "body": "本文", "checked": "動かした" });
+    real.run("wmh", &["run", "report", &task, "--as", &agent], report);
+    let shown = real.house.get(&format!("/api/v1/outside?ref={task}"))["item"].clone();
+    let input = json!({ "report": shown["detail"]["report_in_review"] });
+    let done = decide("task.accept", &task, shown["rev"].clone(), input);
+    assert_eq!(
+        (&done["state"], &*state(&task)),
+        (&json!("done"), "done"),
+        "{done}"
+    );
+
+    let new = json!({ "action": "new", "about": "変更", "reason": "理由", "kind": "知見", "support": "仮説",
+        "impact": "通常", "title": "架空の知識", "summary": "要点", "applies_when": "架空の場面",
+        "exceptions": ["架空の例外"], "checked_scope": "架空の範囲", "body": "架空の本文",
+        "topics": ["写真"], "cues": ["写真"] });
+    let proposal = real.made("kbp", &["proposal", "add", "--as", &agent], new);
+    let done = decide("proposal.accept", &proposal, json!(1), json!({}));
+    assert_eq!(done["state"], json!("done"), "{done}");
+    let shown = real.house.get(&format!("/api/v1/outside?ref={proposal}"));
+    assert_eq!(shown["item"]["state"], json!("accepted"), "{shown}");
+}

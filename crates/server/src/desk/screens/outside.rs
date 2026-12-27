@@ -10,6 +10,7 @@ use axum::routing::get;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::decisions::{Row, shown};
 use super::number;
 use crate::desk::http::{Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::outside::pointed;
@@ -35,6 +36,8 @@ async fn inbox(screen: Screen, Params(which): Params<Which>) -> Result<Json<Valu
     let one = one.transpose()?;
     let work = move || {
         let desk = &*screen.desk;
+        // 先に読む。後に読むと、読む間に済んだ判断の対象が、まだ番として出ているのに、送ったことが見えない
+        let sending = desk.read(|reader| reader.decisions(true, super::MOST))?;
         let all = Product::ALL.into_iter();
         let all: Vec<Product> = all
             .filter(|this| one.is_none_or(|one| one == *this))
@@ -54,7 +57,10 @@ async fn inbox(screen: Screen, Params(which): Params<Which>) -> Result<Json<Valu
                 true => desk.last_turns.of(*product),
                 false => Value::Null,
             };
+            let mine = sending.iter().filter(|row| row.product == product.name());
+            let mine: Vec<Row> = mine.map(|row| shown(desk, row.clone())).collect();
             told["product"] = product.name().into();
+            told["sending"] = json!(mine);
             Ok::<_, Refused>(told)
         });
         let products = products.collect::<Result<Vec<_>, _>>()?;

@@ -118,9 +118,11 @@
 | `GET /api/v1/products/wmh/people` | | 利用者として結べる、WMHの活動中の人 |
 | `POST /api/v1/products/{製品}/link` | `user_actor`（WMHだけ。必ず要る） | つなぐ。`製品` は `wmh` か `kbp`。ACZの自動処理の担当がなければ作る。版が合わなければ `unsupported`、データがまだない、返事がないときは `unavailable`、相手が断ったら `blocked`（`detail.code` に相手の記号） |
 | `POST /api/v1/products/{製品}/unlink` | | 外す。結んだ担当は残る |
-| `GET /api/v1/inbox` | `product` | 「あなたの番」のうち、WMHとKBPの分（`products`。書かなければ両方）。`product`、`state`、`why`、`items`（製品の `inbox` の形のまま）、`last`（取得できないとき、最後に読めた `items` と時刻の `at`。なければ `null`）。製品ごとに呼べば、遅い方を待たない |
+| `GET /api/v1/inbox` | `product` | 「あなたの番」のうち、WMHとKBPの分（`products`。書かなければ両方）。`product`、`state`、`why`、`items`（製品の `inbox` の形のまま）、`last`（取得できないとき、最後に読めた `items` と時刻の `at`。なければ `null`）、`sending`（まだ結果の分からない判断。下の `decisions` の行）。製品ごとに呼べば、遅い方を待たない |
 | `GET /api/v1/outside` | `ref`、`record` | WMHかKBPの対象を、利用者として開く。`state`、`why`、`item`（製品の `show` か `proposal show` の形のまま。なければ `null`）。`record`（「あなたの番」の代理の記録の番号）を書くと、`item` の代わりに `record`（記録した人の `by`、`decided_by`、`source`、`at`、`reason`）。`source` は、発端を一つに決められなければ `null` |
 | `GET /api/v1/outside/said` | `source`（`acz:thread/<ID>#turn=<番号>`） | 代理の記録の、元の発言。`state`、書いたままの `words`（`text`、問いへの答えなら `question`、`at`）、分岐して写した応答なら元の応答（`from`） |
+| `POST /api/v1/decisions` | `what`、`ref`、`expect`、`input` | 判断を送る。結果を10秒まで待ち、下の行を返す。まだ分からなければ `state` は `pending` で、裏で送り直す。同じ対象に `pending` のものがあれば `blocked` で断り、`detail.pending` にその行を入れる |
+| `GET /api/v1/decisions` | `open`、`limit` | 送った判断（`decisions`）。新しい順。`open` なら、終わっていないものだけ |
 | `GET /api/v1/works` | | 長くかかる仕事の様子と結果。新しい順 |
 | `GET /api/v1/allowed-addresses` | | pushの検査の作者欄で、許したメールアドレス |
 | `POST /api/v1/allowed-addresses` | `address` | 足す。小文字にして置き、置いた形を `added` に返す |
@@ -147,6 +149,20 @@
 
 - **`state` は、どの口でも同じ。** `read`（読めた。`items` が空か、`item` が `null` なら、本当にない）、`unavailable`（取得できない。`why` を出す）、`unlinked`（つないでいない）。読めなかったとき、`items` は空ではなく `null`。空の一覧を「ない」と出してよいのは、`read` のときだけ。
 - `said` の `state` は、`said`（利用者の発言がある）、`none`（ない）、`undone`（あったが、取り消した応答。`words` は返す）、`undelivered`（送っていないか、届いたか分からない）、`lost`（会話を消したか、控えから戻して失った）、`not_found`。
+- **判断の行**は、`op`、`product`、`what`、`ref`、`state`、`code`、`message`（断られたわけ）、`trouble`（`pending` で、最後に送ったときに分からなかったわけ）、`items`（変わった対象の `ref`、`state`、`rev`）、`at`、`finished_at`。`state` は、`pending`、`done`、`conflict`（見た後に変わっていた。読み直して見せ、新しい `operation` で決め直してもらう）、`refused`、`missing`（控えから戻した相手から消えた）。
+- `expect` は、画面に見せたものの `rev` をそのまま渡す。変更案の `ref` には、見せた版を付ける。
+
+| `what` | `input` |
+|---|---|
+| `question.answer` | `kind`（`answer` か `counter`）、`text`。省ける：`evidence` |
+| `question.conclude` | `choice` か `text`。省ける：`scope`、`evidence`、`for_old_target` |
+| `question.defer` | `condition`。省ける：`reason` |
+| `task.accept` | `report`。省ける：`meets_current`、`note` |
+| `task.return`、`proposal.return`、`proposal.reject` | `reason` |
+| `goal.achieve`、`proposal.accept` | 省ける：`note` |
+| `review.confirm`、`review.cancel` | `record`（「あなたの番」の `record`）。取り消すときは `reason` も要る。`expect` は渡さない |
+
+- 画面が待っている間に分かった結果は、返事だけで返す。待つのをやめた後に、行われなかったと分かれば、知らせ（`decision_not_made`。`what`、`ref`、`state`、`code`）を出す。
 - `ai` と `external` は、利用者に見せる印に使う。利用者が読むので、これで隠さない。
 
 ### 担当
@@ -225,6 +241,7 @@
 | `thread` | `thread` | 会話の行、応答、記録。知らせの数も変わり得る。応答の途中に保存した記録は知らせないので、開いている会話では、応答が終わるまで、間を空けて続きを読む |
 | `link` | `thread`、`link` | CLIの様子は、欄のとおり |
 | `text` | `thread`、`turn`、`text` | 書いている途中の文章の続き。`{"watch": "<会話>"}` を送った画面にだけ届く。保存した記録が原本 |
+| `decisions` | | 送った判断と、「あなたの番」 |
 | `approvals`、`notices`、`workspaces`、`repositories`、`works`、`settings`、`profiles` | | それぞれの一覧。`profiles` には、共通の指示も入る。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある。`settings` は、設定と、pushの検査の設定（許すアドレス、ホスト、探す語） |
 
 - サーバーを止めるときと、始め直すときは、番号1012で閉じる。札を取り直して、つなぎ直す。

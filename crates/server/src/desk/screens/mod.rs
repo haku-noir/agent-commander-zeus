@@ -7,6 +7,7 @@ mod archive;
 mod attachments;
 mod backups;
 mod checks;
+mod decisions;
 mod diffs;
 mod folders;
 mod fork;
@@ -61,6 +62,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(settings::router())
         .merge(notices::router())
         .merge(outside::router())
+        .merge(decisions::router())
         .merge(places::router())
         .merge(products::router())
         .merge(profiles::router())

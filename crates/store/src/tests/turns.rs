@@ -17,6 +17,7 @@ mod asks;
 mod attached;
 mod checks;
 mod clearance;
+mod decisions;
 mod detail;
 mod erased;
 mod feed;
