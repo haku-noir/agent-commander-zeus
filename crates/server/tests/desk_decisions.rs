@@ -357,13 +357,11 @@ fn acz_29_a_decision_is_not_sent_into_a_restored_product() {
         set(&house, &wmh, &json!({}));
         house.until("SELECT state FROM outbox", "missing");
         let before = sent(&house, "wmh", "question conclude").len();
-        wmh["question conclude"] = made(Q, "resolved");
-        set(&house, &wmh, &json!({}));
         let told = "SELECT group_concat(body ->> 'state') FROM notifications WHERE kind = 'decision_not_made'";
         assert_eq!(house.one(told), "missing");
         let open = house.get(&format!("{DECISIONS}?open=true"));
         assert_eq!(open["decisions"][0]["state"], json!("missing"), "{open}");
-        // 戻った後に決め直したものは、巻き込まない
+        // 戻った後に決め直したものは、巻き込まない。結果がすぐに分からなければ、送り直す
         let next = ask(
             &new_operation(),
             "question.conclude",
@@ -371,11 +369,22 @@ fn acz_29_a_decision_is_not_sent_into_a_restored_product() {
             1,
             json!({ "choice": 2 }),
         );
-        assert_eq!(decide(&house, &next).body["state"], json!("done"));
-        let after = sent(&house, "wmh", "question conclude");
-        assert_eq!(
-            (after.len() - before, &after[before].1),
-            (1, &json!({ "choice": 2 }))
+        if !again {
+            assert_eq!(decide(&house, &next).body["state"], json!("pending"));
+        }
+        wmh["question conclude"] = made(Q, "resolved");
+        set(&house, &wmh, &json!({}));
+        if again {
+            assert_eq!(decide(&house, &next).body["state"], json!("done"));
+        }
+        let last = "SELECT state FROM outbox ORDER BY created_at DESC, op_id DESC LIMIT 1";
+        house.until(last, "done");
+        let after = sent(&house, "wmh", "question conclude").split_off(before);
+        assert!(
+            after
+                .iter()
+                .all(|(_, input)| *input == json!({ "choice": 2 })),
+            "{after:?}"
         );
     }
 }
