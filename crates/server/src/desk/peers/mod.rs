@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use acz_cli::redact::Word;
-use acz_store::{DataRoot, Programs, Registration, Ulid};
+use acz_store::{DataRoot, Programs, Registration, Secrets, Ulid};
 use serde_json::{Value, json};
 
 use super::actors::{Answer, Registry};
@@ -111,6 +111,21 @@ impl Failed {
             | Self::Unknown(why)
             | Self::NoData(why) => why,
             Self::Refused { message, .. } => message,
+        }
+    }
+
+    /// わけの中の、消す文字列を伏せる。
+    pub(super) fn masked(self, secrets: &Secrets) -> Self {
+        let hide = |why: String| secrets.masked(&why);
+        match self {
+            Self::NotCalled(why) => Self::NotCalled(hide(why)),
+            Self::OtherVersion(why) => Self::OtherVersion(hide(why)),
+            Self::Unknown(why) => Self::Unknown(hide(why)),
+            Self::NoData(why) => Self::NoData(hide(why)),
+            Self::Refused { code, message } => Self::Refused {
+                code,
+                message: hide(message),
+            },
         }
     }
 

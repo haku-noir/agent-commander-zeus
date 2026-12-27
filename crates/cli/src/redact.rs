@@ -228,6 +228,26 @@ pub fn carry_out(ask: Ask, user: Option<&str>, eraser: &mut dyn Eraser) -> Reply
     }
 }
 
+/// 3製品から消すときの、ACZの分。ほかの製品の中を「調べていない」とは言わない。
+pub fn erase_own(wish: Wish, eraser: &mut dyn Eraser) -> Reply {
+    let counted = wish.shown.is_some();
+    let alone = |mut done: Redacted| {
+        let searched = match &mut done {
+            Redacted::Done(done) => Some(&mut done.searched),
+            Redacted::Nothing(searched) => Some(searched),
+            Redacted::Before(_) => None,
+        };
+        if let Some(searched) = searched {
+            (searched.wmh, searched.kbp) = (false, false);
+        }
+        done
+    };
+    match eraser.redact(wish) {
+        Ok((done, memory)) => erased(done.map(alone), &memory),
+        Err(why) => refusal(&why, counted),
+    }
+}
+
 /// 断った文。`counted` は、件数を渡してきた。
 fn refusal(why: &RedactError, counted: bool) -> Reply {
     let code = why.code();

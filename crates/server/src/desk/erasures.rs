@@ -1,8 +1,12 @@
-//! 同じ文字列を、WMH、KBP、ACZから消す（docs/DETAIL.md 11章「秘密を消す」）。ここは、消す前に見る所。
+//! 同じ文字列を、WMH、KBP、ACZから消す（docs/DETAIL.md 11章「秘密を消す」）。ここは、消す前に見る所。消すのは [`run`]。
 //!
 //! - 文字列は、[`Word`] のまま持ち、製品には標準入力だけで渡す。引数、環境変数、DB、記録、誤りの文に入れない。
 //! - 製品の返事は、約束の項目だけを読み、文と場所の名前に同じ文字列があれば伏せる。
 //! - 読めなかった製品を、「見つからなかった」とは言わない。
+
+mod run;
+
+pub use run::{Erasures, Start, UNREACHABLE, UNREAD};
 
 use std::time::{Duration, Instant};
 
@@ -15,11 +19,13 @@ use serde_json::Value;
 use super::Desk;
 use super::http::Refused;
 use super::outside::{HUMAN, Reach};
-use super::peers::{Call, Product};
+use super::peers::{Call, Failed, Product};
 use super::redact::ByRunner;
 
 /// 一つの製品を見終えるまで。控えの中も探すので、ふつうの呼び出しより長い
 const LOOK: Duration = Duration::from_secs(120);
+/// 一つの製品で消し終えるまで。控えの全部を直す
+const ERASE: Duration = Duration::from_secs(60 * 60);
 pub const ACZ: &str = "acz";
 
 /// 見つけた所。
@@ -48,6 +54,8 @@ pub struct Told {
     /// `found` の合計。ほかの製品の分は足さない
     pub count: u64,
     pub pending: bool,
+    /// 直した控えの数
+    pub backups_erased: u64,
     pub remaining: Vec<String>,
     pub outside: Vec<Beyond>,
     pub warnings: Vec<Warning>,
@@ -128,6 +136,7 @@ fn told(
         count: found.iter().map(|one| one.count).sum(),
         found,
         pending: data["pending"].as_bool()?,
+        backups_erased: data["backups_erased"].as_u64()?,
         remaining: remaining
             .iter()
             .filter_map(Value::as_str)
@@ -169,28 +178,29 @@ impl Desk {
     }
 
     fn look_in(&self, product: Product, word: &Word) -> Result<Reach<Told>, Refused> {
-        self.redact_in(product, word, &["--dry-run"], None)
-            .map(|read| match read {
-                Ok(told) => told,
-                Err(failed) => Reach::Unavailable(failed),
-            })
+        let read = self.redact_in(product, word, &["--dry-run"], None)?;
+        Ok(match read {
+            Ok(told) => told,
+            Err(failed) => Reach::Unavailable(failed.why().into()),
+        })
     }
 
-    /// `redact` を、利用者として呼ぶ。`Err` は、答えのないわけ
+    /// `redact` を、利用者として呼ぶ。答えがないか、断られたら `Err`。わけに文字列があれば、伏せてある
     fn redact_in(
         &self,
         product: Product,
         word: &Word,
         more: &[&str],
         op: Option<acz_store::Ulid>,
-    ) -> Result<Result<Reach<Told>, String>, Refused> {
+    ) -> Result<Result<Reach<Told>, Failed>, Refused> {
         let linked = |name: &str| name == ACZ || self.is_connected(name);
         let peers = self.here.peers.as_ref();
         let Some(peers) = peers.filter(|_| linked(product.name())) else {
             return Ok(Ok(Reach::Unlinked));
         };
         let Some(user) = self.read_apart(|reader| reader.acting_user(product.name()))? else {
-            return Ok(Err("利用者の担当を、まだ結んでいない".into()));
+            let why = "利用者の担当を、まだ結んでいない";
+            return Ok(Err(Failed::NotCalled(why.into())));
         };
         let secrets = word.secrets().map_err(Refused::invalid)?;
         let words = [&["redact", "--match", "-"], more].concat();
@@ -200,16 +210,16 @@ impl Desk {
             reader: Some(HUMAN),
             op,
             input: None,
-            until: Instant::now() + LOOK,
+            until: Instant::now() + op.map_or(LOOK, |_| ERASE),
         };
         let reply = match peers.call_secret(product, call, word) {
             Ok(reply) => reply,
-            Err(failed) => return Ok(Err(secrets.masked(failed.why()))),
+            Err(failed) => return Ok(Err(failed.masked(&secrets))),
         };
         let told = told(&reply.data, &reply.warnings, &secrets, &linked);
         Ok(told
             .map(Reach::Read)
-            .ok_or_else(|| format!("{}の返事を読めない", product.shown())))
+            .ok_or_else(|| Failed::Unknown(format!("{}の返事を読めない", product.shown()))))
     }
 
     /// ACZの中。応答の途中の文章は、保存してから探す
