@@ -5,9 +5,11 @@ import { change } from "./api.ts";
 import { Checks } from "./Checks.tsx";
 import { ClosedPlaces } from "./ClosedPlaces.tsx";
 import { Backups, PassNames } from "./Guards.tsx";
+import { Instructions } from "./Instructions.tsx";
 import { useView } from "./live.ts";
 import { Confirm } from "./opsParts.tsx";
 import { Pick, useAct } from "./parts.tsx";
+import { Profiles } from "./Profiles.tsx";
 import { ToolClasses } from "./ToolClasses.tsx";
 import { modeWords } from "./words.ts";
 
@@ -38,6 +40,8 @@ export function Settings() {
           <p className="bad">全部の会話で、尋ねる操作が減ります。次の道具の呼び出しから効きます。</p>
         </Confirm>
       )}
+      <Profiles server={server} />
+      <Instructions server={server} />
       <ClosedPlaces />
       <ToolClasses />
       <Checks />

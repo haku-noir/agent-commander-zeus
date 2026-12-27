@@ -44,8 +44,9 @@ export function useLook<T>(path: string) {
   return { ...read, reload: () => setAgain(again + 1) };
 }
 
-/** 設定の一覧。ほかの画面で変えると、設定の知らせで `server` が読み直されるので、そこで読み直す。読む間も、前の中身を出す */
-export function useList<T>(path: string) {
+/** 設定の一覧。ほかの画面で変えると、設定の知らせで `server` が読み直されるので、そこで読み直す。読む間も、前の中身を出す。
+ * ほかの知らせで変わるものは、`also` に、その知らせで読み直す値を渡す */
+export function useList<T>(path: string, also?: unknown) {
   const { server } = useView();
   const [read, setRead] = useState<{ found?: T; failed?: string }>({});
   const [again, setAgain] = useState(0);
@@ -56,7 +57,7 @@ export function useList<T>(path: string) {
       (error: Error) => gone || setRead((last) => ({ found: last.found, failed: error.message })),
     );
     return () => void (gone = true);
-  }, [path, server, again]);
+  }, [path, server, again, also]);
   return { ...read, reload: () => setAgain((n) => n + 1) };
 }
 

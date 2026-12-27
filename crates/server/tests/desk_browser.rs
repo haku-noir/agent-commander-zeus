@@ -253,6 +253,34 @@ fn a_push_and_a_freeze_are_decided_on_the_screen() {
         "SELECT count(*) FROM notifications WHERE read_at IS NULL",
         "0",
     );
+
+    // ACZ-27：厳しくする向きは、そのまま決める。緩める向きは、窓で確かめるまで変えない
+    edge.press("作業場所");
+    let saved =
+        || house.one("SELECT audience || ' ' || coalesce(push_policy, '') FROM repositories");
+    edge.fill("pushの方針", "deny");
+    edge.press("方針を決める");
+    edge.see("pushの方針：禁止");
+    edge.fill("pushの方針", "confirm");
+    edge.press("方針を決める");
+    asked(&mut edge);
+    edge.see("今は送れないpushが、確認すれば送れるようになります");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(saved(), "public deny");
+    edge.press("方針を決める");
+    edge.press("この方針にする");
+    closed(&mut edge);
+    edge.see("pushの方針：確認する");
+    edge.fill("公開の区分", "private");
+    edge.press("区分を決める");
+    asked(&mut edge);
+    edge.see("「公開」から「非公開」にします");
+    assert_eq!(saved(), "public confirm");
+    edge.press("この区分にする");
+    closed(&mut edge);
+    edge.see("公開の区分：非公開");
+    assert_eq!(saved(), "private confirm");
     assert_clean(&house, &edge);
 }
 
@@ -1133,6 +1161,131 @@ fn acz_27_guard_settings_are_loosened_only_after_a_look() {
 }
 
 /// 落としたファイルは、上げて札になり、送ると、画像が画面に出る。上げないものは、わけを出す
+/// ACZ-27：役割と共通の指示を画面で直す。できることを増やす前に、増えるものを出す。前に見た中身のままでは、直さない
+#[test]
+fn acz_27_roles_and_shared_instructions_are_changed_on_the_screen() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let script = kind.begin(Script::new().with(launch(1)));
+    let mut house = House::with(kind, &script.with(text("返答")).then("complete"), "");
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let used = house.get(&house.thread(""))["profile"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = format!("/api/v1/profiles/{used}");
+    let name = house.get(&path)["name"].as_str().unwrap().to_string();
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("設定");
+
+    // 権限と鍵を増やさない直しは、そのまま保存する
+    let open = |edge: &mut Edge, group: &str, button: &str| {
+        let group = format!("document.querySelector('[role=group][aria-label=\"{group}\"]')");
+        let found = format!(
+            "[...({group}?.querySelectorAll('button') ?? [])].find(one => one.textContent === '{button}')"
+        );
+        click(edge, &found);
+    };
+    open(&mut edge, &name, "直す…");
+    edge.fill("役割の指示", "架空の指示");
+    edge.see("この役割を使っている会話 1件");
+    edge.press("役割を保存する");
+    closed(&mut edge);
+    assert_eq!(house.get(&path)["instructions"], "架空の指示");
+
+    // 増やすものは、一つずつ出す。やめれば、何も変えない
+    open(&mut edge, &name, "直す…");
+    let start = "[...document.querySelectorAll('dialog fieldset')].find(one => one.innerText.includes('起動できる相手'))";
+    click(
+        &mut edge,
+        &format!("({start})?.querySelectorAll('input')[2]"),
+    );
+    edge.fill("渡す鍵の名前", "PROBE_API_KEY");
+    let web_box = "[...document.querySelectorAll('dialog label')].find(one => one.textContent.startsWith('使える'))?.querySelector('input')";
+    click(&mut edge, web_box);
+    let before = house.get(&path);
+    edge.press("役割を保存する");
+    edge.see("起動：同じ作業場所");
+    edge.see("環境変数「PROBE_API_KEY」の値を読める");
+    edge.see("Webを検索できる");
+    let confirm = "[...document.querySelectorAll('dialog')].at(-1)";
+    click(
+        &mut edge,
+        &format!(
+            "[...{confirm}.querySelectorAll('button')].find(one => one.textContent === 'やめる')"
+        ),
+    );
+    edge.miss("環境変数「PROBE_API_KEY」の値を読める");
+    assert_eq!(house.get(&path), before);
+    edge.press("役割を保存する");
+    edge.press("足して保存する");
+    closed(&mut edge);
+    let after = house.get(&path);
+    assert_eq!(
+        (&after["run"]["env"], &after["run"]["web_search"]),
+        (&json!(["PROBE_API_KEY"]), &json!(true))
+    );
+    assert!(
+        after["permissions"]["start"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("same_workspace")),
+        "{after}"
+    );
+
+    // 開いている間に、ほかで直した
+    open(&mut edge, &name, "直す…");
+    edge.fill("役割の指示", "画面の指示");
+    let told = house.change("PATCH", &path, &json!({ "operation": new_operation(), "rev": after["rev"], "generation": house.get("/api/v1/state")["generation"], "instructions": "ほかの指示" }));
+    assert_eq!(told.status, 200, "{told:?}");
+    edge.press("役割を保存する");
+    edge.wait("document.querySelector('dialog .said')");
+    assert_eq!(house.get(&path)["instructions"], "ほかの指示");
+    edge.press("やめる");
+    closed(&mut edge);
+
+    // 足して、片付ける。片付ける前に、戻せないことと、使っている会話を出す
+    edge.press("役割を足す…");
+    edge.fill("役割の名前", "試しの役");
+    edge.press("役割を保存する");
+    closed(&mut edge);
+    open(&mut edge, "試しの役", "片付ける…");
+    edge.see("元に戻す操作は、ありません");
+    edge.see("使っている会話 0件");
+    edge.press("この役割を片付ける");
+    closed(&mut edge);
+    edge.wait("!document.querySelector('[role=group][aria-label=\"試しの役\"]')");
+
+    let shared = || house.get("/api/v1/instructions")["instructions"][0]["text"].clone();
+    open(&mut edge, "全体の指示", "指示を直す…");
+    edge.fill("指示の文", "架空の共通の指示");
+    edge.press("指示を保存する");
+    closed(&mut edge);
+    edge.see("全体：書いてある");
+    assert_eq!(shared(), "架空の共通の指示");
+    open(&mut edge, "全体の指示", "指示を直す…");
+    edge.fill("指示の文", "画面の文");
+    let row = house.get("/api/v1/instructions")["instructions"][0].clone();
+    let told = house.change("PUT", "/api/v1/instructions", &json!({ "operation": new_operation(), "seen": row["seen"], "generation": house.get("/api/v1/state")["generation"], "text": "ほかの文" }));
+    assert_eq!(told.status, 200, "{told:?}");
+    edge.press("指示を保存する");
+    edge.wait("document.querySelector('dialog .said')");
+    assert_eq!(shared(), "ほかの文");
+    edge.press("やめる");
+    closed(&mut edge);
+
+    click(
+        &mut edge,
+        "[...document.querySelectorAll('summary')].find(one => one.textContent.startsWith('守ることの分量'))",
+    );
+    edge.see("渡す分量");
+    assert_clean(&house, &edge);
+}
+
 #[test]
 fn a_file_is_attached_sent_and_shown() {
     let Some(web) = web() else { return };
