@@ -90,7 +90,7 @@ pub use asks::{AGENT_NOTICE, Replied};
 pub use browsers::BrowserRow;
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use closed::{NearPlace, NearTalk, PathRule};
-pub use decisions::{DecideError, Decided, DecisionRow, NewDecision, ToDecide};
+pub use decisions::{AgainError, DecideError, Decided, DecisionRow, NewDecision, Sent, ToDecide};
 pub use detail::{GivenRow, TurnDetail, UsedRow, WholeTurn};
 pub use erasing::{EraseError, EraseRehearsal, EraseSeen, Heir};
 pub use feed::{

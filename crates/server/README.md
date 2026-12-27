@@ -139,6 +139,8 @@
 | `GET /api/v1/outside/said` | `source`（`acz:thread/<ID>#turn=<番号>`） | 代理の記録の、元の発言。`state`、書いたままの `words`（`text`、問いへの答えなら `question`、`at`）、分岐して写した応答なら元の応答（`from`） |
 | `GET …/wrote` | `from`（応答の番号） | この会話を発端や根拠にした、WMHとKBPの記録（`products`）。`product`、`state`、`why`、対象の数の `count`、結び方ごとの `items`（製品の `links` の形のまま。KBPの `excerpt_bytes` が0より大きければ、写した抜粋がKBPに残る）。`from` を書くと、その番号から後の応答の分だけ。巻き戻す前に見せる |
 | `POST /api/v1/decisions` | `what`、`ref`、`expect`、`input` | 判断を送る。結果を10秒まで待ち、下の行を返す。まだ分からなければ `state` は `pending` で、裏で送り直す。同じ対象に `pending` のものがあれば `blocked` で断り、`detail.pending` にその行を入れる |
+| `POST /api/v1/decisions/{判断}/resend` | `expect` | 相手が控えから戻って `missing` になった判断を、同じ操作IDと同じ中身で送り直す。`expect` は、今の様子を見せた後の `rev`。下したときと違えば `conflict` で断るので、新しい判断として決め直してもらう。更新番号を渡さない判断では、書かない。返事は `POST /api/v1/decisions` と同じ |
+| `POST /api/v1/decisions/{判断}/drop` | | `missing` の判断を、もう送らないと決める（`abandoned`） |
 | `GET /api/v1/decisions` | `open`、`limit` | 送った判断（`decisions`）。新しい順。`open` なら、終わっていないものだけ |
 | `GET /api/v1/works` | | 長くかかる仕事の様子と結果。新しい順 |
 | `GET /api/v1/allowed-addresses` | | pushの検査の作者欄で、許したメールアドレス |
@@ -172,7 +174,7 @@
 
 - **`state` は、どの口でも同じ。** `read`（読めた。`items` が空か、`item` が `null` なら、本当にない）、`unavailable`（取得できない。`why` を出す）、`unlinked`（つないでいない）。読めなかったとき、`items` は空ではなく `null`。空の一覧を「ない」と出してよいのは、`read` のときだけ。
 - `said` の `state` は、`said`（利用者の発言がある）、`none`（ない）、`undone`（あったが、取り消した応答。`words` は返す）、`undelivered`（送っていないか、届いたか分からない）、`lost`（会話を消したか、控えから戻して失った）、`not_found`。
-- **判断の行**は、`op`、`product`、`what`、`ref`、`state`、`code`、`message`（断られたわけ）、`trouble`（`pending` で、最後に送ったときに分からなかったわけ）、`items`（変わった対象の `ref`、`state`、`rev`）、`at`、`finished_at`。`state` は、`pending`、`done`、`conflict`（見た後に変わっていた。読み直して見せ、新しい `operation` で決め直してもらう）、`refused`、`missing`（結果が分からないまま、相手が控えから戻った。今の様子を見て、決め直す）。
+- **判断の行**は、`op`、`product`、`what`、`ref`、`state`、`code`、`message`（断られたわけ）、`trouble`（`pending` で、最後に送ったときに分からなかったわけ）、`items`（変わった対象の `ref`、`state`、`rev`）、`at`、`finished_at`。`state` は、`pending`、`done`、`conflict`（見た後に変わっていた。読み直して見せ、新しい `operation` で決め直してもらう）、`refused`、`missing`（相手が控えから戻った。`code` が `lost` なら、行われた後に消えた。`restored` なら、結果が分からないまま。今の様子を見て、送り直すか、送らないかを決めてもらう）、`abandoned`（送らないと決めた）。
 - `expect` は、画面に見せたものの `rev` をそのまま渡す。変更案の `ref` には、見せた版を付ける。
 
 | `what` | `input` |

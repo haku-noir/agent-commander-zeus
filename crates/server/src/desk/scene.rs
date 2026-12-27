@@ -22,6 +22,7 @@ use super::env::pick;
 use super::handover::{self, Dropped, Work};
 use super::peers::Product;
 use super::reopen::{Reopened, Reopener};
+use super::reread::Late;
 use super::rules::{self, Now, Opened};
 use super::sources::{Ask, LIMIT};
 use super::{Here, Keys, asks, letters, succeed};
@@ -155,12 +156,33 @@ impl TalkScene {
 }
 
 impl TalkScene {
-    /// 変化を読む。厳しくなったものがあれば真。読めなくても、最後に確かめた値で進む
-    fn hear(&self, product: Product, until: Instant) -> bool {
+    /// 変化を読む。厳しくなったものがあれば真。読み終えられなければ、利用者に知らせ、最後に確かめた値で進む。そのことを、
+    /// エージェントにも伝える文を返す。送れないものがあると分からないように、対象とその数は書かない
+    fn hear(&self, product: Product, until: Instant) -> (bool, Option<String>) {
         let until = until.checked_sub(MARGIN).unwrap_or(until);
-        let reader = Reader::open(&self.here.data).ok();
-        let caught = reader.map(|reader| self.reopener.catch_up(&reader, product, until));
-        matches!(caught, Some(Ok(caught)) if caught.tightened)
+        let Ok(reader) = Reader::open(&self.here.data) else {
+            return (false, None);
+        };
+        let caught = self.reopener.catch_up(&reader, product, until);
+        let (tightened, late) = match caught {
+            Ok(caught) => (caught.tightened, caught.late),
+            Err(_) => {
+                let since = reader.rereading(product.name()).ok().and_then(|at| at.at);
+                (false, Some(Late { since, count: None }))
+            }
+        };
+        let words = late.map(|late| {
+            self.reopener.tell_late(product, &late);
+            let since = match late.since {
+                Some(at) => format!("{at} の後、"),
+                None => "まだ一度も、".into(),
+            };
+            letters::notice(&format!(
+                "{}の公開範囲の変化を、{since}確かめ直せていない。",
+                product.shown()
+            ))
+        });
+        (tightened, words)
     }
 
     /// 控えから戻した後に、つないだ製品の値を、すべて読み直し終えたか。終わっていなければ、続きを読んでみる
@@ -210,8 +232,14 @@ impl TalkScene {
         Ok(())
     }
 
-    /// 渡した元が、間に厳しくなっていたら `None`。値はもう保存したので、初めからやり直す。`again` なら、開き直さない
-    fn prepare_once(&self, turn: &ToPrepare, again: bool) -> Result<Option<Ready>, PrepareError> {
+    /// 渡した元が、間に厳しくなっていたら `None`。値はもう保存したので、初めからやり直す。`again` なら、開き直さない。
+    /// `late` は、読み終えられなかった製品のことをエージェントに伝える文。やり直しでも使う
+    fn prepare_once(
+        &self,
+        turn: &ToPrepare,
+        again: bool,
+        late: &mut Vec<String>,
+    ) -> Result<Option<Ready>, PrepareError> {
         let is_second = again;
         let who = turn.thread;
         let cannot = |why: &str| PrepareError::CannotStart(why.into());
@@ -399,11 +427,13 @@ impl TalkScene {
             let heard = (!is_second && self.reopener.is_on())
                 .then(|| Product::ALL.map(|one| scope.spawn(move || self.hear(one, ask.until))));
             let both = self.here.sources.read(&ask, knows);
-            let heard = heard.is_some_and(|all| {
-                let all = all.into_iter().map(|one| one.join().unwrap_or(false));
-                all.fold(false, |any, one| any | one)
-            });
-            (both, reopen.map(|reopen| reopen.join()), heard)
+            let mut tightened = false;
+            for one in heard.into_iter().flatten() {
+                let (tight, words) = one.join().unwrap_or_default();
+                tightened |= tight;
+                late.extend(words);
+            }
+            (both, reopen.map(|reopen| reopen.join()), tightened)
         });
         if heard {
             return Ok(None);
@@ -441,6 +471,10 @@ impl TalkScene {
                 once: Some(format!("task_unchecked:{thread}/{turn}")),
             });
         }
+        let asks = asks
+            .into_iter()
+            .chain(late.drain(..))
+            .reduce(|a, b| format!("{a}\n\n{b}"));
         let ask_note = handover::ask_for_note(&rules, unreflected);
         let around = handover::Around {
             who,
@@ -500,10 +534,11 @@ impl Scene for TalkScene {
     }
 
     fn prepare(&self, turn: &ToPrepare) -> Result<Ready, PrepareError> {
-        if let Some(ready) = self.prepare_once(turn, false)? {
+        let mut late = vec![];
+        if let Some(ready) = self.prepare_once(turn, false, &mut late)? {
             return Ok(ready);
         }
-        let ready = self.prepare_once(turn, true)?;
+        let ready = self.prepare_once(turn, true, &mut late)?;
         ready.ok_or_else(|| PrepareError::Materials("元の値が、確かめる間に変わった".into()))
     }
 

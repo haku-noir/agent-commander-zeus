@@ -15,7 +15,7 @@ use acz_store::{Notice, Object, OutsideOrigin, Reader, StoreError, TurnError};
 use serde_json::{Value, json};
 
 use super::changes::thread;
-use super::peers::{Call, Failed, Mark, Product, Reply};
+use super::peers::{Call, Failed, Mark, Peers, Product, Reply};
 use super::reopen::{Heard, INDEX, Reopener};
 
 /// 続けて読むページの上限。
@@ -25,13 +25,23 @@ const SHOWN: usize = 20;
 /// ほかの読み手が終わるのを見る間隔。
 const LOOK: Duration = Duration::from_millis(10);
 
+/// 時間までに、読み終えられなかった。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Late {
+    /// 最後に読み終えた時刻。一度も読み終えていなければ `None`
+    pub since: Option<String>,
+    /// まだ開き直せていない対象の数。変化が届いていなければ、分からない
+    pub count: Option<usize>,
+}
+
 /// 読み直した結果。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Caught {
     /// 前より厳しくなったものがある
     pub tightened: bool,
     /// 控えから戻した後の読み直しが、終わっている
     pub done: bool,
+    pub late: Option<Late>,
 }
 
 /// 省いた分がなくなるまで、`changes` を読む。`after` がなければ、今の位置だけを取る。形が読めなければ `Err(None)`
@@ -125,6 +135,14 @@ impl Reopener {
         Ok(())
     }
 
+    /// Turnの準備で読み終えられなかったので、前に確かめた値で進むことを、利用者に知らせる。読み終えるまでは、一度だけ
+    pub fn tell_late(&self, product: Product, late: &Late) {
+        let (name, since) = (product.name(), late.since.as_deref());
+        let body = json!({ "product": name, "checked_at": since, "count": late.count });
+        let once = format!("values_late:{name}:{}", since.unwrap_or_default());
+        self.tell(&notice("values_late", body, once));
+    }
+
     pub(super) fn can_hear(&self, product: Product, mark: &Option<Mark>) -> bool {
         let unable = self.unable.lock().unwrap_or_else(PoisonError::into_inner);
         unable.get(product.name()).is_none_or(|old| old != mark)
@@ -145,26 +163,55 @@ impl Reopener {
         product: Product,
         until: Instant,
     ) -> Result<Caught, TurnError> {
-        let name = product.name();
         let Some(peers) = self.peers.as_ref() else {
             return Ok(Caught::default());
         };
+        if !peers.connected().is_linked(product.name()) {
+            let done = reader.rereading(product.name())?.done;
+            return Ok(Caught {
+                done,
+                ..Caught::default()
+            });
+        }
         let _only = loop {
             match self.reading[product as usize].try_lock() {
                 Ok(only) => break only,
                 Err(std::sync::TryLockError::Poisoned(broken)) => break broken.into_inner(),
-                Err(_) if Instant::now() >= until => return Ok(Caught::default()),
+                // 読んでいるほかの読み手が、終わりまで読むか、印を残す
+                Err(_) if Instant::now() >= until => {
+                    let since = reader.rereading(product.name())?.at;
+                    return Ok(Caught {
+                        late: Some(Late { since, count: None }),
+                        ..Caught::default()
+                    });
+                }
                 Err(_) => std::thread::sleep(LOOK),
             }
         };
+        let caught = self.read_on(reader, peers, product, until);
+        // 鍵を持つ間に残す。後から読んだ側の印を、消さないように
+        let behind = caught.as_ref().map_or(true, |caught| caught.late.is_some());
+        self.behind[product as usize].store(behind, Ordering::Relaxed);
+        caught
+    }
+
+    fn read_on(
+        &self,
+        reader: &Reader,
+        peers: &Peers,
+        product: Product,
+        until: Instant,
+    ) -> Result<Caught, TurnError> {
+        let name = product.name();
         let state = reader.rereading(name)?;
-        let so_far = |tightened| Caught {
+        let late = |tightened, count| Caught {
             tightened,
             done: state.done,
+            late: Some(Late {
+                since: state.at.clone(),
+                count,
+            }),
         };
-        if !peers.connected().is_linked(name) {
-            return Ok(so_far(false));
-        }
         let by = reader.automation_actor()?;
         let call = |words: &[&str]| {
             let call = Call {
@@ -195,7 +242,7 @@ impl Reopener {
                 self.cannot_hear(product, mark);
                 (vec![], None)
             }
-            Err(_) => return Ok(so_far(false)),
+            Err(_) => return Ok(late(false, None)),
         };
         self.follow_erased(reader, &items, by.as_deref())?;
         // 位置を持っていなかった製品も、相手が戻ったときと同じに読む
@@ -223,21 +270,21 @@ impl Reopener {
         let mut settled: Vec<String> = dropped.cloned().collect();
         let answers = self.look(name, all, by.as_deref(), until);
         settled.extend(known(&answers));
-        let (mut values, mut gone, mut unheard, mut later) = (vec![], vec![], false, vec![]);
+        let (mut values, mut gone, mut unheard, mut later) = (vec![], vec![], 0, vec![]);
         for (origin, answer) in answers {
             match answer {
                 Heard::Value(value) => values.push((origin.reference, value)),
                 Heard::Gone => gone.push(origin),
                 // 控えから戻した後だけ、持つ会話を止めて、先へ進む。ふだんは、位置を進めずに取り直す
                 Heard::Later if !state.done => later.push(origin.reference),
-                Heard::Later => unheard |= !unsure.contains(&origin.reference),
-                Heard::Nothing => unheard = true,
+                Heard::Later => unheard += usize::from(!unsure.contains(&origin.reference)),
+                Heard::Nothing => unheard += 1,
             }
         }
         let tightened = self.save(&values)?;
         self.settle(reader, &settled)?;
-        if unheard {
-            return Ok(so_far(tightened));
+        if unheard > 0 {
+            return Ok(late(tightened, Some(unheard)));
         }
         let mut notices = vec![];
         // 前に確かめられたものだけ。初めから扱えない参照は、失われたのではない
@@ -271,6 +318,7 @@ impl Reopener {
         Ok(Caught {
             tightened,
             done: true,
+            late: None,
         })
     }
 

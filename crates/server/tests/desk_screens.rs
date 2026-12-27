@@ -299,6 +299,14 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", one("erase")),
         ("GET", "/api/v1/decisions".into()),
         ("POST", "/api/v1/decisions".into()),
+        (
+            "POST",
+            "/api/v1/decisions/00000000000000000000000001/resend".into(),
+        ),
+        (
+            "POST",
+            "/api/v1/decisions/00000000000000000000000001/drop".into(),
+        ),
         ("POST", "/api/v1/resume".into()),
         ("GET", one("rewind?to=1")),
         ("POST", one("rewind")),

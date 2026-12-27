@@ -8,7 +8,7 @@ test("知らせは、内部の名前を出さず、知らない種類でも壊�
     "turn_ended", "push_ended", "push_not_scanned", "process_remains", "mismatch", "limit_not_resumed", "cannot_start", "too_large",
     "confirm_send", "agent", "left_behind", "rescued", "self_stopped", "value_file_unread", "owner_failed", "repository_replaced",
     "freeze_incomplete", "freeze_left", "worktree_left", "round_trip", "cycle", "restored", "provider_switched", "provider_not_switched",
-    "actor_refused", "actor_free", "task_unchecked", "ruling_without_talk", "awaited_hidden", "decision_not_made", "erased_unchecked", "erased_files_left", "ruling_hidden", "ruling_vanished", "awaited_lost", "outside_lost", "restored_unread", "restored_unsure", "values_unconfirmed", "source_redacted", "source_lost", "backup_failed", "backup_unusable", "backup_broken",
+    "actor_refused", "actor_free", "task_unchecked", "ruling_without_talk", "awaited_hidden", "decision_not_made", "erased_unchecked", "erased_files_left", "decisions_lost", "actor_lost", "ruling_hidden", "ruling_vanished", "awaited_lost", "outside_lost", "restored_unread", "restored_unsure", "values_unconfirmed", "values_late", "source_redacted", "source_lost", "backup_failed", "backup_unusable", "backup_broken",
   ];
   const body = { turn: 9, from: "claude", to: "codex", why: "in_a_row", text: "読んでください", backup_at: "2026-01-01T00:00:00Z", unsure: {} };
   for (const kind of [...kinds, "something_new", "toString"]) {
