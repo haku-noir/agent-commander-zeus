@@ -381,7 +381,9 @@ fn a_crash_before_the_last_save_is_told_to_the_user() {
             caller: &caller,
             input: &input,
         };
-        writer.begin_worktree(&operation, house.who, &new).unwrap();
+        writer
+            .begin_worktree(&operation, Some(house.who), &new)
+            .unwrap();
     }
     reading.add_worktree(&folder, "half").unwrap();
     drop(writer);
@@ -606,7 +608,10 @@ fn tree_of(house: &House, writer: &mut Writer, from: Ulid, name: &str) -> (Ulid,
     let folder = reading.worktrees_folder(None).unwrap();
     let new = new_tree(house, from, folder.join(name), name);
     let operation = operation(700);
-    let Making::Now(made) = writer.begin_worktree(&operation, house.who, &new).unwrap() else {
+    let Making::Now(made) = writer
+        .begin_worktree(&operation, Some(house.who), &new)
+        .unwrap()
+    else {
         panic!("前に作っている")
     };
     reading.add_worktree(&folder, name).unwrap();

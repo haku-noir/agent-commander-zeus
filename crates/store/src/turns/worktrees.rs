@@ -1,4 +1,4 @@
-//! 会話が作る作業場所（worktree）の登録と、移ること（docs/DETAIL.md 10章「作業場所を作る」）。
+//! 会話か利用者が作る作業場所（worktree）の登録と、移ること（docs/DETAIL.md 10章「作業場所を作る」）。
 //!
 //! Gitを動かす前に、行を「作っている」（`making` が `now`）で入れ、終わったら使えるようにする。同じ場所を同時に
 //! 作っても、行を入れられるのは一つだけ。作っている間も、禁止、凍結、送れない場所の規則が効く。途中で落ちた分は、
@@ -25,7 +25,7 @@ use crate::{Applied, Item, Operation, StoreError, Ulid, requests};
 
 /// 使えない場所を断る文。**どのわけでも、同じ文にする。** 送れない場所があることを、知らせないため
 pub const UNFIT: &str = "その名前では、作業場所を作れない。置く先が、使えない場所に当たる。別の名前にしても\
-     同じなら、利用者に、置く場所を尋ねる";
+     同じなら、置く場所（`acz.toml` の `[worktrees]`）を、利用者が確かめる";
 
 #[derive(Debug, Clone)]
 pub struct NewWorktree {
@@ -55,18 +55,26 @@ fn unfit<T>() -> Result<T, ChangeError> {
 }
 
 impl Writer {
-    /// 作り始める。操作IDは、まだ残さない。途中で落ちたら、同じ操作IDで送り直しても、作れたとは答えない
+    /// 作り始める。操作IDは、まだ残さない。途中で落ちたら、同じ操作IDで送り直しても、作れたとは答えない。
+    /// `me` は、作る会話。画面から利用者が作るときは `None`
     pub fn begin_worktree(
         &mut self,
         operation: &Operation<'_>,
-        me: ThreadId,
+        me: Option<ThreadId>,
         new: &NewWorktree,
     ) -> Result<Making, ChangeError> {
         self.change(|tx| {
             if let Some(items) = requests::recorded(tx, operation.id, &operation.digest())? {
                 return Ok(Making::Again(items));
             }
-            let (from, provider, repository) = source(tx, me)?;
+            // 会話が作るなら、そのプロバイダに送れない場所では作れない。利用者には、今のプロバイダがない
+            let (from, asker, repository) = match me {
+                Some(me) => {
+                    let (from, provider, repository) = source(tx, me)?;
+                    (from, Some(provider), repository)
+                }
+                None => (new.from.to_string(), None, registered(tx, new.from)?),
+            };
             if from != new.from.to_string() {
                 return Err(ChangeError::Stale);
             }
@@ -74,7 +82,7 @@ impl Writer {
             let key = workspace_path_key(&new.path);
             make_room(tx, &key, new.there)?;
             let at = tx.now();
-            guard(tx, new, &key, &repository, provider.as_deref(), &at)?;
+            guard(tx, new, &key, &repository, asker.as_ref(), &at)?;
             let made = tx.new_id().map_err(StoreError::from)?;
             tx.conn().execute(
                 "INSERT INTO workspaces (id, name, kind, path, path_key, repository_id, made_from, making,
@@ -228,6 +236,17 @@ fn source(tx: &WriteTx<'_>, me: ThreadId) -> Result<(String, Option<String>, Str
     ))
 }
 
+/// 利用者が選んだ作業場所の、リポジトリ
+fn registered(tx: &WriteTx<'_>, from: Ulid) -> Result<String, ChangeError> {
+    let sql = "SELECT repository_id FROM workspaces WHERE id = ?1 AND archived_at IS NULL";
+    let found = tx
+        .conn()
+        .query_row(sql, [from.to_string()], |row| row.get(0));
+    let repository: Option<String> = found.optional()?.ok_or(ChangeError::NotThere("作業場所"))?;
+    let none = "この作業場所は、Gitのリポジトリとして登録していない。登録し直すと作れる";
+    repository.ok_or(ChangeError::Blocked(none))
+}
+
 /// 登録したときと同じリポジトリで、凍結していないこと。履歴が混じっていれば、混じった先の凍結も見る
 fn check_repository(
     tx: &mut WriteTx<'_>,
@@ -289,10 +308,10 @@ fn guard(
     new: &NewWorktree,
     key: &str,
     repository: &str,
-    provider: Option<&str>,
+    asker: Option<&Option<String>>,
     at: &str,
 ) -> Result<(), ChangeError> {
-    let denied = |ai: &AiValue| denied(ai, provider);
+    let denied = |ai: &AiValue| asker.is_some_and(|provider| denied(ai, provider.as_deref()));
     let sql = "SELECT path_key, path, ai FROM path_rules";
     let rules: Vec<(String, String, AiValue)> = rows(tx.conn(), sql, [], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?))

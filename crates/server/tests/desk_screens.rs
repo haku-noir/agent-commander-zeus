@@ -328,6 +328,15 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", "/api/v1/notices/read".into()),
         ("GET", "/api/v1/workspaces".into()),
         ("POST", "/api/v1/workspaces".into()),
+        ("GET", "/api/v1/workspaces/look?path=a".into()),
+        (
+            "POST",
+            "/api/v1/workspaces/00000000000000000000000001/worktrees".into(),
+        ),
+        (
+            "POST",
+            "/api/v1/workspaces/00000000000000000000000001/archive".into(),
+        ),
         ("GET", "/api/v1/profiles".into()),
         ("POST", "/api/v1/profiles".into()),
         ("GET", "/api/v1/profiles/00000000000000000000000001".into()),

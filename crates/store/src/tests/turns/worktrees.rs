@@ -93,7 +93,7 @@ impl Scene {
     }
 
     fn begin(&mut self, op: u128, new: &NewWorktree) -> Result<Making, ChangeError> {
-        self.writer.begin_worktree(&op_id(op), self.who, new)
+        self.writer.begin_worktree(&op_id(op), Some(self.who), new)
     }
 
     #[track_caller]

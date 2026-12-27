@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::names::{self, id};
 use super::places::{APPROVAL_MODE, pass_names};
+use super::push::known_repositories;
 use super::read::{self, Depth, rows};
 use super::with::{ADDED, IN_FIELD, ON_CHANGE, RULES};
 use super::{GuardedPlace, Together, TurnError, Want, guarded, limit, send_why_words};
@@ -489,6 +490,23 @@ impl Reader {
             Ok(RepositoryRow { push_refs, ..one })
         });
         found.collect()
+    }
+
+    /// 登録の前に見る、場所（本当の場所）の当たる所。`roots` は、その場所の最初のコミット。何も書かない。
+    /// 返すのは、登録して使っている作業場所と、登録すると当たり得るリポジトリ
+    pub fn placed(
+        &self,
+        path: &str,
+        roots: &[String],
+    ) -> Result<(Option<String>, Vec<String>), TurnError> {
+        let key = acz_os_platform::workspace_path_key(path);
+        let sql = "SELECT id FROM workspaces WHERE path_key = ?1 AND archived_at IS NULL";
+        let found = self.conn.query_row(sql, [&key], |row| row.get(0));
+        let known = known_repositories(&self.conn, roots, &[key])?;
+        Ok((
+            found.optional()?,
+            known.into_iter().map(|one| one.id).collect(),
+        ))
     }
 
     /// 新しいTurnのある順。保管したものも入る

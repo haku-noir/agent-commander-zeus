@@ -1,4 +1,5 @@
 //! 会話から、作業場所を作る口と、移る口（10章「作業場所を作る」「作業場所を移る」）。`acz workspace create`、`use`。
+//! 作る手順は、画面の口（`screens/places.rs`）と共に使う。
 //!
 //! 順番：送り直しの照合 → 元の場所を調べる → 行を入れる（ここで、同じ名前、凍結、送れない場所を断る） → Git →
 //! 使えるようにし、操作IDを残す。Gitを動かす間、DBの書き込みは持たない。
@@ -8,16 +9,21 @@ use std::path::Path;
 use acz_cli::ask::{Made, Told, Warning};
 use acz_cli::workspaces::{CREATE_PATH, Create, USE_PATH, Use};
 use acz_os_platform::real_place;
-use acz_store::{Item, Making, NewWorktree, Operation, TurnError, UNFIT, WorkspaceRow, Writer};
+use acz_rules::ThreadId;
+use acz_store::{
+    Item, Making, NewWorktree, Operation, TurnError, UNFIT, Ulid, WorkspaceRow, Writer,
+};
 use acz_workspace_git::{Failed, NotAdded, Worktree, is_worktree_name};
 use axum::Router;
 use axum::routing::post;
 
+use super::Desk;
 use super::agents::{Acting, Agent, Asked};
 use super::changes::Change;
 use super::http::{Body, Hub, Json, Refused};
 use super::letters::number;
 use super::screens::git_place;
+use super::talks::settled;
 
 /// 作業フォルダの規則のファイル（7章）。
 const RULES: &str = ".acz/rules.toml";
@@ -77,16 +83,69 @@ fn make(acting: &Acting<'_>, name: &str) -> Result<Told, Refused> {
     if let Some(items) = acting.save(done_before)? {
         return told(acting, items, true, vec![]);
     }
+    let from = acting.workspace()?;
+    let me = Some(acting.me());
+    let made = acting.operation(|desk, operation| build(desk, operation, me, from, name))?;
+    told(acting, made.items, made.again, made.warnings)
+}
+
+/// 作った作業場所
+pub(in crate::desk) struct Built {
+    pub items: Vec<Item>,
+    /// 前に受けた操作の送り直し
+    pub again: bool,
+    pub warnings: Vec<Warning>,
+}
+
+/// 画面から、利用者が `from` の作業場所から作る
+pub(in crate::desk) fn make_for_user(
+    desk: &Desk,
+    operation: &Operation<'_>,
+    from: Ulid,
+    name: &str,
+) -> Result<Built, Refused> {
+    if let Some(items) = save(desk, operation, done_before)? {
+        return Ok(Built {
+            items,
+            again: true,
+            warnings: vec![],
+        });
+    }
+    build(desk, operation, None, from, name)
+}
+
+/// 何度かに分けて保存する操作の、一回分
+fn save<T: Send, E: Into<Refused> + Send>(
+    desk: &Desk,
+    operation: &Operation<'_>,
+    run: impl FnOnce(&mut Writer, &Operation<'_>) -> Result<T, E> + Send,
+) -> Result<T, Refused> {
+    let run = |writer: &mut Writer| run(writer, operation);
+    settled(desk.talks.ask(|runner| runner.save(run)))
+}
+
+fn row(desk: &Desk, id: &str) -> Result<WorkspaceRow, Refused> {
+    let all = desk.read(|reader| reader.workspaces(true))?;
+    let found = all.into_iter().find(|row| row.id == id);
+    found.ok_or_else(|| Refused::not_found("その作業場所はない"))
+}
+
+fn build(
+    desk: &Desk,
+    operation: &Operation<'_>,
+    me: Option<ThreadId>,
+    from: Ulid,
+    name: &str,
+) -> Result<Built, Refused> {
     if !is_worktree_name(name) {
         let say = "名前は、英数字と `-` `_` `.` の、64文字までで書く。`-` と `.` では始めず、`.` と `.lock` では\
                    終えない。OSの機器の名前（`nul` など）も使えない";
         return Err(Refused::invalid(say));
     }
-    let from = acting.workspace()?;
-    let row = workspace(acting, &from.to_string())?;
-    let here = acting.here();
+    let row_from = row(desk, &from.to_string())?;
+    let here = &desk.here;
     let closed = || Refused::blocked("今の作業場所のフォルダがないか、開けない");
-    let place = real_place(Path::new(&row.path)).map_err(|_| closed())?;
+    let place = real_place(Path::new(&row_from.path)).map_err(|_| closed())?;
     let rooms = here.data.sky().join("push");
     let git = git_place(&rooms, &place)?;
     let none = || Refused::blocked("今の作業場所は、Gitのリポジトリではない");
@@ -112,16 +171,25 @@ fn make(acting: &Acting<'_>, name: &str) -> Result<Told, Refused> {
         there: to.symlink_metadata().is_ok(),
         git,
     };
-    let me = acting.me();
-    let making = acting.save(|writer, operation| writer.begin_worktree(operation, me, &new))?;
+    let making = save(desk, operation, |writer, operation| {
+        writer.begin_worktree(operation, me, &new)
+    })?;
     let making = match making {
-        Making::Again(items) => return told(acting, items, true, vec![]),
+        Making::Again(items) => {
+            return Ok(Built {
+                items,
+                again: true,
+                warnings: vec![],
+            });
+        }
         Making::Now(making) => making,
     };
     let drop = |left| {
-        let done = acting.save(|writer, _| writer.drop_worktree(making, left));
+        let done = save(desk, operation, |writer, _| {
+            writer.drop_worktree(making, left)
+        });
         if left {
-            acting.tell(Change::Notices);
+            desk.changes.tell(Change::Notices);
         }
         // 残せなければ、行は「作っている」のまま残り、次に始めたときに片付く
         let _ = done;
@@ -131,21 +199,29 @@ fn make(acting: &Acting<'_>, name: &str) -> Result<Told, Refused> {
         drop(left);
         unmade(&why)
     })?;
-    let done = acting.apply(|writer, operation| writer.finish_worktree(operation, making));
+    let done = save(desk, operation, |writer, operation| {
+        writer.finish_worktree(operation, making)
+    });
     let done = done.inspect_err(|_| drop(true))?;
-    acting.tell(Change::Workspaces);
+    desk.changes.tell(Change::Workspaces);
     let mut warned = warnings(&made);
     if place.join(RULES).exists() && !to.join(RULES).exists() {
         warned.push(Warning {
             code: "rules_not_carried".into(),
             message: format!(
                 "元の作業場所の `{RULES}`（実行許可を厳しくする規則）は、コミットに入っていないので、新しい作業場所には\
-                 ない。要るかを、利用者に確かめる"
+                 ない。要るかを確かめる"
             ),
             reference: None,
         });
     }
-    told(acting, done.items, done.again, warned)
+    let again = matches!(done, acz_store::Applied::Again(_));
+    let (acz_store::Applied::First(items) | acz_store::Applied::Again(items)) = done;
+    Ok(Built {
+        items,
+        again,
+        warnings: warned,
+    })
 }
 
 fn unmade(why: &NotAdded) -> Refused {
@@ -158,9 +234,7 @@ fn unmade(why: &NotAdded) -> Refused {
 }
 
 fn workspace(acting: &Acting<'_>, id: &str) -> Result<WorkspaceRow, Refused> {
-    let all = acting.read(|reader| reader.workspaces(true))?;
-    let found = all.into_iter().find(|row| row.id == id);
-    found.ok_or_else(|| Refused::not_found("その作業場所はない"))
+    acting.operation(|desk, _| row(desk, id))
 }
 
 fn told(

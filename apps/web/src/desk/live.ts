@@ -96,7 +96,7 @@ const readServer = reader(async () => {
 });
 const readProfiles = reader(async () => set(await get<Pick<View, "profiles">>("profiles")));
 /** 見ていた値を付けて変える画面は、変えた後、読み直しを待つ。知らせを待つと、続けて変えたときに、自分の変更を「ほかで変わった」にする */
-export const reread = { server: () => readServer(), profiles: () => readProfiles(), repositories: () => readRepositories() };
+export const reread = { server: () => readServer(), profiles: () => readProfiles(), repositories: () => readRepositories(), places: () => readPlaces() };
 
 const SEEN = "acz.seen";
 
