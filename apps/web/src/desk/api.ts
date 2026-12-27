@@ -16,14 +16,16 @@ export class Silent extends Error {}
 
 export const hasKey = () => localStorage.getItem(KEY) !== null;
 
-export async function ask<T>(method: string, path: string, body?: object): Promise<T> {
+/** `stop` で、答えを待つのをやめる。 */
+export async function ask<T>(method: string, path: string, body?: object, stop?: AbortSignal): Promise<T> {
   const key = localStorage.getItem(KEY);
   const headers: Record<string, string> = body ? { "Content-Type": "application/json" } : {};
   if (key) headers.Authorization = `Bearer ${key}`;
   let answer: Response;
   let said: { error?: string; message?: string };
   try {
-    const signal = AbortSignal.timeout(90_000);
+    const late = AbortSignal.timeout(90_000);
+    const signal = stop ? AbortSignal.any([late, stop]) : late;
     answer = await fetch(path, { method, headers, signal, cache: "no-store", redirect: "error", body: body && JSON.stringify(body) });
     said = await answer.json();
   } catch {

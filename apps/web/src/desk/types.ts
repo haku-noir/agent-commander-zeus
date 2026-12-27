@@ -95,6 +95,8 @@ export interface SwitchView {
   /** 今の値を確かめ直せず、最後に確かめた値で見たもの。 */
   unconfirmed: { product: string; count: number; oldest: string | null }[];
   check: string;
+  /** 製品に尋ねず、覚えている値で答えたときだけある。 */
+  remembered?: { count: number; oldest: string | null };
 }
 
 /** 現在地の一つの版。`items` は、欄の名前ごと。 */
