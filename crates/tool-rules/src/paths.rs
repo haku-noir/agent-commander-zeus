@@ -45,6 +45,8 @@ pub(crate) struct Located {
     pub in_data: bool,
     /// スレッドの一時ファイルの置き場所の中か。
     pub in_scratch: bool,
+    /// 読むことだけを許すファイルか。
+    pub read_only: bool,
     pub file_name: String,
     pub lexical: Option<PathBuf>,
     pub real: Option<PathBuf>,
@@ -79,8 +81,8 @@ pub(crate) struct Locator<'a, R: PathResolver> {
     no_push_roots: Option<Vec<PathBuf>>,
     /// 一時ファイルの置き場所。字面の上のパスと、リンクをたどった実体。
     pub(crate) scratch: Option<(PathBuf, PathBuf)>,
-    /// 添付の置き場所。形は `scratch` と同じ。
-    pub(crate) attachments: Option<(PathBuf, PathBuf)>,
+    /// 読むことだけを許すファイル。一つずつの形は `scratch` と同じ。
+    pub(crate) files: Vec<(PathBuf, PathBuf)>,
     pub(crate) wards: crate::wards::Wards,
     resolver: &'a R,
 }
@@ -118,7 +120,8 @@ impl<'a, R: PathResolver> Locator<'a, R> {
             Some((lexical, real))
         };
         let scratch = place(&ctx.scratch_root);
-        let attachments = place(&ctx.attachments_root);
+        let files = ctx.read_only_files.iter().cloned();
+        let files = files.filter_map(|file| place(&Some(file))).collect();
         Self {
             root,
             home: ctx.home_root.clone(),
@@ -126,7 +129,7 @@ impl<'a, R: PathResolver> Locator<'a, R> {
             data_roots,
             no_push_roots,
             scratch,
-            attachments,
+            files,
             wards: crate::wards::Wards::new(ctx, resolver),
             resolver,
         }
@@ -344,6 +347,7 @@ impl<'a, R: PathResolver> Locator<'a, R> {
             real: None,
             failed_cd_only: false,
             in_scratch: false,
+            read_only: false,
             file_name: file_name.clone(),
         };
         let Some(path) = path else {
@@ -376,6 +380,11 @@ impl<'a, R: PathResolver> Locator<'a, R> {
             })
         };
         let in_scratch = inside(&self.scratch);
+        // 読むだけのファイルも、字面と実体の両方が、そのファイルのときだけ。
+        let read_only = self
+            .files
+            .iter()
+            .any(|(file, real_file)| is_within(file, &lexical) && is_within(real_file, &real));
         let location = match (lexical_inside, real_inside) {
             _ if in_scratch => Location::Inside,
             (true, true) => Location::Inside,
@@ -388,10 +397,9 @@ impl<'a, R: PathResolver> Locator<'a, R> {
         Located {
             location,
             relative,
-            in_data: (lexical_in_data || self.in_data_root(&real))
-                && !in_scratch
-                && !inside(&self.attachments),
+            in_data: (lexical_in_data || self.in_data_root(&real)) && !in_scratch && !read_only,
             in_scratch,
+            read_only,
             file_name,
             lexical: Some(lexical),
             real: Some(real),
@@ -400,14 +408,11 @@ impl<'a, R: PathResolver> Locator<'a, R> {
     }
 
     pub fn search_overlaps_data(&self, path: &Path) -> bool {
-        let own = [&self.scratch, &self.attachments]
-            .into_iter()
-            .flatten()
-            .any(|(dir, real)| is_within(dir, path) || is_within(real, path));
-        !own && self
-            .data_roots
-            .iter()
-            .any(|root| is_within(root, path) || is_within(path, root))
+        !self.own(path)
+            && self
+                .data_roots
+                .iter()
+                .any(|root| is_within(root, path) || is_within(path, root))
     }
 
     /// 作業フォルダが、守っている場所と重なるか。

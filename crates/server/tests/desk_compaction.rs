@@ -15,7 +15,7 @@ use acz_server::desk::scene::{Shared, TalkScene};
 use acz_server::desk::sources::{Ask, Found, Read, Source, Sources, Unread};
 use acz_store::{
     Checked, GivenItem, How, NewSession, NoteBy, ProfileChange, Reader, Records, SessionChange,
-    SystemSource, Ulid, Writer,
+    SystemSource, Ulid, Writer, stage_attachment,
 };
 
 use common::live::*;
@@ -450,8 +450,17 @@ fn reminded_once(kind: Kind) {
         act("complete"),
     ];
     let house = answered_once(kind, &second);
+    let mut writer = Writer::open(&house.root, SystemSource).unwrap();
+    let staged = stage_attachment(&house.root, "見取り図".as_bytes()).unwrap();
+    let op = new_operation().parse().unwrap();
+    let added = writer.add_attachment(op, "test", house.who, "plan.txt", &staged.unwrap());
+    let file = added.unwrap().id.to_string();
+    drop(writer);
     let _live = house.start();
-    house.say("二番の依頼");
+    let body = json!({ "operation": new_operation(), "text": "二番の依頼",
+                       "attachment_ids": [file] });
+    let told = house.change("POST", &house.thread("inputs"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
     house.until("SELECT count(received_at) FROM turns", "2");
     let body = json!({ "operation": new_operation(), "text": "途中の言い足し", "now": true });
     let told = house.change("POST", &house.thread("inputs"), &body);
@@ -464,6 +473,7 @@ fn reminded_once(kind: Kind) {
         "## 今の仕事：現在地",
         "二番の依頼",
         "途中の言い足し",
+        "[添付ファイル: plan.txt (text/plain) パス: ",
     ] {
         assert!(
             said[0].contains(words),

@@ -1,5 +1,7 @@
 //! 受け付けの入口。誰が呼んだかを確かめ、動いている実行係へつなぐ。
 
+use std::future::poll_fn;
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -8,7 +10,7 @@ use acz_runner::NotClosed;
 use acz_store::{
     ActorRefusal, ChangeError, MOST_ATTACHMENT, OpenError, Remote, StoreError, TurnError, Ulid,
 };
-use axum::body::to_bytes;
+use axum::body::{Body as Sent, HttpBody, to_bytes};
 use axum::extract::{FromRequest, FromRequestParts, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
@@ -94,6 +96,7 @@ pub fn local(hub: Hub, web: Arc<Web>) -> Router {
     let guard = middleware::from_fn(guard::local_guard);
     screen_router(&hub, web, more)
         .layer(guard)
+        .layer(middleware::from_fn_with_state(hub.clone(), uploads))
         .layer(middleware::from_fn(whole))
         .with_state(hub)
 }
@@ -105,6 +108,7 @@ pub fn remote(hub: Hub, web: Arc<Web>, remote: &Remote) -> Router {
     let router = screen_router(&hub, web, Router::new());
     router
         .layer(guard)
+        .layer(middleware::from_fn_with_state(hub.clone(), uploads))
         .layer(middleware::from_fn(whole))
         .with_state(hub)
 }
@@ -130,21 +134,54 @@ async fn unkept(request: Request, next: Next) -> Response {
     answer
 }
 
-/// 添付を上げる口だけは、添付の上限まで受ける。
-fn most(method: &Method, path: &str) -> usize {
+/// 添付を上げる口か。
+fn is_upload(method: &Method, path: &str) -> bool {
     let talk = path.strip_prefix("/api/v1/threads/");
     let talk = talk.and_then(|rest| rest.strip_suffix("/attachments"));
-    let upload = method == Method::POST && talk.is_some_and(|talk| !talk.contains('/'));
-    if upload { MOST_ATTACHMENT } else { MOST }
+    method == Method::POST && talk.is_some_and(|talk| !talk.contains('/'))
 }
 
 /// 本文を受け取り終えてから、中へ渡す。読まずに断って接続を閉じると、まだ送っている相手には、断った答えが届かず、
 /// つながらなかったように見える。
 pub async fn whole(request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
-    match to_bytes(body, most(&parts.method, parts.uri.path())).await {
+    // 添付を上げる口は、[`uploads`] が受け取る
+    if is_upload(&parts.method, parts.uri.path()) {
+        return next.run(Request::from_parts(parts, body)).await;
+    }
+    received(parts, body, MOST, next).await
+}
+
+/// 添付を上げる口は、本文が大きいので、先に鍵を確かめる。正しければ添付の上限まで受け取り、違えば、ためずに
+/// 読み捨ててから断る。
+async fn uploads(State(hub): State<Hub>, request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    if !is_upload(&parts.method, parts.uri.path()) {
+        return next.run(Request::from_parts(parts, body)).await;
+    }
+    if let Err(refused) = screen_of(&hub, &parts.headers).await {
+        drain(body).await;
+        return refused.into_response();
+    }
+    received(parts, body, MOST_ATTACHMENT, next).await
+}
+
+async fn received(parts: Parts, body: Sent, most: usize, next: Next) -> Response {
+    match to_bytes(body, most).await {
         Ok(body) => next.run(Request::from_parts(parts, body.into())).await,
         Err(_) => Refused::too_large().into_response(),
+    }
+}
+
+/// 本文を読み捨てる。添付の上限を超えて送る相手は、待たない
+async fn drain(mut body: Sent) {
+    let mut left = MOST_ATTACHMENT;
+    while let Some(Ok(part)) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let size = part.data_ref().map_or(0, |data| data.len());
+        let Some(rest) = left.checked_sub(size) else {
+            return;
+        };
+        left = rest;
     }
 }
 
@@ -207,22 +244,27 @@ impl FromRequestParts<Hub> for Screen {
     }
 }
 
-/// 画面の口の全部に掛ける、鍵の確かめ。
-pub async fn known_screen(
-    State(hub): State<Hub>,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, Refused> {
-    let key = bearer(request.headers()).ok_or_else(Refused::unknown_caller)?;
+/// 覚えたブラウザの鍵なら、そのブラウザ。
+async fn screen_of(hub: &Hub, headers: &HeaderMap) -> Result<(Arc<Desk>, Ulid), Refused> {
+    let key = bearer(headers).ok_or_else(Refused::unknown_caller)?;
     let digest = keys::digest(key);
     let desk = hub.desk(waiting()).await?;
-    let key = bearer(request.headers()).unwrap_or_default();
     if desk.keys.who(key).is_some() {
         return Err(Refused::needs_person());
     }
     let mine = desk.clone();
     let found = blocking(move || mine.read(|reader| reader.browser(&digest))).await??;
     let (browser, _) = found.ok_or_else(Refused::unknown_caller)?;
+    Ok((desk, browser))
+}
+
+/// 画面の口の全部に掛ける、鍵の確かめ。
+pub async fn known_screen(
+    State(hub): State<Hub>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, Refused> {
+    let (desk, browser) = screen_of(&hub, request.headers()).await?;
     desk.used(browser);
     request.extensions_mut().insert(Screen { desk, browser });
     Ok(next.run(request).await)

@@ -90,7 +90,8 @@ export interface SwitchView {
   /** 見ても渡せないもの。 */
   unverified: number[];
   until: number | null; leave_out: [number, number][]; thread_denied: boolean;
-  sources: { turn: number; title: string; kind?: string }[]; files: string[]; outside: boolean;
+  /** `opened` は、渡したものでなく、エージェントが開いたもの。 */
+  sources: { turn: number; title: string; kind?: string; opened?: boolean }[]; files: string[]; outside: boolean;
   /** 今の値を確かめ直せず、最後に確かめた値で見たもの。 */
   unconfirmed: { product: string; count: number; oldest: string | null }[];
   check: string;

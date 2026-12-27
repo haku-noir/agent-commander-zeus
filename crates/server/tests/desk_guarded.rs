@@ -95,6 +95,8 @@ fn acz_22_a_talk_that_read_a_closed_place_is_not_handed_over() {
                     title.starts_with("送らない場所：") && title.ends_with("closed"),
                     "{seen}"
                 );
+                // 渡したものではなく、エージェントが読んだもの
+                assert_eq!(seen["sources"][0]["opened"], json!(true), "{seen}");
                 assert_eq!(switch(&house, &seen, "go").status, 409);
                 let told = switch(&house, &seen, "cut");
                 assert_eq!(told.status, 200, "{told:?}");

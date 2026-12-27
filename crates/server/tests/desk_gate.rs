@@ -4,11 +4,13 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Shell, ToolAct};
+use acz_rules::{ThreadId, TurnNo};
 use acz_store::ApprovalKind::{External, Run, Tool};
+use acz_store::{DataRoot, GivenItem, How, Reader, Records, Ulid, stage_attachment};
 
 use common::Told::{self, *};
 use common::*;
@@ -480,4 +482,83 @@ fn the_modes_are_in_the_same_order_everywhere() {
     let all = acz_tool_rules::ApprovalMode::ALL.map(|mode| mode.as_str());
     assert_eq!(acz_store::APPROVAL_MODES, all);
     assert_eq!(MODES, all);
+}
+
+/// `who` の会話に、添付を置く。番号と、中身のファイル
+fn attached(desk: &mut Desk, who: ThreadId, op: u128) -> (Ulid, PathBuf) {
+    let root = DataRoot::new(desk.data.clone()).unwrap();
+    let staged = stage_attachment(&root, "中身".as_bytes()).unwrap();
+    let (op, name) = (Ulid::from_number(op), "memo.txt");
+    let added = desk
+        .writer
+        .add_attachment(op, "test", who, name, &staged.unwrap());
+    let id = added.unwrap().id;
+    let found = Reader::open(&root).unwrap().attachment(&root, id);
+    (id, found.unwrap().unwrap().path)
+}
+
+/// 添付は、この会話に入っているTurnのもので、今のプロバイダに渡せるものだけを読める。書くことと消すことはできない
+#[test]
+fn only_the_files_in_this_talk_are_read() {
+    let mut desk = Desk::new();
+    let who = desk.who;
+    let (sent, file) = attached(&mut desk, who, 501);
+    let (waiting, later) = attached(&mut desk, who, 502);
+    let (_, unsent) = attached(&mut desk, who, 503);
+    let other = desk.another_talk("elsewhere");
+    let (_, theirs) = attached(&mut desk, other, 504);
+    assert_eq!(desk.rule(&read(&file)), Deny, "送る前");
+    desk.say_with_files("見て", &[sent]);
+    desk.queue_with_files("次", &[waiting]);
+
+    let cat = |path: &Path| shell(&format!("cat {}", shown(path)));
+    for act in [read(&file), search(&file), cat(&file)] {
+        assert_eq!(desk.rule(&act), Allow, "{act:?}");
+    }
+    let remove = shell(&format!("rm {}", shown(&file)));
+    let over = shell(&format!("echo x > {}", shown(&file)));
+    for act in [write(&file), remove, over] {
+        assert_eq!(desk.rule(&act), Deny, "{act:?}");
+    }
+    // 待っている入力の添付、上げただけのもの、ほかの会話のもの
+    for path in [&later, &unsent, &theirs] {
+        assert_eq!(desk.rule(&read(path)), Deny, "{path:?}");
+        assert_eq!(desk.rule(&cat(path)), Deny, "{path:?}");
+    }
+    // まとめて読むことと、中身の分からない道具は、許さない
+    let folder = shown(file.parent().unwrap());
+    let all = shell(&format!("cat {folder}/*"));
+    assert_ne!(desk.rule(&all), Allow);
+    let raw = serde_json::json!({ "path": shown(&file) });
+    assert_eq!(desk.rule_raw(&mcp("files", "replace"), raw), Deny);
+
+    // このTurnの内容を、今のプロバイダに渡せなくなった
+    let mut item = GivenItem::new(How::Opened);
+    item.reference = Some("wmh:task/1".into());
+    let deny = r#"{"all":"allow","except":{"claude":"deny"}}"#;
+    item.value.enforced = Some(deny.parse().unwrap());
+    let records = Records {
+        given: vec![item],
+        ..Records::default()
+    };
+    desk.writer.record(who, TurnNo(1), &records).unwrap();
+    assert_eq!(desk.rule(&read(&file)), Deny, "送れない内容のTurn");
+}
+
+/// 抜いたTurnと、巻き戻したTurnの添付は、読ませない
+#[test]
+fn the_files_of_turns_taken_out_are_not_read() {
+    for taken_out in [
+        "UPDATE threads SET left_out = '[[1,1]]'",
+        // 巻き戻せるのは、終わったTurnだけ
+        "UPDATE turns SET state = 'completed', received_at = sent_at, ended_at = sent_at, undone = 1",
+    ] {
+        let mut desk = Desk::new();
+        let who = desk.who;
+        let (sent, file) = attached(&mut desk, who, 501);
+        desk.say_with_files("見て", &[sent]);
+        assert_eq!(desk.rule(&read(&file)), Allow, "{taken_out}");
+        desk.sql(taken_out);
+        assert_eq!(desk.rule(&read(&file)), Deny, "{taken_out}");
+    }
 }

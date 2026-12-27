@@ -3,7 +3,7 @@
 //! 送ってよいかの計算は、全部の会話を読む。一回の準備では、一度だけ行い、届いた依頼と返信、これまでの会話、現在地の
 //! どれにも同じ答えを使う。どれも要らなければ、行わない。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use acz_rules::{
     CanGive, InputId, Note, Speaker, Talk, TalkTurn, ThreadId, TurnNo, TurnSet, Utterance,
@@ -47,6 +47,8 @@ pub struct Before {
     pub note_withheld: bool,
     /// これまでの会話。初めての会話か、何も渡し直さないなら `None`
     pub talk: Option<Talk>,
+    /// `talk` のTurnの添付。抜くTurnのものは入れない。番号と、そのTurn
+    pub files: Vec<(TurnNo, Ulid)>,
     /// 前に使っていたSessionへ戻る。`talk` は、離れていた間のTurnだけ
     pub back: bool,
     /// 前のSessionが終わったわけ
@@ -166,6 +168,35 @@ impl Reader {
         let mut read = self.conn.prepare_cached(sql)?;
         let bytes: i64 = read.query_row(params![me, after], |row| row.get(0))?;
         Ok(usize::try_from(bytes).unwrap_or(usize::MAX))
+    }
+
+    /// 道具が読んでよい添付（10章）。この会話に入っているTurnの添付のうち、`provider` に渡せるもの。`named` が偽の
+    /// ものは、値を計算する前に外す。添付は自分の値を持たないので、Turnが渡せるかで決まる
+    pub fn readable_attachments(
+        &self,
+        who: ThreadId,
+        provider: &str,
+        named: &dyn Fn(Ulid) -> bool,
+    ) -> Result<Vec<Ulid>, TurnError> {
+        let me = &id(who.0);
+        let tx = self.conn.unchecked_transaction()?;
+        let mut found = attached(&tx, me)?;
+        found.retain(|(_, file)| named(*file));
+        if found.is_empty() || !own(&tx, me)?.allows(provider) {
+            return Ok(vec![]);
+        }
+        let (answered, left_out) = answered(&tx, me)?;
+        let Some(check) = Computed::read(&tx)?.check(who, provider, &left_out) else {
+            return Ok(vec![]);
+        };
+        if check.thread_denied() {
+            return Ok(vec![]);
+        }
+        found.retain(|(turn, _)| {
+            answered.contains(turn) && !left_out.contains(*turn) && !check.blocked().contains(turn)
+        });
+        let files: BTreeSet<Ulid> = found.into_iter().map(|(_, file)| file).collect();
+        Ok(files.into_iter().collect())
     }
 
     /// このSessionを続けてよいか。抜くと決めたTurnを覚えているSessionは、続けない
@@ -316,6 +347,12 @@ impl Reader {
                 withheld: before.left_out.clone(),
             });
         }
+        if let Some(talk) = &before.talk {
+            let told: BTreeSet<TurnNo> = talk.turns.iter().map(|turn| turn.no).collect();
+            let mut files = attached(&tx, me)?;
+            files.retain(|(turn, _)| told.contains(turn) && !before.left_out.contains(*turn));
+            before.files = files;
+        }
         Ok(before)
     }
 }
@@ -330,6 +367,20 @@ impl From<notes::Newest> for NoteToGive {
             from: found.origin,
         }
     }
+}
+
+/// 入力に添えた添付を、届いた順に。取り下げた入力のものは入れない。送り直したものは、後の行だけを見る
+fn attached(conn: &Connection, me: &str) -> Result<Vec<(TurnNo, Ulid)>, TurnError> {
+    let sql = "SELECT i.turn, a.value FROM turn_inputs AS i, json_each(i.attachments) AS a
+               WHERE i.thread_id = ?1 AND i.withdrawn_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM turn_inputs AS n WHERE n.resent_from = i.id)
+               ORDER BY i.id, a.key";
+    let found: Vec<(i64, String)> = rows(conn, sql, [me], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let found = found.into_iter().map(|(turn, file)| {
+        let turn = TurnNo(turn.cast_unsigned());
+        Ok((turn, Ulid::from_number(number(&file)?)))
+    });
+    found.collect()
 }
 
 /// 利用者が決めた、会話の値。読めなければ、どこにも送れない

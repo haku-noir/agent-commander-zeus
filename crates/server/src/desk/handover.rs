@@ -2,12 +2,16 @@
 
 use std::path::Path;
 
+use acz_provider_traits::TurnAttachment;
 use acz_rules::{
-    Composed, ContextLimits, Got, Handling, Knowledge, Listed, Materials, Scene, Section, Task,
-    ThreadId, TooLarge, TurnNo, TurnSet, compose, turn_words,
+    Composed, ContextLimits, Got, Handling, Knowledge, Listed, Materials, Scene, Section, Speaker,
+    Task, ThreadId, TooLarge, TurnNo, TurnSet, Utterance, compose, turn_words,
 };
 use acz_runner::ToPrepare;
-use acz_store::{Again, AiValue, Before, Checked, ContextPolicy, GivenItem, How, Session, Ulid};
+use acz_store::{
+    Again, AiValue, Before, Checked, ContextPolicy, DataRoot, GivenItem, How, InputText, Reader,
+    Session, TurnError, Ulid,
+};
 use acz_workspace_git::Reading;
 
 use super::PROVIDERS;
@@ -329,6 +333,65 @@ pub fn text(before: Before, around: Around<'_>) -> Result<(String, Vec<GivenItem
     given.extend(before.note.map(|note| note.given(who)));
     given.extend(talk(who, &made, &before.left_out));
     Ok((made.text, given))
+}
+
+/// 入力の添付。中身のファイルがないものは、渡さない。
+pub fn attachments(
+    reader: &Reader,
+    root: &DataRoot,
+    inputs: &[InputText],
+) -> Result<Vec<TurnAttachment>, TurnError> {
+    let ids = inputs.iter().flat_map(|input| &input.attachments);
+    files(reader, root, ids.copied())
+}
+
+fn files(
+    reader: &Reader,
+    root: &DataRoot,
+    ids: impl Iterator<Item = Ulid>,
+) -> Result<Vec<TurnAttachment>, TurnError> {
+    let mut all = vec![];
+    for id in ids {
+        if let Some(file) = reader.attachment(root, id)? {
+            all.push(TurnAttachment {
+                id: id.to_string(),
+                mime: file.media_type,
+                filename: file.name,
+                path: file.path.to_string_lossy().into_owned(),
+            });
+        }
+    }
+    Ok(all)
+}
+
+const NOT_SENT_AGAIN: &str = "中身は送り直していない。要るものは、パスから読む。";
+
+/// 引き継ぐTurnの添付を、会話に足す。中身は送り直さず、名前と場所を書く。渡さないTurnのものは、`before` にない。
+pub fn name_files(reader: &Reader, root: &DataRoot, before: &mut Before) -> Result<(), TurnError> {
+    let Some(talk) = &mut before.talk else {
+        return Ok(());
+    };
+    for turn in &mut talk.turns {
+        let ids = before.files.iter().filter(|(no, _)| *no == turn.no);
+        let found = files(reader, root, ids.map(|(_, id)| *id))?;
+        if found.is_empty() {
+            continue;
+        }
+        let mut text = NOT_SENT_AGAIN.to_owned();
+        for file in found {
+            file.append_hint(&mut text);
+        }
+        // 返答より前に置く
+        let agent = |said: &Utterance| matches!(said.by, Speaker::Agent(_));
+        let at = turn.said.iter().position(agent).unwrap_or(turn.said.len());
+        let said = Utterance {
+            by: Speaker::Other("利用者が添えたファイル".into()),
+            text,
+            seq: None,
+        };
+        turn.said.insert(at, said);
+    }
+    Ok(())
 }
 
 pub fn too_large(over: &TooLarge) -> String {

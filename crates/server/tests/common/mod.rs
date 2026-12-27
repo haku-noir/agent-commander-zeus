@@ -187,6 +187,35 @@ impl Desk {
             origin: (source != Source::User).then(|| "wmh:question/1".into()),
             ..Content::default()
         };
+        self.send(source, content);
+    }
+
+    /// 添付を添えた利用者の入力を、送ったところまで進める。
+    pub fn say_with_files(&mut self, body: &str, files: &[Ulid]) {
+        let content = Content {
+            body: Some(body.into()),
+            attachments: files.to_vec(),
+            ..Content::default()
+        };
+        self.send(Source::User, content);
+    }
+
+    /// 待たせるだけで、送らない。
+    pub fn queue_with_files(&mut self, body: &str, files: &[Ulid]) {
+        let content = Content {
+            body: Some(body.into()),
+            attachments: files.to_vec(),
+            ..Content::default()
+        };
+        self.arrive(Source::User, content);
+    }
+
+    fn send(&mut self, source: Source, content: Content) {
+        self.arrive(source, content);
+        self.send_waiting();
+    }
+
+    fn arrive(&mut self, source: Source, content: Content) {
         let with = With {
             input: Some(content),
             ..With::default()
@@ -197,7 +226,6 @@ impl Desk {
             duplicate: false,
         };
         self.writer.turn(who, arrive, &with).unwrap();
-        self.send_waiting();
     }
 
     /// 待っている入力を、送ったところまで進める。

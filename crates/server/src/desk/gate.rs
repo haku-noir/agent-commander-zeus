@@ -239,7 +239,11 @@ impl Inner {
             Some(overrides) => (overrides, false),
             None => (RuleOverrides::default(), true),
         };
-        let ctx = self.context(who, facts);
+        let mut ctx = self.context(who, facts);
+        // 中身の分からない道具は、書くかもしれないので、添付を許さない
+        if !holds_unknown(&ask.act) {
+            ctx.read_only_files = self.attachments(who, facts, ask);
+        }
         // 中身の分からない道具でも、守っている場所が引数に書いてあれば拒否する
         if holds_unknown(&ask.act) {
             let engine = ToolRuleEngine::default().with_overrides(overrides.clone());
@@ -267,6 +271,25 @@ impl Inner {
             ),
             ruling => ruling,
         }
+    }
+
+    /// 読むことを許す添付の、ファイル（10章）。判断のたびに、DBから作る。読めなければ、何も許さない。
+    /// 値の計算は全部の会話を読むので、番号が道具の要求に出てくるものだけを確かめる。出てこない添付は、許しても
+    /// 許さなくても、答えが変わらない。
+    fn attachments(&self, who: ThreadId, facts: &GateFacts, ask: &Ask) -> Vec<PathBuf> {
+        let opened = locked(&self.opened)
+            .get(&who)
+            .map(|open| open.provider.clone());
+        let Some(provider) = opened.or_else(|| facts.provider.clone()) else {
+            return vec![];
+        };
+        let asked = format!("{:?}{}", ask.act, ask.raw).to_ascii_lowercase();
+        let named = |id: Ulid| asked.contains(&id.to_string().to_ascii_lowercase());
+        let reader = locked(&self.reader);
+        let ids = reader.readable_attachments(who, &provider, &named);
+        let file = |id| reader.attachment(&self.here.data, id).ok().flatten();
+        let files = ids.unwrap_or_default().into_iter().filter_map(file);
+        files.map(|file| file.path).collect()
     }
 
     fn class(&self, tool: &str) -> Option<McpClass> {

@@ -68,12 +68,12 @@
 | `GET …/results/{記録}` | | 大きな結果の全文 |
 | `GET …/turns/{番号}` | `after`（記録の `seq`） | 応答一つ（`turn`）と、その記録（`events`。書いた順に500件まで。まだ後があれば `more`） |
 | `GET …/turns/{番号}/given` | | 応答一つの中身。渡した順の `items`（`how` は `given`、`omitted`、`opened`。`section`、`ref`、`title`、`range`、`bytes`、`count`、`reason`、`text`）、変わったファイル（`files`。作業場所の外は `..`）、使った量（`usage`。知らされていない項目は `null`） |
-| `POST …/inputs` | `text`、`now` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む |
+| `POST …/inputs` | `text`、`now`、`attachment_ids` | 入力する。`now` を付けると、今の応答に差し込む。できなければ次の応答で読む。`attachment_ids` は、この会話に上げた添付の番号（8個まで）。あれば `text` は空でもよく、`now` を付けても差し込まずに次の応答で読む |
 | `POST …/attachments` | `?operation`、`name`。本文はファイルの中身そのもの | 開いている会話に添付を置き、番号（`id`）、保存した名前（`name`）、中身から決めた形（`media_type`）、大きさ（`bytes`）、送り直しか（`again`）を返す。20 MiBまで。受ける形は `docs/DETAIL.md` の「添付」。大きく超える本文は、読み切る前に断るので、答えが届かず接続が切れることがある。画面は、送る前に大きさを確かめる |
 | `GET /api/v1/attachments/{番号}` | | 添付の中身。画像の4種だけをその形で、ほかは保存させる形で返す |
 | `POST …/inputs/{入力}/withdraw` | | まだ送っていない入力を取り下げる |
 | `POST …/inputs/{入力}/withhold` | | 送ってよいか確かめられない依頼か返信（`holds` が `confirm_send`）を、届けないと決める。確認待ちも外れ、送り手には、断りか、届けられなかったことだけが届く |
-| `GET …/switch` | `provider`、`allow`（応答の番号を `,` で区切る） | プロバイダを替えられるかを確かめる。会話の中身の元を、WMHとKBPで開き直してから答えるので、10秒までかかる。送れない応答（`blocked`、`first_blocked`、`sources`）、そのうち見ても渡せないもの（`unverified`）、「ここまで」の番号（`until`）と抜く範囲（`leave_out`）、その間に変わったファイル（`files`、`outside`）、会話の値そのものが送れないか（`thread_denied`）、確かめの印（`check`）を返す。`unconfirmed` は、今の値を確かめ直せず、最後に確かめた値を使ったもの。製品（`product`）ごとの件数（`count`）と、いちばん古い確かめの時刻（`oldest`。覚えていなければ `null`） |
+| `GET …/switch` | `provider`、`allow`（応答の番号を `,` で区切る） | プロバイダを替えられるかを確かめる。会話の中身の元を、WMHとKBPで開き直してから答えるので、10秒までかかる。送れない応答（`blocked`、`first_blocked`）と、その元（`sources`。番号と題。届いたものには種類の `kind`、渡したものでなくエージェントが開いたものには `opened`）、そのうち見ても渡せないもの（`unverified`）、「ここまで」の番号（`until`）と抜く範囲（`leave_out`）、その間に変わったファイル（`files`、`outside`）、会話の値そのものが送れないか（`thread_denied`）、確かめの印（`check`）を返す。`unconfirmed` は、今の値を確かめ直せず、最後に確かめた値を使ったもの。製品（`product`）ごとの件数（`count`）と、いちばん古い確かめの時刻（`oldest`。覚えていなければ `null`） |
 | `POST …/switch` | `provider`、`check`、`answer`（`go`、`cut`、`stay`）、`allow`（番号の並び） | 替える。もう一度開き直し、見せたものと違えば `conflict`。`cut` は、送れるところまでで続ける |
 | `POST …/stop` | | 応答をやめさせ、次を始めない |
 | `POST …/close` | | 使っていないCLIを閉じる。裏の処理と予約は失われる（`link.kept`） |
@@ -137,7 +137,7 @@
 - **探す語は、どの返事にも出ない。** 断るわけには、何番目かだけを書く。伏せ字はどの語でも同じなので、どの番号か分からなければ、同じ語をもう一度足すと、もうある行の番号が返る（`created` が偽）。
 - **現在地**の `kind` は、`goal`（目的。1件だけ）、`decided`（決まったこと）、`open`（未決）、`next`（次の一手）、`avoid`（触れてはいけないこと）、`see`（参照先）。`about` は、`decided` では記録先（なければ未記録）、`open` では待っているもの、`see` では開くとき。ほかの欄には書けない。中身が変わったときだけ、版が増える。
 - **現在地を断るとき**は `detail` に、直す所を入れる。秘密らしい文字列なら `places`（`id` か `nth`（渡した並びの何番目か。0から）、`about` の中か、`line`）。上限を超えたら `shrink`（縮められる項目と `bytes`。大きい順）。文は、どの返事にも出さない。
-- 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。会話を開くときに指示欄へ入れたものは、出さない。
+- 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。`inputs` の `attachments` は、添えたファイルの `id`、`name`、`media_type`、`bytes`。会話を開くときに指示欄へ入れたものは、出さない。
 - 画面の口を足すときは、`screens/` に置く。鍵の確かめと入口の検査が、まとめて掛かる。`tests/desk_screens.rs` の `routes` にも足す。
 
 ### 担当

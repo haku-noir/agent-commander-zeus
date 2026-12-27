@@ -13,6 +13,7 @@ const item = (part: Partial<Given>): Given =>
 test("内部の記号は、言葉にする", () => {
   assert.equal(sectionName("rules:role"), "守ること（役割）");
   assert.equal(sectionName("something"), "そのほか");
+  assert.equal(sectionName("place"), "送らない場所");
   assert.equal(refName(`acz:thread/${HERE}#turn=3-7`, HERE, titleOf), "3〜7番");
   assert.equal(refName(`acz:thread/${THERE}#turn=4-4`, HERE, titleOf), "「設計の相談」の4番");
   assert.equal(refName(`acz:thread/${HERE}#turn=2`, HERE, titleOf), "2番");

@@ -1,5 +1,7 @@
 //! 会話の口。作る、見る、変える、入力する、止める、続けられるようにする。
 
+use std::collections::BTreeSet;
+
 use acz_provider_traits::TurnInput;
 use acz_rules::Withdrawer;
 use acz_rules::{
@@ -334,7 +336,15 @@ struct Say {
     /// 応答中なら、今の応答に差し込む。できなければ、次の応答で読む入力になる。
     #[serde(default)]
     now: bool,
+    /// この会話に上げた添付の番号。8個まで。
+    #[serde(default)]
+    attachment_ids: Vec<String>,
 }
+
+/// 一つの入力に添えられる添付の数。
+const MOST_FILES: usize = 8;
+/// 添付のある入力を、差し込まなかったわけ。
+const FILES_WAIT: &str = "添付は、応答の途中に差し込めないので、次の応答で読む入力にした";
 
 #[derive(Serialize)]
 struct Said {
@@ -374,16 +384,35 @@ async fn say(
     Body(say): Body<Say>,
 ) -> Result<Json<Said>, Refused> {
     let (who, id) = (talk(&thread)?, number(&say.operation, "操作")?);
-    if say.text.trim().is_empty() {
+    if say.text.trim().is_empty() && say.attachment_ids.is_empty() {
         return Err(Refused::invalid("入力が空"));
     }
+    if say.attachment_ids.len() > MOST_FILES {
+        return Err(Refused::invalid("添付は、一度に8個まで"));
+    }
+    let files = say.attachment_ids.iter().map(|id| number(id, "添付"));
+    let files = files.collect::<Result<Vec<_>, _>>()?;
+    if files.iter().collect::<BTreeSet<_>>().len() != files.len() {
+        return Err(Refused::invalid("同じ添付が、二つある"));
+    }
     let work = move || {
-        let input = json!({ "thread": thread, "text": say.text, "now": say.now });
+        let input = json!({ "thread": thread, "text": say.text, "now": say.now,
+            "attachment_ids": say.attachment_ids });
+        let with_files = !files.is_empty();
+        if with_files
+            && !screen
+                .desk
+                .read(|reader| Ok(reader.has_attachments(who, &files)?))?
+        {
+            return Err(Refused::invalid("その添付は、この会話にない"));
+        }
         let content = Content {
             body: Some(say.text.clone()),
+            attachments: files,
             ..Content::default()
         };
-        let said = if say.now {
+        // 差し込みには、ファイルを載せられない
+        let said = if say.now && !with_files {
             let request = Request {
                 id,
                 name: "say".into(),
@@ -416,10 +445,12 @@ async fn say(
                 input: new.input(Source::User),
                 duplicate: false,
             };
+            let done = once(&screen, (id, "say", &input), who, arrive, &with)?;
+            let waits = say.now && !done.again;
             Said {
-                done: once(&screen, (id, "say", &input), who, arrive, &with)?,
-                steer: None,
-                why: None,
+                done,
+                steer: waits.then_some("waiting"),
+                why: waits.then(|| FILES_WAIT.into()),
             }
         };
         if !said.done.again {

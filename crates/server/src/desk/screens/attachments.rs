@@ -57,7 +57,7 @@ async fn put(
         let staged = stage_attachment(data, &body).map_err(TurnError::from)?;
         let staged = staged.ok_or_else(|| {
             Refused::invalid(
-                "この形のファイルは添付できない。画像、PDF、音声、動画、Office、UTF-8の文章にする",
+                "この形のファイルは添付できない。画像、PDF、音声、動画、Office、文章にする",
             )
         })?;
         let save =

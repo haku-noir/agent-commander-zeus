@@ -108,10 +108,15 @@ impl TalkScene {
             from.task = None;
             held.push("Task");
         }
-        let request = match inputs.is_empty() {
+        let mut request = match inputs.is_empty() {
             true => String::new(),
             false => letters::text(&inputs).text,
         };
+        // 差し込みには、ファイルを載せない。名前と場所を書く
+        let files = self.read(|reader| handover::attachments(reader, &self.here.data, &inputs))?;
+        for file in files {
+            file.append_hint(&mut request);
+        }
         let news = rules::words(&changed);
         let gives = from.note.is_some()
             || from.task.is_some()

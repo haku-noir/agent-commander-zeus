@@ -118,9 +118,9 @@ pub(crate) use rewind::{Redo, redo as rewind_redo};
 pub use rewind_preview::{RewindPreview, SentPush};
 pub(crate) use screen::held;
 pub use screen::{
-    ApprovalRow, CutResult, CutTurn, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow, InputRow,
-    NoticeRow, Page, PushRow, RepositoryRow, SentLetter, ThreadRow, ToldRules, TurnRow,
-    WorkspaceRow,
+    ApprovalRow, CutResult, CutTurn, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow,
+    InputFile, InputRow, NoticeRow, Page, PushRow, RepositoryRow, SentLetter, ThreadRow, ToldRules,
+    TurnRow, WorkspaceRow,
 };
 pub use session::Session;
 pub use succeed::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
