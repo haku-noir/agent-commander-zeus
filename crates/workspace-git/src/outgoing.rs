@@ -203,6 +203,9 @@ fn nothing(rooms: &Path) -> Result<PathBuf, ReadError> {
 pub(crate) fn room(rooms: &Path, format: &str) -> Result<PathBuf, ReadError> {
     let nothing = nothing(rooms)?;
     let room = rooms.join(format!("{format}.git"));
+    // 作るのは、一度に一つ。重なると `git init` が失敗し、作る途中の `HEAD` を見て先へ進むこともある
+    static MAKING: Mutex<()> = Mutex::new(());
+    let _making = lock(&MAKING);
     if !room.join("HEAD").is_file() {
         let mut command = git(&nothing);
         command.args(["init", "-q", "--bare", "--template=", "-b", "none"]);
@@ -796,6 +799,27 @@ mod tests {
 
     fn is_kept(kept: &Kept) -> bool {
         lock(&kept.cat).is_some()
+    }
+
+    /// 初めての読み出しが重なっても、どれも読める
+    #[test]
+    fn acz_25_the_first_readings_at_once_all_succeed() {
+        let (dir, _) = repository();
+        let at = dir.path().join("a");
+        for round in 0..5 {
+            let rooms = dir.path().join(format!("fresh-{round}"));
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                let open = || {
+                    start.wait();
+                    Reading::open(&rooms, &at).map(|_| ())
+                };
+                let all: Vec<_> = (0..8).map(|_| scope.spawn(open)).collect();
+                for one in all {
+                    assert_eq!(one.join().unwrap(), Ok(()));
+                }
+            });
+        }
     }
 
     const BAD: ReadError = ReadError::Unreadable("cat-file");
