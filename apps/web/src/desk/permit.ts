@@ -55,6 +55,10 @@ export const visible = (text: string) =>
     .replace(HIDDEN, (one) => `⟨${NAMES[one] ?? `U+${one.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`}⟩`)
     .replace(SPACES, (run) => `⟨空白 ${run.length}個⟩`);
 
+/** 差分の行。字下げはそのままにして、見えない文字だけを印にする。 */
+export const marked = (text: string) =>
+  text.replace(HIDDEN, (one) => (one === "\t" ? one : `⟨${NAMES[one] ?? `U+${one.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`}⟩`));
+
 /** コマンドは、改行の所にも印を付ける。一行に見える複数の命令を、見落とさないように。 */
 export const lines = (text: string) => visible(text).replace(/\n/g, "⏎\n");
 

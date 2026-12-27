@@ -6,6 +6,7 @@ import { useView } from "./live.ts";
 import { Fold, Pick, useAct } from "./parts.tsx";
 import { clip, lines, startsAt, type Step, steps, visible } from "./permit.ts";
 import { Audience, Works } from "./Places.tsx";
+import { PushDiff, usePushDiff } from "./PushDiff.tsx";
 import { Lingering, useArmed } from "./steady.tsx";
 import type { Approval, Grant } from "./types.ts";
 import { approvalWords, audienceWords, findingWords, json, kindWords, nameOf, sendWords, stepWords, time } from "./words.ts";
@@ -125,6 +126,7 @@ function Push({ permit: { id, state, subject, push }, off }: { permit: Approval;
   const [hours, setHours] = useState(0);
   const [every, setEvery] = useState(false);
   const { busy, act, said } = useAct();
+  const read = usePushDiff(id, state === "waiting");
   if (!push) return null;
   const at = `/api/v1/approvals/${id}/push`;
   const repository = repositories.find((one) => one.id === push.repository);
@@ -139,7 +141,8 @@ function Push({ permit: { id, state, subject, push }, off }: { permit: Approval;
         {findingWords(one.kind)}：{visible(one.place)}{one.seen && "（確かめた）"}
       </label>
     ));
-  const commits = push.commits?.length ?? 0;
+  // `push.commits` は、ブランチの先の番号だけ。件数は、差分を作るときに数える
+  const commits = read.diff ? `コミット${read.diff.total}件` : "コミット";
   const lost = subject.refs?.filter((ref) => ref.step === "forced" || ref.step === "delete") ?? [];
   return (
     <>
@@ -147,7 +150,7 @@ function Push({ permit: { id, state, subject, push }, off }: { permit: Approval;
       {subject.first_host && <p className="warn">初めてのホストです。送り先の今の番号は、まだ確かめていません。</p>}
       {subject.by_hook && <p className="muted">Gitのフックで受けたpush。</p>}
       {subject.refs?.map((ref) => <p key={ref.name}>{visible(ref.name)}：{stepWords(ref.step)}　{ref.before?.slice(0, 10) ?? "なし"} → {ref.after?.slice(0, 10) ?? "なし"}</p>)}
-      <Fold title={`送るコミット　${push.commits?.length ?? 0}件`}>{push.commits?.join("\n")}</Fold>
+      {state === "waiting" && <PushDiff {...read} />}
       {!push.findings && <p className="warn">調べています。終わるまで許せません。</p>}
       {push.findings && !push.findings.some((one) => scanned(one.kind)) && <p>見つけたものはありません。</p>}
       {push.findings?.some((one) => scanned(one.kind)) && <><p><b>見つけたもの</b></p>{found(false)}</>}
@@ -157,7 +160,7 @@ function Push({ permit: { id, state, subject, push }, off }: { permit: Approval;
           {push.findings?.some((one) => !one.seen) && <button disabled={busy || !marked.length} onClick={() => act(async () => (await settle(`${at}/seen`, { findings: marked }), setMarked([])))}>選んだものに、確かめた印を付ける</button>}
           {repository && <Audience repository={repository} />}
           <p className={lost.length ? "warn" : undefined}>
-            許すと、コミット{commits}件を {visible(push.remote)} の {subject.refs?.map((ref) => branch(ref.name)).join("、")} に送る。
+            許すと、{commits}を {visible(push.remote)} の {subject.refs?.map((ref) => branch(ref.name)).join("、")} に送る。
             {lost.length > 0 && `${lost.map((ref) => `${branch(ref.name)}は${stepWords(ref.step)}`).join("、")}。`}
             送ったものは取り消せない。
           </p>
@@ -230,7 +233,7 @@ function Sent({ approval, at, send_state }: Grant["pushes"][number]) {
         time(at),
         one ? nameOf(talks.find((talk) => talk.id === one.thread)) : "会話は取得できない",
         sendWords(send_state ?? ""),
-        commits ? `コミット${commits.length}件（${commits.map((commit) => commit.slice(0, 8)).join(" ")}）` : "コミットは取得できない",
+        commits ? `送った先の番号 ${commits.map((commit) => commit.slice(0, 8)).join(" ")}` : "番号は取得できない",
         `検査で見つけたもの：${found === undefined ? "取得できない" : found ? `${found}件` : "なし"}`,
       ].join("　")}
     </p>

@@ -196,6 +196,12 @@ fn a_push_and_a_freeze_are_decided_on_the_screen() {
 
     edge.press("あなたの番");
     edge.see("絶対パス：b.txt:1");
+    // 件数は、ブランチの数ではなく、送るコミットの数。差分は、見つけたもののある行を伏せる
+    let sent = git(&house.at("work"), &["rev-list", "--count", "main"]);
+    assert_ne!(sent.trim(), "1");
+    edge.see(&format!("許すと、コミット{}件を", sent.trim()));
+    edge.eval("document.querySelectorAll('details.diff, details.diff details').forEach((one) => one.open = true)");
+    edge.see("［伏せた行］");
     assert!(!edge.shown().contains("someone"));
     edge.press("1回だけ許して送る");
     edge.see("先に、リポジトリの公開の区分を決める");

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { bundles } from "./notices.ts";
-import { clip, lines, startsAt, steps, visible } from "./permit.ts";
+import { clip, lines, marked, startsAt, steps, visible } from "./permit.ts";
 import type { Approval, Talk, Turn } from "./types.ts";
 import { approvalGroups, linger, talkGroups, unsure } from "./yours.ts";
 
@@ -73,6 +73,8 @@ test("見えない文字と、続く空白と、改行は、印にする", () =>
   assert.equal(visible("日本語　の 文"), "日本語　の 文");
   assert.equal(visible(`ls${" ".repeat(9)}; rm`), "ls⟨空白 9個⟩; rm");
   assert.equal(lines("a\nb"), "a⏎\nb");
+  // 差分の行は、字下げを残す
+  assert.equal(marked("\t    x\u202e        y\r"), "\t    x⟨U+202E⟩        y⟨CR⟩");
 });
 
 test("作業場所のほかで始まるコマンドは、場所を言う。分からないものは、分からないと言う", () => {
