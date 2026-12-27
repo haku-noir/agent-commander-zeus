@@ -5,11 +5,11 @@ import { useEffect, useState } from "react";
 import { ApprovalMode } from "../ApprovalMode.tsx";
 import { ask } from "../api.ts";
 import { useView } from "../live.ts";
-import { Places } from "../Places.tsx";
 import { Products } from "../Products.tsx";
 import { type Found, productsDone } from "../products.ts";
 import { Profiles } from "../Profiles.tsx";
 import { Providers } from "./Providers.tsx";
+import { Workplace } from "./Workplace.tsx";
 
 const LATER = "acz.setup.later";
 
@@ -56,13 +56,7 @@ export function Wizard({ onClose }: { onClose: (later: boolean) => void }) {
           <Profiles server={server} />
         </>
       )}
-      {at === 3 && (
-        <>
-          <h2>作業場所</h2>
-          <p className="muted">エージェントに作業させるフォルダを、一つ登録します。Gitで管理していれば、公開の区分とpushの方針も選びます。</p>
-          <Places />
-        </>
-      )}
+      {at === 3 && <Workplace />}
       <p>
         {at > 0 && <button onClick={() => setAt(at - 1)}>戻る</button>}
         {last

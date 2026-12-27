@@ -119,7 +119,7 @@ export function Audience({ repository }: { repository: Repository }) {
   );
 }
 
-function Policy({ repository }: { repository: Repository }) {
+export function Policy({ repository }: { repository: Repository }) {
   const { server } = useView();
   const [to, setTo] = useState(repository.push_policy ?? "confirm");
   const [refs, setRefs] = useState(repository.push_refs?.join(" ") ?? "");
