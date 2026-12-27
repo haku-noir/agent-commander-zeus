@@ -1057,6 +1057,8 @@ fn acz_27_guard_settings_are_loosened_only_after_a_look() {
     edge.width(1280);
     enter(&house, &mut edge);
     edge.press("設定");
+    edge.see("別の端末からは届きません");
+    edge.miss("端末を足す");
     let saved = |key: &str| {
         house.one(&format!(
             "SELECT coalesce(max(value), '') FROM settings WHERE key = '{key}'"
@@ -1318,6 +1320,82 @@ fn acz_27_roles_and_shared_instructions_are_changed_on_the_screen() {
     );
     edge.see("渡す分量");
     assert_clean(&house, &edge);
+}
+
+/// ACZ-53、ACZ-54：別の端末を番号で足し、外す。外した端末は、開き方の画面になる
+#[test]
+fn acz_53_a_device_is_added_and_removed_on_the_screen() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let remote = "[remote]\nport = REMOTE_PORT\norigin = 'https://zeus.example.test:8443'\n\
+                  allowed_logins = ['dev@example.test']\n";
+    let mut house = House::with(kind, &kind.begin(Script::new()).then("complete"), remote);
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("設定");
+    let mut phone = Edge::open();
+    phone.width(390);
+    phone.go(&format!("http://127.0.0.1:{}/", house.port()));
+    phone.see("8桁の番号でも開けます");
+
+    let shown = "document.querySelector('[aria-label=\"足すための番号\"] .number')?.textContent";
+    let number = |edge: &mut Edge| {
+        edge.press("端末を足す");
+        edge.see("https://zeus.example.test:8443");
+        edge.wait(shown);
+        edge.eval(shown).as_str().unwrap().to_string()
+    };
+    let remove = |edge: &mut Edge, group: &str| {
+        let group = format!("document.querySelector('[role=group][aria-label=\"{group}\"]')");
+        click(edge, &format!("{group}?.querySelector('button')"));
+        asked(edge);
+    };
+    let first = number(&mut edge);
+    phone.fill("番号", &first);
+    phone.press("番号で開く");
+    phone.see("題のない会話");
+    edge.see("が加わりました");
+    edge.miss(&first);
+    let count = "SELECT count(*) FROM browsers";
+    assert_eq!(house.one(count), "3");
+
+    // 外した端末は、すぐ使えない
+    let other = "SELECT name FROM browsers ORDER BY added_at DESC LIMIT 1";
+    let other = house.one(other);
+    remove(&mut edge, &other);
+    edge.see("開いている画面も切れ");
+    edge.miss("この画面も使えなくなります");
+    edge.press("このブラウザを外す");
+    closed(&mut edge);
+    phone.see("このブラウザの鍵がありません");
+    assert_eq!(house.one(count), "2");
+
+    // 間違いが重なると、番号を出した画面に出る
+    let second = number(&mut edge);
+    let wrong = if second == "00000000" {
+        "00000001"
+    } else {
+        "00000000"
+    };
+    phone.fill("番号", wrong);
+    for _ in 0..5 {
+        phone.press("番号で開く");
+    }
+    phone.see("番号が違うか、もう使えない");
+    edge.see("間違いが5回あったので、使えなくしました");
+    assert_clean(&house, &edge);
+
+    // 自分を外す前に、開き直し方を出す
+    remove(&mut edge, "このブラウザ");
+    edge.see("この画面も使えなくなります");
+    edge.see("acz open");
+    edge.press("このブラウザを外す");
+    edge.see("このブラウザの鍵がありません");
+    assert_eq!(house.one(count), "1");
 }
 
 #[test]

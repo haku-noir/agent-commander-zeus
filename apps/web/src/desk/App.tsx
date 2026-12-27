@@ -1,6 +1,7 @@
 // 画面の枠。上の帯で、画面を選ぶ。
 import { useEffect, useState } from "react";
 
+import { EnterNumber } from "./EnterNumber.tsx";
 import { type Page, go, useView } from "./live.ts";
 import { Notices } from "./Notices.tsx";
 import { useWide } from "./parts.tsx";
@@ -33,6 +34,7 @@ export function App() {
         <h1>Agent Commander Zeus</h1>
         {why && <p className="warn">{why}</p>}
         <p>このブラウザの鍵がありません。端末で <code>acz open</code> を実行すると、画面を開けます。</p>
+        <EnterNumber />
       </main>
     );
   }

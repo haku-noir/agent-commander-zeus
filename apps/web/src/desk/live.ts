@@ -15,6 +15,8 @@ export interface View {
   server: Server | null;
   places: Place[];
   profiles: Profile[];
+  /** 覚えたブラウザが変わった回数。設定の一覧を読み直す */
+  devices: number;
   repositories: Repository[];
   talks: Talk[];
   approvals: Approval[];
@@ -44,7 +46,7 @@ export type Page = "talks" | "permits" | "places" | "notices" | "settings";
 
 const nothingOpen = { turns: [], events: [], older: { turns: false, events: false }, writing: null };
 let view: View = {
-  phase: "opening", why: "", joined: false, server: null, places: [], profiles: [], repositories: [], talks: [], approvals: [],
+  phase: "opening", why: "", joined: false, server: null, places: [], profiles: [], devices: 0, repositories: [], talks: [], approvals: [],
   grants: [], works: [], notices: [], unread: 0, seen: { since: "", talks: {} }, page: "talks", listed: false, picked: null, beat: 0, ...nothingOpen,
 };
 const listeners = new Set<() => void>();
@@ -221,7 +223,7 @@ type Change =
   | { kind: "thread"; thread: string }
   | { kind: "link"; thread: string; link: Link | null }
   | { kind: "text"; thread: string; turn: number; text: string }
-  | { kind: "hello" | "resync" | "approvals" | "decisions" | "notices" | "workspaces" | "repositories" | "works" | "settings" | "profiles" };
+  | { kind: "hello" | "resync" | "approvals" | "decisions" | "notices" | "workspaces" | "repositories" | "works" | "settings" | "profiles" | "browsers" };
 
 function hear(change: Change) {
   switch (change.kind) {
@@ -262,6 +264,8 @@ function hear(change: Change) {
       return void readServer();
     case "profiles":
       return void readProfiles();
+    case "browsers":
+      return set({ devices: view.devices + 1 });
   }
 }
 

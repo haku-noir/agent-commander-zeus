@@ -2,6 +2,7 @@
 import { useState } from "react";
 
 import { change } from "./api.ts";
+import { Browsers } from "./Browsers.tsx";
 import { Checks } from "./Checks.tsx";
 import { ClosedPlaces } from "./ClosedPlaces.tsx";
 import { Backups, PassNames } from "./Guards.tsx";
@@ -48,6 +49,7 @@ export function Settings() {
       <Checks />
       <PassNames server={server} />
       <Backups />
+      <Browsers server={server} />
       <p className="muted">版 {server.version}</p>
     </section>
   );
