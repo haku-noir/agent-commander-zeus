@@ -100,7 +100,7 @@ dialog .foot { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-e
 .page h2 { font-size: 14px; margin: 12px 0 4px; }
 .card, .work { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 8px 0; max-width: 46em; }
 .card input:not([type="checkbox"]), .card textarea { width: 100%; margin: 2px 0; }
-.permit { border-color: var(--you); }
+.permit { border-color: var(--you); overflow-wrap: anywhere; }
 .said { border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; }
 .seen { opacity: 0.6; }
 .finding { display: block; }

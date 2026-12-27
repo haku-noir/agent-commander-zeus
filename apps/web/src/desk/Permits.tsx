@@ -4,9 +4,9 @@ import { type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
 import { ask, change, settle } from "./api.ts";
 import { useView } from "./live.ts";
 import { Fold, Pick, useAct } from "./parts.tsx";
-import { clip, lines, startsAt, type Step, steps, visible } from "./permit.ts";
+import { clip, lines, startsAt, type Step, steps, visible, written } from "./permit.ts";
 import { Audience, Works } from "./Places.tsx";
-import { PushDiff, usePushDiff } from "./PushDiff.tsx";
+import { Lines, PushDiff, usePushDiff } from "./PushDiff.tsx";
 import { Lingering, useArmed } from "./steady.tsx";
 import type { Approval, Grant } from "./types.ts";
 import { approvalWords, audienceWords, findingWords, json, kindWords, nameOf, sendWords, stepWords, time } from "./words.ts";
@@ -94,6 +94,7 @@ function Act({ permit: { thread, subject }, todo, whole, onWhole }: { permit: Ap
   const { talks, places } = useView();
   const place = places.find((one) => one.id === talks.find((talk) => talk.id === thread)?.workspace);
   const from = startsAt(subject.from);
+  const made = todo.some((step) => step.writes) ? written(subject.raw) : null;
   return (
     <>
       {todo.map((step, n) => {
@@ -107,11 +108,21 @@ function Act({ permit: { thread, subject }, todo, whole, onWhole }: { permit: Ap
           </div>
         );
       })}
+      {!!made?.parts.length && (
+        <div className="diff written">
+          {made.parts.map((part, n) => (
+            <div key={n}>
+              <p className="muted">書く中身　{visible(part.name)}　{part.lines.length}行</p>
+              <Lines of={part.lines} />
+            </div>
+          ))}
+        </div>
+      )}
       <p className="muted">会話の作業場所：{place ? `${place.name}（${place.path}）` : "取得できない"}</p>
       {from && <p className="warn">{from}</p>}
       {subject.reasons?.map((one) => <p className="muted" key={one}>確認するわけ：{one}</p>)}
       {subject.outside != null && <p className="warn">囲いの外で動かそうとしている。エージェントが書いたわけ：{visible(json(subject.outside))}</p>}
-      <Fold title="届いたままの中身" open={todo.some((step) => !step.sure)}>{visible(json(subject.raw))}</Fold>
+      <Fold title="届いたままの中身" open={todo.some((step) => !step.sure && !(step.writes && made?.whole))}>{visible(json(subject.raw))}</Fold>
     </>
   );
 }
