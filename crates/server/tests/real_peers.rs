@@ -886,6 +886,9 @@ fn the_persons_turn_is_read_whole_from_the_real_products() {
     assert_eq!(count(&path), (json!(2), json!(1)));
     assert_eq!(count(&format!("{path}?from=3")), (json!(1), json!(1)));
     assert_eq!(count(&format!("{path}?from=6")), (json!(0), json!(0)));
+    let erase = real.house.thread("erase");
+    let shown = real.house.get(&erase);
+    assert_eq!(shown["wrote"][0]["count"], json!(2), "{shown}");
     let none = real
         .house
         .get("/api/v1/outside?ref=kbp:proposal/00000000000000000000000071");
@@ -894,6 +897,17 @@ fn the_persons_turn_is_read_whole_from_the_real_products() {
         (&json!("read"), &Value::Null),
         "{none}"
     );
+
+    // 消しても、書いたものは残る。会話の方は、失われたと答える
+    real.post(&erase, json!({ "seen": shown["seen"] }));
+    let links = ["links", &own, "--as", &admin, "--for", "human"];
+    let left = real.run("wmh", &links, Value::Null);
+    assert_eq!(left["items"].as_array().map(Vec::len), Some(2), "{left}");
+    let (_, told, _) = real
+        .house
+        .acz(&["resolve", &own, "--for", "human", "--json"], &[]);
+    let told: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(told["data"]["items"][0]["status"], json!("lost"), "{told}");
 }
 
 /// 画面からの判断が、本物の製品で一度だけ行われる。返事を失って送り直しても増えず、見た後に変わったものには当たらない

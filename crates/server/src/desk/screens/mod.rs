@@ -10,6 +10,7 @@ mod carry;
 mod checks;
 mod decisions;
 mod diffs;
+mod erasing;
 mod folders;
 mod fork;
 mod given;
@@ -59,6 +60,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(backups::router())
         .merge(carry::router())
         .merge(diffs::router())
+        .merge(erasing::router())
         .merge(folders::router())
         .merge(fork::router())
         .merge(settings::router())

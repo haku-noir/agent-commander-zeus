@@ -20,7 +20,11 @@ pub fn refuse(code: &str) -> Value {
 
 /// 両方をつないであり、利用者の担当を結んである
 pub fn house(wmh: &Value, kbp: &Value) -> House {
-    let house = House::new(Kind::Claude, &Script::new());
+    house_with(&Script::new(), wmh, kbp)
+}
+
+pub fn house_with(turns: &Script, wmh: &Value, kbp: &Value) -> House {
+    let house = House::new(Kind::Claude, turns);
     let rest = std::fs::read_to_string(house.at("conf/rest.toml")).unwrap();
     let programs = ["wmh", "kbp"].map(|name| {
         let program = binary(&format!("fake-{name}"));

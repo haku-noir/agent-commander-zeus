@@ -1,7 +1,7 @@
 //! 会話を保管する口。先に、終わりになるものと失うものを見せる。保管から戻す操作はない。
 
 use acz_rules::ThreadId;
-use acz_store::{ArchiveError, ChangeError, Operation, Seen, Writer};
+use acz_store::{ArchiveError, ChangeError, OpenLetter, Operation, Seen, Writer};
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::get;
@@ -27,11 +27,22 @@ impl From<ArchiveError> for Refused {
 }
 
 #[derive(Serialize)]
-struct Letter {
+pub(super) struct Letter {
     id: String,
     kind: String,
     mine: bool,
     peer: String,
+}
+
+impl From<OpenLetter> for Letter {
+    fn from(one: OpenLetter) -> Self {
+        Self {
+            id: one.id,
+            kind: one.kind,
+            mine: one.mine,
+            peer: one.peer,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -60,12 +71,7 @@ async fn show(screen: Screen, Path(thread): Path<String>) -> Result<Json<Leaving
         open(&screen, who)?;
         let found = screen.desk.read(|reader| reader.leaving(who))?;
         let mut seats = super::actors::seats(&screen.desk, &[(thread, false)]);
-        let letters = found.letters.into_iter().map(|one| Letter {
-            id: one.id,
-            kind: one.kind,
-            mine: one.mine,
-            peer: one.peer,
-        });
+        let letters = found.letters.into_iter().map(Letter::from);
         Ok::<_, Refused>(Json(Leaving {
             answering: found.answering,
             letters: letters.collect(),

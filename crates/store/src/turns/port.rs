@@ -246,10 +246,22 @@ impl Writer {
         by: Option<&str>,
         accept_unsettled: bool,
     ) -> Result<Once, TurnError> {
+        self.erase_talk_if(operation, who, by, accept_unsettled, |_| Ok(()))
+    }
+
+    /// 消すのと同じ確定の中で、先に `check` を行う。断れば、何も変えない
+    pub(super) fn erase_talk_if<E: From<TurnError> + From<StoreError>>(
+        &mut self,
+        operation: &Operation<'_>,
+        who: ThreadId,
+        by: Option<&str>,
+        accept_unsettled: bool,
+        check: impl FnOnce(&mut WriteTx<'_>) -> Result<(), E>,
+    ) -> Result<Once, E> {
         let me = id(who.0);
         let mut answer = None;
         let root = self.results.root().clone();
-        let applied = self.apply(operation, |tx| -> Result<_, TurnError> {
+        let mut erase = |tx: &mut WriteTx<'_>| -> Result<_, TurnError> {
             let sql = "SELECT 1 FROM threads WHERE id = ?1 AND archived_at IS NOT NULL AND deleted_at IS NULL";
             let archived = tx.conn().prepare(sql)?.exists([&me])?;
             let left = unsettled(tx.conn(), &me)?;
@@ -295,6 +307,10 @@ impl Writer {
                 then,
             });
             Ok(items)
+        };
+        let applied = self.apply(operation, |tx| {
+            check(tx)?;
+            Ok::<_, E>(erase(tx)?)
         })?;
         Ok(match (applied, answer) {
             (Applied::First(_), Some(answer)) => {

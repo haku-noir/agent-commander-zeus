@@ -12,6 +12,7 @@ mod carry;
 mod checks;
 mod decisions;
 mod detail;
+mod erasing;
 mod feed;
 mod fork;
 mod freeze;
@@ -86,6 +87,7 @@ pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use decisions::{DecideError, Decided, DecisionRow, NewDecision, ToDecide};
 pub use detail::{GivenRow, TurnDetail, UsedRow, WholeTurn};
+pub use erasing::{EraseError, EraseRehearsal, EraseSeen, Heir};
 pub use feed::{
     Arrival, Fed, FeedSave, Gone, Listening, ToReread, Wait, Waiting, WaitsFound, known_actors,
     target_of, target_ref,

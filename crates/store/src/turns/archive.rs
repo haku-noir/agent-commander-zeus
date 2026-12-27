@@ -59,7 +59,7 @@ impl From<StoreError> for ArchiveError {
     }
 }
 
-fn leaving(conn: &Connection, me: &str) -> Result<Leaving, TurnError> {
+pub(super) fn leaving(conn: &Connection, me: &str) -> Result<Leaving, TurnError> {
     let sql = "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1 AND state = 'sent')";
     let answering = conn.query_row(sql, [me], |row| row.get(0))?;
     let sql = "SELECT id, kind, reply_thread = ?1,
