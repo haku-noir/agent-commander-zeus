@@ -1253,6 +1253,35 @@ fn acz_27_roles_and_shared_instructions_are_changed_on_the_screen() {
     edge.press("やめる");
     closed(&mut edge);
 
+    // 代わりの候補を足すのは、上限のときの先を増やすので、確かめる。並べ替えと消すのは、そのまま保存する
+    let others = || house.get(&path)["run"]["others"].clone();
+    let one = |provider: &str, model: Option<&str>| json!({ "provider": provider, "model": model, "effort": null });
+    open(&mut edge, &name, "直す…");
+    edge.press("候補を足す");
+    edge.fill("候補1のプロバイダ", "codex");
+    edge.fill("候補1のモデル", "架空のモデル");
+    edge.press("候補を足す");
+    edge.fill("候補2のプロバイダ", "claude");
+    edge.see("「送ってよい先」で送れないものがある会話は、替わりません");
+    edge.press("役割を保存する");
+    edge.see("上限のとき、Codex（架空のモデル）に替えられる");
+    edge.see("上限のとき、Claudeに替えられる");
+    assert_eq!(others(), json!([]));
+    edge.press("足して保存する");
+    closed(&mut edge);
+    let (first, second) = (one("codex", Some("架空のモデル")), one("claude", None));
+    assert_eq!(others(), json!([first, second]));
+    open(&mut edge, &name, "直す…");
+    open(&mut edge, "候補1", "下へ");
+    edge.press("役割を保存する");
+    closed(&mut edge);
+    assert_eq!(others(), json!([second, first]));
+    open(&mut edge, &name, "直す…");
+    open(&mut edge, "候補1", "消す");
+    edge.press("役割を保存する");
+    closed(&mut edge);
+    assert_eq!(others(), json!([first]));
+
     // 足して、片付ける。片付ける前に、戻せないことと、使っている会話を出す
     edge.press("役割を足す…");
     edge.fill("役割の名前", "試しの役");
