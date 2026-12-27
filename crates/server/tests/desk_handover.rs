@@ -355,7 +355,9 @@ fn a_talk_over_the_limit_waits_until_something_is_made_smaller() {
     let told = "SELECT count(*) FROM notifications WHERE kind = 'too_large'";
     let write = |size: usize| {
         let seen = house.get("/api/v1/instructions")["instructions"][0]["seen"].clone();
-        let body = json!({ "operation": new_operation(), "seen": seen, "text": "決".repeat(size) });
+        let generation = house.get("/api/v1/state")["generation"].clone();
+        let body = json!({ "operation": new_operation(), "seen": seen, "generation": generation,
+                           "text": "決".repeat(size) });
         let done = house.change("PUT", "/api/v1/instructions", &body);
         assert_eq!(done.status, 200, "{done:?}");
     };

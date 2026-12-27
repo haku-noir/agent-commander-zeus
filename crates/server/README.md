@@ -42,7 +42,7 @@
 | 口 | 渡すもの | すること |
 |---|---|---|
 | `GET /api/v1/state` | | 版、DBの世代（`generation`）、つないでいる製品（`connected`）、プロバイダ、始めたときの様子、設定、pushを受けられるか、エージェントに渡していない環境変数の名前とわけ |
-| `PATCH /api/v1/settings` | `approval_mode`、`auto_resume`、`pass_names` | 設定のうち、書いたものだけを変える |
+| `PATCH /api/v1/settings` | `approval_mode`、`auto_resume`、`pass_names`、`seen` | 設定のうち、書いたものだけを変える。`approval_mode` と `pass_names` を変えるときは、見ていた値を `seen` の同じ名前に必ず付け、今の値と違えば `conflict` |
 | `POST /api/v1/tickets` | | 変化の知らせにつなぐ札を受け取る。20秒の間に、一度だけ使える |
 | `GET /api/v1/backups` | | 控えの様子。最後に作れた時刻（`last`）、今日の分が作れていないわけ（`failed`。`no_space`、`cannot_read`、`cannot_write`、`damaged`、`busy`、`internal`）、使えない控えの数（`unusable`）、壊れて移したDBの数（`broken`） |
 | `POST /api/v1/backups` | | 今すぐ取る。写し終えてから、同じ形を返す。送り直しても、控えは一つ |
@@ -51,7 +51,7 @@
 | `GET /api/v1/notices` | `unread`、`limit` | 利用者への知らせ。新しい順 |
 | `POST /api/v1/notices/read` | `notices`（番号の並び） | 読んだことにする。何度行っても同じなので、`operation` は要らない |
 | `GET /api/v1/workspaces` | `archived` | 作業場所の一覧 |
-| `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す |
+| `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す。ネットワークの場所は、開かずに断る |
 | `GET /api/v1/workspaces/{作業場所}/diff` | | 今のコミットと作業フォルダの違い（`files`）。`path`（作業ツリーの根から）、`code`（`git status --porcelain` の2文字）、`patch`、`binary`（バイナリか、4 MBを超える）、`cut`（差分が途中まで。1件64 KB、全部で1 MB）。Gitの知らないファイルは、大きさ（`size`）まで。一覧は1,000件までで、超えれば全体の `cut`。Gitの中にないか、読めなければ `blocked` |
 | `GET /api/v1/conflicts` | | 同じリポジトリの別々のworktreeで、保存していない変更が重なるファイル（`conflicts` の `path` と `threads`）。保管していない会話の作業場所を読む。読めなかった作業場所は `unread` |
 | `GET /api/v1/folders` | `path` | 作業場所を選ぶためのフォルダの一覧（`folders` の `name`、`path`、`link`、`choosable`、`why`）。ファイルは出さない。`path` を書かなければ、ホームとドライブ。`why` は `products`（3製品のデータと設定の場所）、`network`（開かない）、`unreadable`、`name`（点か空白で終わる名前）。1,000件を超えれば `cut`。見ている場所そのものの `path`、`parent`、`choosable`、`why` も返す |
@@ -98,13 +98,13 @@
 | `GET /api/v1/profiles` | `archived` | Profileの一覧と、今の中身。作った順 |
 | `GET /api/v1/profiles/{Profile}` | `version` | 中身と、版の並び（`versions`）。`version` を書くと、前の版 |
 | `POST /api/v1/profiles` | 下の欄 | 作る。`name` のほかは省ける |
-| `PATCH /api/v1/profiles/{Profile}` | `rev`、下の欄 | 書いたものだけを直す。`rev` は、見ていた更新番号 |
+| `PATCH /api/v1/profiles/{Profile}` | `rev`、`generation`、下の欄 | 書いたものだけを直す。`rev` は見ていた更新番号、`generation` は `state` のDBの世代。違えば `conflict` |
 | `POST …/archive` | | 片付ける。新しい会話で選べなくなる。使っている会話は、そのまま続く |
 | `GET /api/v1/instructions` | | 共通の指示。先頭が全体、続きが作業場所ごと。`unwritten` は、まだ書いていない所を書くときの `seen` |
-| `PUT /api/v1/instructions` | `workspace`、`seen`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの |
+| `PUT /api/v1/instructions` | `workspace`、`seen`、`generation`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの。`generation` は、DBの世代 |
 | `GET /api/v1/rules` | `profile`、`workspace`、`provider` | 会話を開くときに渡す「守ること」。部分ごとの文と分量（`bytes`）、上限（`limit`）。会話ごとに違う一時フォルダの場所は `<会話ごとの場所>` と出すので、渡すものとは分量が少し違う |
 | `GET /api/v1/path-rules` | | 送らない場所（`rules` の `path`、`ai`、`added_at`） |
-| `GET /api/v1/path-rules/near` | `path` | 場所の周り。登録する形の場所（`path`。初めての場所は、リンクを解く）、今の規則（`rule`）、上に重なる規則（`above`）、作業フォルダがその中にある会話（`inside`）と、作業フォルダが場所を含む会話（`around`）。ない場所と相対の場所は断る |
+| `GET /api/v1/path-rules/near` | `path` | 場所の周り。登録する形の場所（`path`。初めての場所は、リンクを解く）、今の規則（`rule`）、上に重なる規則（`above`）、作業フォルダがその中にある会話（`inside`）と、作業フォルダが場所を含む会話（`around`）。ない場所と相対の場所は断る。ネットワークの場所は、開かずに断る（`PUT` も同じ） |
 | `PUT /api/v1/path-rules` | `path`、`ai`（送らないプロバイダが1つは要る）、`seen`（見ていた `ai`。まだない場所は `null`。省けない） | 足すか直す。今の値が `seen` と違えば `conflict` |
 | `POST /api/v1/path-rules/remove` | `path`、`seen` | 外す。今の値が `seen` と違えば `conflict` |
 | `GET /api/v1/tool-classes` | | MCPの道具（`tools` の `tool`、`server`、`name`、`class`）。分類したものと、許可を尋ねたことのあるもの。`class` は `read`、`external` か `null` |
@@ -122,7 +122,7 @@
 | `POST /api/v1/push-grants/{許し}/renew` | `hours`、`every_thread` | 時間を選び直すか、どの会話にも広げる。新しい許しに替わる |
 | `POST …/revoke` | | 取り消す。`operation` は要らない |
 | `GET /api/v1/repositories` | | リポジトリの公開の区分、pushの方針、凍結した時刻。作業場所の `repository` と結び付く |
-| `PATCH /api/v1/repositories/{リポジトリ}` | `audience`、`push_policy`、`push_refs` | 書いたものだけを変える。`push_refs` は、方針が `listed` のときに要る |
+| `PATCH /api/v1/repositories/{リポジトリ}` | `audience`、`push_policy`、`push_refs`、`generation`、`seen` | 書いたものだけを変える。`push_refs` は、方針が `listed` のときに要る。`seen` は見ていた `audience`、`push_policy`、`push_refs`（決めていないものは書かない）で、必ず付ける。今と違うか、DBの世代が違えば `conflict` |
 | `POST …/look`、`…/check` | | 凍結の前の調べ、付いているかの確かめ。何も変えないので、`operation` は要らない。仕事を返す |
 | `POST …/freeze`、`…/thaw` | | 凍結、解除。始めたら返す。`again` と `work`（仕事）が付く |
 | `GET /api/v1/products` | | WMHとKBPの様子。`linked`（つないだ）、`usable`（使える）、`program`（場所）、`state`（`fits`、`other`（版が合わない）、`unknown`（見つからないか、確かめられない））、`version`、`why`。結んだ担当（`user_actor`、`automation_actor`）も返す |

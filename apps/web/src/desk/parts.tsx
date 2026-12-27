@@ -24,11 +24,11 @@ export function useAct() {
   return { busy, act, said: say && <p className="said" role="status">{say}</p> };
 }
 
-export function Pick({ value, from, words, label, onPick }: {
-  value: string; from: string[]; words?: (name: string) => string; label: string; onPick: (value: string) => void;
+export function Pick({ value, from, words, label, onPick, disabled }: {
+  value: string; from: string[]; words?: (name: string) => string; label: string; onPick: (value: string) => void; disabled?: boolean;
 }) {
   return (
-    <select aria-label={label} value={value} onChange={(e) => onPick(e.target.value)}>
+    <select aria-label={label} value={value} disabled={disabled} onChange={(e) => onPick(e.target.value)}>
       {from.map((one) => <option key={one} value={one}>{words ? words(one) : one}</option>)}
     </select>
   );

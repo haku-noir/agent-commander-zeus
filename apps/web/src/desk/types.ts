@@ -14,7 +14,14 @@ export interface Talk {
   registering?: { name: string; state: string; code: string | null; message: string | null; trouble: string | null } | null;
 }
 
-export interface Profile { id: string; name: string; archived: boolean; run: { provider?: string | null; model?: string | null; effort?: string | null } }
+export interface RunAs {
+  provider?: string | null; model?: string | null; effort?: string | null;
+  others: { provider: string; model: string | null; effort: string | null }[]; env: string[]; web_search: boolean;
+}
+export interface Profile {
+  id: string; name: string; rev: number; archived: boolean; run: RunAs;
+  instructions: string; with_kbp: string; permissions: Record<string, string[]>;
+}
 
 export interface Given {
   how: "given" | "omitted" | "opened"; section: string | null; ref: string | null; title: string | null; range: string | null;

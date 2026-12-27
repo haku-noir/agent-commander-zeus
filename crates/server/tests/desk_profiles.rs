@@ -38,11 +38,17 @@ fn made(done: &Value) -> String {
     reference.rsplit('/').next().unwrap().into()
 }
 
+/// DBの世代
+fn form(house: &House) -> Value {
+    house.get("/api/v1/state")["generation"].clone()
+}
+
 /// 会話のProfileを、書いたところだけ直す。
 #[track_caller]
 fn edit(house: &House, mut change: Value) -> Value {
     let path = format!("/api/v1/profiles/{}", profile(house));
     change["rev"] = house.get(&path)["rev"].clone();
+    change["generation"] = form(house);
     done(house, "PATCH", &path, change)
 }
 
@@ -201,7 +207,8 @@ fn a_change_of_the_rules_is_told_once_with_the_next_input() {
         // 作業場所の指示も同じ。空にしたら、なくなったと伝える
         let mine = house.get(&house.thread(""))["workspace"].clone();
         let seen = house.get("/api/v1/instructions")["unwritten"].clone();
-        let put = json!({ "workspace": mine, "seen": seen, "text": "ここの決まり" });
+        let put = json!({ "workspace": mine, "seen": seen, "generation": form(&house),
+                          "text": "ここの決まり" });
         done(&house, "PUT", "/api/v1/instructions", put);
         house.set_script(&(0..2).fold(answers(kind, 0), |script, _| {
             kind.begin(script).with(text("返事")).then("complete")
@@ -209,7 +216,8 @@ fn a_change_of_the_rules_is_told_once_with_the_next_input() {
         talk(&house, "四番", 4);
         assert!(heard(&house, "四番").contains("ここの決まり"));
         let seen = house.get("/api/v1/instructions")["instructions"][1]["seen"].clone();
-        let put = json!({ "workspace": mine, "seen": seen, "text": "" });
+        let put =
+            json!({ "workspace": mine, "seen": seen, "generation": form(&house), "text": "" });
         done(&house, "PUT", "/api/v1/instructions", put);
         talk(&house, "五番", 5);
         assert!(heard(&house, "五番").contains("なくなった"));
@@ -345,12 +353,13 @@ fn profiles_are_checked_and_edited_from_the_screen() {
     assert_eq!(shown["context"]["limits"], json!({ "rules": 2048 }));
 
     // 書いたところだけが変わる。古いものを見て直すと断る。同じ操作IDでは一度だけ
-    let edit = json!({ "operation": new_operation(), "rev": 1, "skills": [] });
+    let edit = json!({ "operation": new_operation(), "rev": 1, "generation": form(&house),
+                       "skills": [] });
     let told = house.change("PATCH", &mine, &edit);
     assert_eq!((told.status, &told.body["again"]), (200, &json!(false)));
     let told = house.change("PATCH", &mine, &edit);
     assert_eq!((told.status, &told.body["again"]), (200, &json!(true)));
-    let old = json!({ "rev": 1, "instructions": "古い画面" });
+    let old = json!({ "rev": 1, "generation": form(&house), "instructions": "古い画面" });
     assert_eq!(
         refused(&house, "PATCH", &mine, old),
         (409, "conflict".into())
