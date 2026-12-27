@@ -30,7 +30,7 @@ struct One {
 }
 
 #[derive(Serialize)]
-struct Shown {
+pub(in crate::desk) struct Shown {
     /// 本当の場所。たどり始める所なら `null`
     path: Option<String>,
     parent: Option<String>,
@@ -136,13 +136,18 @@ fn inside(path: &str, places: &[std::path::PathBuf]) -> Result<Shown, Refused> {
     })
 }
 
+/// `path` の中のフォルダ。書かなければ、たどり始める所。`places` は、選ばせない場所。
+pub(in crate::desk) fn choose(
+    path: Option<String>,
+    places: &[std::path::PathBuf],
+) -> Result<Shown, Refused> {
+    match path {
+        None => Ok(start(places)),
+        Some(path) => inside(&path, places),
+    }
+}
+
 async fn show(screen: Screen, Params(which): Params<Which>) -> Result<Json<Shown>, Refused> {
-    let work = move || {
-        let places = folders::products(&screen.desk);
-        match which.path {
-            None => Ok(Json(start(&places))),
-            Some(path) => inside(&path, &places).map(Json),
-        }
-    };
+    let work = move || choose(which.path, &folders::products(&screen.desk)).map(Json);
     blocking(work).await?
 }

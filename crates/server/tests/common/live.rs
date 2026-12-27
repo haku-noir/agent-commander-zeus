@@ -269,12 +269,17 @@ impl House {
         std::fs::write(self.at("work").join(name), "").unwrap();
     }
 
-    /// 起動する。まだ待たない。
-    pub fn spawn(&self) -> Live {
+    /// 今の口の番号で、`conf/acz.toml` を書く。
+    pub fn configure(&self) {
         let rest = std::fs::read_to_string(self.at("conf/rest.toml")).unwrap();
         let rest = rest.replace("REMOTE_PORT", &self.remote_port().to_string());
         let text = format!("port = {}\n{rest}", self.port());
         std::fs::write(self.at("conf/acz.toml"), text).unwrap();
+    }
+
+    /// 起動する。まだ待たない。
+    pub fn spawn(&self) -> Live {
+        self.configure();
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let data = text(self.root.path());
         let web = self.web.as_deref().map(text);
@@ -315,12 +320,18 @@ impl House {
     /// 起動し、受け付けを始めるまで待つ。
     #[track_caller]
     pub fn start(&self) -> Live {
+        self.started("待ち受け: ", || self.spawn())
+    }
+
+    /// `ready` が出るまで待つ。口の番号が取られていれば、番号を替えて、もう一度始める。
+    #[track_caller]
+    pub fn started(&self, ready: &str, spawn: impl Fn() -> Live) -> Live {
         for _ in 0..5 {
-            let mut live = self.spawn();
+            let mut live = spawn();
             let end = Instant::now() + LIMIT;
             loop {
                 let said = live.said();
-                if said.contains("待ち受け: ") {
+                if said.contains(ready) {
                     return live;
                 }
                 if live.child.try_wait().unwrap().is_some() {

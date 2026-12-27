@@ -31,7 +31,7 @@
 
 | 口 | 鍵 | すること |
 |---|---|---|
-| `POST /terminal/v1/links` | `sky/local.key` | 60秒の間に一度だけ使えるリンクを作る。`acz open` が呼ぶ |
+| `POST /terminal/v1/links` | `sky/local.key`（準備の状態では、設定のフォルダの `setup.key`） | 60秒の間に一度だけ使えるリンクを作る。`acz open` が呼ぶ |
 | `POST /terminal/v1/redact` | `sky/local.key` | 秘密を消す。`acz redact` が呼ぶ。終わるまで返らない。本文に消す文字列が入るので、読めない本文のわけを返さない |
 | `POST /terminal/v1/data` | `sky/local.key` | 控えを作る、確かめる、書き出す。`acz backup` と `acz export` が、サーバーが鍵を持っているときに呼ぶ。終わるまで返らないが、写す間も会話は続けられる |
 | `POST /api/v1/browsers` | なし | リンクの符号（`code`）と名前（`name`）を渡し、ブラウザの鍵を受け取る |
@@ -54,6 +54,7 @@
 | `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す |
 | `GET /api/v1/workspaces/{作業場所}/diff` | | 今のコミットと作業フォルダの違い（`files`）。`path`（作業ツリーの根から）、`code`（`git status --porcelain` の2文字）、`patch`、`binary`（バイナリか、4 MBを超える）、`cut`（差分が途中まで。1件64 KB、全部で1 MB）。Gitの知らないファイルは、大きさ（`size`）まで。一覧は1,000件までで、超えれば全体の `cut`。Gitの中にないか、読めなければ `blocked` |
 | `GET /api/v1/conflicts` | | 同じリポジトリの別々のworktreeで、保存していない変更が重なるファイル（`conflicts` の `path` と `threads`）。保管していない会話の作業場所を読む。読めなかった作業場所は `unread` |
+| `GET /api/v1/setup` | | 初めの設定の様子。データがあれば `ready`（`true`）と `path`。準備の状態では `ready` は `false` で、`path` のほかに、`from`（`argument`、`environment`、`cosmos_file`、`os`）と `fixed`（画面で変えられない） |
 | `GET /api/v1/folders` | `path` | 作業場所を選ぶためのフォルダの一覧（`folders` の `name`、`path`、`link`、`choosable`、`why`）。ファイルは出さない。`path` を書かなければ、ホームとドライブ。`why` は `products`（3製品のデータと設定の場所）、`network`（開かない）、`unreadable`、`name`（点か空白で終わる名前）。1,000件を超えれば `cut`。見ている場所そのものの `path`、`parent`、`choosable`、`why` も返す |
 | `GET /api/v1/threads` | | 会話の一覧。最後に入力のあった順。`answered_at` は、送った応答が最後に終わった時刻。`continued_by` は、担当を続けるか替えた先の会話 |
 | `POST /api/v1/threads` | `workspace`、`profile`、`provider`、`title`、`model`、`effort`、`actor`、`actor_name` | 会話を作る。`actor` は下の「担当」。`profile` を書かなければ、使えるもののうち、いちばん古いもの。`provider` を書かなければ、Profileの値。作った後は、Profileを直しても、プロバイダは替わらない |
@@ -153,6 +154,12 @@
 - **現在地を断るとき**は `detail` に、直す所を入れる。秘密らしい文字列なら `places`（`id` か `nth`（渡した並びの何番目か。0から）、`about` の中か、`line`）。上限を超えたら `shrink`（縮められる項目と `bytes`。大きい順）。文は、どの返事にも出さない。
 - 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。`inputs` の `attachments` は、添えたファイルの `id`、`name`、`media_type`、`bytes`。会話を開くときに指示欄へ入れたものは、出さない。
 - 画面の口を足すときは、`screens/` に置く。鍵の確かめと入口の検査が、まとめて掛かる。`tests/desk_screens.rs` の `routes` にも足す。
+
+### 準備の状態
+
+データがまだない間は、画面のファイル、`POST /terminal/v1/links`、`POST /api/v1/browsers`、`GET /api/v1/setup`、`GET /api/v1/folders`、`POST /api/v1/setup/data` だけに答える。Tailscaleの口は開かない。ほかの `/api/` は、鍵がなければ 401、あれば 409 `setup_needed`。
+
+`POST /api/v1/setup/data` は、`path`（書かなければ今の場所）にデータを作り、`path` を返す。同じ口の番号のまま、ふつうの状態に移る。同期するフォルダに見える所は、`needs` に `accept_synced` を入れて 409 で断るので、`accept_synced: true` を付けて送り直す。相対の場所、`..` のある場所、ネットワークの場所、Gitのリポジトリの中は 400。指定されている場所（`fixed`）とは別の `path` も 400。控えや添付が残っていてDBだけがない所は 409。
 
 ### WMHとKBPの分
 

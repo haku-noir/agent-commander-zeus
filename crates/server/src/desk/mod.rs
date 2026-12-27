@@ -44,6 +44,7 @@ pub mod rules;
 pub mod run;
 pub mod scene;
 mod screens;
+pub mod setup;
 mod shell;
 pub mod sources;
 mod succeed;
