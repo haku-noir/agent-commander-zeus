@@ -101,6 +101,10 @@
 | `GET /api/v1/instructions` | | 共通の指示。先頭が全体、続きが作業場所ごと。`unwritten` は、まだ書いていない所を書くときの `seen` |
 | `PUT /api/v1/instructions` | `workspace`、`seen`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの |
 | `GET /api/v1/rules` | `profile`、`workspace`、`provider` | 会話を開くときに渡す「守ること」。部分ごとの文と分量（`bytes`）、上限（`limit`）。会話ごとに違う一時フォルダの場所は `<会話ごとの場所>` と出すので、渡すものとは分量が少し違う |
+| `GET /api/v1/path-rules` | | 送らない場所（`rules` の `path`、`ai`、`added_at`） |
+| `GET /api/v1/path-rules/near` | `path` | 場所の周り。登録する形の場所（`path`。初めての場所は、リンクを解く）、今の規則（`rule`）、上に重なる規則（`above`）、作業フォルダがその中にある会話（`inside`）と、作業フォルダが場所を含む会話（`around`）。ない場所と相対の場所は断る |
+| `PUT /api/v1/path-rules` | `path`、`ai`（送らないプロバイダが1つは要る）、`seen`（見ていた `ai`。まだない場所は `null`。省けない） | 足すか直す。今の値が `seen` と違えば `conflict` |
+| `POST /api/v1/path-rules/remove` | `path`、`seen` | 外す。今の値が `seen` と違えば `conflict` |
 | `GET /api/v1/approvals`、`/{許可}` | `waiting`、`limit` | 許可と確認。新しい順 |
 | `POST /api/v1/approvals/{許可}/answer` | `allow`、`text` | 許可に答える。一度だけ決まるので、`operation` は要らない。同じ答えの送り直しは受ける。pushの確認と問いには使えない |
 | `POST …/reply` | `text` | エージェントの問い（種類 `ask`）に答える。次の入力で届く。`operation` は要らず、同じ答えの送り直しは受ける |

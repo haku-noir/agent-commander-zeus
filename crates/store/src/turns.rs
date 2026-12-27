@@ -10,6 +10,7 @@ mod archive;
 mod asks;
 mod carry;
 mod checks;
+mod closed;
 mod detail;
 mod feed;
 mod fork;
@@ -81,6 +82,7 @@ use agents::relations as relations_of;
 pub use archive::{ArchiveError, Leaving, OpenLetter, Seen};
 pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
+pub use closed::{NearPlace, NearTalk, PathRule};
 pub use detail::{GivenRow, TurnDetail, UsedRow, WholeTurn};
 pub use feed::{
     Arrival, Fed, FeedSave, Gone, Listening, ToReread, Wait, Waiting, WaitsFound, known_actors,

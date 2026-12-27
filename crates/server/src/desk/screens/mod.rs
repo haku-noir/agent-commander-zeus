@@ -8,6 +8,7 @@ mod attachments;
 mod backups;
 mod carry;
 mod checks;
+mod closed;
 mod diffs;
 mod folders;
 mod fork;
@@ -76,6 +77,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(resume::router())
         .merge(rewind::router())
         .merge(checks::router())
+        .merge(closed::router())
         .merge(given::router())
         .route_layer(middleware::from_fn_with_state(hub, known_screen))
 }
