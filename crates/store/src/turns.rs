@@ -10,6 +10,7 @@ mod archive;
 mod asks;
 mod carry;
 mod checks;
+mod decisions;
 mod detail;
 mod feed;
 mod fork;
@@ -35,6 +36,7 @@ mod rewind_preview;
 mod save;
 mod screen;
 mod session;
+mod statement;
 mod succeed;
 mod switch;
 mod time;
@@ -81,6 +83,7 @@ use agents::relations as relations_of;
 pub use archive::{ArchiveError, Leaving, OpenLetter, Seen};
 pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
+pub use decisions::{DecideError, Decided, DecisionRow, NewDecision, ToDecide};
 pub use detail::{GivenRow, TurnDetail, UsedRow, WholeTurn};
 pub use feed::{
     Arrival, Fed, FeedSave, Gone, Listening, ToReread, Wait, Waiting, WaitsFound, known_actors,
@@ -125,6 +128,7 @@ pub use screen::{
     TurnRow, WorkspaceRow,
 };
 pub use session::Session;
+pub use statement::{Statement, Words};
 pub use succeed::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
 pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching, Unconfirmed};
 pub use usage::{Total, Totals};

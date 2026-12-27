@@ -216,7 +216,7 @@ type Change =
   | { kind: "thread"; thread: string }
   | { kind: "link"; thread: string; link: Link | null }
   | { kind: "text"; thread: string; turn: number; text: string }
-  | { kind: "hello" | "resync" | "approvals" | "notices" | "workspaces" | "repositories" | "works" | "settings" | "profiles" };
+  | { kind: "hello" | "resync" | "approvals" | "decisions" | "notices" | "workspaces" | "repositories" | "works" | "settings" | "profiles" };
 
 function hear(change: Change) {
   switch (change.kind) {

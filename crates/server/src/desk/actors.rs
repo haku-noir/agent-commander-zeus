@@ -11,23 +11,17 @@
 //! - 対応しない版（`unsupported`）は、`Refused`。呼び直しても通らない。
 //! - 呼び出しは、決まった時間（11章の10秒）で打ち切る。
 
-use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use acz_rules::ThreadId;
 use acz_store::{ActorWish, Choosing, Reader, Registered, Registration, Ulid, Writer};
 
 use super::http::Refused;
+use super::repeat::{Errand, Repeater};
 use super::screens::short;
 use super::talks::{Talks, settled};
-
-/// 呼び直すまでの間。2倍ずつ延ばす。
-const FIRST: Duration = Duration::from_secs(1);
-const LONGEST: Duration = Duration::from_secs(60);
 
 /// `wmh actor add` の答え。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,47 +68,30 @@ impl fmt::Debug for Registrar {
     }
 }
 
-/// 呼んでいる係。捨てると、今の呼び出しを終えてから終わる。
+/// 登録する係。
 #[derive(Default)]
-pub struct Actors {
-    /// つないでいなければ `None`
-    wake: Option<Sender<()>>,
-    /// 登録の番号と、最後に呼んだときに分からなかったわけ
-    troubles: Troubles,
-}
-
-type Troubles = Arc<Mutex<HashMap<Ulid, String>>>;
+pub struct Actors(Repeater);
 
 impl Actors {
     pub fn start(registrar: Registrar, talks: Talks, reader: Reader) -> Result<Self, String> {
-        let (wake, waking) = channel();
-        let troubles = Troubles::default();
-        let mut calls = Calls {
+        let calls = Calls {
             registrar,
             talks,
             reader,
-            troubles: troubles.clone(),
-            tries: HashMap::new(),
         };
-        std::thread::Builder::new()
-            .name("acz-actors".into())
-            .spawn(move || calls.run(&waking))
-            .map_err(|error| format!("担当を登録する係を始められない: {error}"))?;
-        let wake = Some(wake);
-        Ok(Self { wake, troubles })
+        let started = Repeater::start("acz-actors", calls);
+        let started = started.map_err(|error| format!("担当を登録する係を始められない: {error}"));
+        started.map(Self)
     }
 
     /// 新しい登録があるかもしれない。
     pub fn wake(&self) {
-        if let Some(wake) = &self.wake {
-            let _ = wake.send(());
-        }
+        self.0.wake();
     }
 
     /// 最後に呼んだときに、答えが分からなかったわけ。
     pub fn trouble(&self, op: Ulid) -> Option<String> {
-        let troubles = self.troubles.lock().unwrap_or_else(PoisonError::into_inner);
-        troubles.get(&op).cloned()
+        self.0.trouble(op)
     }
 }
 
@@ -122,76 +99,36 @@ struct Calls {
     registrar: Registrar,
     talks: Talks,
     reader: Reader,
-    troubles: Troubles,
-    /// 呼んだ回数と、次に呼ぶ時刻
-    tries: HashMap<Ulid, (u32, Instant)>,
 }
 
-impl Calls {
-    fn run(&mut self, waking: &Receiver<()>) {
-        loop {
-            // 読めなければ、間を空けて、もう一度読む
-            let waiting = self.reader.registrations().unwrap_or_default();
-            let known: BTreeSet<Ulid> = waiting.iter().map(|one| one.op).collect();
-            self.tries.retain(|op, _| known.contains(op));
-            self.said().retain(|op, _| known.contains(op));
-            for one in &waiting {
-                let due = self
-                    .tries
-                    .get(&one.op)
-                    .is_none_or(|(_, at)| *at <= Instant::now());
-                if due && !self.call(one) {
-                    return;
-                }
-            }
-            let next = self.tries.values().map(|(_, at)| *at).min();
-            let wait = next.map_or(LONGEST, |at| at.saturating_duration_since(Instant::now()));
-            match waking.recv_timeout(wait.min(LONGEST)) {
-                Ok(()) | Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-            while waking.try_recv().is_ok() {}
-        }
+impl Errand for Calls {
+    type One = Registration;
+
+    fn waiting(&self) -> Vec<(Ulid, Registration)> {
+        let all = self.reader.registrations().unwrap_or_default();
+        all.into_iter().map(|one| (one.op, one)).collect()
     }
 
-    fn said(&self) -> std::sync::MutexGuard<'_, HashMap<Ulid, String>> {
-        self.troubles.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// 一度呼ぶ。実行係が終わっていれば偽。答えは残せないが、次に始めたときに、同じ操作IDで呼び直す
-    fn call(&mut self, one: &Registration) -> bool {
+    fn call(&mut self, op: Ulid, one: &Registration) -> Option<Result<(), String>> {
         let answer = catch_unwind(AssertUnwindSafe(|| self.registrar.0.add(one)));
         let end = match answer {
-            Ok(Answer::Made(actor)) if acz_store::is_actor(&actor) => Ok(Registered::Made(actor)),
-            Ok(Answer::Made(_)) => Err("WMHの返事を読めない".into()),
-            Ok(Answer::Refused { code, message }) => Ok(Registered::Refused { code, message }),
-            Ok(Answer::Unknown(why)) => Err(why),
-            Err(_) => Err("呼び出しが、異常に終わった".into()),
+            Ok(Answer::Made(actor)) if acz_store::is_actor(&actor) => Registered::Made(actor),
+            Ok(Answer::Made(_)) => return Some(Err("WMHの返事を読めない".into())),
+            Ok(Answer::Refused { code, message }) => Registered::Refused { code, message },
+            Ok(Answer::Unknown(why)) => return Some(Err(why)),
+            Err(_) => return Some(Err("呼び出しが、異常に終わった".into())),
         };
-        let why = match end {
-            Ok(end) => {
-                let save = |writer: &mut Writer| writer.registered(one.op, &end);
-                match self.talks.ask(|runner| runner.save(save)) {
-                    None | Some(Err(_)) => return false,
-                    Some(Ok(Ok(changed))) => {
-                        if let Some(who) = changed {
-                            self.talks.changes.thread(who);
-                        }
-                        self.tries.remove(&one.op);
-                        self.said().remove(&one.op);
-                        return true;
-                    }
-                    Some(Ok(Err(_))) => "答えを保存できない".into(),
+        let save = |writer: &mut Writer| writer.registered(op, &end);
+        match self.talks.ask(|runner| runner.save(save)) {
+            None | Some(Err(_)) => None,
+            Some(Ok(Ok(changed))) => {
+                if let Some(who) = changed {
+                    self.talks.changes.thread(who);
                 }
+                Some(Ok(()))
             }
-            Err(why) => why,
-        };
-        self.said().insert(one.op, why);
-        let count = self.tries.get(&one.op).map_or(0, |(count, _)| *count);
-        let wait = FIRST.saturating_mul(1 << count.min(6)).min(LONGEST);
-        self.tries
-            .insert(one.op, (count + 1, Instant::now() + wait));
-        true
+            Some(Ok(Err(_))) => Some(Err("答えを保存できない".into())),
+        }
     }
 }
 
