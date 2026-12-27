@@ -19,8 +19,8 @@ use acz_os_platform::{StopRequest, end_children_with_me, on_stop_request, write_
 use acz_rules::RestartKind;
 use acz_runner::News;
 use acz_store::{
-    DataRoot, Located, Origin, Places, Settings, Started, StoreError, SystemSource, Writer,
-    settings,
+    DataRoot, Held, Located, Origin, Places, Settings, Started, StoreError, SystemSource, Writer,
+    holds, settings,
 };
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
@@ -33,6 +33,7 @@ use super::keys::new_key;
 use super::materials::FromPeers;
 use super::peers::{Peers, Product, Setup, Version};
 use super::scene::Shared;
+use super::setup::{self, Before};
 use super::sources::Sources;
 use super::talks::Users;
 use super::web::Web;
@@ -41,13 +42,15 @@ use super::{Desk, Here};
 /// この間に、決めた回数まで実行係が止まったら、始め直さずに終える。
 const OFTEN: (Duration, usize) = (Duration::from_secs(10 * 60), 3);
 /// 受け付けを閉じるとき、答えの途中のものを待つ上限。
-const LAST_ANSWERS: Duration = Duration::from_secs(5);
+pub(super) const LAST_ANSWERS: Duration = Duration::from_secs(5);
 /// 端末が閉じられたときに、片付けを待つ上限。この後は、OSがプロセスを止める。
 const ENDING: Duration = Duration::from_secs(3);
 
 /// 実行係と、利用者からの知らせ。
-enum Event {
+pub(super) enum Event {
     Stop(StopRequest),
+    /// 準備の状態で、データを作った。
+    Made(DataRoot),
     /// 保存できない。実行係の全部が止まった。
     Fatal(String),
 }
@@ -132,6 +135,9 @@ fn create(data: &Located<DataRoot>) -> Result<(), String> {
     };
     let sky = data.at.sky();
     println!("データを作る場所: {}（{from}）", sky.display());
+    if holds(&data.at).is_ok_and(|held| held == Held::Remains) {
+        return Err(format!("作れない: {}", setup::lost(&data.at)));
+    }
     let made = Writer::create(&data.at, SystemSource).map_err(|error| error.to_string());
     let made = made.and_then(|mut writer| begin_profiles(&mut writer));
     made.map_err(|why| format!("作れない: {why}"))?;
@@ -162,17 +168,40 @@ fn listen(port: u16, name: &str) -> Result<TcpListener, String> {
     })
 }
 
-fn serve(places: Places, settings: &Settings, web: Web) -> Result<(), String> {
+fn serve(mut places: Places, settings: &Settings, web: Web) -> Result<(), String> {
     if let Err(error) = end_children_with_me() {
         eprintln!("サーバーが落ちたときに、起動したプロセスが残ることがある: {error}");
     }
+    let not_started = |error: std::io::Error| format!("サーバーを始められない: {error}");
+    let runtime = Runtime::new().map_err(not_started)?;
+    let (tell, events) = channel();
+    let asked = tell.clone();
+    let ask = move |request| drop(asked.send(Event::Stop(request)));
+    on_stop_request(ask).map_err(not_started)?;
+    let web = Arc::new(web);
+    let mut listeners = vec![];
+    // データがまだなければ、できるまで、準備の口だけを出す。口は、そのまま引き継ぐ
+    if setup::before(&places)? == Before::Setup {
+        let listener = listen(settings.port, "port")?;
+        let copy = listener.try_clone().map_err(not_started)?;
+        let (web, tell) = (web.clone(), tell.clone());
+        let Some(root) = setup::run(&runtime, &places, copy, web, tell, &events)? else {
+            return Ok(());
+        };
+        places.data.at = root;
+        listeners.push(listener);
+    }
+    setup::forget_key(&places.config.at);
     let data = &places.data.at;
     let mut writer = Writer::open(data, SystemSource).map_err(|error| unopened(data, &error))?;
-    let mut listeners = vec![listen(settings.port, "port")?];
+    if listeners.is_empty() {
+        listeners.push(listen(settings.port, "port")?);
+    }
     if let Some(remote) = &settings.remote {
         listeners.push(listen(remote.port, "remote.port")?);
     }
-    let mut server = Server::prepare(&places, settings, web, listeners)?;
+    let asked = (tell, events);
+    let mut server = Server::prepare(&places, settings, web, listeners, runtime, asked)?;
     // データを作った直後に落ちていれば、まだない。始めるのを断るときは何も変えないので、ここまで待つ
     begin_profiles(&mut writer)?;
     let mut writer = Some(writer);
@@ -182,7 +211,8 @@ fn serve(places: Places, settings: &Settings, web: Web) -> Result<(), String> {
         let why = match server.events.recv() {
             Ok(Event::Stop(asked)) => return server.stop(desk, asked),
             Ok(Event::Fatal(why)) => why,
-            Err(_) => return Err("利用者の求めを受けられない".into()),
+            // `Made` は、準備の状態を抜けた後には届かない
+            Ok(Event::Made(_)) | Err(_) => return Err("利用者の求めを受けられない".into()),
         };
         eprintln!("保存できないので、実行係を止めた: {why}");
         let daily = desk.daily.clone();
@@ -266,15 +296,12 @@ impl<'a> Server<'a> {
     fn prepare(
         places: &Places,
         settings: &'a Settings,
-        web: Web,
+        web: Arc<Web>,
         listeners: Vec<TcpListener>,
+        runtime: Runtime,
+        (tell, events): (Sender<Event>, Receiver<Event>),
     ) -> Result<Self, String> {
         let not_started = |error: std::io::Error| format!("サーバーを始められない: {error}");
-        let runtime = Runtime::new().map_err(not_started)?;
-        let (tell, events) = channel();
-        let asked = tell.clone();
-        let ask = move |request| drop(asked.send(Event::Stop(request)));
-        on_stop_request(ask).map_err(not_started)?;
 
         let data = places.data.at.clone();
         let own = std::env::current_exe().map_err(not_started)?;
@@ -341,7 +368,7 @@ impl<'a> Server<'a> {
             here,
             shared,
             hub: Hub::default(),
-            web: Arc::new(web),
+            web,
             tell,
             events,
             listeners,
@@ -470,7 +497,7 @@ impl<'a> Server<'a> {
                     lost = Some(why);
                     break;
                 }
-                Err(_) => {}
+                Ok(Event::Made(_)) | Err(_) => {}
             }
         }
         if let (Some(accepting), Some(runtime)) = (self.accepting.take(), &self.runtime) {
@@ -487,7 +514,7 @@ impl<'a> Server<'a> {
         // 止める間に失敗したものは、ここまでに届いている
         let late = self.events.try_iter().find_map(|event| match event {
             Event::Fatal(why) => Some(why),
-            Event::Stop(_) => None,
+            Event::Stop(_) | Event::Made(_) => None,
         });
         match lost.or(late) {
             None => Ok(()),

@@ -49,7 +49,7 @@ export const noticeWords = closed({
   round_trip: "往復が上限に達した", cycle: "依頼が、輪になって待っている", restored: "控えから戻した",
   provider_switched: "利用上限で、プロバイダを替えた", provider_not_switched: "利用上限の後、プロバイダを替えなかった",
   actor_refused: "担当の登録を断られた", actor_free: "担当を登録できた",
-  task_unchecked: "WMHのTaskを確かめ直せない", ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "待っている答えは、会話に届かない", decision_not_made: "下した判断が、行われなかった", ruling_hidden: "WMHかKBPで決まったことがあるが、会話には届けられない", ruling_vanished: "会話に届けた判断が、記録に残っていない", awaited_lost: "会話が待っていたものが、なくなっている", outside_lost: "前に開けた資料や知識が、失われた可能性がある",
+  task_unchecked: "WMHのTaskを確かめ直せない", ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "待っている答えは、会話に届かない", decision_not_made: "下した判断が、行われなかった", erased_unchecked: "消した会話を元にした記録を、調べられなかった", erased_files_left: "消した会話の一時ファイルが、まだ残っている", ruling_hidden: "WMHかKBPで決まったことがあるが、会話には届けられない", ruling_vanished: "会話に届けた判断が、記録に残っていない", awaited_lost: "会話が待っていたものが、なくなっている", outside_lost: "前に開けた資料や知識が、失われた可能性がある",
   restored_unread: "控えから戻した後の確かめが終わるまで、会話を止めている", restored_unsure: "控えから戻した後に、確かめ直せないものがあるので、この会話を止めている", values_unconfirmed: "控えから戻した後に、確かめ直せない値がある",
   source_redacted: "渡したものが、WMHかKBPで消された", source_lost: "渡したものの実体が失われた",
   backup_failed: "今日の控えを作れなかった", backup_unusable: "使えない控えがある（自動では消さない）", backup_broken: "壊れて移したDBが残っている（自動では消さない）",
@@ -87,8 +87,15 @@ export function noticeText(kind: string, body: unknown): string | null {
       return `${text("title") ? `「${text("title")}」` : "題は取得できない"}${text("ref") ? `（${text("ref")}）` : ""}`;
     case "awaited_hidden":
       return "会話が答えを待っているものは、どのプロバイダにも送れない。答えが出ても、会話には届かない。";
+    case "erased_files_left":
+      return "使用中で、消せなかった。1時間ごとと、始めたときに、また消す。";
+    case "erased_unchecked": {
+      const all: { product?: string; why?: string | null }[] = Array.isArray(of.unread) ? of.unread : [];
+      return `${all.map((one) => `${PRODUCT(one.product ?? "")}（${one.why ?? "わけは分からない"}）`).join("、")}。その会話を元にした記録か、写した抜粋が残っているかもしれない。`;
+    }
     case "decision_not_made":
-      return `${text("ref") ?? ""}。${text("state") === "conflict" ? "見た後に、内容が変わっていた。見直して、決め直す" : `${PRODUCT(text("product"))}に断られた`}。`;
+      if (text("what") === "actor.retire") return `担当（${text("ref") ?? ""}）を「活動の終わり」にできなかった。会話の保管は済んでいる。WMHで見直す。`;
+      return `${text("ref") ?? ""}。${({ conflict: "見た後に、内容が変わっていた。見直して、決め直す", missing: `結果が分からないまま、${PRODUCT(text("product"))}が控えから戻った。今の様子を見て、まだなら決め直す` } as Record<string, string>)[text("state") ?? ""] ?? `${PRODUCT(text("product"))}に断られた`}。`;
     case "ruling_hidden":
       return `${text("ref") ?? ""}。どのプロバイダにも送れないので、会話には渡さない。中身は、WMHかKBPで見る。送れるようにすると、届く。`;
     case "ruling_vanished":

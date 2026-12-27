@@ -126,7 +126,7 @@ fn screen_router(hub: &Hub, web: Arc<Web>, more: Router<Hub>) -> Router<Hub> {
 }
 
 /// 会話の中身と鍵を、ブラウザの控えに残させない。画面のファイルだけは、自分で決める。
-async fn unkept(request: Request, next: Next) -> Response {
+pub(super) async fn unkept(request: Request, next: Next) -> Response {
     let mut answer = next.run(request).await;
     let no = HeaderValue::from_static("no-store");
     let headers = answer.headers_mut();
@@ -273,11 +273,11 @@ pub async fn known_screen(
 /// JSONの本文。読めなければ、ほかの断り方と同じ形で返す。
 pub struct Body<T>(pub T);
 
-impl<T: DeserializeOwned> FromRequest<Hub> for Body<T> {
+impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Body<T> {
     type Rejection = Refused;
 
-    async fn from_request(request: Request, hub: &Hub) -> Result<Self, Refused> {
-        let read = Json::from_request(request, hub).await;
+    async fn from_request(request: Request, state: &S) -> Result<Self, Refused> {
+        let read = Json::from_request(request, state).await;
         read.map(|Json(body)| Self(body))
             .map_err(|why| Refused::invalid(format!("本文を読めない: {}", why.body_text())))
     }
@@ -352,6 +352,12 @@ impl Refused {
         }
     }
 
+    /// データがまだないので、初めの設定の口のほかは、まだ使えない。
+    pub fn setup_needed() -> Self {
+        let say = "初めの設定の途中。データの場所を決めると、使える";
+        Self::new(StatusCode::CONFLICT, "setup_needed", say)
+    }
+
     pub fn invalid(say: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "invalid_input", say)
     }
@@ -379,7 +385,7 @@ impl Refused {
     }
 
     /// 見た後に、ほかの操作で変わった。
-    fn conflict(say: impl Into<String>) -> Self {
+    pub(super) fn conflict(say: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, "conflict", say)
     }
 
@@ -512,6 +518,7 @@ impl From<ActorRefusal> for Refused {
             ActorRefusal::NotYours => Self::not_permitted(say),
             ActorRefusal::NoRegistrar
             | ActorRefusal::InUse
+            | ActorRefusal::Retired
             | ActorRefusal::AlreadyBound
             | ActorRefusal::Unsettled
             | ActorRefusal::NoActor

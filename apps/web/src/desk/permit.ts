@@ -6,6 +6,8 @@ export interface Step {
   target: string | null;
   /** 文と `target` で、何をするかが言い切れる。言い切れなければ、届いたままの中身を初めから開く。 */
   sure: boolean;
+  /** ファイルに書く。書く中身は `written` で行にする */
+  writes?: boolean;
 }
 
 const FILES: Record<string, string> = { read: "ファイルを読む", search: "ファイルを検索する", delete: "ファイルを削除する" };
@@ -20,7 +22,7 @@ export function steps(act: unknown): Step[] {
   switch (kind) {
     case "write":
       // 書く中身は、文にできない
-      return made("ファイルを書き換える（書く中身は、下の元の中身）", text("path"), false);
+      return made("ファイルを書き換える（書く中身は、下の元の中身）", text("path"), false).map((one) => ({ ...one, writes: true }));
     case "shell":
       return made("コマンドを実行する", text("command"));
     case "web":
@@ -33,6 +35,47 @@ export function steps(act: unknown): Step[] {
       if (Array.isArray(of.acts) && of.acts.length) return of.acts.flatMap(steps);
   }
   return made("何をするかを読み取れない操作", null);
+}
+
+/** 書き換えの中身。`whole` でなければ、行にしていないものがあるので、届いたままの中身も開いて見せる。 */
+export interface Written { parts: { name: string; lines: { mark: string; text: string; hidden: boolean }[] }[]; whole: boolean }
+
+/** 行にした中身のほかに、知らなくてよい項目。Codexの、どの呼び出しかの番号 */
+const NUMBERS = ["threadId", "turnId", "itemId", "startedAtMs"];
+
+export function written(raw: unknown): Written {
+  type Given = Record<string, unknown>;
+  const object = (value: unknown) => (typeof value === "object" && value ? value : {}) as Given;
+  const list = (value: unknown) => (Array.isArray(value) ? value.map(object) : []);
+  const of = object(raw);
+  const used = new Set<string>(NUMBERS);
+  const parts: Written["parts"] = [];
+  const rows = (value: unknown, mark?: string) => {
+    if (typeof value !== "string" || !value) return [];
+    return value.replace(/\n$/, "").split("\n").map((row) => row.replace(/\r$/, ""))
+      .map((row) => (mark ? { mark, text: row, hidden: false } : { mark: "+-@".includes(row[0] || " ") ? row[0] : " ", text: row.slice(1), hidden: false }));
+  };
+  const add = (name: unknown, lines: Written["parts"][number]["lines"], ...keys: string[]) => {
+    parts.push({ name: typeof name === "string" ? name : "", lines });
+    keys.forEach((key) => used.add(key));
+  };
+  // Claude：道具に渡す中身
+  const path = of.file_path ?? of.notebook_path;
+  if (typeof of.content === "string") add(path, rows(of.content, "+"), "file_path", "content");
+  if (typeof of.new_source === "string") add(path, rows(of.new_source, "+"), "notebook_path", "new_source");
+  for (const edit of typeof of.old_string === "string" ? [of] : list(of.edits)) {
+    add(path, [...rows(edit.old_string, "-"), ...rows(edit.new_string, "+")], "file_path", "old_string", "new_string", "edits");
+  }
+  // Codex：項目の変更。足すファイルと消すファイルは、差分の形でなく中身だけが届く
+  for (const change of list(of.changes)) {
+    const kind = object(change.kind);
+    const whole = kind.type === "add" ? "+" : kind.type === "delete" ? "-" : undefined;
+    add(kind.move_path ? `${change.path} → ${kind.move_path}` : change.path, rows(change.diff, whole), "changes");
+  }
+  // agy（ACP）：道具の中身にある差分
+  for (const one of list(of.content)) if (one.type === "diff") add(one.path, [...rows(one.oldText, "-"), ...rows(one.newText, "+")]);
+  const rest = Object.entries(of).some(([key, value]) => !used.has(key) && value !== null && value !== false);
+  return { parts, whole: parts.length > 0 && !rest };
 }
 
 /** コマンドが会話の作業場所のほかで始まり得るときの、注意の一行。`from` がなければ、作業場所から始まる。 */

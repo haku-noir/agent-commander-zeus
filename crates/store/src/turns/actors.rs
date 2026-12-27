@@ -31,10 +31,14 @@ use crate::{Applied, Operation, StoreError, Ulid};
 
 /// 登録の、約束の操作の名前
 const ADD: &str = "actor add";
+/// 「活動の終わり」にする操作の名前
+pub(super) const RETIRE: &str = "actor edit";
 /// 設定の名前。利用者の担当、ACZ自身の自動処理の担当、つないだ製品
 pub(super) const USER: &str = "user_actor";
 pub(super) const AUTOMATION: &str = "automation_actor";
 pub(super) const LINKED: &str = "linked_products";
+/// KBPだけで使うときの、利用者の名前。WMHの担当（`user_actor`）の約束の形ではないので、分けて持つ
+pub(super) const KBP_USER: &str = "kbp_user";
 /// 担当の名前の、約束の上限（文字）
 pub const ACTOR_NAME: usize = 120;
 /// 断られたわけの文を残す長さ（文字）
@@ -77,6 +81,8 @@ pub enum ActorRefusal {
     NotYours,
     #[error("その担当は、今は使われている")]
     InUse,
+    #[error("その担当は、「活動の終わり」にしてある")]
+    Retired,
     #[error("一度付けた担当は、この会話の中では替えられない")]
     AlreadyBound,
     #[error("前の登録の結果が、まだ分からない。待つか、別の担当か、担当なしを選ぶ")]
@@ -153,6 +159,15 @@ pub fn is_actor(text: &str) -> bool {
 fn actor_id(text: &str) -> Option<ActorId> {
     let id = text.strip_prefix("wmh:actor/")?.parse::<Ulid>().ok()?;
     Some(ActorId(id.number()))
+}
+
+/// ACZから「活動の終わり」にしたか、その結果を待っている担当。もう選べない
+fn retired(conn: &Connection) -> Result<BTreeSet<String>, TurnError> {
+    let sql = "SELECT input ->> '$.ref' FROM outbox WHERE product = 'wmh' AND command = ?1
+               AND state IN ('pending', 'done') AND input ->> '$.ref' NOTNULL";
+    Ok(rows(conn, sql, [RETIRE], |row| row.get(0))?
+        .into_iter()
+        .collect())
 }
 
 /// ACZが登録した担当の、付けた名前など
@@ -286,7 +301,25 @@ pub(super) fn user_actor(conn: &Connection) -> Result<Option<String>, TurnError>
     actor_setting(conn, USER)
 }
 
-pub(super) fn linked(conn: &Connection) -> Result<Vec<String>, TurnError> {
+/// `product` を利用者として呼ぶときの名乗り。WMHの担当がなければ、KBPだけは、名前で名乗る
+pub(super) fn acting(conn: &Connection, product: &str) -> Result<Option<String>, TurnError> {
+    if let Some(user) = user_actor(conn)? {
+        return Ok(Some(user));
+    }
+    if product != "kbp" {
+        return Ok(None);
+    }
+    Ok(kbp_name(conn)?.map(|name| format!("name:{name}")))
+}
+
+/// 秘密を消した後は、値がない
+fn kbp_name(conn: &Connection) -> Result<Option<String>, TurnError> {
+    let value = screen::setting(conn, KBP_USER)?;
+    let value = value.and_then(|value| serde_json::from_str::<Option<String>>(&value).ok());
+    Ok(value.flatten())
+}
+
+pub(crate) fn linked(conn: &Connection) -> Result<Vec<String>, TurnError> {
     let value = screen::setting(conn, LINKED)?;
     let value = value.map(|value| serde_json::from_str(&value));
     Ok(value
@@ -389,6 +422,9 @@ pub(super) fn choose(
         ActorWish::Without => (ActorChoice::Without, None),
         ActorWish::Existing(actor) => {
             let of = actor_id(actor).ok_or(unknown)?;
+            if by == Chooser::User && retired(tx.conn())?.contains(actor) {
+                return Err(ActorRefusal::Retired.into());
+            }
             (ActorChoice::Existing(of), Some(of))
         }
     };
@@ -637,6 +673,16 @@ impl Reader {
         linked(&self.conn)
     }
 
+    /// KBPだけで使うときの、利用者の名前
+    pub fn kbp_user(&self) -> Result<Option<String>, TurnError> {
+        kbp_name(&self.conn)
+    }
+
+    /// `product`（`wmh`、`kbp`）を利用者として呼ぶときの名乗り
+    pub fn acting_user(&self, product: &str) -> Result<Option<String>, TurnError> {
+        acting(&self.conn, product)
+    }
+
     /// 変化を読むときなどに名乗る、ACZ自身の、自動処理の担当
     pub fn automation_actor(&self) -> Result<Option<String>, TurnError> {
         actor_setting(&self.conn, AUTOMATION)
@@ -688,6 +734,7 @@ impl Reader {
     pub fn free_actors(&self) -> Result<Vec<ActorRow>, TurnError> {
         let known = known(&self.conn)?;
         let mut added = added(&self.conn)?;
+        let retired = retired(&self.conn)?;
         let used: BTreeSet<&str> = known
             .iter()
             .filter(|one| one.used)
@@ -695,7 +742,8 @@ impl Reader {
             .collect();
         let mut last: BTreeMap<&str, &Known> = BTreeMap::new();
         for one in &known {
-            if used.contains(one.actor.as_str()) || actor_id(&one.actor).is_none() {
+            let gone = used.contains(one.actor.as_str()) || retired.contains(&one.actor);
+            if gone || actor_id(&one.actor).is_none() {
                 continue;
             }
             let place = last.entry(&one.actor).or_insert(one);

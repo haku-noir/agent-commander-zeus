@@ -4,15 +4,16 @@
 //! 書く。`<操作> <参照>`、`<操作> <参照> <読む相手>` と書けば、その参照と相手のときだけの答えになる。`<操作> --after <位置>` なら、
 //! その位置から読むときだけの答え。
 //!
-//! `kbp` は、`--limit` が50を超える呼び出しを、台本によらず断る。
-//!
 //! 書いていない `version`、`actor add`、`changes`、`links` は、約束どおりに
 //! 答える。後の二つは、何もないと答える。
+//!
+//! `--limit` が約束の上限（`wmh` は200、`kbp` は50）を超えれば、台本に関わらず断る。
 //!
 //! | 項目 | 動き |
 //! |---|---|
 //! | `data`、`more`、`warnings` | 成功 |
 //! | `error` | `[<記号>, <文>]` で断る |
+//! | `next` | 断るときの、次にすること |
 //! | `raw` | この文字列を、そのまま出す |
 //! | `exit` | 終了コード |
 //! | `contract` | 約束の版 |
@@ -132,13 +133,14 @@ pub fn run(name: &str) {
 
     let script = std::fs::read(config.join(format!("fake-{name}.json"))).unwrap_or_default();
     let script: Value = serde_json::from_slice(&script).unwrap_or(Value::Null);
-    let key = named(&script, &operation, &argv);
     let limit = argv.iter().position(|word| word == "--limit");
     let limit = limit.and_then(|at| argv.get(at + 1)?.parse::<u32>().ok());
+    let most = if name == "kbp" { 50 } else { 200 };
+    let key = named(&script, &operation, &argv);
     let say = match &script[&key] {
-        // 本物と同じに、上限を超える件数は断る
-        _ if name == "kbp" && limit.is_some_and(|limit| limit > 50) => {
-            json!({ "error": ["invalid_input", "`--limit` は50まで"] })
+        // 本物と同じに、約束の上限を超えれば、台本に関わらず断る
+        _ if limit.is_some_and(|limit| limit > most) => {
+            json!({ "error": ["invalid_input", "指定の値の形が違う: --limit"] })
         }
         Value::Array(all) => all[count.min(all.len() - 1)].clone(),
         Value::Null => usual(name, &operation, &argv),
@@ -177,8 +179,9 @@ pub fn run(name: &str) {
         json!({ "contract": contract, "ok": refused.is_none(), "space": "main", "op": null });
     match refused {
         Some(error) => {
+            let next = say["next"].as_array().cloned().unwrap_or_default();
             all["error"] = json!({ "code": error[0], "message": error[1], "rule": null,
-            "refs": [], "missing": [], "next": [] })
+            "refs": [], "missing": [], "next": next })
         }
         None => {
             all["data"] = say["data"].clone();

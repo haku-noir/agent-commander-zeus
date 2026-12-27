@@ -13,7 +13,8 @@ mod classes;
 mod closed;
 mod decisions;
 mod diffs;
-mod folders;
+mod erasing;
+pub(super) mod folders;
 mod fork;
 mod given;
 mod notes;
@@ -28,6 +29,7 @@ mod repositories;
 mod resume;
 mod rewind;
 mod settings;
+mod setup;
 mod switch;
 mod threads;
 mod usage;
@@ -73,9 +75,11 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(backups::router())
         .merge(carry::router())
         .merge(diffs::router())
+        .merge(erasing::router())
         .merge(folders::router())
         .merge(fork::router())
         .merge(settings::router())
+        .merge(setup::router())
         .merge(notices::router())
         .merge(outside::router())
         .merge(decisions::router())

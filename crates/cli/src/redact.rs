@@ -11,8 +11,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use acz_store::{
-    BeyondKind, Erased, Look, OpenError, Reader, RedactError, Redacted, Secrets, StoreError,
-    SystemSource, Told, Ulid, Wish, Workspaces, Writer,
+    BeyondKind, Erased, Look, OpenError, Reader, RedactError, Redacted, Searched, Secrets,
+    StoreError, SystemSource, Told, Ulid, Wish, Workspaces, Writer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -318,6 +318,18 @@ impl Warnings {
         self.each("still_answering", say, &memory.answering);
     }
 
+    /// つないだ製品の中は、ここからは消えない。前にも後にも示す。
+    fn products(&mut self, how: Searched) {
+        for (linked, name, command) in [(how.wmh, "WMH", "wmh"), (how.kbp, "KBP", "kbp")] {
+            if linked {
+                let say = format!(
+                    "{name}の中は、調べも消しもしていない。同じ文字列があり得るので、`{command} redact` でも消す"
+                );
+                self.say("not_checked", say);
+            }
+        }
+    }
+
     /// 作業フォルダの調べ残し。前にも後にも示す。
     fn workspaces(&mut self, how: Workspaces) {
         match how {
@@ -361,6 +373,7 @@ fn looked(look: &Look, memory: &Memory) -> Reply {
     let unusable = look.unusable.iter().map(|one| &one.id);
     warnings.names("unusable_backup", say, unusable);
     warnings.workspaces(look.workspaces);
+    warnings.products(look.searched);
     let say = "DBと控えのほかにもある所。消せないことがある";
     let elsewhere = look.elsewhere.iter().map(|one| &one.place);
     warnings.names("not_erased", say, elsewhere);
@@ -394,6 +407,7 @@ fn erased(done: Option<Redacted>, memory: &Memory) -> Reply {
         Some(Redacted::Nothing(searched)) => {
             warnings.workspaces(Workspaces::default());
             warnings.beyond_columns(&[], vec![], searched.trimmed);
+            warnings.products(searched);
             Told::default()
         }
         Some(Redacted::Before(past)) => past.told.unwrap_or_else(|| {
@@ -443,6 +457,7 @@ fn finished(done: &Erased, warnings: &mut Warnings) {
     let others = others.map(|one| &one.id).collect();
     warnings.beyond_columns(&done.fixed, others, done.searched.trimmed);
     warnings.workspaces(done.workspaces);
+    warnings.products(done.searched);
     let names = |again: bool| {
         let left = done.left.iter().filter(move |one| one.again == again);
         left.map(|one| &one.place)

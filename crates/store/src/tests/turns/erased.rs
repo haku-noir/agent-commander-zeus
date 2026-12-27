@@ -3,8 +3,8 @@
 use super::*;
 use crate::tests::restore;
 use crate::{
-    ApprovalKind, BackupReason, DataRoot, Item, NewApproval, Notice, Operation, RestoreFrom,
-    Standing, backups, talk_traces, turns,
+    ApprovalKind, BackupReason, DataRoot, EraseError, EraseRehearsal, EraseSeen, Item, NewApproval,
+    Notice, Operation, RestoreFrom, Standing, backups, talk_traces, turns,
 };
 
 const PERSON: &str = "wmh:actor/1";
@@ -335,4 +335,93 @@ fn a_restart_leaves_an_erased_talk_alone() {
     assert_eq!(writer.restart(RestartKind::CrashedTwice).unwrap(), []);
     let held = "SELECT group_concat(CAST(thread_id AS INTEGER)) FROM thread_holds";
     assert_eq!(place.one(held), "1,3");
+}
+
+/// 見たとおりなら消す。見た後に増えたものがあれば、何も変えずに断る。減っていれば、消せる。分岐して写したものは残る
+#[test]
+fn a_talk_is_erased_only_as_it_was_seen() {
+    let (place, mut writer) = b_has_words();
+    let fork = super::fork::fork(&mut writer, B, None).unwrap();
+    let seen = Reader::open(&place.root).unwrap().erase_seen(B).unwrap();
+    let id = |who| ulid(who).to_string();
+    assert_eq!(
+        (seen.letters.len(), seen.sent.len(), &seen.heirs),
+        (1, 0, &[id(fork)].into())
+    );
+    let heirs = Reader::open(&place.root).unwrap().heirs(B).unwrap();
+    assert_eq!(
+        (heirs[0].kind.as_str(), heirs[0].title.as_deref()),
+        ("fork", Some("ひみつの題"))
+    );
+    let input = json!({});
+    let operation = |n: u128| Operation {
+        id: Ulid::from_number(1 << 100 | n),
+        name: "erase_talk",
+        caller: PERSON,
+        input: &input,
+    };
+    let less = |change: &dyn Fn(&mut EraseSeen)| {
+        let mut seen = seen.clone();
+        change(&mut seen);
+        seen
+    };
+    let whole = "SELECT group_concat(rev || ifnull(title, '-') || ifnull(deleted_at, ''), ' ') FROM threads";
+    let before = place.one(whole);
+    for (n, old) in [
+        less(&|seen| seen.letters.clear()),
+        less(&|seen| seen.heirs.clear()),
+        EraseSeen {
+            unrecorded: 0,
+            ..EraseSeen::default()
+        },
+    ]
+    .iter()
+    .enumerate()
+    {
+        let n = n as u128;
+        let refused = writer.rehearse_erase(&operation(n), B, old, false);
+        assert!(matches!(refused, Err(EraseError::Grown)), "{refused:?}");
+        let refused = writer.erase_as_seen(&operation(n), B, None, false, old, None);
+        assert!(matches!(refused, Err(EraseError::Grown)), "{refused:?}");
+    }
+    assert_eq!(place.one(whole), before);
+    let more = less(&|seen| {
+        seen.inputs.insert("もう読んだもの".into());
+    });
+    let fine = writer
+        .rehearse_erase(&operation(9), B, &more, false)
+        .unwrap();
+    assert_eq!(
+        (fine, place.one(whole)),
+        (EraseRehearsal::Fine(false), before)
+    );
+    let notice = Notice {
+        kind: "erased_unchecked".into(),
+        thread: None,
+        body: json!({}),
+        once: None,
+    };
+    let done = writer.erase_as_seen(&operation(9), B, None, false, &more, Some(&notice));
+    assert!(matches!(done, Ok(Once::First(_))));
+    let told = "SELECT count(*) FROM notifications WHERE kind = 'erased_unchecked'";
+    assert_eq!(place.one(told), "1");
+    let again = writer
+        .rehearse_erase(&operation(9), B, &more, false)
+        .unwrap();
+    assert!(matches!(again, EraseRehearsal::Again(_)));
+    let gone = writer.rehearse_erase(&operation(10), B, &more, false);
+    assert!(matches!(gone, Err(EraseError::Gone)));
+    // ほかの会話へ送ったものと、待ちの入力も、見ていなければ断る
+    let refuses = |writer: &mut Writer, change: &dyn Fn(&mut EraseSeen)| {
+        let mut seen = Reader::open(&place.root).unwrap().erase_seen(A).unwrap();
+        change(&mut seen);
+        let looked = writer.rehearse_erase(&operation(11), A, &seen, false);
+        matches!(looked, Err(EraseError::Grown))
+    };
+    say(&mut writer, A, "まだ送っていない");
+    assert!(!refuses(&mut writer, &|_| {}));
+    assert!(refuses(&mut writer, &|seen| seen.sent.clear()));
+    assert!(refuses(&mut writer, &|seen| seen.inputs.clear()));
+    let kept = format!("SELECT title FROM threads WHERE id = '{}'", id(fork));
+    assert_eq!(place.one(&kept), "ひみつの題");
 }

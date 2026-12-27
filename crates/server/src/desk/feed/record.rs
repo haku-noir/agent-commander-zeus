@@ -9,10 +9,9 @@ use acz_rules::{ActorId, OpId, Operator, Ruled, Ruling, Target, ThreadId};
 use acz_store::{Ulid, target_ref};
 use serde_json::Value;
 
-use super::super::peers::{Failed, Reply};
+use super::super::peers::{Failed, Product, Reply};
 
-/// 一度に読む履歴の件数と、読むページの上限。
-const PAGE: &str = "200";
+/// 読むページの上限。
 const PAGES: usize = 50;
 
 /// 対象を読んだ結果。
@@ -155,7 +154,7 @@ fn wmh(target: Target, ask: &dyn Fn(&[&str]) -> Result<Reply, Failed>) -> Result
         if page == PAGES {
             return Err(Looked::Unavailable);
         }
-        let mut words = vec!["history", &reference, "--limit", PAGE];
+        let mut words = vec!["history", &reference, "--limit", Product::Wmh.page()];
         words.extend(after.iter().flat_map(|after| ["--after", after.as_str()]));
         let reply = ask(&words).map_err(refused)?;
         events.extend(unread(reply.data["events"].as_array())?.iter().cloned());

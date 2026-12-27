@@ -271,17 +271,29 @@ async fn link(terminal: Terminal) -> Result<Json<OpenLink>, Refused> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Remember {
-    code: String,
+pub(super) struct Remember {
+    pub code: String,
     /// 設定の画面の一覧に出す。
     name: String,
 }
 
+impl Remember {
+    /// 一覧に出す名前。
+    pub fn name(&self) -> Result<String, Refused> {
+        let name: String = self.name.trim().chars().take(LONGEST_NAME).collect();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err(Refused::invalid("ブラウザの名前が正しくない"));
+        }
+        Ok(name)
+    }
+}
+
 #[derive(Serialize)]
-struct Remembered {
-    id: String,
+pub(super) struct Remembered {
+    /// 準備の状態では、まだ決まらないので、空。
+    pub id: String,
     /// この返事でだけ渡す。サーバーには、照合値しか残らない。
-    key: String,
+    pub key: String,
 }
 
 /// リンクの符号か番号を、ブラウザの鍵に替える。鍵なしで呼べる、ただ一つの変更の口。
@@ -294,10 +306,7 @@ async fn remember(
     if bearer(&headers).is_some_and(|key| desk.keys.who(key).is_some()) {
         return Err(Refused::needs_person());
     }
-    let name: String = ask.name.trim().chars().take(LONGEST_NAME).collect();
-    if name.is_empty() || name.chars().any(char::is_control) {
-        return Err(Refused::invalid("ブラウザの名前が正しくない"));
-    }
+    let name = ask.name()?;
     // 番号を出したブラウザ。リンクなら、ない
     let by = if is_number(&ask.code) {
         match desk.numbers.enter(&ask.code, Instant::now()) {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { bundles } from "./notices.ts";
-import { clip, lines, marked, startsAt, steps, visible } from "./permit.ts";
+import { clip, lines, marked, startsAt, steps, visible, written } from "./permit.ts";
 import type { Approval, Talk, Turn } from "./types.ts";
 import { approvalGroups, linger, talkGroups, unsure } from "./yours.ts";
 
@@ -97,4 +97,19 @@ test("知らせは会話ごとにまとめ、読んでいないもののある�
   const notice = (id: string, thread: string | null, at: string, read = true) => ({ id, thread, at, read, kind: "agent", body: null });
   const found = bundles([notice("1", "a", "01", false), notice("2", null, "03"), notice("3", "a", "02"), notice("4", "b", "04")]);
   assert.deepEqual(found.map((one) => [one.thread, one.notices.map((n) => n.id), one.unread]), [["a", ["3", "1"], ["1"]], ["b", ["4"], []], [null, ["2"], []]]);
+});
+
+test("書き換えの中身は、行にする。行にしていないものがあれば、全部とは言わない", () => {
+  const rows = (raw: unknown) => written(raw).parts.flatMap((part) => part.lines.map((line) => line.mark + line.text));
+  assert.deepEqual(rows({ file_path: "a", content: "一\r\n二\n" }), ["+一", "+二"]);
+  assert.equal(written({ file_path: "a", content: "一" }).whole, true);
+  assert.deepEqual(rows({ file_path: "a", old_string: "古", new_string: "新", replace_all: false }), ["-古", "+新"]);
+  assert.equal(written({ file_path: "a", old_string: "古", new_string: "新", replace_all: true }).whole, false);
+  assert.deepEqual(rows({ file_path: "a", edits: [{ old_string: "1", new_string: "2" }] }), ["-1", "+2"]);
+  const codex = { itemId: "i", reason: null, changes: [{ path: "a", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-古\n+新\n 同じ" }, { path: "b", kind: { type: "add" }, diff: "-箇条" }] };
+  assert.deepEqual(rows(codex), ["@@ -1 +1 @@", "-古", "+新", " 同じ", "+-箇条"]);
+  assert.equal(written(codex).whole, true);
+  assert.equal(written({ ...codex, grantRoot: "/x" }).whole, false);
+  assert.deepEqual(rows({ title: "t", content: [{ type: "diff", path: "a", oldText: null, newText: "n" }] }), ["+n"]);
+  assert.deepEqual(written({ command: "x" }), { parts: [], whole: false });
 });

@@ -47,7 +47,7 @@ pub struct Shown {
     /// 送るコミットの数。出さなかった分も数える。
     pub total: usize,
     /// 注釈付きのタグの文。
-    pub tags: Vec<Vec<ShownLine>>,
+    pub tags: Vec<ShownMessage>,
     /// 一覧に入れなかったファイルの数。
     pub more_files: usize,
 }
@@ -55,8 +55,15 @@ pub struct Shown {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ShownCommit {
     pub id: String,
-    pub message: Vec<ShownLine>,
+    pub message: ShownMessage,
     pub files: Vec<ShownFile>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct ShownMessage {
+    pub lines: Vec<ShownLine>,
+    /// 上限で出さなかった行の数。
+    pub omitted: usize,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -144,26 +151,33 @@ struct Used {
 }
 
 /// コミットかタグの、本文。見出し（作者とアドレス）は出さない。
-fn message(finder: &Finder, raw: &[u8], limits: ShowLimits) -> Vec<ShownLine> {
+fn message(finder: &Finder, raw: &[u8], limits: ShowLimits) -> ShownMessage {
     let line = |text: String, hidden| ShownLine {
         mark: ' ',
         text,
         hidden,
     };
+    let all = |lines| ShownMessage { lines, omitted: 0 };
+    let broken = || all(vec![line(BROKEN.into(), true)]);
     let made = catch_unwind(AssertUnwindSafe(|| {
         let text = match decode::text(raw) {
             Text::Whole(text) | Text::Ascii(text) => text,
-            Text::Binary => return vec![line(BROKEN.into(), true)],
+            Text::Binary => return broken(),
         };
         let body = text.split_once("\n\n").map_or("", |(_, body)| body);
         let hidden = finder.hidden_lines(body);
-        let lines = body.split_inclusive('\n').zip(hidden);
-        lines
+        let mut lines = body.split_inclusive('\n').zip(hidden);
+        let shown = lines
+            .by_ref()
             .take(limits.lines)
             .map(|(text, hide)| line(cut(text, hide, limits.line), hide))
-            .collect()
+            .collect();
+        ShownMessage {
+            lines: shown,
+            omitted: lines.count(),
+        }
     }));
-    made.unwrap_or_else(|_| vec![line(BROKEN.into(), true)])
+    made.unwrap_or_else(|_| broken())
 }
 
 /// 出す一行。改行を除き、長ければ初めだけにする。
@@ -431,6 +445,19 @@ mod tests {
         let old = "a\npassword = hunter2hunter2\n";
         let shown = marks(old, "a\n").join("\n");
         assert!(!shown.contains("hunter2"), "{shown}");
+    }
+
+    #[test]
+    fn a_long_message_says_how_many_lines_are_left_out() {
+        let finder = Finder::new([], []).unwrap();
+        let limits = ShowLimits {
+            lines: 2,
+            ..ShowLimits::default()
+        };
+        let shown = message(&finder, b"tree x\n\none\ntwo\nthree\nfour\n", limits);
+        assert_eq!((shown.lines.len(), shown.omitted), (2, 2));
+        let shown = message(&finder, b"tree x\n\none\ntwo\n", limits);
+        assert_eq!((shown.lines.len(), shown.omitted), (2, 0));
     }
 
     #[test]

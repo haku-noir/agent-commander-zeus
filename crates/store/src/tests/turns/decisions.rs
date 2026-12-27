@@ -16,6 +16,7 @@ fn new<'a>(reference: &'a str, input: &'a Value) -> NewDecision<'a> {
         reference,
         expect: Some(3),
         input,
+        position: Some("g:7"),
     }
 }
 
@@ -81,4 +82,15 @@ fn acz_29_one_unsettled_decision_for_one_object() {
     };
     writer.decided(op(5), &refused, false).unwrap();
     assert_eq!(place.one(TOLD), "1", "画面が見ているときは、知らせない");
+
+    // 相手が控えから戻っていれば、分からないまま終え、決め直せるようにする
+    decide(&mut writer, 6, Q).unwrap();
+    let waiting = Reader::open(&place.root).unwrap().to_decide("wmh").unwrap();
+    assert_eq!(waiting[1].position.as_deref(), Some("g:7"));
+    assert!(writer.decided(op(6), &Decided::Restored, true).unwrap());
+    assert_eq!(
+        (place.one(ROWS), place.one(TOLD)),
+        ("conflict pending refused missing".into(), "2".into())
+    );
+    decide(&mut writer, 7, Q).unwrap();
 }

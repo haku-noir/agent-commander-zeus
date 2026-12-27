@@ -89,7 +89,7 @@ fn what_cannot_be_read_is_left_as_it_is() {
         .spawn_with(&["--data", &other.to_string_lossy()], &[])
         .ended();
     assert!(!status.success());
-    assert!(said.contains("データがまだない"), "{said}");
+    assert!(said.contains("指定されたフォルダがない"), "{said}");
     assert!(!other.exists());
 
     // 設定の誤りは、項目を示す

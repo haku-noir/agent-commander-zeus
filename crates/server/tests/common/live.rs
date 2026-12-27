@@ -21,6 +21,15 @@ use serde_json::{Value, json};
 use super::{made, operation};
 
 const SERVER: &str = env!("CARGO_BIN_EXE_acz-server");
+/// OSの決まった場所を決める環境変数。本物の `cosmos` と `cosmos.toml` は、この下にある。
+const PLACES: [&str; 6] = [
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "HOME",
+    "USERPROFILE",
+];
 /// 必ず利用者に尋ねるコマンド。
 pub const ASKED: &str = "npm publish";
 
@@ -222,6 +231,26 @@ impl House {
         self.dir.path().join(name)
     }
 
+    /// OSの決まった場所を、一時フォルダの中にする。指定を忘れた試験が、利用者の本物を読み書きしないように。
+    fn keep_away(&self, command: &mut Command) {
+        for name in PLACES {
+            command.env(name, self.at("home").join(name));
+        }
+    }
+
+    /// 差し替わっていなければ、始めない。`keep_away` の後で、試験が足した環境変数も含めて見る。
+    #[track_caller]
+    fn kept_away(&self, command: &Command) {
+        for name in PLACES {
+            let mut set = command.get_envs();
+            let inside = set.any(|(set, value)| {
+                set.eq_ignore_ascii_case(name)
+                    && value.is_some_and(|value| Path::new(value).starts_with(self.dir.path()))
+            });
+            assert!(inside, "{name} が、試験の一時フォルダの外を指している");
+        }
+    }
+
     pub fn port(&self) -> u32 {
         self.port.load(Ordering::Relaxed)
     }
@@ -244,12 +273,17 @@ impl House {
         std::fs::write(self.at("work").join(name), "").unwrap();
     }
 
-    /// 起動する。まだ待たない。
-    pub fn spawn(&self) -> Live {
+    /// 今の口の番号で、`conf/acz.toml` を書く。
+    pub fn configure(&self) {
         let rest = std::fs::read_to_string(self.at("conf/rest.toml")).unwrap();
         let rest = rest.replace("REMOTE_PORT", &self.remote_port().to_string());
         let text = format!("port = {}\n{rest}", self.port());
         std::fs::write(self.at("conf/acz.toml"), text).unwrap();
+    }
+
+    /// 起動する。まだ待たない。
+    pub fn spawn(&self) -> Live {
+        self.configure();
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let data = text(self.root.path());
         let web = self.web.as_deref().map(text);
@@ -274,14 +308,13 @@ impl House {
             .args(args)
             .env("ACZ_CONFIG", self.at("conf"))
             .env_remove("ACZ_DATA")
-            // 利用者の設定を読まない
-            .env("HOME", self.at("home"))
-            .env("USERPROFILE", self.at("home"))
             .env("SOME_SECRET_TOKEN", "a-value-the-agent-must-not-see")
-            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(file.try_clone().unwrap())
             .stderr(file);
+        self.keep_away(&mut command);
+        command.envs(env.iter().copied());
+        self.kept_away(&command);
         // 自分だけの端末を持たせる。止める求めが、試験に届かないように
         configure_background(&mut command);
         let child = command.spawn().unwrap();
@@ -291,12 +324,18 @@ impl House {
     /// 起動し、受け付けを始めるまで待つ。
     #[track_caller]
     pub fn start(&self) -> Live {
+        self.started("待ち受け: ", || self.spawn())
+    }
+
+    /// `ready` が出るまで待つ。口の番号が取られていれば、番号を替えて、もう一度始める。
+    #[track_caller]
+    pub fn started(&self, ready: &str, spawn: impl Fn() -> Live) -> Live {
         for _ in 0..5 {
-            let mut live = self.spawn();
+            let mut live = spawn();
             let end = Instant::now() + LIMIT;
             loop {
                 let said = live.said();
-                if said.contains("待ち受け: ") {
+                if said.contains(ready) {
                     return live;
                 }
                 if live.child.try_wait().unwrap().is_some() {
@@ -377,10 +416,12 @@ impl House {
             .env("ACZ_CONFIG", self.at("conf"))
             .env("ACZ_DATA", self.root.path())
             .env_remove("ACZ_TOKEN")
-            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        self.keep_away(&mut command);
+        command.envs(env.iter().copied());
+        self.kept_away(&command);
         configure_background(&mut command);
         let mut child = command.spawn().unwrap();
         // 読まずに終わることもある

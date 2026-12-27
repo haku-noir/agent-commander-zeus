@@ -136,10 +136,14 @@ fn parse(product: Product, text: &[u8], exit: Option<i32>) -> Option<Result<Repl
         })),
         (false, 1..) => {
             let error = &all["error"];
-            Some(Err(Failed::Refused {
-                code: error["code"].as_str()?.into(),
-                message: error["message"].as_str()?.into(),
-            }))
+            let code = error["code"].as_str()?.into();
+            let message = error["message"].as_str()?.into();
+            // 次にすることが `init` なら、DBがまだない
+            let next = error["next"].as_array();
+            if next.is_some_and(|all| all.iter().any(|one| one == "init")) {
+                return Some(Err(Failed::NoData(message)));
+            }
+            Some(Err(Failed::Refused { code, message }))
         }
         // 答えと終わり方が合わない
         _ => None,

@@ -155,7 +155,7 @@ pub(crate) const ERASED: &[(&str, &[&str], &[&str])] = &[
     ("scan_words", &["id"], &["word"]),
     ("tool_classes", &["decided_at"], &["tool"]),
     ("path_rules", &["added_at"], &["path_key", "path"]),
-    ("outbox", &["op_id"], &["input", "result"]),
+    ("outbox", &["op_id"], &["input", "result", "actor"]),
     ("unsure_refs", &["id"], &["ref"]),
     ("changes", &["seq"], &["source"]),
     ("erasures", &["op_id"], &["reason", "outside"]),
