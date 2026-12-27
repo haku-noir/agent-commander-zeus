@@ -1,7 +1,7 @@
 // 会話を変える操作（巻き戻し、分岐、続ける、保管）の、答えの形と言葉。画面の部品から離してあり、単独で試験する。
 import type { Input, Turn } from "./types.ts";
 
-export interface Moved { id: string; kind: string; peer?: string }
+export interface Moved { id: string; kind: string; peer?: string; text?: string }
 
 export interface RewindShown {
   /** そのまま、行う口に渡す。 */
@@ -31,6 +31,18 @@ export const LETTERS: Record<string, string> = { request: "依頼", question: "�
 export interface Value { all: "allow" | "deny"; except?: Record<string, "allow" | "deny"> }
 
 export const deniedFor = (value: Value, provider: string) => (value.except?.[provider] ?? value.all) === "deny";
+
+/** 続きの会話が、前の会話より緩ければ、両方を満たす値。緩くなければ `null`。緩いまま、前の会話の入力は送れない */
+export function tighten(later: Value, former: Value): Value | null {
+  const of = (value: Value, name: string) => value.except?.[name] ?? value.all;
+  const either = (a: "allow" | "deny", b: "allow" | "deny") => (a === "deny" || b === "deny" ? "deny" : "allow");
+  const names = [...new Set([...Object.keys(later.except ?? {}), ...Object.keys(former.except ?? {})])];
+  const looser = (later.all === "allow" && former.all === "deny") || names.some((name) => of(later, name) === "allow" && of(former, name) === "deny");
+  if (!looser) return null;
+  const all = either(later.all, former.all);
+  const except = names.map((name) => [name, either(of(later, name), of(former, name))] as const).filter(([, access]) => access !== all);
+  return except.length ? { all, except: Object.fromEntries(except) } : { all };
+}
 
 /** 続いた番号はまとめる。「3番、5〜7番」 */
 export function ranges(numbers: number[]): string {

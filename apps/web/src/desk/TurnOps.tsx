@@ -4,40 +4,35 @@ import { useEffect, useState } from "react";
 import { ask, change } from "./api.ts";
 import { open, useView } from "./live.ts";
 import { type ForkShown, LETTERS, type Moved, type RewindShown, leftWords, ranges } from "./ops.ts";
-import { OpDialog, Part, useLook, useOp } from "./opsParts.tsx";
+import { OpDialog, Part, openOp, useLook, useOp } from "./opsParts.tsx";
 import { Mark, Pick } from "./parts.tsx";
 import type { Talk, Turn } from "./types.ts";
 import { inputWords, kindWords, nameOf, sendWords } from "./words.ts";
 
 export function TurnOps({ thread, turn }: { thread: string; turn: Turn }) {
   const { talks } = useView();
-  const [dialog, setDialog] = useState<"rewind" | "fork" | null>(null);
   const talk = talks.find((one) => one.id === thread);
   if (!talk || turn.undone || (turn.state !== "completed" && turn.state !== "interrupted")) return null;
-  const close = () => setDialog(null);
   return (
     <p className="turn-ops">
-      {!talk.archived_at && !talk.continued_by && <button onClick={() => setDialog("rewind")}>この番より後を巻き戻す…</button>}
-      <button onClick={() => setDialog("fork")}>この番まで分ける…</button>
-      {dialog === "rewind" && <RewindDialog talk={talk} to={turn.number} onClose={close} />}
-      {dialog === "fork" && <ForkDialog talk={talk} at={turn.number} onClose={close} />}
+      {!talk.archived_at && !talk.continued_by && <button onClick={() => openOp({ thread, what: "rewind", turn: turn.number })}>この番より後を巻き戻す…</button>}
+      <button onClick={() => openOp({ thread, what: "fork", turn: turn.number })}>この番まで分ける…</button>
     </p>
   );
 }
 
 const upper = (names: string[]) => names.map((one) => one.toUpperCase()).join("と");
 
-function RewindDialog({ talk, to, onClose }: { talk: Talk; to: number; onClose: () => void }) {
-  const { talks, turns } = useView();
+export function RewindDialog({ talk, to, onClose }: { talk: Talk; to: number; onClose: () => void }) {
+  const { talks } = useView();
   const at = `/api/v1/threads/${talk.id}/rewind`;
   const { found, failed, reload } = useLook<RewindShown>(`${at}?to=${to}`);
   const { busy, act, said, clear } = useOp();
   const named = (id: string) => `「${nameOf(talks.find((one) => one.id === id))}」`;
-  const bodies = new Map(turns.flatMap((turn) => turn.inputs).map((one) => [one.id, one.body]));
   const input = (one: Moved) => (
     <>
       {one.kind === "user" ? "あなたの入力" : inputWords(one.kind)}{one.peer && `　${named(one.peer)}`}
-      {one.kind === "user" && bodies.get(one.id) && <span className="op-quote">{bodies.get(one.id)}</span>}
+      {one.text ? <span className="op-quote">{one.text}</span> : one.kind === "user" && <span className="muted">（本文は読み込んでいない）</span>}
     </>
   );
   const count = found?.seen.turns.length ?? 0;
@@ -83,7 +78,7 @@ function RewindDialog({ talk, to, onClose }: { talk: Talk; to: number; onClose: 
   );
 }
 
-function ForkDialog({ talk, at, onClose }: { talk: Talk; at: number; onClose: () => void }) {
+export function ForkDialog({ talk, at, onClose }: { talk: Talk; at: number; onClose: () => void }) {
   const { places, server } = useView();
   const path = `/api/v1/threads/${talk.id}/fork`;
   const { found, failed, reload } = useLook<ForkShown>(`${path}?at=${at}`);
