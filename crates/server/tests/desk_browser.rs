@@ -898,7 +898,7 @@ fn acz_22_closed_places_are_managed_on_the_screen() {
     enter(&house, &mut edge);
     edge.press("設定");
     edge.see("送らない場所");
-    edge.see("まだありません");
+    edge.see("送らない場所は、まだありません");
     let rules = "SELECT coalesce(group_concat(ai), '') FROM path_rules";
     let box_of = |n: u32| format!("document.querySelectorAll('dialog input[type=checkbox]')[{n}]");
 
@@ -926,7 +926,7 @@ fn acz_22_closed_places_are_managed_on_the_screen() {
     edge.press("送らない場所にする");
     closed(&mut edge);
     edge.see("送らない先：Codex、agy");
-    edge.miss("まだありません");
+    edge.miss("送らない場所は、まだありません");
 
     // 緩める前に、何が読めるようになるかを出す。開いている間に、ほかで変われば、変えない
     edge.press("直す");
@@ -957,7 +957,7 @@ fn acz_22_closed_places_are_managed_on_the_screen() {
     edge.wait("!document.querySelector('dialog button.main').disabled");
     click(&mut edge, "document.querySelector('dialog button.main')");
     closed(&mut edge);
-    edge.see("まだありません");
+    edge.see("送らない場所は、まだありません");
     assert_eq!(house.one(rules), "");
     assert_clean(&house, &edge);
 }

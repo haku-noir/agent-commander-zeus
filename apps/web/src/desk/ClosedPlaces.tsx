@@ -35,7 +35,7 @@ export function ClosedPlaces() {
       <h2>送らない場所</h2>
       <p>この場所の中身は、選んだプロバイダへ送りません。そのプロバイダのエージェントが道具で読もうとすると、断ります。</p>
       {failed && <p className="said" role="status">取得できない：{failed}</p>}
-      {rules?.length === 0 && <p className="muted">まだありません。</p>}
+      {rules?.length === 0 && <p className="muted">送らない場所は、まだありません。</p>}
       {rules?.map((rule) => (
         <div className="card" key={rule.path} role="group" aria-label={rule.path}>
           <b>{rule.path}</b>
