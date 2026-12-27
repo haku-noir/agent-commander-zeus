@@ -1488,8 +1488,7 @@ fn the_work_of_the_real_wmh_is_made_and_delegated_from_the_screen() {
         items.len() >= 2 && items.iter().all(|one| one["opens"] == json!(["codex"])),
         "{shown}"
     );
-    let seen: Vec<_> = items.iter().map(|one| one["ref"].clone()).collect();
-    act("visibility", &goal, open.clone(), json!(seen));
+    act("visibility", &goal, open.clone(), shown["seen"].clone());
     assert_eq!(
         real.house.get(&format!("/api/v1/outside?ref={task}"))["item"]["ai"]["except"],
         json!({})
