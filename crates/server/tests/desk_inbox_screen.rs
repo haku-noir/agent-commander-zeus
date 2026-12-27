@@ -65,7 +65,9 @@ fn kbp() -> Value {
     json!({
         "inbox": inbox(&[turn("proposal", P, 2, "架空の変更案", "2030-01-01T12:00:00.000Z")]),
         format!("proposal show {P}@1"): data(json!({ "ref": format!("{P}@1"), "rev": 2, "title": "架空の変更案",
-            "reason": "架空のわけ", "changes": [{ "field": "body", "before": "前の文", "after": "後の文" }],
+            "reason": "架空のわけ", "changes": [{ "field": "body", "before": "前の文", "after": "後の文" },
+                { "field": "ai", "before": { "all": "allow", "except": { "codex": "deny" } }, "after": { "all": "allow", "except": {} } },
+                { "field": "external", "before": "none", "after": "public" }],
             "checks": [{ "ok": true, "message": "今の版に対する変更" }] })),
         "proposal reject": refuse("conflict"),
     })
@@ -93,6 +95,26 @@ fn choose(edge: &mut Edge, label: &str) {
     ));
 }
 
+/// 問いが届いた回答の確定待ちになり、対象は新しい版に、選択肢の番号は逆になった
+fn judged() -> Value {
+    let mut changed = wmh(2);
+    let row = &mut changed["inbox"]["data"]["items"][0];
+    row["kind"] = json!("question_judge");
+    row["target_changed"] = json!(true);
+    changed[format!("show {Q}@1")]["data"]["items"][0]["detail"]["options"] =
+        json!([{ "no": 1, "label": "下に置く" }, { "no": 2, "label": "上に置く" }]);
+    changed
+}
+
+/// 出ている「答えを確定する」が押せないこと。出てすぐの間は、ほかのボタンも押せないので、それが押せるようになってから見る
+#[track_caller]
+fn not_sendable(edge: &mut Edge) {
+    edge.wait(r#"document.querySelector('[aria-label="判断"] button')?.disabled === false"#);
+    edge.wait("!document.querySelector('.judge input[type=radio]:checked')");
+    let off = "[...document.querySelectorAll('.judge button')].some(one => one.textContent === '答えを確定する' && one.disabled)";
+    assert_eq!(edge.eval(off), json!(true), "{}", edge.shown());
+}
+
 /// 中身を見て決める。本文は文字のまま出し、見せた版を付けて送る
 #[test]
 fn the_turns_of_wmh_and_kbp_are_read_and_decided_on_the_screen() {
@@ -108,6 +130,8 @@ fn the_turns_of_wmh_and_kbp_are_read_and_decided_on_the_screen() {
     edge.see("下に置く（推奨）");
     edge.see("codex に送らない");
     edge.press("答えを確定する…");
+    // 初めは、どれも選ばれていない
+    not_sendable(&mut edge);
     choose(&mut edge, "下に置く");
     edge.press("答えを確定する");
     edge.see("答えを確定する：行われた");
@@ -137,10 +161,17 @@ fn the_turns_of_wmh_and_kbp_are_read_and_decided_on_the_screen() {
     // 見た後に変わっていれば、行わない
     edge.press("架空の変更案");
     edge.see("後の文");
+    // 公開範囲は言葉で出し、緩める変更は、目立つ所に書く
+    edge.see("送れる相手が増える：codex");
+    edge.see("公開が広がる（外に公開しない → 外に公開してよい）");
+    edge.see("どのAIにも送ってよい");
+    edge.press("採用する…");
+    edge.wait("document.querySelector('.judge .warn')?.textContent.includes('送れる相手が増える')");
     edge.press("却下する…");
     edge.fill("わけ", "要らない");
     edge.press("却下する");
     edge.see("見た後に変わっていたので、行われなかった");
+    edge.see("前に読んだ内容を見て書いた文が残っている");
     assert_eq!(sent(&house, "kbp", "proposal reject").len(), 1);
     assert_eq!(edge.wrong, Vec::<String>::new());
 }
@@ -165,18 +196,40 @@ fn what_cannot_be_read_or_has_changed_is_not_decided() {
     edge.press("架空の問い");
     edge.press("答えを確定する…");
     choose(&mut edge, "上に置く");
+    edge.fill("当てはまる範囲（なくてもよい）", "今回だけ");
     // ほかで問いが変わり、ACZが変化を読むと、画面も読み直す
-    let mut changed = wmh(2);
+    let mut changed = judged();
     changed["changes"] = json!({ "data": { "position": "wmhg:2", "items": [{ "ref": format!("{Q}@1"), "type": "version",
         "actor": USER, "op": "00000000000000000000000076", "at": "x" }] }, "more": { "limited": 0, "withheld": 0, "next": "wmhg:2" } });
     set(&house, &changed, &json!({ "inbox": refuse("busy") }));
     edge.see("開いた後に、変わった");
     edge.wait("!document.querySelector('.judge')");
+    // 読み直して出たボタンは、すぐには押せない
+    edge.eval(
+        r#"window.first = null; new MutationObserver(() => {
+            const one = document.querySelector('[aria-label="判断"] button');
+            if (one && window.first === null) window.first = one.disabled;
+        }).observe(document.body, { subtree: true, childList: true })"#,
+    );
     edge.press("読み直す");
+    edge.wait("window.first !== null");
+    assert_eq!(edge.eval("window.first"), json!(true));
     edge.miss("開いた後に、変わった");
+    edge.see("前に読んだ内容を見て書いた文が残っている");
+    // 開いた時の行ではなく、今の行の欄
+    edge.see("前の版についての答えとして確定する");
+    edge.wait(r#"!document.querySelector('[aria-label="判断"]').textContent.includes('先送り')"#);
+    // 番号の指すものが替わったので、選び直すまで送れない
+    not_sendable(&mut edge);
+    choose(&mut edge, "上に置く");
     edge.press("答えを確定する");
     edge.see("答えを確定する：行われた");
-    let words = &sent(&house, "wmh", "question conclude")[0].0;
+    let (words, input) = &sent(&house, "wmh", "question conclude")[0];
+    assert_eq!(
+        (&input["choice"], &input["scope"]),
+        (&json!(2), &json!("今回だけ")),
+        "{input}"
+    );
     assert!(
         words.windows(2).any(|two| two == ["--expect", "2"]),
         "{words:?}"

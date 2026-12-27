@@ -78,8 +78,8 @@ export const ACTION_WORDS: Record<Action, [string, string]> = {
 };
 
 export interface Form {
-  /** 選んだ選択肢の番号 */
-  choice: number | null;
+  /** 選んだ選択肢の番号か、文で決める。選ぶまで `null` */
+  choice: number | "text" | null;
   text: string;
   kind: "answer" | "counter";
   scope: string;
@@ -93,14 +93,20 @@ export interface Form {
 }
 export const EMPTY: Form = { choice: null, text: "", kind: "answer", scope: "", condition: "", reason: "", note: "", meets: false, old: false };
 
-/** 送る中身。要るものが足りなければ `null` */
-export function inputOf(action: Action, form: Form, turn: Turn, report: string | null): Record<string, unknown> | null {
+/** 読み直した後の欄。版が変われば、番号の指すものも変わるので、選んだものは残さない。書いた文は残す */
+export const reloaded = (form: Form): Form => ({ ...form, choice: null, meets: false, old: false });
+
+export const written = (form: Form) => [form.text, form.scope, form.condition, form.reason, form.note].some((one) => one.trim());
+
+/** 送る中身。要るものが足りなければ `null`。`options` は、見せた選択肢の番号 */
+export function inputOf(action: Action, form: Form, turn: Turn, report: string | null, options: number[] = []): Record<string, unknown> | null {
   const [text, scope, condition, reason, note] = [form.text, form.scope, form.condition, form.reason, form.note].map((one) => one.trim());
   const extra = (given: Record<string, unknown>) => Object.fromEntries(Object.entries(given).filter(([, value]) => value));
   switch (action) {
     case "question.conclude": {
-      if (form.choice === null && !text) return null;
-      return { ...(form.choice === null ? { text } : { choice: form.choice }), ...extra({ scope, for_old_target: form.old }) };
+      const choice = options.length ? form.choice : "text";
+      if (choice === "text" ? !text : choice === null || !options.includes(choice)) return null;
+      return { ...(choice === "text" ? { text } : { choice }), ...extra({ scope, for_old_target: form.old }) };
     }
     case "question.answer":
       return text ? { kind: form.kind, text } : null;
@@ -117,10 +123,11 @@ export function inputOf(action: Action, form: Form, turn: Turn, report: string |
   }
 }
 
-/** 欄で見せたものが、今の一覧と違う。違えば、読み直すまで決めさせない */
-export function changedSince(shown: { ref: string; rev: number }, now: Turn): boolean {
+/** 欄で見せたもの（`shown`）か、欄を作った行（`row`）が、今の一覧と違う。違えば、読み直すまで決めさせない */
+export function changedSince(shown: { ref: string; rev: number }, row: Turn, now: Turn): boolean {
   const version = (ref: string) => ref.split("@")[1];
-  return now.rev !== shown.rev || (version(shown.ref) !== undefined && version(now.ref) !== undefined && version(shown.ref) !== version(now.ref));
+  return now.rev !== shown.rev || (version(shown.ref) !== undefined && version(now.ref) !== undefined && version(shown.ref) !== version(now.ref))
+    || now.kind !== row.kind || !now.old_version !== !row.old_version || !now.target_changed !== !row.target_changed;
 }
 
 /** その対象の、いちばん新しい判断。`decided` は新しい順 */

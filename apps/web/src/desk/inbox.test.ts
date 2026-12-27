@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  type Decision, EMPTY, type Inbox, type Turn, type Turns, actionsOf, changedSince, decisionWords, inputOf, latestFor, marks, nothingOutside, oldestTurns, turnCount, turnKey,
+  type Decision, EMPTY, type Inbox, type Turn, type Turns, actionsOf, changedSince, decisionWords, inputOf, latestFor, marks, nothingOutside, oldestTurns, reloaded, turnCount, turnKey, written,
 } from "./inbox.ts";
 
 const turn = (part: Partial<Turn> = {}): Turn => ({ kind: "task_review", ref: "wmh:task/A@1", rev: 3, title: "架空の作業", since: "2030-01-01T00:00:00.000Z", ...part });
@@ -38,9 +38,12 @@ test("古い順に並べる。代理の記録は、記録ごと", () => {
 });
 
 test("開いた後に版が変わったら、決めさせない", () => {
-  assert.equal(changedSince({ ref: "wmh:task/A", rev: 3 }, turn()), false);
-  assert.equal(changedSince({ ref: "wmh:task/A", rev: 2 }, turn()), true);
-  assert.equal(changedSince({ ref: "kbp:proposal/B@1", rev: 3 }, turn({ ref: "kbp:proposal/B@2" })), true);
+  const shown = (rev: number, now: Turn, row = turn()) => changedSince({ ref: row.ref, rev }, row, now);
+  assert.equal(shown(3, turn()), false);
+  assert.equal(shown(2, turn()), true);
+  assert.equal(shown(3, turn({ ref: "kbp:proposal/B@2" }), turn({ ref: "kbp:proposal/B@1" })), true);
+  // 欄を作った行と、出す操作や送る中身が変わるとき
+  for (const part of [{ kind: "question_judge" }, { old_version: true }, { target_changed: true }]) assert.equal(shown(3, turn(part)), true);
 });
 
 test("要るものが足りないと、送らない", () => {
@@ -54,14 +57,27 @@ test("要るものが足りないと、送らない", () => {
   assert.equal(inputOf("question.answer", EMPTY, turn(), null), null);
   assert.deepEqual(inputOf("question.answer", form({ kind: "counter", text: "どれ？" }), turn(), null), { kind: "counter", text: "どれ？" });
   assert.equal(inputOf("question.conclude", EMPTY, turn(), null), null);
-  assert.deepEqual(inputOf("question.conclude", form({ choice: 2, text: "残り" }), turn(), null), { choice: 2 });
   assert.deepEqual(inputOf("question.conclude", form({ text: "こう", old: true, scope: "今回" }), turn(), null), { text: "こう", scope: "今回", for_old_target: true });
+  // 選択肢があれば、番号か「文で決める」を選ぶまで送らない。見せていない番号は送らない
+  const choose = (part: object) => inputOf("question.conclude", form(part), turn(), null, [1, 2]);
+  assert.equal(choose({ text: "残り" }), null);
+  assert.equal(choose({ choice: 3 }), null);
+  assert.equal(choose({ choice: "text" }), null);
+  assert.deepEqual(choose({ choice: 2, text: "残り" }), { choice: 2 });
+  assert.deepEqual(choose({ choice: "text", text: "こう" }), { text: "こう" });
   assert.deepEqual(inputOf("goal.achieve", EMPTY, turn(), null), {});
   // 受入は、見せた報告を指す。古い版の報告は、今の条件も満たすと示すまで送らない
   assert.equal(inputOf("task.accept", EMPTY, turn(), null), null);
   assert.deepEqual(inputOf("task.accept", EMPTY, turn(), "wmh:report/R"), { report: "wmh:report/R" });
   assert.equal(inputOf("task.accept", EMPTY, turn({ old_version: true }), "wmh:report/R"), null);
   assert.deepEqual(inputOf("task.accept", form({ meets: true }), turn({ old_version: true }), "wmh:report/R"), { report: "wmh:report/R", meets_current: true });
+});
+
+test("読み直した後は、選び直す。書いた文は残る", () => {
+  const before = { ...EMPTY, choice: 1, meets: true, old: true, text: "こう", reason: "わけ" };
+  assert.deepEqual(reloaded(before), { ...EMPTY, text: "こう", reason: "わけ" });
+  assert.equal(written(reloaded(before)), true);
+  assert.equal(written({ ...EMPTY, choice: 2, note: "  " }), false);
 });
 
 test("対象ごとの、最後の判断", () => {
