@@ -1643,8 +1643,7 @@ fn acz_9_what_stays_is_shown_before_a_talk_is_rewound_archived_or_erased() {
         json!({ "items": [{ "ref": format!("{}@1", common::wmh::LEAD), "state": "retired", "version": 1, "rev": 4, "made": false, "title": "題" }] }),
     );
     let wmh = |rows: &[serde_json::Value]| json!({ "links": outside::data(json!({ "items": rows })), "actor edit": ended.clone() });
-    let kbp =
-        |rows: &[serde_json::Value]| json!({ "links": outside::data(json!({ "results": [{ "items": rows }] })) });
+    let kbp = |rows: &[serde_json::Value]| json!({ "links": outside::data(json!({ "results": [{ "items": rows }] })) });
     let busy = json!({ "links": outside::refuse("busy") });
     let kind = Kind::Claude;
     let turn = |script, reply| kind.begin(script).with(text(reply)).then("complete");
@@ -1674,7 +1673,9 @@ fn acz_9_what_stays_is_shown_before_a_talk_is_rewound_archived_or_erased() {
     edge.press("やめる");
     closed(&mut edge);
     let looked = outside::sent(&house, "wmh", "links");
-    let after = looked.iter().any(|(words, _)| words[1].contains("#turn=2-"));
+    let after = looked
+        .iter()
+        .any(|(words, _)| words[1].contains("#turn=2-"));
     assert!(after, "{looked:?}");
 
     // 担当を「活動の終わり」にするかは、初めは「残す」
@@ -1689,7 +1690,10 @@ fn acz_9_what_stays_is_shown_before_a_talk_is_rewound_archived_or_erased() {
     asked(&mut edge);
     edge.wait(&radio(0));
     edge.see("残す");
-    click(&mut edge, "document.querySelectorAll('dialog input[type=radio]')[1]");
+    click(
+        &mut edge,
+        "document.querySelectorAll('dialog input[type=radio]')[1]",
+    );
     edge.see("終わりにした担当は、ACZからは、もう選べません");
     edge.press("保管する（担当を終わりにする）");
     closed(&mut edge);
@@ -1726,8 +1730,13 @@ fn acz_9_what_stays_is_shown_before_a_talk_is_rewound_archived_or_erased() {
     edge.see("写した抜粋がKBPに残る：「撮影日の読み方」");
     edge.miss("調べないまま消す");
     edge.wait(on);
-    // 押すときに調べられなくなれば、わけを出して、承知を求める
-    outside::set(&house, &wmh(&both), &busy);
+    // 押すときにだけ調べられなければ、読み直して読めても、わけを出して、承知を求める
+    let read = kbp(&[row(73, "撮影日の読み方", 33)]);
+    let asked_kbp = outside::sent(&house, "kbp", "links").len();
+    let mut answers = vec![read["links"].clone(); asked_kbp];
+    let failed = busy["links"].clone();
+    answers.extend([failed.clone(), read["links"].clone(), failed]);
+    outside::set(&house, &wmh(&both), &json!({ "links": answers }));
     edge.press("会話を消す");
     edge.see("KBPを調べないまま消す");
     edge.see("わけ：架空のわけ");
