@@ -318,6 +318,13 @@ fn guard(
     })?;
     let sql = "SELECT path_key FROM workspaces WHERE repository_id = ?1";
     let places: Vec<String> = rows(tx.conn(), sql, [repository], |row| row.get(0))?;
+    // 写す所の区切りは、新しい作業場所の書き方にそろえる
+    let native = new.path.contains(std::path::MAIN_SEPARATOR);
+    let separator = if native {
+        std::path::MAIN_SEPARATOR_STR
+    } else {
+        "/"
+    };
     let mut found: BTreeMap<String, AiValue> = BTreeMap::new();
     for (rule, path, ai) in &rules {
         if within(key, rule) {
@@ -336,7 +343,7 @@ fn guard(
             if inside.is_empty() && denied(ai) {
                 return unfit();
             }
-            let to = format!("{}{inside}", new.path);
+            let to = format!("{}{}", new.path, inside.replace('/', separator));
             let ai = found.get(&to).map_or(ai.clone(), |had| had.strictest(ai));
             found.insert(to, ai);
         }
