@@ -150,7 +150,7 @@
 | `POST /api/v1/decisions` | `what`、`ref`、`expect`、`position`、`input` | 判断を送る。結果を10秒まで待ち、下の行を返す。まだ分からなければ `state` は `pending` で、裏で送り直す。同じ対象に `pending` のものがあれば `blocked` で断り、`detail.pending` にその行を入れる |
 | `POST /api/v1/decisions/{判断}/resend` | `expect`、`position` | 相手が控えから戻って `missing` になった判断を、同じ操作IDと同じ中身で送り直す。`expect` は、今の様子を見せた後の `rev`。下したときと違えば `conflict` で断るので、新しい判断として決め直してもらう。更新番号を渡さない判断では、書かない。返事は `POST /api/v1/decisions` と同じ |
 | `POST /api/v1/decisions/{判断}/drop` | | `missing` の判断を、もう送らないと決める（`abandoned`） |
-| `POST /api/v1/erasures/look` | `word`（消す文字列。操作IDは要らない）、`of`（続ける消去。書くと、製品ごとの `before` に、これまでの様子と初めの件数が付く） | 同じ文字列を、WMH、KBP、ACZで探す。何も変えず、何も残さない。次に渡す番号（`seen`）、製品ごとの分（`products`。消す順）、`whole`、`needs_count`、`needs`、`guards`（消すと変わる守り）、`attachments`（文章ではない添付。`found` なら、入っている）。下の「秘密を消す」 |
+| `POST /api/v1/erasures/look` | `word`（消す文字列。操作IDは要らない）、`of`（続ける消去。書くと、製品ごとの `before` に、これまでの様子と初めの件数が付く） | 同じ文字列を、WMH、KBP、ACZで探す。何も変えず、何も残さない。次に渡す番号（`seen`）、製品ごとの分（`products`。消す順）、`whole`、`needs_count`、`needs`、`guards`（消すと変わる守り）、`attachments`（文章ではない添付。`found` なら、入っている。`name` は保存した名前で、消す文字列は伏せる。`thread` は置いた会話）。下の「秘密を消す」 |
 | `POST /api/v1/erasures` | `word`、`seen`、`reason`（240文字までの1行）、`accept`、`attachments`（消す添付の番号） | WMH、KBP、ACZの順に消し始める。終わりは待たない。返すのは、下の「消去」。見た時と違う文字列なら `conflict`。`needs` にあるもの（`accept_unreachable`、`wmh_unread`、`kbp_unread`）は、承知したら `accept` に入れる。送り直しは、今の様子を返す |
 | `POST /api/v1/erasures/{操作}/resume` | `word`、`seen`（`of` を付けて見たもの）、`accept`、`attachments` | 終わっていない製品だけを続ける |
 | `GET /api/v1/erasures` | | 消去の一覧（`erasures`）。新しい順 |

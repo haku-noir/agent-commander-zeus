@@ -1758,3 +1758,178 @@ fn acz_9_what_stays_is_shown_before_a_talk_is_rewound_archived_or_erased() {
     assert_eq!(house.one(told), "1");
     assert_clean(&house, &edge);
 }
+
+/// 画面の中、覚えている値、URL、題の、どこにも文字列がない
+#[track_caller]
+fn gone(edge: &mut Edge, word: &str) {
+    let script = format!(
+        "(() => {{ const fields = [...document.querySelectorAll('input, textarea')].map((one) => one.value);
+        return [document.documentElement.outerHTML, ...fields, JSON.stringify(localStorage), JSON.stringify(sessionStorage),
+            location.href, document.title, JSON.stringify(history.state)].every((one) => !String(one).includes({})); }})()",
+        json!(word)
+    );
+    edge.wait(&script);
+}
+
+#[test]
+fn acz_46_a_word_is_erased_on_the_screen_and_is_left_nowhere() {
+    let Some(web) = web() else { return };
+    const WORD: &str = "hidden-word-77";
+    const DOC: &str = "wmh:doc/00000000000000000000000071@1";
+    const ENTRY: &str = "kbp:entry/00000000000000000000000072";
+    let told = |found: Option<&str>, pending: bool| {
+        let found = found.map(|one| json!({ "ref": one, "field": "body", "count": 1 }));
+        let outside = json!([
+            { "kind": "original", "place": DOC, "at": null },
+            { "kind": "backup_copy", "place": "架空の保存場所", "at": null },
+        ]);
+        let remaining = if pending { json!(["使用中の控え"]) } else { json!([]) };
+        outside::data(json!({ "found": found.into_iter().collect::<Vec<_>>(), "erased": false,
+            "pending": pending, "backups_erased": 0, "outside": outside, "remaining": remaining }))
+    };
+    let none = json!({ "redact --dry-run": told(None, false) });
+    let unread = json!({ "redact --dry-run": outside::refuse("busy") });
+    let kbp = json!({ "redact --dry-run": told(Some(ENTRY), false), "redact": told(Some(ENTRY), true) });
+    let kind = Kind::Claude;
+    let script = kind
+        .begin(Script::new())
+        .with(text(&format!("鍵は {WORD} です")))
+        .then("complete");
+    let mut house = outside::house_with(&script, &unread, &kbp);
+    house.web = Some(web);
+    house.sql("DELETE FROM settings WHERE key = 'automation_actor'");
+    let _live = house.start();
+    let _yard = Yard(&house);
+    house.say("一番");
+    house.until(STATES, "completed");
+    let url = format!(
+        "http://127.0.0.1:{}{}?operation={}&name=plan.png",
+        house.port(),
+        house.thread("attachments"),
+        new_operation()
+    );
+    let put = ureq::post(&url).set("Authorization", &outside::bearer(&house));
+    put.send_bytes(b"\x89PNG\r\n\x1a\n\0\0").unwrap();
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("設定");
+    edge.press("秘密を消す…");
+    asked(&mut edge);
+    let word = "document.querySelector('dialog [aria-label=\"消す文字列\"]')";
+    let off = "document.querySelector('dialog button.danger')?.disabled === true";
+    let on = "document.querySelector('dialog button.danger')?.disabled === false";
+    // 初めは伏せ、ブラウザに覚えさせず、綴りを調べさせない
+    edge.wait(&format!(
+        "getComputedStyle({word}).webkitTextSecurity === 'disc' && {word}.autocomplete === 'off' && {word}.spellcheck === false"
+    ));
+    edge.fill("消す文字列", WORD);
+    edge.press("探す");
+    edge.see("WMH：取得できない");
+    edge.see("KBP：1件");
+    edge.see("ACZ：1件");
+    edge.see("の1番・発言 1件");
+    edge.see("終わりまで調べられていない製品があるので、ほかにもあるかもしれません");
+    edge.miss("ほかにはありません");
+    edge.miss("2件");
+    edge.see("一緒に消えるもの");
+    edge.see("写した元");
+    edge.see("消えずに残るもの");
+    edge.see("架空の保存場所");
+    edge.see("発行した側で無効にしてください");
+    edge.see("文章ではない添付");
+    edge.see("plan.png");
+    edge.fill("わけ", WORD);
+    edge.wait(off);
+    let unread_tick = "[...document.querySelectorAll('dialog label')].find((one) => one.textContent.includes('WMHは調べられないので'))?.querySelector('input')";
+    click(&mut edge, unread_tick);
+    edge.wait(on);
+    edge.press("消す");
+    edge.see("わけに、消す文字列か、その一部が入っている");
+    edge.width(390);
+    edge.wait("document.querySelector('dialog[open]')?.checkVisibility()");
+    edge.width(1280);
+    // 閉じた後には、どこにもない
+    edge.press("やめる");
+    closed(&mut edge);
+    gone(&mut edge, WORD);
+    edge.press("秘密を消す…");
+    asked(&mut edge);
+    edge.wait(&format!("{word}.value === ''"));
+
+    // 3製品とも読めて、消す。終わりにもう一度見たときには、WMHには残っていない
+    let asked_wmh = outside::sent(&house, "wmh", "redact").len();
+    let mut dry = vec![told(Some(DOC), false); asked_wmh + 3];
+    dry.push(told(None, false));
+    let mut erased = told(Some(DOC), false);
+    erased["wait_ms"] = json!(3000);
+    outside::set(&house, &json!({ "redact --dry-run": dry, "redact": erased }), &kbp);
+    edge.fill("消す文字列", WORD);
+    edge.press("探す");
+    edge.see("WMH：1件");
+    edge.see("3製品の中には、ここに出ているほかにはありません");
+    edge.fill("わけ", "会話に貼った");
+    edge.press("消す");
+    edge.see("会話から消えるのは最後です。この窓を閉じても、続きます");
+    edge.see("WMH：消しています");
+    // 消し始めた後にも、どこにもない
+    gone(&mut edge, WORD);
+    edge.press("閉じる");
+    closed(&mut edge);
+    edge.see("終わっていない消去");
+    edge.see("KBP：終わっていません");
+    edge.see("使用中の控え");
+    edge.see("WMH：消しました");
+    edge.see("ACZ：消しました");
+
+    // 知らせから開き、文字列を入れ直して、初めの件数と比べてから続ける
+    edge.press("知らせ");
+    edge.press("消去の続きを開く…");
+    asked(&mut edge);
+    edge.see("の続きです");
+    let asked_kbp = outside::sent(&house, "kbp", "redact").len();
+    let mut dry = vec![told(Some(ENTRY), false); asked_kbp + 3];
+    dry.push(told(None, false));
+    let kbp = json!({ "redact --dry-run": dry, "redact": told(Some(ENTRY), false) });
+    outside::set(&house, &none, &kbp);
+    edge.fill("消す文字列", WORD);
+    edge.press("探す");
+    edge.see("初めに見せた件数：1件");
+    edge.see("済んでいるので、消さない");
+    edge.press("続きを消す");
+    edge.see("消し終えました");
+    gone(&mut edge, WORD);
+    edge.press("閉じる");
+    closed(&mut edge);
+    edge.press("設定");
+    edge.see("秘密を消す…");
+    edge.miss("終わっていない消去");
+
+    // 見つからないときは、打ち間違いかもしれないことを一緒に出し、押せない
+    outside::set(&house, &none, &none);
+    edge.press("秘密を消す…");
+    asked(&mut edge);
+    edge.fill("消す文字列", "no-such-word-55");
+    edge.press("探す");
+    edge.see("3製品の中には、ありません。打ち間違いかもしれない");
+    edge.see("消すものがありません");
+    edge.fill("わけ", "会話に貼った");
+    edge.wait(off);
+    // 短い文字列は、消える件数を入れるまで押せない
+    edge.fill("消す文字列", "です");
+    edge.press("探す");
+    edge.see("関係のない文章も消えます");
+    let count = edge.eval("document.querySelector('dialog').innerText.match(/ACZ：(\\d+)件/)[1]");
+    let count = count.as_str().unwrap().to_owned();
+    edge.fill("わけ", "会話に貼った");
+    edge.wait(off);
+    edge.fill("ACZで消える件数", "99");
+    edge.wait(off);
+    edge.fill("ACZで消える件数", &count);
+    edge.wait(on);
+    edge.press("やめる");
+    closed(&mut edge);
+    let out = edge.called.iter().find(|to| to.contains(WORD));
+    assert_eq!(out, None);
+    assert_clean(&house, &edge);
+}

@@ -13,6 +13,7 @@ import { Side } from "./Side.tsx";
 import { TalkDialogs } from "./TalkOps.tsx";
 import { TalkList, useStatus } from "./TalkList.tsx";
 import { TalkView } from "./TalkView.tsx";
+import { WipeDialog } from "./Wipe.tsx";
 import { Yours } from "./Yours.tsx";
 
 const PAGES: Record<Page, string> = { talks: "会話", permits: "あなたの番", places: "作業場所", notices: "知らせ", settings: "設定" };
@@ -73,6 +74,7 @@ export function App() {
         </main>
       )}
       {page === "talks" && talk && server && <TalkDialogs key={`${server.generation} ${talk.id}`} talk={talk} />}
+      {server && <WipeDialog key={server.generation} />}
     </>
   );
 }

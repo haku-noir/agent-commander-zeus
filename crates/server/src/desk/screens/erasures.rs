@@ -58,7 +58,31 @@ struct Shown {
     needs_count: bool,
     needs: Vec<&'static str>,
     guards: Vec<Guard>,
-    attachments: Vec<OtherAttachment>,
+    attachments: Vec<Extra>,
+}
+
+/// 文章ではない添付。名前と会話で、どれかが分かるようにする
+#[derive(Serialize)]
+struct Extra {
+    #[serde(flatten)]
+    one: OtherAttachment,
+    /// 保存した名前。消す文字列は伏せる
+    name: Option<String>,
+    thread: Option<String>,
+}
+
+fn named(desk: &Desk, word: &Word, all: Vec<OtherAttachment>) -> Result<Vec<Extra>, Refused> {
+    let secrets = word.secrets().map_err(Refused::invalid)?;
+    let extra = |one: OtherAttachment| {
+        let placed = desk.read(|reader| reader.attachment_place(&one.id))?;
+        let (name, thread) = placed.unzip();
+        Ok(Extra {
+            name: name.map(|name| secrets.masked(&name)),
+            thread: thread.flatten(),
+            one,
+        })
+    };
+    all.into_iter().map(extra).collect()
 }
 
 fn side(product: &'static str, one: Reach<Told>, before: Option<&Everywhere>) -> Side {
@@ -77,7 +101,7 @@ fn side(product: &'static str, one: Reach<Told>, before: Option<&Everywhere>) ->
     }
 }
 
-fn shown(all: Looked, seen: Ulid, before: Option<&Everywhere>) -> Shown {
+fn shown(all: Looked, seen: Ulid, before: Option<&Everywhere>, files: Vec<Extra>) -> Shown {
     Shown {
         seen: seen.to_string(),
         whole: all.is_whole(),
@@ -87,7 +111,7 @@ fn shown(all: Looked, seen: Ulid, before: Option<&Everywhere>) -> Shown {
             false => vec![],
         },
         guards: all.guards,
-        attachments: all.attachments,
+        attachments: files,
         products: all
             .sides
             .into_iter()
@@ -107,9 +131,11 @@ async fn look(screen: Screen, Quiet(ask): Quiet<Ask>) -> Result<Json<Shown>, Ref
                 Some(row.ok_or_else(|| Refused::not_found("その消去はない"))?)
             }
         };
-        let looked = desk.look_everywhere(&ask.word)?;
+        let mut looked = desk.look_everywhere(&ask.word)?;
         let seen = desk.keep_seen(&looked, &ask.word, of)?;
-        Ok(Json(shown(looked, seen, before.as_ref())))
+        let files = std::mem::take(&mut looked.attachments);
+        let files = named(desk, &ask.word, files)?;
+        Ok(Json(shown(looked, seen, before.as_ref(), files)))
     };
     blocking(work).await?
 }

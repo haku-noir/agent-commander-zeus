@@ -76,6 +76,15 @@ impl Reader {
         Ok(self.erasing("WHERE op_id = ?1", op.to_string())?.pop())
     }
 
+    /// 添付の保存した名前と、置いた会話。消すかを選ぶ利用者に示す
+    pub fn attachment_place(&self, id: &str) -> Result<Option<(String, Option<String>)>, TurnError> {
+        let sql = "SELECT name, thread_id FROM attachments WHERE id = ?1";
+        let found = self
+            .conn
+            .query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?)));
+        Ok(found.optional()?)
+    }
+
     fn erasing(&self, only: &str, with: String) -> Result<Vec<Everywhere>, TurnError> {
         let sql = format!(
             "SELECT op_id, reason, at, product, state, shown, result, updated_at FROM erasures_elsewhere {only}

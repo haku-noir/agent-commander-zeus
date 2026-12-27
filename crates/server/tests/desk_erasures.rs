@@ -590,3 +590,50 @@ fn acz_46_a_stopped_erasure_is_never_taken_for_a_finished_one() {
     }
     panic!("一度も、途中で止まらない");
 }
+
+/// 文章ではない添付は、消すかを利用者が選べるように、名前と会話を付けて示す。名前の中の文字列は伏せる
+#[test]
+fn acz_46_attachments_that_are_not_text_are_named() {
+    let none = dry(told(&[], json!([])));
+    let house = house("何もない", &none, &none);
+    let _live = house.start();
+    let put = |name: &str, body: &[u8]| {
+        let path = house.thread("attachments");
+        let operation = new_operation();
+        let url = format!(
+            "http://127.0.0.1:{}{path}?operation={operation}&name={name}",
+            house.port()
+        );
+        let request = ureq::post(&url).set("Authorization", &format!("Bearer {}", house.key));
+        let answer = request.send_bytes(body).unwrap();
+        assert_eq!(answer.status(), 200);
+    };
+    let png: &[u8] = b"\x89PNG\r\n\x1a\n\0\0";
+    put("plan.png", png);
+    put(&format!("{KEY}.png"), &[png, KEY.as_bytes()].concat());
+    let seen = look(&house);
+    assert!(!seen.to_string().contains(KEY), "{seen}");
+    let talk = house.thread("");
+    let talk = talk.rsplit('/').next().unwrap();
+    let mut all: Vec<_> = seen["attachments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| {
+            (
+                one["name"].as_str().unwrap_or_default().to_owned(),
+                one["thread"].clone(),
+                one["found"].clone(),
+            )
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        all,
+        [
+            ("plan.png".to_owned(), json!(talk), json!(false)),
+            ("［消去］.png".to_owned(), json!(talk), json!(true)),
+        ],
+        "{seen}"
+    );
+}
