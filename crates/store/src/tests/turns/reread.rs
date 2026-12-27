@@ -69,13 +69,10 @@ fn acz_24_a_restore_leaves_every_product_unread() {
     drop(writer);
     back(&place, &info).unwrap();
     for (product, position) in [("wmh", Some("g:3".to_owned())), ("kbp", None)] {
-        assert_eq!(
-            reading(&place, product),
-            Rereading {
-                position,
-                done: false
-            }
-        );
+        let Rereading {
+            position: at, done, ..
+        } = reading(&place, product);
+        assert_eq!((at, done), (position, false));
     }
     let unread = || {
         Reader::open(&place.root)

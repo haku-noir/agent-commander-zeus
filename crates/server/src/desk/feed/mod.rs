@@ -236,6 +236,10 @@ impl Feed {
 
     fn run(&mut self, rhythm: Rhythm, waking: &Receiver<()>) {
         let mut last: Option<Instant> = None;
+        // 読み終えられない値を続けて読んだ回数と、次に読む時刻
+        let mut late: Option<(u32, Instant)> = None;
+        let behind = self.reopener.behind.clone();
+        let behind = &behind[self.product as usize];
         loop {
             if self.ask_links() == Round::Over {
                 return;
@@ -252,7 +256,10 @@ impl Feed {
                 noticed.load(Ordering::Relaxed) && last.elapsed() >= AGAIN.min(rhythm.waiting)
                     || self.sent_due && last.elapsed() >= rhythm.waiting
             });
-            if due || unread || unsure || restored || self.has_no_position() {
+            let again = behind.load(Ordering::Relaxed)
+                && late.is_none_or(|(_, next)| Instant::now() >= next);
+            let all = due || unread || unsure || restored || self.has_no_position();
+            if all {
                 // 先に下ろす。読む間に気付いた分を、消さないように
                 noticed.store(false, Ordering::Relaxed);
                 let read = self.read();
@@ -271,6 +278,18 @@ impl Feed {
                     }
                 }
             }
+            // Turnの準備で間に合わなかった値は、だれも待っていなくても、終わるまで読む
+            if again && !all && self.values() == Round::Over {
+                return;
+            }
+            if !behind.load(Ordering::Relaxed) {
+                late = None;
+            } else if again || all {
+                let count = late.map_or(0, |(count, _)| count + 1);
+                let first = AGAIN.min(rhythm.waiting);
+                let wait = first.saturating_mul(1 << count.min(6)).min(LONGEST);
+                late = Some((count, Instant::now() + wait));
+            }
             // 画面が開いたことの合図はない。開いた画面には、この間隔までに気付く
             let mut wait = rhythm.viewing.min(rhythm.waiting);
             let next = self.tries.values().map(|(_, at)| *at).min();
@@ -279,7 +298,7 @@ impl Feed {
             } else if self.has_unsure() {
                 wait = wait.min(UNSURE);
             }
-            if let Some(next) = next {
+            for next in next.into_iter().chain(late.map(|(_, next)| next)) {
                 wait = wait.min(next.saturating_duration_since(Instant::now()));
             }
             match waking.recv_timeout(wait) {

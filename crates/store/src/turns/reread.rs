@@ -29,6 +29,8 @@ pub struct Rereading {
     pub position: Option<String>,
     /// 控えから戻した後に、読み終えていないか
     pub done: bool,
+    /// 最後に読み終えた時刻。一度も読み終えていなければ `None`
+    pub at: Option<String>,
 }
 
 /// 参照が指す対象。箇所（`#sec=…` など）は見ない。KBPの `resolve` は、渡された箇所を付けたまま、値のファイルに書く
@@ -89,18 +91,20 @@ pub(crate) fn spellings(conn: &Connection, reference: &str) -> Result<String, Tu
 impl Reader {
     /// 行がなければ、控えから戻したことがない
     pub fn rereading(&self, product: &str) -> Result<Rereading, TurnError> {
-        let sql = "SELECT position, generation IS (SELECT generation FROM meta) FROM feed_positions
+        let sql = "SELECT position, generation IS (SELECT generation FROM meta), updated_at FROM feed_positions
                    WHERE product = ?1 AND purpose = ?2";
         let mut find = self.conn.prepare_cached(sql)?;
         let found = find.query_row([product, VALUES], |row| {
             Ok(Rereading {
                 position: row.get(0)?,
                 done: row.get(1)?,
+                at: row.get(2)?,
             })
         });
         let none = Rereading {
             position: None,
             done: true,
+            at: None,
         };
         Ok(found.optional()?.unwrap_or(none))
     }
