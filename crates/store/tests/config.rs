@@ -4,7 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use acz_store::{ConfigError, Given, Origin, OsPlaces, Settings, locate, settings};
+use acz_store::{
+    ConfigError, DataRoot, Given, Held, Origin, OsPlaces, Settings, claim_cosmos, holds, locate,
+    settings,
+};
 use tempfile::TempDir;
 
 struct Scene {
@@ -337,4 +340,52 @@ fn doubtful_remote_settings_are_refused() {
         let error = s.settings(&text).expect_err(&text);
         assert!(matches!(error, ConfigError::Invalid(..)), "{text}: {error}");
     }
+}
+
+#[test]
+fn cosmos_toml_is_written_once_and_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    // Windowsの区切りと引用符を含む名前も、読み戻せる
+    let root = DataRoot::new(dir.path().join("架空の 'data'")).unwrap();
+    claim_cosmos(&config, &root).unwrap();
+    let written = fs::read_to_string(config.join("cosmos.toml")).unwrap();
+    claim_cosmos(&config, &root).unwrap();
+    let other = DataRoot::new(dir.path().join("other")).unwrap();
+    let refused = claim_cosmos(&config, &other).unwrap_err();
+    assert!(matches!(refused, ConfigError::OtherPlace(_)), "{refused}");
+    assert_eq!(
+        fs::read_to_string(config.join("cosmos.toml")).unwrap(),
+        written
+    );
+    assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
+    let given = Given {
+        config_environment: Some(config.clone()),
+        ..Given::default()
+    };
+    assert_eq!(locate(&given).unwrap().data.at, root);
+
+    // 読めないものは、直さない
+    fs::write(config.join("cosmos.toml"), "data_root = ").unwrap();
+    assert!(claim_cosmos(&config, &root).is_err());
+    assert_eq!(
+        fs::read_to_string(config.join("cosmos.toml")).unwrap(),
+        "data_root = "
+    );
+}
+
+#[test]
+fn a_place_that_had_a_database_is_told_apart_from_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = DataRoot::new(dir.path().to_owned()).unwrap();
+    let sky = dir.path().join("main/sky");
+    assert_eq!(holds(&root).unwrap(), Held::Nothing);
+    // 鍵や、空のフォルダだけなら、まだ何もない
+    fs::create_dir_all(sky.join("backup")).unwrap();
+    fs::write(sky.join("lock"), "").unwrap();
+    assert_eq!(holds(&root).unwrap(), Held::Nothing);
+    fs::write(sky.join("backup/one"), "x").unwrap();
+    assert_eq!(holds(&root).unwrap(), Held::Remains);
+    fs::write(sky.join("acz.sqlite3-wal"), "x").unwrap();
+    assert_eq!(holds(&root).unwrap(), Held::Database);
 }
