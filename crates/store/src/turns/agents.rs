@@ -21,7 +21,7 @@ use super::with::{self, Letter, With};
 use super::worktrees::holder;
 use super::{Answer, Ask, Checked, Fresh, Once, Standing, TurnError, save_step};
 use crate::db::{Reader, WriteTx, Writer};
-use crate::{Applied, Operation, Ulid};
+use crate::{AiValue, Applied, Operation, Ulid};
 
 /// 依頼か返信に付ける、WMHのTask。渡す前に、相手から読む
 #[derive(Debug, Clone)]
@@ -332,7 +332,7 @@ impl Writer {
                 ..new.clone()
             };
             let with = written(tx, Rule::M1, me, request, None)?;
-            let (to, mut items) = make_thread(tx, new, Some(me), check)?;
+            let (to, mut items) = make_thread(tx, new, Some(me), &AiValue::open(), check)?;
             let by = Chooser::Agent(me);
             actors::choose(tx, to, BindScene::AgentStarts, by, choosing)?;
             let mut fresh = Fresh::new(tx);
