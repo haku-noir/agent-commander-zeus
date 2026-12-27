@@ -230,7 +230,12 @@ impl House {
     /// OSの決まった場所を、一時フォルダの中にする。指定を忘れた試験が、利用者の本物を読み書きしないように。
     fn keep_away(&self, command: &mut Command) {
         for name in PLACES {
-            command.env(name, self.at("home").join(name));
+            // 家は `home` そのもの。試験が、そこに `.gitconfig` を置く
+            let at = match name {
+                "HOME" | "USERPROFILE" => self.at("home"),
+                _ => self.at("home").join(name),
+            };
+            command.env(name, at);
         }
     }
 
