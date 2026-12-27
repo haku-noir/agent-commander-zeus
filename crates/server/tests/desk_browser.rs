@@ -1561,6 +1561,40 @@ fn acz_56_workspaces_are_managed_on_the_screen() {
         (&json!("private"), &json!("listed")),
         "{copy}"
     );
+
+    // 調べた後で設定が変わったら、見せていない緩め方をしないように、止まる
+    give(
+        &mut edge,
+        json!({ "repositories": [
+            { "path": at("home/copy"), "push_policy": "confirm" },
+            { "path": at("home/plain") },
+        ] }),
+    );
+    edge.see("pushの方針が「決めたブランチとタグだけ」から");
+    let now = || {
+        let all = house.get("/api/v1/repositories");
+        let mut found = all["repositories"].as_array().unwrap().iter();
+        found
+            .find(|one| one["id"] == copy["repository"])
+            .unwrap()
+            .clone()
+    };
+    let before = now();
+    let body = json!({ "operation": new_operation(), "push_policy": "deny",
+        "generation": house.get("/api/v1/state")["generation"],
+        "seen": { "audience": before["audience"], "push_policy": before["push_policy"], "push_refs": before["push_refs"] } });
+    let path = format!("/api/v1/repositories/{}", before["id"].as_str().unwrap());
+    let told = house.change("PATCH", &path, &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    edge.press("確かめて登録する（2件）");
+    asked(&mut edge);
+    edge.press("登録する");
+    closed(&mut edge);
+    edge.see("途中で止まりました。済んだもの 0件");
+    edge.see("調べた後で、このリポジトリの設定が変わった");
+    edge.see("残ったもの 1件");
+    assert_eq!(now()["push_policy"], "deny");
+
     edge.width(390);
     edge.see("一覧のファイルから");
     assert_clean(&house, &edge);
