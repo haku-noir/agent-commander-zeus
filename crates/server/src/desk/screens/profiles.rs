@@ -44,6 +44,16 @@ pub(super) fn router() -> Router<Hub> {
         .route("/api/v1/rules", get(rules_now))
 }
 
+/// `acz setup` が呼ぶ、同じ処理の口
+pub(super) fn terminal() -> Router<Hub> {
+    Router::new()
+        .route("/terminal/v1/setup/profiles", get(list))
+        .route(
+            "/terminal/v1/setup/profiles/{profile}",
+            axum::routing::patch(change),
+        )
+}
+
 // ── Profile ──
 
 #[derive(Deserialize)]

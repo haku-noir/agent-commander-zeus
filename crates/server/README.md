@@ -34,6 +34,7 @@
 | `POST /terminal/v1/links` | `sky/local.key`（準備の状態では、設定のフォルダの `setup.key`） | 60秒の間に一度だけ使えるリンクを作る。`acz open` が呼ぶ |
 | `POST /terminal/v1/redact` | `sky/local.key` | 秘密を消す。`acz redact` が呼ぶ。終わるまで返らない。本文に消す文字列が入るので、読めない本文のわけを返さない |
 | `POST /terminal/v1/data` | `sky/local.key` | 控えを作る、確かめる、書き出す。`acz backup` と `acz export` が、サーバーが鍵を持っているときに呼ぶ。終わるまで返らないが、写す間も会話は続けられる |
+| `/terminal/v1/setup` とその下（`data`、`products…`、`providers`、`profiles…`、`state`、`workspaces`） | `sky/local.key`（準備の状態では `setup.key` で、`setup` と `setup/data` だけ） | `acz setup` が呼ぶ。渡すものと答えは、画面の口の `/api/v1/setup`、`/api/v1/setup/data`、`/api/v1/products…` などと同じ |
 | `POST /api/v1/browsers` | なし | リンクの符号か8桁の番号（`code`）と名前（`name`）を渡し、ブラウザの鍵を受け取る。違う、切れた、使われた番号は、同じ文で断る |
 | `POST /agent/v1/push/list`、`offer` | 会話の鍵 | `git-remote-acz` が呼ぶ |
 
@@ -167,7 +168,7 @@
 
 ### 準備の状態
 
-データがまだない間は、画面のファイル、`POST /terminal/v1/links`、`POST /api/v1/browsers`、`GET /api/v1/setup`、`GET /api/v1/folders`、`POST /api/v1/setup/data` だけに答える。Tailscaleの口は開かない。ほかの `/api/` は、鍵がなければ 401、あれば 409 `setup_needed`。
+データがまだない間は、画面のファイル、`POST /terminal/v1/links`、`POST /api/v1/browsers`、`GET /api/v1/setup`、`GET /api/v1/folders`、`POST /api/v1/setup/data`、`GET /terminal/v1/setup`、`POST /terminal/v1/setup/data` だけに答える。Tailscaleの口は開かない。ほかの `/api/` は、鍵がなければ 401、あれば 409 `setup_needed`。
 
 `POST /api/v1/setup/data` は、`path`（書かなければ今の場所）にデータを作り、`path` を返す。同じ口の番号のまま、ふつうの状態に移る。同期するフォルダに見える所は、`needs` に `accept_synced` を入れて 409 で断るので、`accept_synced: true` を付けて送り直す。相対の場所、`..` のある場所、ネットワークの場所、Gitのリポジトリの中は 400。指定されている場所（`fixed`）とは別の `path` も 400。控えや添付が残っていてDBだけがない所は 409。
 

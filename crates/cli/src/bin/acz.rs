@@ -3,11 +3,13 @@
 use std::process::ExitCode;
 
 use acz_cli::{
-    asks, backup, fault, letters, note, now, read, redact, terminal, threads, version, workspaces,
+    asks, backup, fault, letters, note, now, read, redact, setup, terminal, threads, version,
+    workspaces,
 };
 
 const USAGE: &str = "使い方:
   acz open [--data <データの根元>] [--print]   画面を開く。--print なら、リンクだけを出す
+  acz setup [--data <データの根元>] …          初めの設定を、端末で行う
   acz version [--space main] [--json]          版を答える
   acz resolve <参照>...                        参照を開く
   acz thread read <会話の参照>                 発言を読む
@@ -54,6 +56,7 @@ fn run(args: &[String]) -> ExitCode {
     let first = args.split_first();
     match first.map(|(command, rest)| (command.as_str(), rest)) {
         Some(("open", rest)) => terminal::open(rest),
+        Some(("setup", rest)) => setup::run(rest),
         Some(("help" | "--help" | "-h", _)) => {
             println!("{USAGE}");
             ExitCode::SUCCESS

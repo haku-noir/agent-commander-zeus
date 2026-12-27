@@ -4,10 +4,17 @@ use axum::Router;
 use axum::routing::get;
 use serde_json::{Value, json};
 
+use acz_cli::setup::SETUP_PATH;
+
 use crate::desk::http::{Hub, Json, Screen};
 
 pub(super) fn router() -> Router<Hub> {
     Router::new().route("/api/v1/setup", get(show))
+}
+
+/// `acz setup` が呼ぶ、同じ処理の口
+pub(super) fn terminal() -> Router<Hub> {
+    Router::new().route(SETUP_PATH, get(show))
 }
 
 async fn show(screen: Screen) -> Json<Value> {

@@ -93,6 +93,7 @@ pub fn local(hub: Hub, web: Arc<Web>) -> Router {
         .merge(now::router());
     let more = more.merge(open::terminal()).merge(redact::router());
     let more = more.merge(data::router());
+    let more = more.merge(screens::terminal(hub.clone()));
     let guard = middleware::from_fn(guard::local_guard);
     screen_router(&hub, web, more)
         .layer(guard)
@@ -221,7 +222,17 @@ impl FromRequestParts<Hub> for Terminal {
     }
 }
 
-/// 覚えたブラウザからの呼び出し。[`known_screen`] を通ったものだけが取り出せる。
+/// 端末から呼んだ画面の処理の、ブラウザの番号の代わり
+const TERMINAL: Ulid = Ulid::from_number(0);
+
+/// 端末の鍵で呼ぶ、画面と同じ処理。
+pub async fn known_terminal(terminal: Terminal, mut request: Request, next: Next) -> Response {
+    let (desk, browser) = (terminal.0, TERMINAL);
+    request.extensions_mut().insert(Screen { desk, browser });
+    next.run(request).await
+}
+
+/// 覚えたブラウザからの呼び出し。[`known_screen`] か [`known_terminal`] を通ったものだけが取り出せる。
 #[derive(Clone)]
 pub struct Screen {
     pub desk: Arc<Desk>,
@@ -231,7 +242,10 @@ pub struct Screen {
 impl Screen {
     /// 操作の記録に残す、呼んだ人。
     pub fn caller(&self) -> String {
-        format!("acz:browser/{}", self.browser)
+        match self.browser == TERMINAL {
+            true => "acz:terminal".into(),
+            false => format!("acz:browser/{}", self.browser),
+        }
     }
 }
 

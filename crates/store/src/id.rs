@@ -22,7 +22,7 @@ impl Ulid {
         (self.0 >> RANDOM_BITS) as u64
     }
 
-    pub fn from_number(number: u128) -> Self {
+    pub const fn from_number(number: u128) -> Self {
         Self(number)
     }
 }

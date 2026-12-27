@@ -20,6 +20,11 @@ pub(super) fn router() -> Router<Hub> {
     Router::new().route("/api/v1/workspaces", get(list).post(add))
 }
 
+/// `acz setup` が呼ぶ、同じ処理の口
+pub(super) fn terminal() -> Router<Hub> {
+    Router::new().route("/terminal/v1/setup/workspaces", get(list))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Which {

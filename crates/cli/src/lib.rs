@@ -7,6 +7,7 @@
 //! - `acz workspace create`、`use`：エージェントが、worktreeを作る、移る（`workspaces`）。サーバーに頼む
 //! - `acz` の `ask`、`notify`：エージェントが、利用者に尋ねる、知らせる（`asks`）。
 //!   共通の部分は `ask`。
+//! - `acz setup`：利用者が、初めの設定を端末で行う（`setup`）。動いているサーバーを呼ぶ。
 //! - `acz redact`：利用者が、書いてしまった秘密を消す（`redact`）。サーバーの口も、同じ部品で答える。
 //! - `acz backup`、`export`：利用者が、控えを作り、戻し、書き出す（`backup`）。控えと書き出しの口も、同じ部品。
 //!   引数の読み方は `args`、返す形は `reply` に、一つずつ置く。
@@ -24,6 +25,7 @@ pub mod push;
 pub mod read;
 pub mod redact;
 mod reply;
+pub mod setup;
 pub mod terminal;
 pub mod threads;
 mod value_file;
