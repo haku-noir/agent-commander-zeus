@@ -5,6 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use acz_rules::{About, DeliveredKey, OpId, Recipient, Target};
 
+use super::rewind::operation_at;
 use super::*;
 use crate::stop::cut_at;
 use crate::{Arrival, Fed, FeedSave, Notice, Wait, Waiting, WaitsFound};
@@ -308,5 +309,55 @@ fn acz_23_what_arrives_from_outside_is_checked_before_it_is_sent() {
             ),
             (0, "0")
         );
+    }
+}
+
+/// 巻き戻して取り消したTurnにも、何を出したかを尋ねる。分かるまで催促せず、待っていた答えは、決まれば一度だけ届く
+#[test]
+fn what_a_rewound_turn_sent_out_is_still_asked_about_and_answered_once() {
+    for waits in [false, true] {
+        let (place, token) = b_is_answering();
+        link(&place, r#"["wmh"]"#);
+        let mut writer = place.open().unwrap();
+        complete(&mut writer, B, token);
+        say(&mut writer, B, "調べて");
+        let token = answering(&mut writer, B);
+        complete(&mut writer, B, token);
+        let seen = WaitsFound::default();
+        writer.asked_outside("wmh", B, TurnNo(1), &seen).unwrap();
+        writer.rewind(&operation_at(1), B, TurnNo(1), None).unwrap();
+        let reader = Reader::open(&place.root).unwrap();
+        assert_eq!(reader.to_ask_outside("wmh").unwrap(), [(B, TurnNo(2))]);
+        let reminded = "SELECT count(*) FROM turn_inputs WHERE kind = 'reminder'";
+        writer.tend().unwrap();
+        assert_eq!(place.one(reminded), "0", "まだ尋ねていない");
+
+        let waiting = found(Q, &[B], Waiting::Open);
+        let asked = if waits { &waiting } else { &seen };
+        writer.asked_outside("wmh", B, TurnNo(2), asked).unwrap();
+        writer.tend().unwrap();
+        assert_eq!(place.one(reminded), if waits { "0" } else { "1" });
+        if !waits {
+            continue;
+        }
+        let ruling = Arrival {
+            key: key(1, Recipient::Thread(B)),
+            to: B,
+            body: "確定".into(),
+            value: crate::Checked::default(),
+        };
+        let save = FeedSave {
+            seats: reader.listening(&BTreeSet::new()).unwrap().seats,
+            waits: found(Q, &[B], Waiting::Over).waits,
+            arrivals: vec![ruling],
+            user_only: vec![],
+            position: Some("g:10".into()),
+            ..save(&place)
+        };
+        for _ in 0..2 {
+            assert!(matches!(writer.feed(&save).unwrap(), Fed::Done(_)));
+        }
+        let arrived = "SELECT group_concat(body) FROM turn_inputs WHERE kind = 'wmh'";
+        assert_eq!(place.one(arrived), "確定");
     }
 }

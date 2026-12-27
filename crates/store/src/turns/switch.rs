@@ -30,12 +30,15 @@ use crate::{AiValue, Applied, Operation, StoreError, clearances, digest};
 const SOURCES: usize = 10;
 const FILES: usize = 100;
 
-/// 送れない元になった、渡したものか、ほかの会話から届いたもの
+/// 送れない元になった、渡したもの、エージェントが開いたもの、ほかの会話から届いたもの
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SwitchSource {
     pub turn: u64,
-    /// 渡したものの題。届いたものなら、書いた会話の題
+    /// 渡したものか開いたものの題。届いたものなら、書いた会話の題
     pub title: String,
+    /// 渡したものでなく、エージェントが道具で開いたもの
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opened: bool,
     /// 届いたものの種類（`request`、`question`、`reply`、`notice`）。渡したものにはない
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -415,10 +418,11 @@ fn sources(
         SwitchSource {
             turn,
             title: title.unwrap_or_else(|| unnamed.into()),
+            opened: false,
             kind: Some(kind),
         }
     });
-    let sql = "SELECT turn, title, enforced_ai FROM given_items
+    let sql = "SELECT turn, title, enforced_ai, how = 'opened' FROM given_items
                WHERE thread_id = ?1 AND how <> 'omitted' AND title IS NOT NULL
                AND enforced_ai IS NOT NULL ORDER BY turn, position";
     let found = rows(conn, sql, [me], |row| {
@@ -426,15 +430,17 @@ fn sources(
             row.get::<_, i64>(0)?.cast_unsigned(),
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
+            row.get::<_, bool>(3)?,
         ))
     })?;
     let denied = |value: &str| !value.parse().is_ok_and(|value: AiValue| value.allows(to));
     let found = found
         .into_iter()
-        .filter(|(turn, _, value)| blocked.contains(turn) && denied(value))
-        .map(|(turn, title, _)| SwitchSource {
+        .filter(|(turn, _, value, _)| blocked.contains(turn) && denied(value))
+        .map(|(turn, title, _, opened)| SwitchSource {
             turn,
             title,
+            opened,
             kind: None,
         });
     let mut found: Vec<_> = letters.chain(found).collect();

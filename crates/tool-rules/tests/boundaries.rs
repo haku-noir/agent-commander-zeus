@@ -371,13 +371,18 @@ fn the_threads_own_folders_inside_guarded_data_stay_usable() {
     let fx = Fixture::new();
     let (scratch, attachments) = (
         fx.data.join("scratch").join("me"),
-        fx.data.join("attachments").join("me"),
+        fx.data.join("attachments"),
     );
     for dir in [&scratch, &attachments, &fx.data.join("scratch/other")] {
         fs::create_dir_all(dir).unwrap();
     }
+    // 添付のファイルは、フォルダではなく、一つずつ名指しで許す。
+    let (given, others) = (attachments.join("given.txt"), attachments.join("other.txt"));
+    for file in [&given, &others] {
+        fs::write(file, "a").unwrap();
+    }
     let mut ctx = fx.ctx().with_scratch_root(&scratch);
-    ctx.attachments_root = Some(attachments.clone());
+    ctx.read_only_files = vec![given.clone()];
     ctx.home_root = Some(fx.data.parent().unwrap().to_owned());
     let shell = |command: &str| {
         ToolRuleEngine::default().evaluate(
@@ -401,7 +406,13 @@ fn the_threads_own_folders_inside_guarded_data_stay_usable() {
     for op in [FileOp::Read, FileOp::Search, FileOp::Write, FileOp::Delete] {
         assert!(file(op, &scratch.join("a.sqlite3")).is_allowed(), "{op:?}");
     }
-    assert!(file(FileOp::Read, &attachments.join("a.png")).is_allowed());
+    for op in [FileOp::Read, FileOp::Search] {
+        assert!(file(op, &given).is_allowed(), "{op:?}");
+    }
+    for op in [FileOp::Write, FileOp::Delete] {
+        assert_data_denied(&file(op, &given), "読むだけのファイル");
+    }
+    assert_data_denied(&file(FileOp::Read, &others), "名指ししていない添付");
     for command in [
         format!("echo x > {mine}/note.txt && cat {mine}/note.txt"),
         "cat > $ACZ_SCRATCH_DIR/a.py <<'E'\nprint(1)\nE\npython $ACZ_SCRATCH_DIR/a.py".into(),
@@ -409,7 +420,10 @@ fn the_threads_own_folders_inside_guarded_data_stay_usable() {
         format!("python -c \"open('{mine}/a.json')\""),
         format!("sqlite3 {mine}/probe.sqlite3 .tables"),
         format!("rg word {mine}"),
-        format!("cat {shown}/a.txt"),
+        format!("cat {shown}/given.txt"),
+        format!("rg word {shown}/given.txt"),
+        format!("cp {shown}/given.txt {mine}/copy.txt"),
+        format!("python read.py {shown}/given.txt"),
         "git status".into(),
     ] {
         let decision = shell(&command);
@@ -428,6 +442,22 @@ fn the_threads_own_folders_inside_guarded_data_stay_usable() {
         "Get-Content $env:USERPROFILE\\app-data\\a.txt".into(),
         "type %USERPROFILE%\\app-data\\a.txt".into(),
         "python -c \"import os; open(os.path.expanduser('~/app-data/a'))\"".into(),
+        // 名指ししていない添付と、許したファイルを変える操作。
+        format!("cat {shown}/other.txt"),
+        format!("cat {shown}/given.txt.bak"),
+        format!("echo x > {shown}/given.txt"),
+        format!("echo x >> {shown}/given.txt"),
+        format!("rm {shown}/given.txt"),
+        format!("mv {shown}/given.txt {mine}/taken.txt"),
+        format!("cp {mine}/note.txt {shown}/given.txt"),
+        format!("sed -i s/a/b/ {shown}/given.txt"),
+        format!("truncate -s 0 {shown}/given.txt"),
+        format!("ln {shown}/given.txt {mine}/hard.txt"),
+        format!("ren {shown}/given.txt taken.txt"),
+        format!("Move-Item {shown}/given.txt {mine}/taken.txt"),
+        format!("New-Item -ItemType HardLink -Path {mine}/hard.txt -Value {shown}/given.txt"),
+        format!("Set-Content -Path {shown}/given.txt -Value x"),
+        format!("Remove-Item {shown}/given.txt"),
     ] {
         assert_data_denied(&shell(&command), &command);
     }

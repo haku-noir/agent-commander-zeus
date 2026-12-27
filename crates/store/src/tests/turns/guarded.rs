@@ -9,14 +9,14 @@ const NO_AGY: &str = r#"{"all":"allow","except":{"agy":"deny"}}"#;
 const NEITHER: &str = r#"{"all":"allow","except":{"agy":"deny","codex":"deny"}}"#;
 const OPEN: &str = r#"{"all":"allow"}"#;
 
-fn place_of(path: &str, ai: &str) -> GuardedPlace {
+pub(super) fn place_of(path: &str, ai: &str) -> GuardedPlace {
     GuardedPlace {
         path: path.into(),
         ai: ai.parse().unwrap(),
     }
 }
 
-fn rule(place: &Place, path: &str, ai: &str) {
+pub(super) fn rule(place: &Place, path: &str, ai: &str) {
     let key = acz_os_platform::workspace_path_key(path);
     place.raw(&format!(
         "INSERT INTO path_rules VALUES ('{key}', '{path}', '{ai}', 'x')

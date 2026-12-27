@@ -792,6 +792,8 @@ impl ClaudeReader {
         let stopped = broken.is_some();
         let deny = no("応答が終わりました");
         let ended = |q: &Question<Door>| q.of.is_some() && q.of == name && !q.background;
+        // 中断を求めた直後に終わりが届いても、取り下げた問い合わせを先に伝える
+        drop_asks(out, std::mem::take(&mut self.given_up), &no(STOPPED));
         let gone = self.asks.refuse_where(ended, &deny);
         drop_asks(out, gone, &deny);
         self.running.clear();

@@ -9,6 +9,7 @@ mod backups;
 mod checks;
 mod diffs;
 mod folders;
+mod fork;
 mod given;
 mod notes;
 mod notices;
@@ -55,6 +56,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(backups::router())
         .merge(diffs::router())
         .merge(folders::router())
+        .merge(fork::router())
         .merge(settings::router())
         .merge(notices::router())
         .merge(places::router())

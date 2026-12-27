@@ -356,6 +356,17 @@ pub(crate) fn given_op(args: &Args<'_>) -> Result<Ulid, Refused> {
     }
 }
 
+/// 変える操作の操作ID。標準エラーに1行だけ告げ、返事にも入れるために `op` に残す。試すだけのときも同じ（製品間の約束の
+/// 3章）。`--op` で渡されていれば、中を見て断るより前に呼ぶ。もう告げてあれば、告げた番号を返す
+pub(crate) fn tell_op(args: &Args<'_>, op: &mut Option<Ulid>) -> Result<Ulid, Refused> {
+    if let Some(told) = *op {
+        return Ok(told);
+    }
+    let found = given_op(args)?;
+    eprintln!("op: {found}");
+    Ok(*op.insert(found))
+}
+
 fn new_op() -> Result<Ulid, &'static str> {
     let mut source = SystemSource;
     let random = source.random().map_err(|_| "乱数を取れない")?;

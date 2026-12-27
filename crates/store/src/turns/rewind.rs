@@ -351,11 +351,19 @@ struct Found {
     /// その依頼か質問を、初めに読んだTurn
     received: Option<i64>,
     resent: bool,
+    /// 指しているメッセージの宛先
+    to: Option<String>,
 }
 
 /// 取り消すTurnと、待ちのTurnの入力が、何を頼りに届いたか
 fn ties(conn: &Connection, who: ThreadId, turns: &str) -> Result<Vec<Tie>, TurnError> {
     let me = id(who.0);
+    // 分岐した会話には、分岐元が出したものも、同じ番号のTurnで写っている
+    let sql = "WITH RECURSIVE line (id) AS (VALUES (?1)
+                   UNION SELECT t.forked_from FROM threads AS t JOIN line ON t.id = line.id
+                       WHERE t.forked_from IS NOT NULL)
+               SELECT id FROM line";
+    let line: Vec<String> = rows(conn, sql, [&me], |row| row.get(0))?;
     let sql = "SELECT i.id, i.kind, m.from_thread, m.from_turn, m.stage = 'closed',
                    a.thread_id, a.turn,
                    (SELECT r.turn FROM turn_inputs AS r
@@ -363,7 +371,8 @@ fn ties(conn: &Connection, who: ThreadId, turns: &str) -> Result<Vec<Tie>, TurnE
                     WHERE r.message_id = i.message_id AND r.thread_id = ?1
                         AND r.kind IN ('request', 'question') AND t.answer_order IS NOT NULL
                     ORDER BY t.answer_order LIMIT 1),
-                   EXISTS (SELECT 1 FROM turn_inputs AS r WHERE r.resent_from = i.id)
+                   EXISTS (SELECT 1 FROM turn_inputs AS r WHERE r.resent_from = i.id),
+                   m.to_thread
                FROM turn_inputs AS i
                JOIN turns AS mine ON mine.thread_id = i.thread_id AND mine.number = i.turn
                LEFT JOIN messages AS m ON m.id = (SELECT iif(x.kind = 'reply', x.reply_to, x.id)
@@ -387,28 +396,33 @@ fn ties(conn: &Connection, who: ThreadId, turns: &str) -> Result<Vec<Tie>, TurnE
             },
             received: row.get(7)?,
             resent: row.get(8)?,
+            to: row.get(9)?,
         })
     })?;
-    found.iter().map(|one| tie(&me, one)).collect()
+    found.iter().map(|one| tie(&me, &line, one)).collect()
 }
 
-fn tie(me: &str, found: &Found) -> Result<Tie, TurnError> {
+fn tie(me: &str, line: &[String], found: &Found) -> Result<Tie, TurnError> {
     let turn = |no: i64| Since::Turn(TurnNo(no.cast_unsigned()));
     // 自分が出したもの。前の会話で出したものは、この会話より前
-    let mine = |from: &str, no: i64| if from == me { turn(no) } else { Since::Before };
+    let own = |from: &str| line.iter().any(|one| one == from);
+    let mine = |from: &str, no: i64| if own(from) { turn(no) } else { Since::Before };
     let received = || found.received.map_or(Since::Nothing, turn);
     let since = match (found.kind.as_str(), &found.sent, &found.asked) {
         // 問いへの答えと、pushの結果
         (_, _, Some((of, no))) => mine(of, *no),
         ("reply" | "silent" | "halted" | "undelivered", Some((from, no, _)), _) => mine(from, *no),
-        ("closed", Some((from, no, _)), _) if from == me => turn(*no),
+        ("closed", Some((from, no, _)), _) if own(from) => turn(*no),
         ("closed" | "withdrawn" | "reminder", _, _) => received(),
         _ => Since::Nothing,
     };
     Ok(Tie {
         input: InputId(number(&found.id)?),
         since,
-        open: found.sent.as_ref().is_some_and(|(_, _, closed)| !closed),
+        // 分岐で写った依頼と質問は、分岐元が受けたもので、この会話には届け直さない
+        open: found.sent.as_ref().is_some_and(|(_, _, closed)| !closed)
+            && (!matches!(found.kind.as_str(), "request" | "question")
+                || found.to.as_deref() == Some(me)),
         resent: found.resent,
     })
 }

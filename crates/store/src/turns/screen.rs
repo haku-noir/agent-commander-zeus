@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use acz_rules::{ThreadId, Turn, TurnNo};
+use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::names::{self, id};
@@ -154,6 +155,16 @@ pub struct InputRow {
     pub resent_from: Option<String>,
     pub withdrawn: bool,
     pub at: String,
+    pub attachments: Vec<InputFile>,
+}
+
+/// 入力に添えたファイル。中身は、添付を読む口で取る
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputFile {
+    pub id: String,
+    pub name: String,
+    pub media_type: String,
+    pub bytes: u64,
 }
 
 /// 会話の記録の一つ
@@ -517,13 +528,21 @@ impl Reader {
             turn.line = at.map(|at| at as u64 + 1);
         }
         let sql = "SELECT i.id, i.kind, ifnull(i.body, m.body), i.from_thread, i.steer_state,
-                       i.resent_from, i.withdrawn_at IS NOT NULL, i.created_at
+                       i.resent_from, i.withdrawn_at IS NOT NULL, i.created_at,
+                       (SELECT json_group_array(json_object('id', f.id, 'name', f.name,
+                                    'media_type', f.media_type, 'bytes', f.bytes))
+                        FROM json_each(i.attachments) AS a JOIN attachments AS f ON f.id = a.value)
                    FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
                    WHERE i.thread_id = ?1 AND i.turn = ?2 ORDER BY i.id";
         for turn in &mut found {
             let no = turn.number.cast_signed();
             turn.inputs = rows(&self.conn, sql, params![me, no], |row| {
+                let files: String = row.get(8)?;
+                let files = serde_json::from_str(&files).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(8, Type::Text, Box::new(error))
+                })?;
                 Ok(InputRow {
+                    attachments: files,
                     id: row.get(0)?,
                     kind: row.get(1)?,
                     body: row.get(2)?,

@@ -196,15 +196,16 @@ pub struct EvalContext {
     /// 強制削除を確認に回すブランチ。
     pub protected_branches: Vec<String>,
     /// 守るデータ領域。この中を直接読むことも書くことも、拒否する。
-    /// スレッド自身の一時ファイルと添付の置き場所は、この中にあっても除く。
+    /// スレッド自身の一時ファイルの置き場所と、読むだけを許すファイルは、この中にあっても除く。
     /// 今のプロバイダに送れない場所（`path_rules`）も、ここに入れる。
     pub data_roots: Vec<PathBuf>,
     /// 外へ出してはならないリポジトリ。どの承認モードでも、プロジェクトの上書きでも緩められない。
     pub no_push: NoPushList,
     /// スレッドの一時ファイルの置き場所。この中は、worktree の中と同じに扱う。
     pub scratch_root: Option<PathBuf>,
-    /// スレッドの添付の置き場所。
-    pub attachments_root: Option<PathBuf>,
+    /// データ領域の中で、読むことだけを許すファイル（会話の添付）。フォルダではなく、一つずつ名指しする。
+    /// 書く、消す、移す、別の名前を付けるのは、拒否する。
+    pub read_only_files: Vec<PathBuf>,
     /// `git push` を、送る直前に仲介役が受けるか。受けるなら、普通のpushは実行の段階で尋ねない。
     pub push_broker: bool,
     /// ACZがエージェントのプロセスに渡したもの。`None` なら、3製品の規則を使わない。
@@ -224,7 +225,7 @@ impl EvalContext {
             data_roots: Vec::new(),
             no_push: NoPushList::default(),
             scratch_root: None,
-            attachments_root: None,
+            read_only_files: Vec::new(),
             push_broker: false,
             given: None,
             settings: Vec::new(),

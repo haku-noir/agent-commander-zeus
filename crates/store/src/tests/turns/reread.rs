@@ -322,3 +322,28 @@ fn acz_24_a_value_is_refused_only_for_the_turns_that_hold_the_unsure_one() {
     writer.reread_to("kbp", None, true, Some(&[]), &[]).unwrap();
     assert_eq!(status(index), all_ok);
 }
+
+/// 分岐して写した会話も、元のTurnが確かめ直せていない間は止まる。写す前に確かめ終えたTurnだけなら、止まらない
+#[test]
+fn acz_24_a_fork_of_a_held_talk_is_held_too() {
+    let place = talk();
+    place.raw(r#"INSERT INTO settings VALUES ('linked_products', '["wmh"]', 'x')"#);
+    let mut writer = place.open().unwrap();
+    let own = format!("{DOC}@1");
+    for turn in 1..=2 {
+        say(&mut writer, A, "進めて");
+        let token = answering(&mut writer, A);
+        if turn == 2 {
+            let open = Some(super::values::OPEN);
+            super::values::add(&mut writer, A, 2, vec![super::values::opened(&own, open)]);
+        }
+        complete(&mut writer, A, token);
+    }
+    let [early, whole] = [Some(1), None].map(|at| super::fork::fork(&mut writer, A, at).unwrap());
+    writer
+        .reread_to("wmh", Some("g:3"), true, Some(&[own]), &[])
+        .unwrap();
+    let reader = Reader::open(&place.root).unwrap();
+    let held = [A, whole, early].map(|who| reader.unsure_in(who).unwrap().len());
+    assert_eq!(held, [1, 1, 0]);
+}

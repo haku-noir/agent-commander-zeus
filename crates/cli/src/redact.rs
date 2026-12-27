@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::ENV_TOKEN;
 use crate::args::Args;
-use crate::ask::{Warning, given_op, knows_space, symbol};
+use crate::ask::{Warning, knows_space, symbol, tell_op};
 use crate::backup::Missing;
 use crate::reply::{Denied, SPACE, denied, done, no_more};
 use crate::terminal::{Refused, Unanswered, places, post};
@@ -485,10 +485,11 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
     Some(show(&args, op, answer))
 }
 
-/// `op` には、分かったところで操作IDを入れる。断るときにも返すため。
+/// `op` には、操作IDを告げたら入れる。断るときにも返すため。
 fn asked(args: &Args<'_>, op: &mut Option<Ulid>) -> Result<Reply, Refused> {
-    let given = args.value("--op").map(|_| given_op(args)).transpose()?;
-    *op = given;
+    if args.value("--op").is_some() {
+        tell_op(args, op)?;
+    }
     if !knows_space(args) {
         let say = "領域は `main` だけを扱う";
         return Err(Refused("unsupported", say.into()));
@@ -533,11 +534,7 @@ fn asked(args: &Args<'_>, op: &mut Option<Ulid>) -> Result<Reply, Refused> {
     let count = args.value("--count").map(str::parse).transpose();
     let count = count.map_err(|_| invalid("`--count` は、数字で書く"))?;
     let word = read_word()?;
-    let op = *op.insert(match given {
-        Some(op) => op,
-        None => given_op(args)?,
-    });
-    eprintln!("op: {op}");
+    let op = tell_op(args, op)?;
     let ask = Ask {
         operation: op.to_string(),
         word,

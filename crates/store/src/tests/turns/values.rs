@@ -324,12 +324,17 @@ fn values_and_given_items_are_written_in_one_place() {
     let expected = [
         // 問い。答えが受け継ぐ値の元（尋ねた所）は、ここで決める
         "?3, 'ask': turns/asks.rs",
+        // 分岐。元のTurnを指す1件を足してから、元の行を写す。値は `of_reference` で決め、Turnの値にも合わせる
+        "INTO given_items: turns/fork.rs",
+        "INTO given_items: turns/fork.rs",
         "INTO given_items: turns/with.rs",
         // 待ちのTurnにだけ足す
         "INTO turn_inputs: reapply.rs",
         "INTO turn_inputs: reapply.rs",
         // 控えから戻して巻き戻しを当て直すとき。新しい待ちのTurnにだけ足す
         "INTO turn_inputs: reapply.rs",
+        // 分岐。終わったTurnの入力を、値ごと写す
+        "INTO turn_inputs: turns/fork.rs",
         "INTO turn_inputs: turns/save.rs",
         "INTO turn_inputs: turns/save.rs",
         "UPDATE turns SET ai: values.rs",

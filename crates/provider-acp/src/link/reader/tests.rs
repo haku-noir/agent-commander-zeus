@@ -359,6 +359,15 @@ fn an_interrupt_takes_back_the_questions() {
         talk.reader.interrupt(talk.now),
         Err(Unwritten::NotAnswering)
     );
+    // 取り下げを伝える前に終わりが届いても、取り下げが先。二度は伝えない。
+    let (mut talk, id) = Talk::sent();
+    talk.hear(&[ask("6", "c4", once())]);
+    talk.reader.interrupt(talk.now).unwrap();
+    assert_eq!(
+        talk.steps(&[end(id, "cancelled", None)]),
+        ["ask-gone", "broken U1 Interrupted"]
+    );
+    assert!(talk.reader.give_up_asks().signals.is_empty());
     // 結果が来なければ、止める。
     let (mut talk, _) = Talk::sent();
     talk.reader.interrupt(talk.now).unwrap();

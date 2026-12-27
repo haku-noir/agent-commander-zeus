@@ -313,6 +313,24 @@ fn who_may_ask_and_when() {
         let got = acz(&world, &[args, &["--dry-run"]].concat());
         assert_eq!(got.error(), ("unsupported".into(), 2), "{args:?}");
     }
+    // 操作IDは、試すだけのときも、省いたときも告げて、返事に入れる。渡されていれば、断るときも同じ
+    let told = |got: &Said| {
+        let op = got.json()["op"].as_str().map(str::to_owned);
+        let lines = op.iter().map(|op| format!("op: {op}\n"));
+        assert_eq!(got.err, lines.collect::<String>(), "{}", got.out);
+        op
+    };
+    let tried = [all[3], &["--dry-run"]].concat();
+    let made = told(&acz(&world, &tried)).expect("番号を作る");
+    assert_ne!(told(&acz(&world, &tried)), Some(made));
+    let given = [&tried[..], &["--op", BACK]].concat();
+    assert_eq!(told(&acz(&world, &given)).as_deref(), Some(BACK));
+    for (args, op) in [(&tried, None), (&given, Some(BACK))] {
+        let args = [&args[..], &["--json"]].concat();
+        let got = run(&world, &[("ACZ_FOR", "ai:claude")], &args);
+        assert_eq!(got.error(), ("needs_person".into(), 1));
+        assert_eq!(told(&got).as_deref(), op);
+    }
     // 足りない項目は、名前を挙げる
     let short: [(&[&str], &str); 7] = [
         (&["backup", "create"], "as"),

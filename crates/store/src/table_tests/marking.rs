@@ -50,6 +50,11 @@ const LEFT: &[(&str, &str, &str)] = &[
     ),
     ("口は、確定するときに閉じている", "erase_gate", "id blocker"),
     (
+        "口は、確定するときに閉じている",
+        "fork_gate",
+        "id thread_id blocker",
+    ),
+    (
         "会話の設定と、つながり。戻すと、どの会話も止まる",
         "threads",
         "id title workspace_id profile_id provider model effort started_by forked_from forked_turn continued_by left_out created_at archived_at",

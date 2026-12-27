@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use acz_os_platform::sync_dir;
 use acz_rules::ThreadId;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
 use crate::backup::{Files, broken_dbs};
@@ -36,6 +36,9 @@ const KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// 受け付ける形の `media_type` と拡張子
 type Form = (&'static str, &'static str);
+
+/// 文字の形が分からない文章。本文には入れず、名前とパスだけを渡し、エージェントが自分で読む
+const UNREAD: Form = ("application/x-unknown-text", "txt");
 
 /// 中身から形を決める。申告と名前は使わない。受け付けない形と、空は `None`
 fn form_of(bytes: &[u8]) -> Option<Form> {
@@ -67,6 +70,9 @@ fn form_of(bytes: &[u8]) -> Option<Form> {
         [b'P', b'K', 3, 4, ..] => return office(bytes),
         [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, ..] => return old_office(bytes),
         _ if !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok() => ("text/plain", "txt"),
+        // 先頭に印のあるUTF-16と、UTF-8でない文章（Shift_JISなど）
+        [0xff, 0xfe, ..] | [0xfe, 0xff, ..] => UNREAD,
+        _ if !bytes.contains(&0) => UNREAD,
         _ => return None,
     })
 }
@@ -262,7 +268,23 @@ pub struct Attachment {
     pub path: PathBuf,
 }
 
+/// どれも、この会話に上げた添付か。同じ番号が二つあれば、偽
+pub(crate) fn all_of(conn: &Connection, who: ThreadId, files: &[Ulid]) -> Result<bool, StoreError> {
+    let sql = "SELECT count(*) FROM attachments
+               WHERE thread_id = ?1 AND id IN (SELECT value FROM json_each(?2))";
+    let named: Vec<String> = files.iter().map(ToString::to_string).collect();
+    let thread = Ulid::from_number(who.0).to_string();
+    let params = params![thread, serde_json::json!(named).to_string()];
+    let found: i64 = conn.query_row(sql, params, |row| row.get(0))?;
+    Ok(usize::try_from(found) == Ok(files.len()))
+}
+
 impl Reader {
+    /// どれも、この会話に上げた添付か
+    pub fn has_attachments(&self, who: ThreadId, files: &[Ulid]) -> Result<bool, StoreError> {
+        all_of(&self.conn, who, files)
+    }
+
     /// 行と中身のファイルが、両方あるもの
     pub fn attachment(&self, root: &DataRoot, id: Ulid) -> Result<Option<Attachment>, StoreError> {
         let id = id.to_string();
@@ -457,8 +479,6 @@ mod tests {
         for bytes in [
             vec![],
             b"text\0with nul".to_vec(),
-            b"\xff\xfe\x41\0".to_vec(),
-            b"\x82\xa0\x82\xa2".to_vec(),
             b"MZ\x90\0\x03\0".to_vec(),
             mp4(b"heic"),
             zip("readme.txt\0"),
@@ -467,6 +487,14 @@ mod tests {
             b"\x1a\x45\xdf\xa3\x42\x82\x88matroska\0".to_vec(),
         ] {
             assert_eq!(kind(&bytes), None, "{bytes:?}");
+        }
+        // UTF-8でない文章は、本文に入れない形で受ける
+        for bytes in [
+            b"\x82\xa0,\x82\xa2\r\n".as_slice(),
+            b"\xff\xfe\x41\0",
+            b"\xfe\xff\0\x41",
+        ] {
+            assert_eq!(form_of(bytes), Some(UNREAD), "{bytes:?}");
         }
     }
 

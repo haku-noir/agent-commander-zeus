@@ -67,11 +67,11 @@ fn replace_name(text: &str, from: &str, to: &str) -> String {
 }
 
 impl<R: PathResolver> Locator<'_, R> {
-    /// スレッド自身の一時ファイルか添付の置き場所の中か。
-    fn own(&self, path: &Path) -> bool {
-        [&self.scratch, &self.attachments]
-            .into_iter()
-            .flatten()
+    /// スレッド自身の一時ファイルの置き場所の中か、読むことを許したファイルか。
+    pub(crate) fn own(&self, path: &Path) -> bool {
+        self.scratch
+            .iter()
+            .chain(&self.files)
             .any(|(dir, real)| is_within(dir, path) || is_within(real, path))
     }
 

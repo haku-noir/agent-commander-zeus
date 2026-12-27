@@ -202,3 +202,34 @@ fn half_uploaded_files_go_at_the_next_open() {
     drop(place.open().unwrap());
     assert_eq!(files(&place), [""; 0]);
 }
+
+/// 確かめた後に片付けや別の会話が割り込んでも、この会話にない添付を指す入力は、保存しない
+#[test]
+fn an_input_points_only_to_files_of_its_talk() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    let mine = add(&place, &mut writer, 1, A, "a.png", PNG).unwrap().id;
+    let theirs = add(&place, &mut writer, 2, B, "b.png", PNG).unwrap().id;
+    let unknown = Ulid::from_number(3);
+    for (files, fine) in [
+        (vec![theirs], false),
+        (vec![unknown], false),
+        (vec![mine, mine], false),
+        (vec![mine], true),
+    ] {
+        let input = Input::new(InputId(new_id(&mut writer)), Source::User);
+        let content = Content {
+            body: Some("見て".into()),
+            attachments: files.clone(),
+            ..Content::default()
+        };
+        let with = With {
+            input: Some(content),
+            ..With::default()
+        };
+        let duplicate = false;
+        let ask = Ask::Op(A, Op::Arrive { input, duplicate });
+        assert_eq!(run(&mut writer, ask, &with).is_ok(), fine, "{files:?}");
+    }
+    assert_eq!(place.one("SELECT count(*) FROM turn_inputs"), "1");
+}
