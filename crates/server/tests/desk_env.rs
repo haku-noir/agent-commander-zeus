@@ -1,11 +1,22 @@
 //! エージェントのプロセスに渡す環境変数（11章）。
 
+mod common;
+
+use acz_fake_provider::harness::Script;
 use acz_server::desk::env::{Withheld, pick};
+use common::live::{House, Kind};
 
 fn vars(all: &[(&str, &str)]) -> Vec<(String, String)> {
     all.iter()
         .map(|(n, v)| (n.to_string(), v.to_string()))
         .collect()
+}
+
+/// 試験の土台が、偽の `ssh` を置かない試験を、PCの外へ出さない。
+#[test]
+fn a_house_without_a_stand_in_cannot_reach_out_by_ssh() {
+    let house = House::empty(Kind::Claude, &Script::new(), "");
+    assert_eq!(house.git_setting("core.sshCommand"), "false");
 }
 
 #[test]

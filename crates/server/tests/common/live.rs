@@ -30,6 +30,9 @@ const PLACES: [&str; 6] = [
     "HOME",
     "USERPROFILE",
 ];
+/// 一時のホームに初めから置く `.gitconfig`。偽の `ssh` を置き忘れた試験が、本物の `ssh` でPCの外へ尋ねに行かないように、
+/// 必ず失敗するコマンドを指す。偽物を使う試験は、書き換える。
+const NO_SSH: &str = "[core]\n\tsshCommand = false\n";
 /// 必ず利用者に尋ねるコマンド。
 pub const ASKED: &str = "npm publish";
 
@@ -183,6 +186,7 @@ impl House {
         }
         git(&at("dst.git"), &["init", "-q", "--bare", "-b", "main"]);
         git(&at("work"), &["init", "-q", "-b", "main"]);
+        std::fs::write(at("home/.gitconfig"), NO_SSH).unwrap();
         std::fs::write(at("work/a.txt"), "一つ目").unwrap();
         git(&at("work"), &["add", "-A"]);
         git(&at("work"), &["commit", "-q", "-m", "x"]);
@@ -238,6 +242,24 @@ impl House {
             };
             command.env(name, place);
         }
+        // どちらも、ホームの `.gitconfig` より強い
+        command
+            .env_remove("GIT_SSH_COMMAND")
+            .env_remove("GIT_CONFIG_GLOBAL");
+    }
+
+    /// サーバーの下で動く `git` が、ホームの設定から読む値。
+    pub fn git_setting(&self, name: &str) -> String {
+        let mut command = Command::new("git");
+        command
+            .current_dir(self.at("work"))
+            .args(["config", "--global", "--get", name])
+            .stdin(Stdio::null());
+        self.keep_away(&mut command);
+        self.kept_away(&command);
+        configure_background(&mut command);
+        let out = command.output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
     /// 差し替わっていなければ、始めない。`keep_away` の後で、試験が足した環境変数も含めて見る。
