@@ -48,6 +48,7 @@ test("控えから戻した後の知らせは、すべきことと、値がい�
   assert.match(noticeText("restored_unread", { product: "kbp" }) ?? "", /^KBPの値/);
   assert.match(noticeText("restored_unsure", { product: "kbp", count: 1, refs: ["kbp:knowledge/1@1"] }) ?? "", /^KBPの1件.*kbp:knowledge\/1@1/);
   assert.match(noticeText("decision_not_made", { product: "wmh", ref: "wmh:task/1", state: "conflict" }) ?? "", /^wmh:task\/1.*決め直す/);
+  assert.match(noticeText("decision_not_made", { product: "wmh", what: "actor.retire", ref: "wmh:actor/1", state: "refused" }) ?? "", /活動の終わり.*保管は済んでいる/);
   assert.match(noticeText("decision_not_made", { product: "wmh", ref: "wmh:task/1", state: "missing" }) ?? "", /WMHが控えから戻った/);
   assert.match(noticeText("decision_not_made", { product: "kbp", ref: "kbp:proposal/1@1", state: "refused" }) ?? "", /KBPに断られた/);
   assert.match(noticeText("erased_unchecked", { thread: "x", unread: [{ product: "kbp", why: "混んでいる" }] }) ?? "", /KBP（混んでいる）.*残っているかも/);

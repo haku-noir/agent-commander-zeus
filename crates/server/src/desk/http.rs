@@ -506,6 +506,7 @@ impl From<ActorRefusal> for Refused {
             ActorRefusal::NotYours => Self::not_permitted(say),
             ActorRefusal::NoRegistrar
             | ActorRefusal::InUse
+            | ActorRefusal::Retired
             | ActorRefusal::AlreadyBound
             | ActorRefusal::Unsettled
             | ActorRefusal::NoActor

@@ -388,3 +388,34 @@ fn acz_29_a_decision_is_not_sent_into_a_restored_product() {
         );
     }
 }
+
+/// 保管するときに、担当を「活動の終わり」にできる。WMHが断っても、保管は済んだままで、断られたことを知らせる。担当のない会話
+/// では、尋ねない
+#[test]
+fn an_actor_is_retired_when_its_talk_is_archived() {
+    for (say, told) in [(made(LEAD, "retired"), "0"), (refuse("not_permitted"), "1")] {
+        let house = house(&json!({ "actor edit": say }), &json!({}));
+        let _live = house.start();
+        let path = house.thread("archive");
+        assert_eq!(house.get(&path)["retire"], json!(false));
+        let ask = |retire: bool| json!({ "operation": new_operation(), "letters": [], "inputs": [], "unrecorded": 0, "retire": retire });
+        let refused = house.change("POST", &path, &ask(true));
+        assert_eq!(refused.body["error"], json!("blocked"), "{refused:?}");
+        house.sql(&format!(
+            "INSERT INTO thread_actors (thread_id, actor, attached_at) SELECT id, '{LEAD}', 'x' FROM threads"
+        ));
+        assert_eq!(house.get(&path)["retire"], json!(true));
+        let done = house.change("POST", &path, &ask(true));
+        assert_eq!(done.status, 200, "{done:?}");
+        house.until("SELECT count(*) FROM outbox WHERE state = 'pending'", "0");
+        let (words, input) = sent(&house, "wmh", "actor edit").remove(0);
+        assert_eq!(
+            words[..7],
+            ["actor", "edit", LEAD, "--channel", "screen", "--as", USER]
+        );
+        assert_eq!(input, json!({ "state": "retired" }));
+        assert_eq!(house.one("SELECT count(archived_at) FROM threads"), "1");
+        let notices = "SELECT count(*) FROM notifications WHERE kind = 'decision_not_made' AND body ->> 'what' = 'actor.retire'";
+        assert_eq!(house.one(notices), told);
+    }
+}

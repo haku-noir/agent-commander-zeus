@@ -82,7 +82,7 @@ pub use actors::{
 pub use agents::LetterTask;
 pub(crate) use agents::related;
 use agents::relations as relations_of;
-pub use archive::{ArchiveError, Leaving, OpenLetter, Seen};
+pub use archive::{ArchiveError, Leaving, OpenLetter, Retire, Seen};
 pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use decisions::{DecideError, Decided, DecisionRow, NewDecision, ToDecide};

@@ -94,6 +94,7 @@ export function noticeText(kind: string, body: unknown): string | null {
       return `${all.map((one) => `${PRODUCT(one.product ?? "")}（${one.why ?? "わけは分からない"}）`).join("、")}。その会話を元にした記録か、写した抜粋が残っているかもしれない。`;
     }
     case "decision_not_made":
+      if (text("what") === "actor.retire") return `担当（${text("ref") ?? ""}）を「活動の終わり」にできなかった。会話の保管は済んでいる。WMHで見直す。`;
       return `${text("ref") ?? ""}。${({ conflict: "見た後に、内容が変わっていた。見直して、決め直す", missing: `結果が分からないまま、${PRODUCT(text("product"))}が控えから戻った。今の様子を見て、まだなら決め直す` } as Record<string, string>)[text("state") ?? ""] ?? `${PRODUCT(text("product"))}に断られた`}。`;
     case "ruling_hidden":
       return `${text("ref") ?? ""}。どのプロバイダにも送れないので、会話には渡さない。中身は、WMHかKBPで見る。送れるようにすると、届く。`;

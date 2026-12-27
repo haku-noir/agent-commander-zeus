@@ -18,7 +18,7 @@ use super::names::number;
 use super::read::rows;
 use super::reread::Object;
 use super::with::{self, Notice};
-use crate::db::{Reader, Writer};
+use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation, StoreError, Ulid};
 
 /// `outbox` のうち、判断の分。担当の登録は、会話を待たせるので、別に扱う
@@ -144,6 +144,36 @@ fn unsettled(conn: &Connection, new: &NewDecision<'_>) -> Result<Option<Ulid>, T
         .transpose()
 }
 
+/// 判断を、待ちとして残す。ほかの変更と、同じ保存で行える
+pub(super) fn insert(
+    tx: &mut WriteTx<'_>,
+    op: Ulid,
+    new: &NewDecision<'_>,
+) -> Result<(), DecideError> {
+    let by = user_actor(tx.conn())?.ok_or(DecideError::NoUser)?;
+    if let Some(op) = unsettled(tx.conn(), new)? {
+        return Err(DecideError::Unsettled(op));
+    }
+    let input = json!({ "what": new.what, "ref": new.reference, "expect": new.expect, "input": new.input,
+                       "position": new.position });
+    let row = params![
+        op.to_string(),
+        new.product,
+        new.command,
+        input.to_string(),
+        by,
+        tx.now()
+    ];
+    tx.conn()
+        .execute(
+            "INSERT INTO outbox (op_id, product, command, input, actor, state, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+            row,
+        )
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
 impl Writer {
     /// 判断を残す。送るのは、呼ぶ側
     pub fn decide(
@@ -152,27 +182,7 @@ impl Writer {
         new: &NewDecision<'_>,
     ) -> Result<Applied, DecideError> {
         self.apply(operation, |tx| {
-            let by = user_actor(tx.conn())?.ok_or(DecideError::NoUser)?;
-            if let Some(op) = unsettled(tx.conn(), new)? {
-                return Err(DecideError::Unsettled(op));
-            }
-            let input = json!({ "what": new.what, "ref": new.reference, "expect": new.expect, "input": new.input,
-                               "position": new.position });
-            let row = params![
-                operation.id.to_string(),
-                new.product,
-                new.command,
-                input.to_string(),
-                by,
-                tx.now()
-            ];
-            tx.conn()
-                .execute(
-                    "INSERT INTO outbox (op_id, product, command, input, actor, state, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
-                    row,
-                )
-                .map_err(StoreError::from)?;
+            insert(tx, operation.id, new)?;
             Ok(vec![])
         })
     }

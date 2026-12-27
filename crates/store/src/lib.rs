@@ -111,7 +111,7 @@ pub use turns::{
     TurnError, UNFIT, Unscanned, Usage, Watched, With,
 };
 pub use turns::{AboutTask, GivenTask, LetterTask, OpenTask, source_file, value_file};
-pub use turns::{ArchiveError, Leaving, OpenLetter, Seen};
+pub use turns::{ArchiveError, Leaving, OpenLetter, Retire, Seen};
 pub use turns::{
     Arrival, Fed, FeedSave, Gone, Listening, ToReread, Wait, Waiting, WaitsFound, known_actors,
     target_of, target_ref,

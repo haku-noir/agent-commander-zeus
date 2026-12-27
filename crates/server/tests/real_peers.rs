@@ -1043,6 +1043,18 @@ fn acz_29_decisions_from_the_screen_are_made_once_in_the_real_products() {
     assert_eq!(done["state"], json!("done"), "{done}");
     let shown = real.house.get(&format!("/api/v1/outside?ref={proposal}"));
     assert_eq!(shown["item"]["state"], json!("accepted"), "{shown}");
+
+    // 保管と一緒に、担当を「活動の終わり」にする
+    real.house.sql(&format!(
+        "INSERT INTO thread_actors (thread_id, actor, attached_at) SELECT id, '{agent}', 'x' FROM threads"
+    ));
+    let body = json!({ "letters": [], "inputs": [], "unrecorded": 0, "retire": true });
+    real.post(&real.house.thread("archive"), body);
+    let sent = "SELECT state FROM outbox WHERE command = 'actor edit'";
+    real.house.until(sent, "done");
+    let all = real.actors();
+    let ended = all.iter().find(|one| one["ref"] == agent.as_str());
+    assert_eq!(ended.unwrap()["state"], json!("retired"), "{all:?}");
 }
 
 /// 本物のKBPの変化を読み、画面で差し戻した変更案の判断が、待っている会話に一度だけ届く

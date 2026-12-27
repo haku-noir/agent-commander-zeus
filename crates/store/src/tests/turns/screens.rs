@@ -348,3 +348,38 @@ fn usage_of_many_responses_is_summed_within_a_second() {
         assert!(ms < 1000.0, "{ms}");
     }
 }
+
+/// 保管と一緒に、担当を「活動の終わり」にする操作を残す。保管が断られれば、残さない。その担当は、もう選べない
+#[test]
+fn an_actor_is_retired_together_with_the_archive() {
+    let place = super::actors::seated();
+    let mut writer = place.open().unwrap();
+    let actor = place.one("SELECT actor FROM thread_actors WHERE thread_id = printf('%026d', 1)");
+    let with = |writer: &mut Writer, n, seen: &Seen| {
+        let retire = crate::Retire {
+            position: Some("g:7".into()),
+        };
+        writer.archive_with(&request(n, "archive", nothing()), A, seen, Some(&retire))
+    };
+    let sent = "SELECT group_concat(command || (input ->> '$.ref') || (input ->> '$.position')) FROM outbox";
+    say(&mut writer, A, "まだ送っていない");
+    let refused = with(&mut writer, 1, &Seen::default());
+    assert!(matches!(refused, Err(ArchiveError::Grown)), "{refused:?}");
+    assert_eq!(place.one(sent), "なし");
+    let seen = seen_of(&place, A);
+    with(&mut writer, 1, &seen).unwrap();
+    assert_eq!(place.one(sent), format!("actor edit{actor}g:7"));
+    let free = || {
+        let all = Reader::open(&place.root).unwrap().free_actors().unwrap();
+        all.iter().any(|one| one.actor == actor)
+    };
+    assert!(!free());
+    // 断られたら、また選べる
+    let op = Reader::open(&place.root).unwrap().to_decide("wmh").unwrap()[0].op;
+    let refused = crate::Decided::Refused {
+        code: "blocked".into(),
+        message: "わけ".into(),
+    };
+    writer.decided(op, &refused, true).unwrap();
+    assert!(free());
+}
