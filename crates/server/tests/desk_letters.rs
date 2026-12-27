@@ -761,7 +761,7 @@ fn the_switch_check_names_the_talk_a_letter_came_from() {
         let path = format!("/api/v1/threads/{thread}/switch?provider=codex");
         pair.house.get(&path)["sources"].take()
     };
-    // 応答が別のわけで送れなくても、送れる返信は、元に挙げない
+    // 応答が別のわけで送れなくても、送れる返信は、元に挙げない。題のない、開いたものは、参照で示す
     let deny = r#"{"all":"allow","except":{"codex":"deny"}}"#;
     pair.house.sql(&format!(
         "UPDATE threads SET title = 'こちらの題' WHERE id = '{mine}';
@@ -769,7 +769,8 @@ fn the_switch_check_names_the_talk_a_letter_came_from() {
          SELECT '{mine}', 2, ifnull(max(position), 0) + 1, 'opened', 'wmh:task/1', '{deny}'
          FROM given_items WHERE thread_id = '{mine}' AND turn = 2"
     ));
-    assert_eq!(sources(&mine), json!([]));
+    let opened = json!({ "turn": 2, "title": "wmh:task/1", "opened": true });
+    assert_eq!(sources(&mine), json!([opened]));
 
     // こちらの最初の応答が、codexに送れないものを読んでいた
     pair.house.sql(&format!(
@@ -777,6 +778,6 @@ fn the_switch_check_names_the_talk_a_letter_came_from() {
     ));
     let request = json!([{ "turn": 1, "title": "こちらの題", "kind": "request" }]);
     assert_eq!(sources(&pair.peer), request);
-    let reply = json!([{ "turn": 2, "title": "相手の題", "kind": "reply" }]);
-    assert_eq!(sources(&mine), reply);
+    let reply = json!({ "turn": 2, "title": "相手の題", "kind": "reply" });
+    assert_eq!(sources(&mine), json!([reply, opened]));
 }
