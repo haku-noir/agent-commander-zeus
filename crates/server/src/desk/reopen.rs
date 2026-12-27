@@ -119,7 +119,6 @@ impl Reopener {
         if all.is_empty() {
             return Ok(done);
         }
-        let by = reader.automation_actor()?;
         let mut of: BTreeMap<&'static str, Vec<OutsideOrigin>> = BTreeMap::new();
         for one in all {
             // 旧い参照とGitの参照も、KBPが受ける
@@ -133,10 +132,15 @@ impl Reopener {
         for all in of.values_mut() {
             all.sort_by(|a, b| a.checked_at.cmp(&b.checked_at));
         }
+        // 名乗りは、製品で違う
+        let of = of.into_iter().map(|(name, all)| {
+            let by = reader.acting_automation(name)?;
+            Ok((name, all, by))
+        });
+        let of = of.collect::<Result<Vec<_>, TurnError>>()?;
         let found = std::thread::scope(|scope| {
-            let ask = |(name, all): (&'static str, Vec<OutsideOrigin>)| {
-                let by = by.as_deref();
-                scope.spawn(move || (name, self.look(name, all, by, until)))
+            let ask = |(name, all, by): (&'static str, Vec<OutsideOrigin>, Option<String>)| {
+                scope.spawn(move || (name, self.look(name, all, by.as_deref(), until)))
             };
             let all: Vec<_> = of.into_iter().map(ask).collect();
             let joined = all.into_iter().map(|one| one.join());

@@ -38,7 +38,7 @@ const UNASKED: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct Shared {
     /// `PATH`。先頭が、`git-remote-acz` と `acz` のフォルダ
-    path: String,
+    pub(super) path: String,
     /// pushを仲介役に受けさせる設定
     broker: Vec<(String, String)>,
 }
@@ -289,20 +289,37 @@ impl TalkScene {
         let named = self.read(|reader| handover::name_files(reader, &self.here.data, &mut before));
         named.map_err(PrepareError::Materials)?;
         if !before.unsendable.is_empty() || before.denied {
-            let what = match before.unsendable.is_empty() {
-                true => "この会話を",
-                false => "届いたものか、問いへの答えを",
+            // 送れないと分かったものと、確かめられないものを、分けて言う
+            let talk = before.unsendable.is_empty();
+            let known = match talk {
+                true => before.denied_known,
+                false => before.unsendable_known,
             };
             let why = match before.blocked_from {
-                Some(turn) if before.unsendable.is_empty() => format!(
-                    "この会話の Turn {} から後に、{provider} に送ってよいか確かめられない内容がある。\
-                     送る範囲を選び直すか、ほかのプロバイダに替える",
-                    turn.0
-                ),
-                _ => format!("{what}、{provider} に送ってよいか確かめられない"),
+                Some(turn) if talk => {
+                    let what = match known {
+                        true => "送れない",
+                        false => "送ってよいか確かめられない",
+                    };
+                    format!(
+                        "この会話の Turn {} から後に、{provider} に{what}内容がある。\
+                         送る範囲を選び直すか、ほかのプロバイダに替える",
+                        turn.0
+                    )
+                }
+                _ => match (talk, known) {
+                    (true, true) => format!("この会話は、{provider} に送れない設定になっている"),
+                    (true, false) => format!("この会話を、{provider} に送ってよいか確かめられない"),
+                    (false, true) => {
+                        format!("届いたものか、問いへの答えに、{provider} に送れないものがある")
+                    }
+                    (false, false) => format!(
+                        "届いたものか、問いへの答えを、{provider} に送ってよいか確かめられない"
+                    ),
+                },
             };
             let inputs = before.unsendable;
-            return Err(PrepareError::ConfirmSend { why, inputs });
+            return Err(PrepareError::ConfirmSend { why, inputs, known });
         }
         // CLIは、道具を使わなくても、作業フォルダの中を読む
         let guarded = self.read(|reader| reader.places_around(who));
@@ -313,6 +330,7 @@ impl TalkScene {
                     "作業フォルダが、{provider} に送らない場所の中にある。作業場所を移るか、ほかのプロバイダに替える"
                 ),
                 inputs: vec![],
+                known: true,
             });
         }
         let cwd = PathBuf::from(place);
@@ -452,8 +470,8 @@ impl TalkScene {
                 true => format!("この会話のTaskは、{provider} に送れない設定になっている"),
                 false => format!("この会話のTaskを、{provider} に送ってよいか確かめられない"),
             };
-            let inputs = vec![];
-            return Err(PrepareError::ConfirmSend { why, inputs });
+            let (inputs, known) = (vec![], work.forbidden);
+            return Err(PrepareError::ConfirmSend { why, inputs, known });
         }
         // 依頼の最初のTurnは、Taskを取得できるまで送らない（8章）
         let first = turn.inputs.iter().any(|input| input.kind == "request");

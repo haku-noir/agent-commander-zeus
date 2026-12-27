@@ -86,11 +86,13 @@ fn a_talk_is_led_on_the_screen_and_survives_a_restart() {
         // 開いたままの画面に、リンクを入れる
         enter(&house, &mut edge);
 
-        edge.press("作業場所");
+        // 作業場所がまだないので、初めの設定が先に出る
+        edge.see("初めの設定");
+        edge.press("4. 作業場所");
         edge.fill("フォルダの場所", &house.at("work").to_string_lossy());
         edge.press("作業場所を登録する");
         edge.see("リポジトリ ");
-        edge.press("会話");
+        edge.press("終わる");
         edge.press("新しい会話");
         edge.fill("プロバイダ", kind.name());
         edge.press("作る");
@@ -135,6 +137,37 @@ fn a_talk_is_led_on_the_screen_and_survives_a_restart() {
         }
         assert_clean(&house, &edge);
     });
+}
+
+/// データのないところから、画面で場所を決めて作り、初めの設定を後にする
+#[test]
+fn the_data_is_made_on_the_screen_and_the_setup_is_put_off() {
+    let Some(web) = web() else { return };
+    let mut house = House::empty(Kind::Claude, &Script::new(), "");
+    house.web = Some(web);
+    // 指定された根元は、フォルダがあるときだけ、そこに作る
+    std::fs::create_dir_all(house.root.path()).unwrap();
+    let data = house.root.path().to_string_lossy().into_owned();
+    let dist = house.web.clone().unwrap().to_string_lossy().into_owned();
+    let _live = house.started("待ち受け（準備）: ", || {
+        house.configure();
+        house.spawn_with(&["--data", &data, "--web", &dist], &[])
+    });
+    let mut edge = Edge::open();
+    let (code, link, said) = house.acz(&["open", "--print"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    edge.go(link.trim());
+    edge.see("データを置く場所");
+    edge.see("始めるときの指定");
+    edge.press("ここに作る");
+    edge.see("初めの設定");
+    edge.see("つながっている");
+    edge.press("あとで");
+    edge.see("会話を選ぶか、作ってください");
+    // 「あとで」は、このブラウザが覚える
+    edge.go(&format!("http://127.0.0.1:{}/", house.port()));
+    edge.see("会話を選ぶか、作ってください");
+    assert_eq!(edge.wrong, Vec::<String>::new());
 }
 
 /// どう終わっても、凍結のOSの設定を外してから捨てる。落ちたときは、サーバーの側の様子を見せる。
@@ -346,13 +379,13 @@ fn a_talk_is_led_by_keys_and_what_is_lost_is_told_first() {
         r#"INSERT INTO thread_holds (thread_id, reason, at) SELECT id, 'confirm_send', 'x' FROM threads;
         INSERT INTO notifications (id, kind, thread_id, body, at)
             SELECT '07000000000000000000000001', 'confirm_send', id,
-                '{"why":"この会話の Turn 2 から後に、codex に送ってよいか確かめられない内容がある。","inputs":[]}',
+                '{"why":"この会話の Turn 2 から後に、codex に送ってよいか確かめられない内容がある。","inputs":[],"known":false}',
                 '2030-01-01T00:00:00.000Z' FROM threads"#,
     );
     edge.go(&format!("http://127.0.0.1:{}/", house.port()));
     // 題は、最初の入力から付いている
     edge.press("一番");
-    edge.see("今のプロバイダに送れなくなった");
+    edge.see("今のプロバイダに送ってよいか確かめられない");
     edge.see("2番から後に");
     edge.press("送る範囲を選び直す");
     edge.wait("document.querySelector('dialog[open]')");
@@ -563,7 +596,7 @@ fn turns_that_cannot_be_sent_are_opened_and_picked() {
 
     edge.press("プロバイダを替える");
     edge.fill("替える先", "codex");
-    edge.see("2番から後に、Codexに送ってよいか確かめられない内容があります。");
+    edge.see("2番から後に、Codexに送れない内容があります。");
     edge.see("2番　渡した「取引先の一覧」");
     edge.see("1番までと、その時点の現在地だけで続ける（推奨）");
     edge.see("1番までの会話を、Codexに渡す。2番から後は、渡さない。");

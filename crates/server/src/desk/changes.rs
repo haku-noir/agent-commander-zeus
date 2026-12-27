@@ -61,6 +61,8 @@ pub enum Change {
     Repositories,
     /// 長くかかる仕事が始まったか、進んだか、終わった。
     Works,
+    /// 3製品から文字列を消す操作が、進んだか、終わった。
+    Erasures,
     Notices,
     Workspaces,
     /// Profileか、共通の指示。

@@ -99,10 +99,14 @@ test("止めている理由ごとに、次にできることを示す。外せ�
 });
 
 test("ある番から後が送れなくなったら、範囲を選び直すか、ほかに替える", () => {
-  const why = "この会話の Turn 9 から後に、claude に送ってよいか確かめられない内容がある。";
-  const found = banner(talk("a"), hold("confirm_send"), clock, { why, inputs: [] });
+  const why = "この会話の Turn 9 から後に、claude に送れない内容がある。";
+  const found = banner(talk("a"), hold("confirm_send"), clock, { why, inputs: [], known: true });
   assert.deepEqual([found.tone, found.title], ["you", "今のプロバイダに送れなくなった"]);
-  assert.match(found.detail, /^9番から後/);
+  assert.match(found.detail, /^9番から後.*送れない内容/);
+  // 確かめられないだけなら、送れないとは言わない
+  const unsure = banner(talk("a"), hold("confirm_send"), clock, { why, inputs: [], known: false });
+  assert.equal(unsure.title, "今のプロバイダに送ってよいか確かめられない");
+  assert.match(unsure.detail, /^9番から後.*確かめられない内容/);
   assert.deepEqual(found.actions.map((one) => one.do === "switch" && one.to), ["same", "other"]);
   // 番号が分からないときは、確かめ直すことも選べる
   assert.deepEqual(banner(talk("a"), hold("confirm_send"), clock, { why: "届いたものを送れない", inputs: [] }).actions.map((one) => one.do), ["switch", "switch", "release"]);

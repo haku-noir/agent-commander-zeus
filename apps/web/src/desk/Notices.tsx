@@ -4,7 +4,7 @@ import { go, pick, useView } from "./live.ts";
 import { bundles } from "./notices.ts";
 import { useAct } from "./parts.tsx";
 import type { Notice } from "./types.ts";
-import { clock, nameOf, noticeText, noticeWords } from "./words.ts";
+import { clock, nameOf, noticeText, noticeTitle } from "./words.ts";
 
 const SHOWN = 3;
 
@@ -17,7 +17,7 @@ export function Notices() {
     const text = noticeText(kind, body);
     return (
       <div className={seen ? "card seen" : "card"} key={id}>
-        <b>{noticeWords(kind)}</b>　<span className="muted">{clock(at)}</span>
+        <b>{noticeTitle(kind, body)}</b>　<span className="muted">{clock(at)}</span>
         {!seen && <button disabled={busy} onClick={() => read([id])}>読んだ</button>}
         {text && <pre>{text}</pre>}
       </div>

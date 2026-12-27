@@ -16,7 +16,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use acz_store::{DataRoot, Programs, Registration, Ulid};
+use acz_cli::redact::Word;
+use acz_store::{DataRoot, Programs, Registration, Secrets, Ulid};
 use serde_json::{Value, json};
 
 use super::actors::{Answer, Registry};
@@ -110,6 +111,21 @@ impl Failed {
             | Self::Unknown(why)
             | Self::NoData(why) => why,
             Self::Refused { message, .. } => message,
+        }
+    }
+
+    /// わけの中の、消す文字列を伏せる。
+    pub(super) fn masked(self, secrets: &Secrets) -> Self {
+        let hide = |why: String| secrets.masked(&why);
+        match self {
+            Self::NotCalled(why) => Self::NotCalled(hide(why)),
+            Self::OtherVersion(why) => Self::OtherVersion(hide(why)),
+            Self::Unknown(why) => Self::Unknown(hide(why)),
+            Self::NoData(why) => Self::NoData(hide(why)),
+            Self::Refused { code, message } => Self::Refused {
+                code,
+                message: hide(message),
+            },
         }
     }
 
@@ -260,7 +276,7 @@ impl Peers {
             input: None,
             until,
         };
-        let version = match run::run(&self.0.setup, product, &program, call) {
+        let version = match run::run(&self.0.setup, product, &program, call, None) {
             Ok(reply) => fits(product, reply.data["contract"].as_str(), &reply.data),
             Err(Failed::OtherVersion(why)) => Version::Other(why),
             Err(failed) => Version::Unknown(failed.why().into()),
@@ -298,6 +314,25 @@ impl Peers {
     /// 長くかかり得る操作（`init` など）を呼ぶ。`call.until` まで待つ。つなぐ前にも呼べる。版を確かめる時間の上限は、
     /// ほかの呼び出しと同じ。
     pub fn call_long(&self, product: Product, call: Call<'_>) -> Result<Reply, Failed> {
+        self.call_with(product, call, None)
+    }
+
+    /// 消す文字列を、標準入力だけで渡して呼ぶ（`redact --match -`）。引数にも、環境変数にも入れない。`call.input` は使えない。
+    pub fn call_secret(
+        &self,
+        product: Product,
+        call: Call<'_>,
+        secret: &Word,
+    ) -> Result<Reply, Failed> {
+        self.call_with(product, call, Some(secret))
+    }
+
+    fn call_with(
+        &self,
+        product: Product,
+        call: Call<'_>,
+        secret: Option<&Word>,
+    ) -> Result<Reply, Failed> {
         let soon = call.until.min(Instant::now() + self.0.setup.limit);
         match self.version(product, soon) {
             Version::Fits(_) => {}
@@ -306,7 +341,13 @@ impl Peers {
         }
         let program = self.0.program(product);
         let gone = || Failed::NotCalled(format!("{} の実行ファイルがなくなった", product.name()));
-        let done = run::run(&self.0.setup, product, &program.ok_or_else(gone)?, call);
+        let done = run::run(
+            &self.0.setup,
+            product,
+            &program.ok_or_else(gone)?,
+            call,
+            secret,
+        );
         if let Err(Failed::OtherVersion(_)) = &done {
             // 確かめた後に、入れ替わった
             *locked(&self.0.checked[product as usize]) = None;

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+pub mod about;
 pub mod harness;
 pub mod peer;
 mod script;
@@ -34,6 +35,9 @@ pub fn run(provider: Provider) {
     // agy の利用枠を読むための `usage` は、台本に関係なく同じ答えを返す。
     if provider == Provider::Acp && std::env::args().nth(1).as_deref() == Some("usage") {
         return script::print_usage();
+    }
+    if let Some(exit) = about::answer(provider) {
+        std::process::exit(exit);
     }
     // 場所を変えても、記録の置き場所が替わらないようにする
     let here = std::env::current_dir().map(|dir| dir.join(SCRIPT_FILE));

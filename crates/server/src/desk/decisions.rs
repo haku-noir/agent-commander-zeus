@@ -126,7 +126,7 @@ fn changes(
 impl Desk {
     /// 今の、相手の変化の位置。届かなければ、前に読み終えた位置
     pub(super) fn position_now(&self, product: Product) -> Result<Option<String>, TurnError> {
-        let by = self.read(|reader| reader.automation_actor())?;
+        let by = self.read(|reader| reader.acting_automation(product.name()))?;
         let peers = self.here.peers.as_ref();
         let now = peers.and_then(|peers| {
             let now = changes(peers, by.as_deref(), product, &["changes"]).ok()?;
@@ -146,7 +146,8 @@ fn is_watched(watched: &Watched, op: Ulid) -> bool {
 
 impl Calls {
     fn by(&self) -> Option<String> {
-        self.reader.automation_actor().ok().flatten()
+        let by = self.reader.acting_automation(self.product.name());
+        by.ok().flatten()
     }
 
     /// 判断を下した後に、相手が控えから戻ったか。`position` は、下したときの位置

@@ -668,6 +668,7 @@ fn each_reason_not_to_send_holds_the_talk() {
             PrepareError::ConfirmSend {
                 why: String::new(),
                 inputs: vec![],
+                known: false,
             },
             "confirm_send",
         ),

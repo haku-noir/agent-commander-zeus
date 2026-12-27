@@ -18,6 +18,7 @@ pub mod daily;
 mod data;
 mod decisions;
 pub mod env;
+mod erasures;
 pub mod feed;
 pub mod first;
 mod folders;
@@ -203,10 +204,13 @@ pub struct Desk {
     pub changes: Changes,
     pub daily: Daily,
     pub works: Works,
+    erasures: erasures::Erasures,
     /// 凍結で、会話の応答とCLIが終わるのを待つ上限。
     pub halting: Duration,
     /// 始めたときの様子。
     pub started: RestartKind,
+    /// プロバイダのCLIを確かめるときの、実行ファイルと `PATH`。
+    pub(crate) tools: screens::providers::Tools,
     /// 最後に使った時刻を、DBに書いた時。
     browsers: Mutex<HashMap<Ulid, Instant>>,
     /// 画面のために読む口。許可の判断と会話の準備は、それぞれ別の口を使う。
@@ -303,6 +307,7 @@ impl Desk {
             tickets: open::Codes::tickets(),
             numbers: open::Numbers::default(),
             works: Works::new(changes.clone()),
+            erasures: erasures::Erasures::default(),
             changes,
             daily,
             _sweeper: sweeper,
@@ -311,9 +316,14 @@ impl Desk {
                 process.stop_limit + process.keep_after_answer + process.exit_limit + OPENING
             },
             started: started.kind,
+            tools: screens::providers::Tools {
+                programs: settings.programs.clone(),
+                path: shared.path.clone(),
+            },
             browsers: Mutex::default(),
             reader,
         };
+        desk.tell_unfinished_erasures();
         Ok((desk, started))
     }
 

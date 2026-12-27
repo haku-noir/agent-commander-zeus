@@ -212,7 +212,7 @@ impl Reopener {
                 count,
             }),
         };
-        let by = reader.automation_actor()?;
+        let by = reader.acting_automation(name)?;
         let call = |words: &[&str]| {
             let call = Call {
                 words,
@@ -361,15 +361,17 @@ impl Reopener {
                 let runner = self.runner.get();
                 runner.and_then(|runner| runner.ask(|runner| runner.forget_prepared().is_ok()));
             }
+            // ACZが頼んで消したものなら、利用者はもう知っている。写しだけを消す
+            let op = item["op"].as_str().unwrap_or_default();
+            if reader.is_own_erasure(op)? {
+                continue;
+            }
             let (count, first) = (given.len(), given.into_iter().take(SHOWN));
             let first: Vec<Value> = first
                 .map(|(thread, turn)| json!(format!("acz:thread/{thread}#turn={turn}")))
                 .collect();
             let body = json!({ "ref": reference, "count": count, "turns": first });
-            let once = format!(
-                "{kind}:{reference}:{}",
-                item["op"].as_str().unwrap_or_default()
-            );
+            let once = format!("{kind}:{reference}:{op}");
             self.tell(&notice(kind, body, once));
         }
         Ok(())

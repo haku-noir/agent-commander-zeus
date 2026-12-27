@@ -159,6 +159,11 @@ pub(crate) const ERASED: &[(&str, &[&str], &[&str])] = &[
     ("unsure_refs", &["id"], &["ref"]),
     ("changes", &["seq"], &["source"]),
     ("erasures", &["op_id"], &["reason", "outside"]),
+    (
+        "erasures_elsewhere",
+        &["op_id", "product"],
+        &["reason", "result"],
+    ),
     ("browsers", &["id"], &["name"]),
     ("usage_records", &["id"], &["model"]),
     ("notifications", &["id"], &["body"]),

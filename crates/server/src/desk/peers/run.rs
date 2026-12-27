@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
+use acz_cli::redact::Word;
 use acz_os_platform::spawn_helper;
 use serde_json::Value;
 
@@ -62,9 +63,12 @@ pub(super) fn run(
     product: Product,
     program: &Program,
     call: Call<'_>,
+    secret: Option<&Word>,
 ) -> Result<Reply, Failed> {
     let name = product.name();
     let input = call.input.map(Value::to_string);
+    // 渡し終えたら、写しも上書きされる
+    let secret = secret.cloned();
     if Instant::now() >= call.until {
         return Err(Failed::NotCalled(format!(
             "{name} を呼ぶ時間が残っていない"
@@ -77,9 +81,11 @@ pub(super) fn run(
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     // 読まずに終わる相手に書くと、待たされることがある
     std::thread::spawn(move || {
-        if let (Some(mut stdin), Some(input)) = (stdin, input) {
-            let _ = stdin.write_all(input.as_bytes());
-        }
+        let Some(mut stdin) = stdin else {
+            return;
+        };
+        let given = input.as_deref().or(secret.as_ref().map(Word::text));
+        let _ = stdin.write_all(given.unwrap_or_default().as_bytes());
     });
     let (tell, told) = channel();
     std::thread::spawn(move || {

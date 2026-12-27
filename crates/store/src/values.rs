@@ -208,6 +208,18 @@ impl Computed {
         self.values.can_give(from, receiver, &Provider(to.into()))
     }
 
+    /// 依頼か返信が、確かめた値で送れないと分かっているか。確かめられないだけなら偽
+    pub(crate) fn forbids(&self, message: &str, receiver: ThreadId, to: &str) -> bool {
+        let Some(message) = self.messages.get(message) else {
+            return false;
+        };
+        let to = Provider(to.into());
+        let from = resolve(&self.upto, message.at, message.rows);
+        let task = message.task.as_ref().and_then(Kept::enforced);
+        self.values.can_give(from, receiver, &to) == CanGive::No
+            || task.is_some_and(|value| !value.allows(&to))
+    }
+
     /// 依頼か返信を、`receiver` の会話で、このプロバイダに渡してよいか。付いているTaskも見る
     pub(crate) fn can_give(&self, message: &str, receiver: ThreadId, to: &str) -> CanGive {
         let Some(message) = self.messages.get(message) else {
@@ -287,7 +299,7 @@ pub(crate) fn outside_denied(
     me: &str,
     turn: i64,
     provider: &str,
-) -> Result<Vec<String>, StoreError> {
+) -> Result<Vec<(String, bool)>, StoreError> {
     let sql =
         "SELECT id, source_ai, enforced_ai FROM turn_inputs WHERE thread_id = ?1 AND turn = ?2
                AND withdrawn_at IS NULL AND origin_ref NOT NULL ORDER BY id";
@@ -296,8 +308,9 @@ pub(crate) fn outside_denied(
     let provider = Provider(provider.into());
     let mut denied = vec![];
     while let Some(row) = rows.next()? {
-        if !kept(row, 1)?.usable().allows(&provider) {
-            denied.push(row.get(0)?);
+        let value = kept(row, 1)?;
+        if !value.usable().allows(&provider) {
+            denied.push((row.get(0)?, value.enforced().is_some()));
         }
     }
     Ok(denied)

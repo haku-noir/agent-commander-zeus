@@ -2,6 +2,8 @@
 //!
 //! 場所を渡したときだけ動く：
 //! `ACZ_TEST_WMH=<wmh> ACZ_TEST_KBP=<kbp> cargo test -p acz-server --test real_peers -- --ignored`
+//!
+//! `kbp_alone_` で始まる試験は、`kbp` だけで動く。
 
 mod common;
 
@@ -40,13 +42,23 @@ fn program(name: &str) -> PathBuf {
 
 impl Real {
     fn new() -> Self {
-        let (wmh, kbp) = (program("ACZ_TEST_WMH"), program("ACZ_TEST_KBP"));
+        Self::of(Some(program("ACZ_TEST_WMH")), program("ACZ_TEST_KBP"))
+    }
+
+    /// WMHを使わない利用者の形。
+    fn kbp_alone() -> Self {
+        Self::of(None, program("ACZ_TEST_KBP"))
+    }
+
+    fn of(wmh: Option<PathBuf>, kbp: PathBuf) -> Self {
         let mut house = House::new(Kind::Claude, &Script::new());
         let rest = std::fs::read_to_string(house.at("conf/rest.toml")).unwrap();
+        let line = |name: &str, path: &PathBuf| format!("{name} = '{}'\n", path.display());
+        let wmh_line = wmh.as_ref().map(|path| line("wmh", path));
         let set = format!(
-            "[programs]\nwmh = '{}'\nkbp = '{}'\n",
-            wmh.display(),
-            kbp.display()
+            "[programs]\n{}{}",
+            wmh_line.unwrap_or_default(),
+            line("kbp", &kbp)
         );
         let rest = rest.replace("[programs]\n", &set);
         // 混んだPCでも、準備の間に読み終えられるように。速さは、別に測る
@@ -65,7 +77,7 @@ impl Real {
                 .env
                 .push((name.into(), place.to_string_lossy().into_owned()));
         }
-        let (wmh, kbp) = (Some(wmh), Some(kbp));
+        let kbp = Some(kbp);
         let programs = Programs {
             wmh,
             kbp,
@@ -92,7 +104,9 @@ impl Real {
             command.env(format!("{ours}_DATA"), self.house.root.path());
             command.env(format!("{ours}_CONFIG"), self.house.at("conf"));
         }
-        let folder = self.programs.wmh.as_ref().unwrap().parent().unwrap();
+        // `kbp` は、`PATH` の `wmh` に尋ねる
+        let beside = self.programs.wmh.as_ref().or(program.as_ref());
+        let folder = beside.unwrap().parent().unwrap();
         let path = std::env::var_os("PATH").unwrap_or_default();
         let path = std::env::join_paths(
             [folder.into()]
@@ -1133,4 +1147,220 @@ fn a_ruling_in_the_real_kbp_reaches_the_waiting_talk() {
     assert_eq!(real.post("/api/v1/decisions", body)["state"], json!("done"));
     let arrived = "SELECT count(*) || max(body LIKE '%差し戻された%例が足りない%') FROM turn_inputs WHERE kind = 'kbp'";
     house.until(arrived, "11");
+}
+
+/// WMHなしでも、KBPで厳しくしたものは、次のTurnでcodexに渡らない。ACZを控えから戻した後も、KBPを読み直し終えて、
+/// 止まっている間に厳しくしたものを拾う
+#[test]
+#[ignore = "本物の kbp の場所が要る"]
+fn kbp_alone_what_was_closed_does_not_reach_codex() {
+    const NAME: &str = "架空の利用者";
+    let real = Real::kbp_alone();
+    let house = &real.house;
+    let run = |argv: &[&str]| json!({ "do": "run", "argv": argv });
+    let kind = Kind::Claude;
+    let script = kind.begin(Script::new().with(launch(1)));
+    let script = script
+        .with(run(&["kbp", "open", "<known.txt", "--json"]))
+        .with(text("秘密を引いた返答"))
+        .then("complete");
+    let script = Kind::Codex.begin(script.with(launch(2)));
+    house.set_script(&script.with(text("二番の返答")).then("complete"));
+    let live = house.start();
+    real.post("/api/v1/products/kbp/init", json!({ "user_name": NAME }));
+    real.post("/api/v1/products/kbp/link", json!({ "user_name": NAME }));
+
+    let person = format!("name:{NAME}");
+    let shared = ["--as", &person, "--for", "human"];
+    let new = json!({ "action": "new", "about": "変更", "reason": "理由", "kind": "知見", "support": "仮説",
+        "impact": "通常", "title": "渡せなくなる知識", "summary": "架空の要点", "applies_when": "架空の場面",
+        "exceptions": ["架空の例外"], "checked_scope": "架空の範囲", "body": "架空の本文",
+        "topics": ["写真"], "cues": ["写真"] });
+    let known = real.run(
+        "kbp",
+        &[&["proposal", "add", "--accept"], &shared[..]].concat(),
+        new,
+    );
+    let known = known["items"][1]["ref"].as_str().unwrap().to_owned();
+    std::fs::write(house.at("work/known.txt"), &known).unwrap();
+
+    let new = json!({ "workspace": house.one("SELECT id FROM workspaces"), "provider": "claude" });
+    let made = real.post("/api/v1/threads", new);
+    let thread = made["items"][0]["ref"].as_str().unwrap();
+    let thread = thread.rsplit('/').next().unwrap();
+    let inputs = format!("/api/v1/threads/{thread}/inputs");
+    real.post(&inputs, json!({ "text": "一番の依頼" }));
+    house.until(STATES, "completed");
+    let opened = house.one("SELECT group_concat(ref) FROM given_items WHERE how = 'opened'");
+    assert!(opened.contains(&known), "{opened}");
+    let own = [("ACZ_FOR", "human")];
+    let acz = |args: &[&str]| {
+        let args = [args, &["--json"]].concat();
+        let (code, out, err) = house.acz(&args, &own);
+        assert_eq!(code, Some(0), "{out}{err}");
+        serde_json::from_str::<Value>(&out).unwrap()["data"].clone()
+    };
+    let made = acz(&["backup", "create", "--op", &new_operation()]);
+
+    let hide = |ai: &str| {
+        let args = ["visibility", &known, "--ai", ai, "--reason", "架空のわけ"];
+        real.run("kbp", &[&args[..], &shared].concat(), Value::Null);
+    };
+    hide("allow,codex=deny");
+    let path = format!("/api/v1/threads/{thread}/switch");
+    let check = || house.get(&format!("{path}?provider=codex"));
+    let only = |seen: &Value| seen["blocked"] == json!([1]) && seen["unconfirmed"] == json!([]);
+    let seen = check();
+    assert!(only(&seen), "{seen}");
+    let value = format!("SELECT enforced_ai FROM given_items WHERE ref = '{known}'");
+    assert_eq!(house.one(&value), NO_CODEX);
+
+    live.kill();
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    // ACZが知らないうちに、もっと厳しくする
+    hide("allow,codex=deny,agy=deny");
+    acz(&["backup", "restore", made["backup"]["id"].as_str().unwrap()]);
+    let _live = house.start();
+    let read =
+        "SELECT group_concat((generation IS (SELECT generation FROM meta)) || (position IS NULL))
+                FROM feed_positions WHERE product = 'kbp' AND purpose = 'visibility'";
+    house.until(read, "10");
+    let neither = r#"{"all":"allow","except":{"agy":"deny","codex":"deny"}}"#;
+    house.until(&value, neither);
+
+    let seen = check();
+    assert!(only(&seen), "{seen}");
+    let body = json!({ "operation": new_operation(), "provider": "codex", "check": seen["check"],
+                       "answer": "cut" });
+    let told = house.change("POST", &path, &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    let before = house.records.of("stdin").len();
+    real.post(&inputs, json!({ "text": "二番の依頼" }));
+    // 控えから戻した会話は、利用者が再開するまで止まる
+    let release = json!({ "reason": "recovery", "peer": null });
+    real.post(&format!("/api/v1/threads/{thread}/release"), release);
+    house.until(STATES, "completed completed");
+    let got: String = house.records.of("stdin")[before..]
+        .iter()
+        .map(Value::to_string)
+        .collect();
+    assert!(got.contains("二番の依頼"), "{got}");
+    for words in ["秘密を引いた返答", "渡せなくなる知識", "架空の要点"] {
+        assert!(!got.contains(words), "{words}\n{got}");
+    }
+}
+
+/// 名前に `part` の入ったファイルを、読めるが、置き換えられないように持つ
+#[cfg(windows)]
+fn hold(folder: &std::path::Path, part: &str) -> Vec<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut held = vec![];
+    for file in std::fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_dir() {
+            held.extend(hold(&path, part));
+        } else if path.to_string_lossy().contains(part) {
+            let file = std::fs::File::options()
+                .read(true)
+                .share_mode(1)
+                .open(&path);
+            held.extend(file);
+        }
+    }
+    held
+}
+
+/// 本物のWMHとKBPと、ACZの会話から、同じ文字列を一度の操作で消す。使用中の控えがあれば残りとして示し、文字列を入れ直すと、
+/// 同じ操作IDで続きを終える
+#[cfg(windows)]
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn acz_46_a_word_is_erased_from_the_real_products() {
+    const KEY: &str = "hidden-word-77";
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let said = Kind::Claude
+        .begin(Script::new())
+        .with(text(&format!("鍵は {KEY} です")));
+    house.set_script(&said.then("complete"));
+    let _live = house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let shared = ["--as", &admin];
+    let new = json!({ "name": "索引", "kind": "automation" });
+    let index = real.made("wmh", &[&["actor", "add"], &shared[..]].concat(), new);
+    let data = house.root.path().to_string_lossy().into_owned();
+    let people = json!({ "admin": admin, "automation": index });
+    real.run("kbp", &["init", "--data", &data], people);
+    real.post("/api/v1/products/kbp/link", json!({}));
+    let doc = json!({ "title": "架空の文書", "summary": "要点", "body": format!("本文 {KEY}") });
+    real.made("wmh", &[&["doc", "add"], &shared[..]].concat(), doc);
+    let entry = json!({ "body": format!("投入 {KEY}") });
+    real.made("kbp", &[&["capture"], &shared[..]].concat(), entry);
+    for product in ["wmh", "kbp"] {
+        real.run(
+            product,
+            &[&["backup", "create"], &shared[..]].concat(),
+            Value::Null,
+        );
+    }
+    house.say("一番");
+    house.until(STATES, "completed");
+
+    let look = |of: Option<&str>| {
+        let told = house.change(
+            "POST",
+            "/api/v1/erasures/look",
+            &json!({ "word": KEY, "of": of }),
+        );
+        assert_eq!(told.status, 200, "{told:?}");
+        told.body
+    };
+    let seen = look(None);
+    let counts: Vec<_> = seen["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["count"].as_u64())
+        .collect();
+    assert_eq!(
+        (counts, &seen["whole"]),
+        (vec![Some(1); 3], &json!(true)),
+        "{seen}"
+    );
+    let states = "SELECT group_concat(product || ':' || state, ' ') FROM (SELECT * FROM erasures_elsewhere ORDER BY product = 'acz', product = 'kbp')";
+    let idle = || {
+        let end = Instant::now() + LIMIT;
+        while !house.get("/api/v1/erasures")["erasures"][0]["now"].is_null() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        house.get("/api/v1/erasures")["erasures"][0].clone()
+    };
+    let held = hold(&house.root.path().join("main/ocean/backups"), ".sqlite3");
+    assert!(!held.is_empty());
+    let body = json!({ "word": KEY, "seen": seen["seen"], "reason": "架空の鍵を貼った" });
+    let op = real.post("/api/v1/erasures", body)["op"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let one = idle();
+    assert_eq!(
+        house.one(states),
+        "wmh:done kbp:pending acz:done",
+        "{one:#}"
+    );
+    let left = &one["products"][1]["result"]["remaining"];
+    assert!(left.to_string().contains(".sqlite3"), "{one:#}");
+    drop(held);
+    let seen = look(Some(&op));
+    assert_eq!(seen["whole"], json!(false), "{seen:#}");
+    let body = json!({ "word": KEY, "seen": seen["seen"] });
+    let told = house.change("POST", &format!("/api/v1/erasures/{op}/resume"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    let one = idle();
+    assert_eq!(house.one(states), "wmh:done kbp:done acz:done", "{one:#}");
+    let seen = look(None);
+    let all = seen["products"].as_array().unwrap();
+    assert!(all.iter().all(|one| one["count"] == json!(0)), "{seen}");
 }

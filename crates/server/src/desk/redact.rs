@@ -17,10 +17,10 @@ pub fn router() -> Router<Hub> {
     Router::new().route(REDACT_PATH, post(redact))
 }
 
-struct ByRunner<'a> {
-    runner: &'a Runner,
+pub(super) struct ByRunner<'a> {
+    pub runner: &'a Runner,
     /// 途中で終えた。行われたか分からない。
-    stopped: bool,
+    pub stopped: bool,
 }
 
 impl ByRunner<'_> {

@@ -49,11 +49,17 @@ export const noticeWords = closed({
   round_trip: "往復が上限に達した", cycle: "依頼が、輪になって待っている", restored: "控えから戻した",
   provider_switched: "利用上限で、プロバイダを替えた", provider_not_switched: "利用上限の後、プロバイダを替えなかった",
   actor_refused: "担当の登録を断られた", actor_free: "担当を登録できた",
-  task_unchecked: "WMHのTaskを確かめ直せない", ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "待っている答えは、会話に届かない", decision_not_made: "下した判断が、行われなかった", erased_unchecked: "消した会話を元にした記録を、調べられなかった", erased_files_left: "消した会話の一時ファイルが、まだ残っている", decisions_lost: "送った判断が、相手の記録から消えた", actor_lost: "会話の担当が、WMHから消えた", ruling_hidden: "WMHかKBPで決まったことがあるが、会話には届けられない", ruling_vanished: "会話に届けた判断が、記録に残っていない", awaited_lost: "会話が待っていたものが、なくなっている", outside_lost: "前に開けた資料や知識が、失われた可能性がある",
+  task_unchecked: "WMHのTaskを確かめ直せない", ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "待っている答えは、会話に届かない", decision_not_made: "下した判断が、行われなかった", erased_unchecked: "消した会話を元にした記録を、調べられなかった", erased_files_left: "消した会話の一時ファイルが、まだ残っている", erasure_unfinished: "文字列を、まだ消し終えていない製品がある", decisions_lost: "送った判断が、相手の記録から消えた", actor_lost: "会話の担当が、WMHから消えた", ruling_hidden: "WMHかKBPで決まったことがあるが、会話には届けられない", ruling_vanished: "会話に届けた判断が、記録に残っていない", awaited_lost: "会話が待っていたものが、なくなっている", outside_lost: "前に開けた資料や知識が、失われた可能性がある",
   restored_unread: "控えから戻した後の確かめが終わるまで、会話を止めている", restored_unsure: "控えから戻した後に、確かめ直せないものがあるので、この会話を止めている", values_unconfirmed: "控えから戻した後に、確かめ直せない値がある", values_late: "公開範囲の変化を、送る前に確かめ直せなかった",
   source_redacted: "渡したものが、WMHかKBPで消された", source_lost: "渡したものの実体が失われた",
   backup_failed: "今日の控えを作れなかった", backup_unusable: "使えない控えがある（自動では消さない）", backup_broken: "壊れて移したDBが残っている（自動では消さない）",
 }, "お知らせ（この画面が知らない種類）");
+
+/** 知らせの見出し。送れないと分かって止めたときは、「確かめられない」と言わない。 */
+export function noticeTitle(kind: string, body: unknown): string {
+  const known = typeof body === "object" && body !== null && (body as { known?: unknown }).known === true;
+  return kind === "confirm_send" && known ? "送れないものがあるので、止めた" : noticeWords(kind);
+}
 
 export const providerName = closed({ claude: "Claude", codex: "Codex", agy: "agy" }, "決まっていない");
 
@@ -91,6 +97,10 @@ export function noticeText(kind: string, body: unknown): string | null {
       return `${PRODUCT(text("product"))}を控えから戻したため、${of.count ?? ""}件が残っていない。今の様子を見て、送り直すか、送らないかを決める。`;
     case "actor_lost":
       return `${text("actor") ?? ""}。WMHを控えから戻したため、残っていない。登録し直しても別の担当になるので、担当を替えて続ける。`;
+    case "erasure_unfinished": {
+      const left = Array.isArray(of.products) ? of.products.map((one) => (one?.product === "acz" ? "ACZ" : PRODUCT(one?.product))) : [];
+      return `${left.join("、")}。文字列は残していないので、もう一度入れて続ける。`;
+    }
     case "erased_files_left":
       return "使用中で、消せなかった。1時間ごとと、始めたときに、また消す。";
     case "erased_unchecked": {

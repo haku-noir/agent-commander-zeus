@@ -297,6 +297,13 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("GET", one("wrote")),
         ("GET", one("erase")),
         ("POST", one("erase")),
+        ("POST", "/api/v1/erasures/look".into()),
+        ("GET", "/api/v1/erasures".into()),
+        ("POST", "/api/v1/erasures".into()),
+        (
+            "POST",
+            "/api/v1/erasures/00000000000000000000000001/resume".into(),
+        ),
         ("GET", "/api/v1/decisions".into()),
         ("POST", "/api/v1/decisions".into()),
         (
@@ -415,6 +422,7 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", "/api/v1/products/wmh/init".into()),
         ("POST", "/api/v1/products/wmh/link".into()),
         ("POST", "/api/v1/products/wmh/unlink".into()),
+        ("GET", "/api/v1/providers".into()),
         ("GET", "/api/v1/allowed-addresses".into()),
         ("POST", "/api/v1/allowed-addresses".into()),
         ("POST", "/api/v1/allowed-addresses/remove".into()),

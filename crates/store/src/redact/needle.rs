@@ -55,6 +55,9 @@ struct Given {
     trimmed: bool,
 }
 
+/// 一部だけでも、もとの文字列が分かる長さ
+const PART: usize = 8;
+
 /// 使えない文字列
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("空白だけか、1文字の文字列は消せない")]
@@ -142,8 +145,30 @@ impl Secrets {
             .map(|one| std::str::from_utf8(one).expect("元は文字列"))
     }
 
+    /// `text` に、文字列か、その続いた一部（[`PART`] 文字）が入っているか。大文字と小文字、濁点などの書き方の違いも見る。
+    /// ほかへ渡す文に、混ざっていないかを確かめる
+    pub fn touches(&self, text: &str) -> bool {
+        let plain = |text: &str| -> Vec<char> {
+            text.nfc()
+                .flat_map(char::to_lowercase)
+                .filter(|one| *one != '\r')
+                .collect()
+        };
+        let text = plain(text);
+        self.texts().any(|word| {
+            let mut word = plain(word);
+            let part = word.len().min(PART);
+            let found = word
+                .windows(part)
+                .any(|part| text.windows(part.len()).any(|one| one == part));
+            word.fill('\0');
+            std::hint::black_box(word.as_slice());
+            found
+        })
+    }
+
     /// 件数を見たうえで選んでもらうほど、短いものがあるか
-    pub(crate) fn short(&self) -> bool {
+    pub fn short(&self) -> bool {
         let digits =
             |one: &str| one.len() < SHORT_DIGITS && one.bytes().all(|b| b.is_ascii_digit());
         self.texts()
@@ -411,7 +436,7 @@ impl Secrets {
     }
 
     /// 示してよい形。場所の名前に使う
-    pub(crate) fn masked(&self, text: &str) -> String {
+    pub fn masked(&self, text: &str) -> String {
         let mut all = self.erased(text, false).into_iter();
         all.next().unwrap_or_else(|| {
             if self.edits(text, false.into()).is_empty() {
@@ -698,6 +723,18 @@ mod tests {
 
     fn first(all: &[&str], text: &str, json: bool) -> String {
         secrets(all).erased(text, json).remove(0)
+    }
+
+    #[test]
+    fn a_part_of_the_word_is_found_in_a_reason() {
+        let word = secrets(&["Hidden-Word-77 が"]);
+        for text in ["hidden-word-77 が", "x HIDDEN-WO x", "en-word-7"] {
+            assert!(word.touches(text), "{text}");
+        }
+        assert!(!word.touches("hidden な文字列を貼った"));
+        // 濁点を、分けて書いても見つける。短い文字列は、全体が入っているときだけ
+        assert!(secrets(&["ガ1"]).touches("カ\u{3099}1"));
+        assert!(!secrets(&["abc"]).touches("ab c"));
     }
 
     #[test]

@@ -7,13 +7,15 @@ import { type Seen, loadSeen, read } from "./state.ts";
 import type { Approval, Event, Grant, Link, Notice, Place, Profile, Repository, Server, Talk, Turn, Work } from "./types.ts";
 
 export interface View {
-  /** 鍵がなければ `locked`。 */
-  phase: "opening" | "locked" | "open";
+  /** 鍵がなければ `locked`。データがまだなければ `setup`。 */
+  phase: "opening" | "locked" | "setup" | "open";
   why: string;
   /** 変化の知らせを受けている。 */
   joined: boolean;
   server: Server | null;
   places: Place[];
+  /** 作業場所の一覧を、一度は読んだ。 */
+  placed: boolean;
   profiles: Profile[];
   /** 覚えたブラウザが変わった回数。設定の一覧を読み直す */
   devices: number;
@@ -46,7 +48,7 @@ export type Page = "talks" | "permits" | "places" | "notices" | "settings";
 
 const nothingOpen = { turns: [], events: [], older: { turns: false, events: false }, writing: null };
 let view: View = {
-  phase: "opening", why: "", joined: false, server: null, places: [], profiles: [], devices: 0, repositories: [], talks: [], approvals: [],
+  phase: "opening", why: "", joined: false, server: null, places: [], placed: false, profiles: [], devices: 0, repositories: [], talks: [], approvals: [],
   grants: [], works: [], notices: [], unread: 0, seen: { since: "", talks: {} }, page: "talks", listed: false, picked: null, beat: 0, ...nothingOpen,
 };
 const listeners = new Set<() => void>();
@@ -107,7 +109,7 @@ function noted() {
   localStorage.setItem(SEEN, JSON.stringify(seen));
   set({ seen });
 }
-const readPlaces = reader(async () => set(await get<{ workspaces: Place[] }>("workspaces").then(({ workspaces }) => ({ places: workspaces }))));
+const readPlaces = reader(async () => set(await get<{ workspaces: Place[] }>("workspaces").then(({ workspaces }) => ({ places: workspaces, placed: true }))));
 const readRepositories = reader(async () => set(await get<Pick<View, "repositories">>("repositories")));
 const readWorks = reader(async () => set(await get<Pick<View, "works">>("works")));
 const readNotices = reader(async () => set(await get<Pick<View, "notices" | "unread">>("notices?limit=100")));
@@ -330,6 +332,8 @@ export async function start() {
     return lock((error as Error).message);
   }
   if (!hasKey()) return lock("");
+  // データがまだなければ、場所を決める画面だけを出す。聞けなければ、ふつうに開いて、つなぎ直す
+  if (await get<{ ready: boolean }>("setup").then(({ ready }) => !ready, () => false)) return set({ phase: "setup" });
   set({ phase: "open", seen: loadSeen(localStorage.getItem(SEEN), new Date().toISOString()) });
   localStorage.setItem(SEEN, JSON.stringify(view.seen));
   await join();

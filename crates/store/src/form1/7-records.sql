@@ -33,6 +33,31 @@ BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は変えられない'); END
 CREATE TRIGGER erasures_no_delete BEFORE DELETE ON erasures
 BEGIN SELECT RAISE(ABORT, 'erasures: 消した記録は消せない'); END;
 
+-- 同じ文字列を、WMH、KBP、ACZから消す操作の、製品ごとの様子。途中で落ちても、済んだものと残りを言うため。文字列も、その
+-- 照合値も書かない。続きには、利用者がもう一度文字列を渡す。waiting は、まだ呼んでいない。unknown は、呼ぶ前に書き、
+-- 答えが分かれば替える。changed と refused は、何も消していない。shown は、初めに見せた件数。見られなかった製品では空。
+-- result には、見つけた所、場所の名前、わけが入るので、後の消去で消す
+CREATE TABLE erasures_elsewhere (
+    op_id      TEXT NOT NULL CHECK (length(op_id) = 26),
+    product    TEXT NOT NULL CHECK (product IN ('wmh', 'kbp', 'acz')),
+    state      TEXT NOT NULL CHECK (state IN ('waiting', 'unknown', 'done', 'pending', 'changed', 'refused')),
+    shown      INTEGER CHECK (shown >= 0),
+    reason     TEXT NOT NULL,
+    result     TEXT CHECK (json_valid(result) AND json_type(result) = 'object'),
+    at         TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (op_id, product)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER erasures_elsewhere_no_update BEFORE UPDATE ON erasures_elsewhere
+WHEN (NEW.op_id, NEW.product, NEW.shown, NEW.at) IS NOT (OLD.op_id, OLD.product, OLD.shown, OLD.at)
+     OR (NEW.reason <> OLD.reason AND NOT EXISTS (SELECT 1 FROM erase_gate))
+     OR (OLD.state = 'done' AND NEW.state <> 'done')
+BEGIN SELECT RAISE(ABORT, 'erasures_elsewhere: 消した記録は変えられない'); END;
+
+CREATE TRIGGER erasures_elsewhere_no_delete BEFORE DELETE ON erasures_elsewhere
+BEGIN SELECT RAISE(ABORT, 'erasures_elsewhere: 消した記録は消せない'); END;
+
 -- 覚えたブラウザ。鍵そのものは置かず、照合値だけを持つ。外すと行を消す
 CREATE TABLE browsers (
     id           TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),

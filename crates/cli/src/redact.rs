@@ -44,11 +44,24 @@ const USAGE: &str = "使い方:
   --continues           途中で止まった消去を、同じ文字列で終える";
 
 /// 出してはいけない文章。捨てるときに、中身を上書きする。
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct Word(String);
 
 impl Word {
+    /// 標準入力で渡す形。終わりの改行は、探すときと同じに取り除く。
+    pub fn text(&self) -> &str {
+        self.0.trim_end_matches(['\r', '\n'])
+    }
+
+    /// 探す形。使えないなら、そのわけ。文字列は入れない。
+    pub fn secrets(&self) -> Result<Secrets, String> {
+        if self.0.len() > LONGEST {
+            return Err("消す文字列が長すぎる".into());
+        }
+        Secrets::new([self.0.clone()]).map_err(|plain| plain.to_string())
+    }
+
     /// 中身を渡す。受け取った側が、後の始末をする。
     fn take(mut self) -> String {
         std::mem::take(&mut self.0)
@@ -215,6 +228,26 @@ pub fn carry_out(ask: Ask, user: Option<&str>, eraser: &mut dyn Eraser) -> Reply
     }
 }
 
+/// 3製品から消すときの、ACZの分。ほかの製品の中を「調べていない」とは言わない。
+pub fn erase_own(wish: Wish, eraser: &mut dyn Eraser) -> Reply {
+    let counted = wish.shown.is_some();
+    let alone = |mut done: Redacted| {
+        let searched = match &mut done {
+            Redacted::Done(done) => Some(&mut done.searched),
+            Redacted::Nothing(searched) => Some(searched),
+            Redacted::Before(_) => None,
+        };
+        if let Some(searched) = searched {
+            (searched.wmh, searched.kbp) = (false, false);
+        }
+        done
+    };
+    match eraser.redact(wish) {
+        Ok((done, memory)) => erased(done.map(alone), &memory),
+        Err(why) => refusal(&why, counted),
+    }
+}
+
 /// 断った文。`counted` は、件数を渡してきた。
 fn refusal(why: &RedactError, counted: bool) -> Reply {
     let code = why.code();
@@ -363,7 +396,8 @@ impl Warnings {
     }
 }
 
-fn looked(look: &Look, memory: &Memory) -> Reply {
+/// 見つけた所。消す前に示す。
+pub fn looked(look: &Look, memory: &Memory) -> Reply {
     let mut warnings = Warnings::default();
     warnings.memory(memory);
     let others = look.other_attachments.iter().filter(|one| one.found);
