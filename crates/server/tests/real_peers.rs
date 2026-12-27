@@ -6,6 +6,10 @@
 //! `kbp_alone_` で始まる試験は、`kbp` だけで動く。
 
 mod common;
+// ここでは、ブラウザの操作の一部だけを使う
+#[allow(dead_code)]
+#[path = "common/edge.rs"]
+mod edge;
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -1529,4 +1533,93 @@ fn the_work_of_the_real_wmh_is_made_and_delegated_from_the_screen() {
         );
         assert!(past.to_string().contains(op), "{one} {past}");
     }
+}
+
+/// 本物のWMHとKBPを相手に、画面だけで、同じ文字列を消し、残った製品を続ける。文字列は、画面に残らない
+#[cfg(windows)]
+#[test]
+#[ignore = "本物の wmh と kbp の場所と、組み立てた画面と Edge が要る"]
+fn acz_46_a_word_is_erased_from_the_real_products_on_the_screen() {
+    const KEY: &str = "hidden-word-77";
+    let web = edge::web().expect("`apps/web` で `npm run build` を行い、Edgeを使えるようにする");
+    let mut real = Real::new();
+    real.house.web = Some(web);
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let said = Kind::Claude
+        .begin(Script::new())
+        .with(text(&format!("鍵は {KEY} です")));
+    house.set_script(&said.then("complete"));
+    let _live = house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let shared = ["--as", &admin];
+    let new = json!({ "name": "索引", "kind": "automation" });
+    let index = real.made("wmh", &[&["actor", "add"], &shared[..]].concat(), new);
+    let data = house.root.path().to_string_lossy().into_owned();
+    let people = json!({ "admin": admin, "automation": index });
+    real.run("kbp", &["init", "--data", &data], people);
+    real.post("/api/v1/products/kbp/link", json!({}));
+    let doc = json!({ "title": "架空の文書", "summary": "要点", "body": format!("本文 {KEY}") });
+    real.made("wmh", &[&["doc", "add"], &shared[..]].concat(), doc);
+    let entry = json!({ "body": format!("投入 {KEY}") });
+    real.made("kbp", &[&["capture"], &shared[..]].concat(), entry);
+    for product in ["wmh", "kbp"] {
+        let words = [&["backup", "create"], &shared[..]].concat();
+        real.run(product, &words, Value::Null);
+    }
+    house.say("一番");
+    house.until(STATES, "completed");
+
+    let (code, link, told) = house.acz(&["open", "--print"], &[]);
+    assert_eq!(code, Some(0), "{told}");
+    let mut edge = edge::Edge::open();
+    edge.width(1280);
+    edge.go(link.trim());
+    edge.see("つながっている");
+    let gone = format!(
+        "(() => [document.documentElement.outerHTML, ...[...document.querySelectorAll('input, textarea')].map((one) => one.value),
+            JSON.stringify(localStorage), location.href, document.title].every((one) => !one.includes('{KEY}')))()"
+    );
+    let held = hold(&house.root.path().join("main/ocean/backups"), ".sqlite3");
+    assert!(!held.is_empty());
+    edge.press("設定");
+    edge.press("秘密を消す…");
+    edge.fill("消す文字列", KEY);
+    edge.press("探す");
+    for words in [
+        "WMH：1件",
+        "KBP：1件",
+        "ACZ：1件",
+        "3製品の中には、ここに出ているほかにはありません",
+        "消えずに残るもの",
+    ] {
+        edge.see(words);
+    }
+    edge.fill("わけ", "架空の鍵を貼った");
+    edge.press("消す");
+    edge.see("済んでいない製品があります");
+    for words in [
+        "WMH：消しました",
+        "KBP：終わっていません",
+        ".sqlite3",
+        "ACZ：消しました",
+    ] {
+        edge.see(words);
+    }
+    edge.wait(&gone);
+    edge.press("閉じる");
+    drop(held);
+    edge.press("続きを消す…");
+    edge.fill("消す文字列", KEY);
+    edge.press("探す");
+    edge.see("初めに見せた件数：1件");
+    edge.press("続きを消す");
+    edge.see("消し終えました");
+    edge.wait(&gone);
+    edge.press("閉じる");
+    edge.miss("終わっていない消去");
+    let found = house.change("POST", "/api/v1/erasures/look", &json!({ "word": KEY }));
+    let all = found.body["products"].as_array().unwrap().clone();
+    assert!(all.iter().all(|one| one["count"] == json!(0)), "{found:?}");
+    assert!(edge.wrong.is_empty(), "{:?}", edge.wrong);
 }
