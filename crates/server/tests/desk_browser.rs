@@ -697,7 +697,8 @@ fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
     closed(&mut edge);
     // 送れないプロバイダは、選ぶ所に出さない
     let thread = house.one("SELECT id FROM threads");
-    let body = json!({ "operation": new_operation(), "ai": { "all": "allow", "except": { "codex": "deny" } } });
+    let body = json!({ "operation": new_operation(), "ai": { "all": "allow", "except": { "codex": "deny" } },
+                       "seen": { "all": "allow" } });
     let told = house.change("PUT", &format!("/api/v1/threads/{thread}/value"), &body);
     assert_eq!(told.status, 200, "{told:?}");
 
@@ -723,6 +724,20 @@ fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
     closed(&mut edge);
     edge.see("この会話の続きは");
     edge.see("残った入力 1件は、まだ続きの会話に送っていません");
+    // 狭い幅では、帯は1行。押すと全文とボタンが開く
+    let line = "続きがあります。残った入力1件";
+    edge.width(390);
+    edge.see(line);
+    edge.miss("まだ続きの会話に送っていません");
+    edge.miss("続きの会話を開く");
+    edge.press(line);
+    edge.see("まだ続きの会話に送っていません");
+    edge.see("続きの会話を開く");
+    edge.press(line);
+    edge.miss("まだ続きの会話に送っていません");
+    edge.width(1280);
+    edge.see("まだ続きの会話に送っていません");
+    edge.miss(line);
 
     // 前の会話で再開すると、残った入力はこの会話で送られる。先に示す
     edge.press("再開する");
@@ -734,7 +749,8 @@ fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
 
     // 前の会話の方が厳しくなっていれば、続きの会話を同じだけ厳しくしてから送る
     let strict = json!({ "all": "allow", "except": { "codex": "deny", "agy": "deny" } });
-    let body = json!({ "operation": new_operation(), "ai": strict });
+    let seen = json!({ "all": "allow", "except": { "codex": "deny" } });
+    let body = json!({ "operation": new_operation(), "ai": strict, "seen": seen });
     let told = house.change("PUT", &format!("/api/v1/threads/{thread}/value"), &body);
     assert_eq!(told.status, 200, "{told:?}");
     edge.press("残った入力 1件を、続きの会話に送る…");
@@ -810,5 +826,271 @@ fn a_permission_says_what_it_does_and_is_not_passed_by_accident() {
     edge.see("今、決めることはありません。");
     edge.press("会話");
     edge.see("終わり");
+    assert_clean(&house, &edge);
+}
+
+/// ACZ-27：送ってよい先は、何がどこへ送れるようになるかを出してから緩める。前に見た値のままでは、変えない
+#[test]
+fn acz_27_who_may_read_a_talk_is_changed_on_the_screen() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let script = kind.begin(Script::new().with(launch(1)));
+    let mut house = House::with(kind, &script.with(text("返答")).then("complete"), "");
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("題のない会話");
+    say(&mut edge, "一番");
+    edge.see("返答");
+    house.settle();
+    let own = "SELECT ai FROM threads";
+    let open = house.one(own);
+    let codex = "document.querySelectorAll('dialog input[type=checkbox]')[1]";
+
+    edge.press("送ってよい先を変える…");
+    asked(&mut edge);
+    edge.wait("document.querySelector('dialog button.main').disabled");
+    click(&mut edge, codex);
+    edge.see("厳しくすると");
+    edge.miss("送れるようになります");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one(own), open);
+    edge.press("送ってよい先を変える…");
+    click(&mut edge, codex);
+    edge.press("厳しくして変える");
+    closed(&mut edge);
+    let strict = house.one(own);
+    assert!(strict.contains("codex"), "{strict}");
+
+    // 緩める前に、何がどこへ送れるようになるかを出す
+    edge.press("送ってよい先を変える…");
+    click(&mut edge, codex);
+    edge.see("この会話の中身（応答1件と、待っている入力0件）が、次の応答からCodexにも送れるようになります");
+    // 開いている間に、ほかで変わった
+    let thread = house.one("SELECT id FROM threads");
+    let both = json!({ "all": "allow", "except": { "codex": "deny", "agy": "deny" } });
+    let seen = json!({ "all": "allow", "except": { "codex": "deny" } });
+    let body = json!({ "operation": new_operation(), "ai": both, "seen": seen });
+    let told = house.change("PUT", &format!("/api/v1/threads/{thread}/value"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    let both = house.one(own);
+    edge.press("緩めて変える");
+    edge.see("読み直す");
+    assert_eq!(house.one(own), both);
+    edge.press("読み直す");
+    click(&mut edge, codex);
+    edge.press("緩めて変える");
+    closed(&mut edge);
+    let left = house.one(own);
+    assert!(left.contains("agy") && !left.contains("codex"), "{left}");
+    assert_clean(&house, &edge);
+}
+
+/// ACZ-22：送らない場所を画面で足し、緩め、外す。重なる会話と、読めるようになるものを出してから行う
+#[test]
+fn acz_22_closed_places_are_managed_on_the_screen() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let script = kind.begin(Script::new().with(launch(1)));
+    let mut house = House::with(kind, &script.with(text("返答")).then("complete"), "");
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let work = acz_os_platform::real_place(&house.at("work")).unwrap();
+    let key = acz_os_platform::workspace_path_key(&work.to_string_lossy());
+    let at = work.display();
+    house.sql(&format!(
+        "UPDATE workspaces SET path = '{at}', path_key = '{key}'"
+    ));
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("設定");
+    edge.see("送らない場所");
+    edge.see("送らない場所は、まだありません");
+    let rules = "SELECT coalesce(group_concat(ai), '') FROM path_rules";
+    let box_of = |n: u32| format!("document.querySelectorAll('dialog input[type=checkbox]')[{n}]");
+
+    edge.fill("送らない場所", &work.join("sub").to_string_lossy());
+    edge.press("送らない場所を足す…");
+    asked(&mut edge);
+    edge.see("場所を含む");
+    edge.wait("document.querySelector('dialog button.main').disabled");
+    click(&mut edge, &box_of(1));
+    edge.see("登録する前に読んだ分には、効きません");
+    edge.miss("読めるようになります");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one(rules), "");
+
+    // 重なる会話も、同じだけ厳しくできる
+    edge.press("送らない場所を足す…");
+    click(&mut edge, &box_of(1));
+    click(&mut edge, &box_of(2));
+    edge.see("agyは、作業フォルダの中は尋ねずに読むので、止められません");
+    edge.press("この会話の「送ってよい先」も、同じだけ厳しくする");
+    edge.miss("この会話の「送ってよい先」も");
+    let own = house.one("SELECT ai FROM threads");
+    assert!(own.contains("codex") && own.contains("agy"), "{own}");
+    edge.press("送らない場所にする");
+    closed(&mut edge);
+    edge.see("送らない先：Codex、agy");
+    edge.miss("送らない場所は、まだありません");
+
+    // 緩める前に、何が読めるようになるかを出す。開いている間に、ほかで変われば、変えない
+    edge.press("直す");
+    click(&mut edge, &box_of(1));
+    edge.see("次の道具の呼び出しから、Codexがこの場所の中身を読めるようになります");
+    edge.see("もう読んだ会話の値は、緩みません");
+    house.sql(r#"UPDATE path_rules SET ai = '{"all":"deny"}'"#);
+    edge.press("緩めて変える");
+    edge.see("読み直す");
+    assert_eq!(house.one(rules), r#"{"all":"deny"}"#);
+    edge.press("読み直す");
+    edge.miss("読めるようになります");
+    click(&mut edge, &box_of(1));
+    edge.press("緩めて変える");
+    closed(&mut edge);
+    let left = house.one(rules);
+    // 全体の値は変えず、例外だけを変える
+    assert_eq!(left, r#"{"all":"deny","except":{"codex":"allow"}}"#);
+
+    edge.press("外す");
+    asked(&mut edge);
+    edge.see("Claude、agyがこの場所の中身を読めるようになります");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one(rules), left);
+    edge.press("外す");
+    asked(&mut edge);
+    edge.wait("!document.querySelector('dialog button.main').disabled");
+    click(&mut edge, "document.querySelector('dialog button.main')");
+    closed(&mut edge);
+    edge.see("送らない場所は、まだありません");
+    assert_eq!(house.one(rules), "");
+    assert_clean(&house, &edge);
+}
+
+/// ACZ-27：守りの設定は、緩める向きなら、何が起きるかを出してから変える
+#[test]
+fn acz_27_guard_settings_are_loosened_only_after_a_look() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let script = kind.begin(Script::new().with(launch(1)));
+    let mut house = House::with(kind, &script.with(text("返答")).then("complete"), "");
+    house.web = Some(web);
+    house.env.push(("PROBE_API_KEY".into(), "架空の値".into()));
+    let _live = house.start();
+    let _yard = Yard(&house);
+    house.sql("INSERT INTO tool_classes VALUES ('mail/send', 'external', 'x')");
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("設定");
+    let saved = |key: &str| {
+        house.one(&format!(
+            "SELECT coalesce(max(value), '') FROM settings WHERE key = '{key}'"
+        ))
+    };
+    let mode = |edge: &mut Edge, to: &str| {
+        edge.wait(&format!(
+            "(() => {{ const at = document.querySelector('[aria-label=\"承認モード\"]');
+             if (!at) return false; at.value = '{to}';
+             at.dispatchEvent(new Event('change', {{ bubbles: true }})); return true; }})()"
+        ));
+    };
+
+    // 確認が減る向きは、窓で確かめる。増える向きは、すぐ変える
+    edge.see("承認モード");
+    mode(&mut edge, "full_access");
+    asked(&mut edge);
+    edge.see("尋ねる操作が減ります");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(saved("approval_mode"), "");
+    mode(&mut edge, "full_access");
+    edge.press("このモードにする");
+    closed(&mut edge);
+    assert_eq!(saved("approval_mode"), r#""full_access""#);
+    mode(&mut edge, "request_review");
+    edge.wait("document.querySelector('[aria-label=\"承認モード\"]').value === 'request_review'");
+    edge.wait("!document.querySelector('dialog[open]')");
+    house.until(
+        "SELECT value FROM settings WHERE key = 'approval_mode'",
+        r#""request_review""#,
+    );
+
+    let class = "SELECT class FROM tool_classes";
+    edge.see("mail の send");
+    edge.press("読むだけにする…");
+    asked(&mut edge);
+    edge.see("この道具が外へ送らないことは、ACZには確かめられない");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one(class), "external");
+    edge.press("読むだけにする…");
+    edge.press("読むだけにする");
+    closed(&mut edge);
+    assert_eq!(house.one(class), "read");
+    edge.press("外へ書く・課金があるにする");
+    house.until(class, "external");
+
+    let words = "SELECT count(*) FROM scan_words";
+    edge.fill("足す語（1行に1つ）", "架空の語");
+    edge.press("語を足す");
+    edge.see("••••");
+    edge.miss("架空の語");
+    assert_eq!(house.one(words), "1");
+    edge.press("消す…");
+    asked(&mut edge);
+    edge.see("見つけなくなります");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one(words), "1");
+    edge.press("消す…");
+    edge.press("この語を消す");
+    closed(&mut edge);
+    house.until(words, "0");
+
+    let addresses =
+        "SELECT coalesce(group_concat(value), '') FROM settings WHERE key LIKE '%address%'";
+    edge.fill("メールアドレス", "Dev@Example.test");
+    edge.press("メールアドレスを足す…");
+    asked(&mut edge);
+    edge.see("このアドレスを理由に止めなくなります");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one(addresses), "");
+    edge.press("メールアドレスを足す…");
+    edge.press("このアドレスを許す");
+    closed(&mut edge);
+    edge.see("dev@example.test");
+    edge.press("消す");
+    edge.miss("dev@example.test");
+
+    let key = "document.querySelector('[aria-label=\"PROBE_API_KEY\"] button')";
+    click(&mut edge, "document.querySelector('.page details summary')");
+    click(&mut edge, key);
+    asked(&mut edge);
+    edge.see("名前が鍵らしいので、渡していなかったものです");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(saved("pass_names"), "");
+    click(&mut edge, key);
+    edge.press("この名前を渡す");
+    closed(&mut edge);
+    edge.see("PROBE_API_KEY（足して渡している）");
+    assert!(saved("pass_names").contains("PROBE_API_KEY"));
+    edge.press("渡すのをやめる");
+    edge.miss("足して渡している）");
+
+    edge.press("今すぐ控えを取る");
+    edge.miss("まだない");
+    edge.see("最後に作れた時刻");
     assert_clean(&house, &edge);
 }

@@ -9,7 +9,7 @@ use super::places::item;
 use super::with;
 use super::{ChangeError, Standing};
 use crate::db::{Reader, Writer};
-use crate::follow::Known;
+use crate::follow::{Known, read_in};
 use crate::open::person;
 use crate::values::{covers, to_rules};
 use crate::{AiValue, Applied, OpenError, Operation, StoreError};
@@ -21,6 +21,8 @@ pub struct ThreadValue {
     pub own: AiValue,
     /// 読んだ資料と、届いた依頼や返信の値も合わせたもの。`own` を緩めても、これより緩くはならない
     pub whole: AiValue,
+    /// 読んだ資料と、届いた依頼や返信だけの値。`own` を変えた後の値は、これと合わせて見積もる
+    pub others: AiValue,
 }
 
 impl Reader {
@@ -32,7 +34,8 @@ impl Reader {
         let own: Option<AiValue> = tx.query_row(sql, [&me], |row| row.get(0)).optional()?;
         let value = |own| {
             let whole = Known::read(&tx)?.thread(&me)?;
-            Ok(ThreadValue { own, whole })
+            let others = read_in(&tx, &me)?;
+            Ok(ThreadValue { own, whole, others })
         };
         own.map(value).transpose()
     }
@@ -40,12 +43,15 @@ impl Reader {
 
 impl Writer {
     /// 利用者が、会話の値を決める。厳しくした分は、渡した先の会話へ、同じ操作として伝わる。緩めても、読んだ資料の値と、
-    /// もう渡した先の値は、緩まない。**画面からだけ呼ぶ。** エージェントに緩めさせないため。保管した会話でも変えられる
+    /// もう渡した先の値は、緩まない。**画面からだけ呼ぶ。** エージェントに緩めさせないため。保管した会話でも変えられる。
+    /// `seen` は、利用者が見ていた値。今の値が違えば、何も変えずに [`ChangeError::Stale`]。ほかの画面で厳しくした分を、
+    /// 知らずに緩めないため
     pub fn set_thread_value(
         &mut self,
         operation: &Operation<'_>,
         who: ThreadId,
         value: &AiValue,
+        seen: Option<&AiValue>,
     ) -> Result<Applied, ChangeError> {
         self.apply(operation, |tx| {
             let me = id(who.0);
@@ -54,6 +60,9 @@ impl Writer {
             }
             let old = "SELECT ai FROM threads WHERE id = ?1";
             let old: AiValue = tx.conn().query_row(old, [&me], |row| row.get(0))?;
+            if seen.is_some_and(|seen| *seen != old) {
+                return Err(ChangeError::Stale);
+            }
             // 前に厳しくした分が、まだ渡した先に届いていないうちに緩めると、届かないまま消える。渡した先を「送れない」と
             // 読んだ相手に、知らせないまま値が戻る
             if !covers(&to_rules(value), &to_rules(&old)) {

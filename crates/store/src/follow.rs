@@ -417,6 +417,19 @@ fn first_changed(
     Ok(None)
 }
 
+/// 会話のすべてのTurnが読んだものの値。利用者が会話に付けた値は入れない。見直しの残りがある間は、保存してある値が
+/// まだ緩いので、実際より緩いことがある
+pub(crate) fn read_in(conn: &Connection, thread: &str) -> Result<AiValue, StoreError> {
+    let sql = "SELECT number FROM turns WHERE thread_id = ?1";
+    let mut find = conn.prepare_cached(sql)?;
+    let mut rows = find.query([thread])?;
+    let mut parts = vec![];
+    while let Some(row) = rows.next()? {
+        parts.extend(read_by(conn, thread, row.get(0)?)?);
+    }
+    Ok(from_rules(&combine(&parts)))
+}
+
 /// Turnが読んだものの値。会話自身の値は入れない
 fn read_by(conn: &Connection, thread: &str, turn: i64) -> Result<Vec<Visibility>, StoreError> {
     let sql = "SELECT ai, answer_order IS NOT NULL FROM turns WHERE thread_id = ?1 AND number = ?2";

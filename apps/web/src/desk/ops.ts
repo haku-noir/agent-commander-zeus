@@ -44,6 +44,17 @@ export function tighten(later: Value, former: Value): Value | null {
   return except.length ? { all, except: Object.fromEntries(except) } : { all };
 }
 
+/** 印を外した先を送れなくする値。全体の値（`all`）は変えず、例外だけを変える。知らないプロバイダの扱いを変えないため */
+export function withDenied(own: Value, providers: string[], denied: string[]): Value {
+  const except = { ...own.except };
+  for (const name of providers) {
+    const access = denied.includes(name) ? "deny" : "allow";
+    if (access === own.all) delete except[name];
+    else except[name] = access;
+  }
+  return Object.keys(except).length ? { all: own.all, except } : { all: own.all };
+}
+
 /** 続いた番号はまとめる。「3番、5〜7番」 */
 export function ranges(numbers: number[]): string {
   const found: [number, number][] = [];

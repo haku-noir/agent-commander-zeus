@@ -59,8 +59,8 @@
 | `POST /api/v1/threads` | `workspace`、`profile`、`provider`、`title`、`model`、`effort`、`actor`、`actor_name` | 会話を作る。`actor` は下の「担当」。`profile` を書かなければ、使えるもののうち、いちばん古いもの。`provider` を書かなければ、Profileの値。作った後は、Profileを直しても、プロバイダは替わらない |
 | `GET /api/v1/threads/{会話}` | | 会話の行と、CLIの様子（`link`） |
 | `PATCH /api/v1/threads/{会話}` | `title`、`rev`、`generation`、`provider`、`model`、`effort` | 書いたものだけを変える。`title` には、見ていた会話の `rev` と、`state` の `generation` が要る。どちらかが今と違えば `conflict`（秘密を消すと `rev` が上がり、控えから戻すと世代が替わるので、消した文を書き戻さない）。`model` と `effort` は、この会話だけの値。`null` は、Profileの値（なければ、プロバイダの初めの値）に戻す |
-| `GET …/value` | | 会話を送ってよいプロバイダ。利用者が決めた値（`own`）と、読んだものの値も合わせたもの（`whole`） |
-| `PUT …/value` | `ai`（`{"all":"allow","except":{"codex":"deny"}}` の形） | 会話の値を決める。厳しくした分は、渡した先の会話にも伝わる。緩めても、`whole` は、読んだものの値より緩くならず、もう渡した先も緩まない |
+| `GET …/value` | | 会話を送ってよいプロバイダ。利用者が決めた値（`own`）、読んだものの値も合わせたもの（`whole`）、読んだものだけの値（`others`） |
+| `PUT …/value` | `ai`（`{"all":"allow","except":{"codex":"deny"}}` の形）、`seen`（見ていた `own`。必ず付ける） | 会話の値を決める。今の `own` が `seen` と違えば `conflict`。厳しくした分は、渡した先の会話にも伝わる。緩めても、`whole` は、読んだものの値より緩くならず、もう渡した先も緩まない |
 | `POST …/actor` | `actor`、`actor_name` | 担当なしの会話に、後から付ける。登録を断られた会話で、選び直すときにも使う |
 | `POST …/continue`、`…/replace` | `accept`、`title`、`workspace`、`profile`、`provider`、`model`、`effort`。`replace` には `actor`、`actor_name` も | 会話を止め、同じ担当か、別の担当で、新しい会話が続ける。CLIの終わりを待つので、25秒ほど返らないことがある |
 | `GET /api/v1/actors` | `profile` | 今は使われていない担当（`actors`。最後に使ったものが先）と、新しい担当の初めの名前（`name`） |
@@ -101,6 +101,12 @@
 | `GET /api/v1/instructions` | | 共通の指示。先頭が全体、続きが作業場所ごと。`unwritten` は、まだ書いていない所を書くときの `seen` |
 | `PUT /api/v1/instructions` | `workspace`、`seen`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの |
 | `GET /api/v1/rules` | `profile`、`workspace`、`provider` | 会話を開くときに渡す「守ること」。部分ごとの文と分量（`bytes`）、上限（`limit`）。会話ごとに違う一時フォルダの場所は `<会話ごとの場所>` と出すので、渡すものとは分量が少し違う |
+| `GET /api/v1/path-rules` | | 送らない場所（`rules` の `path`、`ai`、`added_at`） |
+| `GET /api/v1/path-rules/near` | `path` | 場所の周り。登録する形の場所（`path`。初めての場所は、リンクを解く）、今の規則（`rule`）、上に重なる規則（`above`）、作業フォルダがその中にある会話（`inside`）と、作業フォルダが場所を含む会話（`around`）。ない場所と相対の場所は断る |
+| `PUT /api/v1/path-rules` | `path`、`ai`（送らないプロバイダが1つは要る）、`seen`（見ていた `ai`。まだない場所は `null`。省けない） | 足すか直す。今の値が `seen` と違えば `conflict` |
+| `POST /api/v1/path-rules/remove` | `path`、`seen` | 外す。今の値が `seen` と違えば `conflict` |
+| `GET /api/v1/tool-classes` | | MCPの道具（`tools` の `tool`、`server`、`name`、`class`）。分類したものと、許可を尋ねたことのあるもの。`class` は `read`、`external` か `null` |
+| `PUT /api/v1/tool-classes` | `tool`、`class`（`read` か `external`）、`seen`（見ていた `class`。なければ `null`。省けない） | 分類を決める。今の分類が `seen` と違えば `conflict`。分類を消す口はない |
 | `GET /api/v1/approvals`、`/{許可}` | `waiting`、`limit` | 許可と確認。新しい順 |
 | `POST /api/v1/approvals/{許可}/answer` | `allow`、`text` | 許可に答える。一度だけ決まるので、`operation` は要らない。同じ答えの送り直しは受ける。pushの確認と問いには使えない |
 | `POST …/reply` | `text` | エージェントの問い（種類 `ask`）に答える。次の入力で届く。`operation` は要らず、同じ答えの送り直しは受ける |

@@ -10,6 +10,8 @@ mod archive;
 mod asks;
 mod carry;
 mod checks;
+mod classes;
+mod closed;
 mod decisions;
 mod detail;
 mod feed;
@@ -83,6 +85,7 @@ use agents::relations as relations_of;
 pub use archive::{ArchiveError, Leaving, OpenLetter, Seen};
 pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
+pub use closed::{NearPlace, NearTalk, PathRule};
 pub use decisions::{DecideError, Decided, DecisionRow, NewDecision, ToDecide};
 pub use detail::{GivenRow, TurnDetail, UsedRow, WholeTurn};
 pub use feed::{

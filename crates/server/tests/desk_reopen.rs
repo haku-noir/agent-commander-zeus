@@ -447,7 +447,8 @@ fn acz_24_nothing_is_sent_after_a_restore_until_every_value_is_read() {
     assert!(!sent(&house, "三番の依頼"));
 
     let deny = json!({ "all": "allow", "except": { "codex": "deny" } });
-    let body = json!({ "operation": new_operation(), "ai": deny });
+    let seen = house.get(&house.thread("value"))["own"].clone();
+    let body = json!({ "operation": new_operation(), "ai": deny, "seen": seen });
     let told = house.change("PUT", &house.thread("value"), &body);
     assert_eq!(told.status, 200, "{told:?}");
     assert_eq!(check(&house, "")["thread_denied"], json!(true));

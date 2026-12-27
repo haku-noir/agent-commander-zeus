@@ -2,13 +2,13 @@
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import { Silent, ask } from "./api.ts";
-import { checkKey } from "./live.ts";
+import { checkKey, useView } from "./live.ts";
 import { Dialog } from "./parts.tsx";
 import "./ops.css";
 
 /** 開いている操作の窓。欄や応答が描き直されても、幅が変わっても残るように、画面の枠の側で持つ */
 export type Asked = { thread: string } & (
-  | { what: "continue" | "replace" | "archive" | "close" }
+  | { what: "continue" | "replace" | "archive" | "close" | "value" }
   /** `made` は、担当を移した直後。`next` は、移した先（知らせが届く前にも分かるように渡す） */
   | { what: "carry" | "made"; next?: string }
   | { what: "rewind" | "fork"; turn: number }
@@ -40,6 +40,22 @@ export function useLook<T>(path: string) {
     return () => void (gone = true);
   }, [path, again]);
   return { ...read, reload: () => setAgain(again + 1) };
+}
+
+/** 設定の一覧。ほかの画面で変えると、設定の知らせで `server` が読み直されるので、そこで読み直す。読む間も、前の中身を出す */
+export function useList<T>(path: string) {
+  const { server } = useView();
+  const [read, setRead] = useState<{ found?: T; failed?: string }>({});
+  const [again, setAgain] = useState(0);
+  useEffect(() => {
+    let gone = false;
+    ask<T>("GET", path).then(
+      (found) => gone || setRead({ found }),
+      (error: Error) => gone || setRead((last) => ({ found: last.found, failed: error.message })),
+    );
+    return () => void (gone = true);
+  }, [path, server, again]);
+  return { ...read, reload: () => setAgain((n) => n + 1) };
 }
 
 /** 押したものが終わるまで待つ。返事がなければ、同じ操作として続きから行えると出す。 */
@@ -75,6 +91,22 @@ export function OpDialog({ title, onClose, children, said, ok, more, cancel = "�
         {ok}
       </div>
     </Dialog>
+  );
+}
+
+/** 緩める前や、取り消せない操作の前の確かめ。行えたら閉じる */
+export function Confirm({ title, ok, onOk, onClose, children }: {
+  title: string; ok: string; onOk: () => Promise<unknown>; onClose: () => void; children: ReactNode;
+}) {
+  const { busy, act, said } = useOp();
+  const run = () => act(async () => {
+    await onOk();
+    onClose();
+  });
+  return (
+    <OpDialog title={title} onClose={onClose} said={said} ok={<button className="main" disabled={busy} onClick={run}>{ok}</button>}>
+      {children}
+    </OpDialog>
   );
 }
 

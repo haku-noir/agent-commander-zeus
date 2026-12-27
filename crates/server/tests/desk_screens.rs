@@ -324,6 +324,12 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("GET", "/api/v1/instructions".into()),
         ("PUT", "/api/v1/instructions".into()),
         ("GET", "/api/v1/rules".into()),
+        ("GET", "/api/v1/path-rules".into()),
+        ("GET", "/api/v1/tool-classes".into()),
+        ("PUT", "/api/v1/tool-classes".into()),
+        ("PUT", "/api/v1/path-rules".into()),
+        ("GET", "/api/v1/path-rules/near?path=a".into()),
+        ("POST", "/api/v1/path-rules/remove".into()),
         ("GET", "/api/v1/threads".into()),
         ("POST", "/api/v1/threads".into()),
         ("GET", one("")),
@@ -582,12 +588,13 @@ fn acz_56_every_change_is_done_once() {
     twice("POST", "/api/v1/threads", new, json!({ "provider": "agy" }));
     let model = json!({ "model": "m2" });
     twice("PATCH", &house.thread(""), model, json!({ "model": null }));
-    let value = json!({ "ai": { "all": "allow", "except": { "agy": "deny" } } });
+    let open = json!({ "all": "allow" });
+    let value = json!({ "ai": { "all": "allow", "except": { "agy": "deny" } }, "seen": open });
     twice(
         "PUT",
         &house.thread("value"),
         value,
-        json!({ "ai": { "all": "deny" } }),
+        json!({ "ai": { "all": "deny" }, "seen": open }),
     );
     for (method, path, mut note, other) in [
         (

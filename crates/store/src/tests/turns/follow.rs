@@ -13,7 +13,7 @@ use super::*;
 use crate::Again;
 use crate::follow::{self, Known};
 use crate::values::{Computed, to_rules};
-use crate::{AiValue, Operation};
+use crate::{AiValue, ChangeError, Operation};
 
 const C: ThreadId = ThreadId(3);
 const USER: &str = "wmh:actor/01QAP30VM0M9AH7HZ0YVNAG2HK";
@@ -47,7 +47,9 @@ fn set_as(writer: &mut Writer, op: Ulid, who: ThreadId, ai: &str) -> String {
         input: &input,
     };
     let value = ai.parse().unwrap();
-    writer.set_thread_value(&operation, who, &value).unwrap();
+    writer
+        .set_thread_value(&operation, who, &value, None)
+        .unwrap();
     op.to_string()
 }
 
@@ -559,6 +561,32 @@ fn a_stricter_task_of_a_request_is_told_from_the_receiver() {
     assert_eq!(told(&place)[1..], [(2, 2, None)]);
 }
 
+/// 利用者の値、使うときの値、読んだものだけの値
+fn parts(place: &Place, who: ThreadId) -> [String; 3] {
+    let value = Reader::open(&place.root).unwrap().thread_value(who);
+    let value = value.unwrap().unwrap();
+    [value.own, value.whole, value.others].map(|one| one.to_string())
+}
+
+/// ほかの画面で厳しくした後に、前に見た値のまま緩めようとすれば、何も変えない
+#[test]
+fn acz_27_a_talk_is_not_changed_from_a_value_that_is_no_longer_so() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    set(&mut writer, A, NO_CODEX);
+    let input = json!({ "ai": OPEN, "seen": OPEN });
+    let operation = Operation {
+        id: Ulid::from_number(900),
+        name: "value",
+        caller: "acz:browser/1",
+        input: &input,
+    };
+    let open: AiValue = OPEN.parse().unwrap();
+    let told = writer.set_thread_value(&operation, A, &open, Some(&open));
+    assert!(matches!(told, Err(ChangeError::Stale)), "{told:?}");
+    assert_eq!(parts(&place, A)[0], NO_CODEX);
+}
+
 /// 利用者が会話の値を変える。厳しくすれば、すぐ渡した先へ。緩めても、読んだ資料と、もう渡した先は緩まない
 #[test]
 fn a_person_tightens_and_loosens_a_talk() {
@@ -576,6 +604,7 @@ fn a_person_tightens_and_loosens_a_talk() {
     assert_eq!(now(&place, B, 1), NO_AGY);
     assert_eq!(now(&place, C, 2), NO_AGY);
     assert_eq!(now(&place, A, 2), OPEN, "元の側は変わらない");
+    assert_eq!(parts(&place, B), [NO_AGY, NO_AGY, OPEN]);
 
     reread(&mut writer, A, 1, NO_CODEX);
     let before = told(&place).len();
@@ -590,12 +619,7 @@ fn a_person_tightens_and_loosens_a_talk() {
     assert_eq!(place.one(last), op);
     assert_eq!(now(&place, B, 1), NO_CODEX, "読んだものの分は残る");
     assert_eq!(now(&place, C, 2), NEITHER, "もう渡した先は緩まない");
-    let value = Reader::open(&place.root).unwrap().thread_value(B).unwrap();
-    let value = value.unwrap();
-    assert_eq!(
-        [value.own.to_string(), value.whole.to_string()],
-        [OPEN, NO_CODEX]
-    );
+    assert_eq!(parts(&place, B), [OPEN, NO_CODEX, NO_CODEX]);
     // 読んだものが前から禁じているプロバイダだけなら、使うときの値は、厳しくしても、緩めても、変わっていない
     set(&mut writer, B, NO_CODEX);
     set(&mut writer, B, OPEN);

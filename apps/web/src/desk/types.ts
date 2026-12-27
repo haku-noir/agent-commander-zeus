@@ -75,7 +75,7 @@ export interface Work {
 }
 
 export interface Server {
-  version: string; generation: string; connected: { wmh: boolean; kbp: boolean }; providers: string[]; started: string; approval_mode: string; auto_resume: boolean;
+  version: string; generation: string; connected: { wmh: boolean; kbp: boolean }; providers: string[]; started: string; approval_mode: string; auto_resume: boolean; pass_names: string[];
   push: { broker: boolean; hook: boolean; grant_seconds: number }; withheld: { name: string; why: string }[];
 }
 

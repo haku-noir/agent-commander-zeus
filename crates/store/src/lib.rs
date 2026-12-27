@@ -119,7 +119,7 @@ pub use turns::{
 pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
 pub use turns::{DecideError, Decided, DecisionRow, NewDecision, ToDecide};
 pub use turns::{GivenRow, TurnDetail, UsedRow, WholeTurn};
-pub use turns::{GuardedPlace, Object, Opens, Rereading};
+pub use turns::{GuardedPlace, NearPlace, NearTalk, Object, Opens, PathRule, Rereading};
 pub use turns::{Moved, RewindPreview, RewindRehearsal, RewindSeen, SentPush};
 pub use turns::{Statement, Words};
 pub use turns::{SwitchChoice, SwitchSource, SwitchView, Switching, Unconfirmed};

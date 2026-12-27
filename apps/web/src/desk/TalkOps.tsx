@@ -11,15 +11,17 @@ import { OpDialog, Part, openOp, useAsked, useLook, useOp } from "./opsParts.tsx
 import { Mark, Pick } from "./parts.tsx";
 import { ForkDialog, RewindDialog } from "./TurnOps.tsx";
 import type { Done, Input, Talk, Turn } from "./types.ts";
+import { ValueDialog } from "./ValueDialog.tsx";
 import { clock, nameOf, providerName } from "./words.ts";
 
 export function TalkOps({ talk }: { talk: Talk }) {
   const { server } = useView();
   // 担当を移せるのは、まだ続きのない会話だけ
   const moves = !!server?.connected.wmh && !talk.continued_by;
-  const ask = (what: "continue" | "replace" | "archive") => () => openOp({ thread: talk.id, what });
+  const ask = (what: "continue" | "replace" | "archive" | "value") => () => openOp({ thread: talk.id, what });
   return (
     <div className="ops">
+      <button onClick={ask("value")}>送ってよい先を変える…</button>
       {talk.archived_at ? <p className="muted">保管した会話です。戻す操作はありません。</p> : (
         <>
           {moves && talk.actor && <button onClick={ask("continue")}>新しい会話で続ける…</button>}
@@ -42,6 +44,7 @@ export function TalkDialogs({ talk }: { talk: Talk }) {
     case "continue":
     case "replace": return <SucceedDialog talk={talk} keep={asked.what === "continue"} onClose={close} />;
     case "archive": return <ArchiveDialog talk={talk} onClose={close} />;
+    case "value": return <ValueDialog talk={talk} onClose={close} />;
     case "close": return <CloseDialog talk={talk} onClose={close} />;
     case "rewind": return <RewindDialog talk={talk} to={asked.turn} onClose={close} />;
     case "fork": return <ForkDialog talk={talk} at={asked.turn} onClose={close} />;
@@ -226,7 +229,7 @@ function CarryDialog({ talk, made, next, onClose }: { talk: Talk; made: boolean;
     await open(to);
   });
   const tightenLater = () => act(async () => {
-    await change("PUT", `/api/v1/threads/${to}/value`, { ai: short });
+    await change("PUT", `/api/v1/threads/${to}/value`, { ai: short, seen: theirs.found!.own });
     theirs.reload();
   });
   return (
@@ -281,15 +284,19 @@ function ResumeDialog({ talk, reason, peer, onClose }: { talk: Talk; reason: str
   );
 }
 
-/** 続きの会話がある会話の上に出す帯。 */
+/** 続きの会話がある会話の上に出す帯。狭い画面では1行にして、押すと開く。 */
 export function Continued({ talk, turns }: { talk: Talk; turns: Turn[] }) {
   const { talks } = useView();
   const next = talk.continued_by;
+  const [unfolded, setUnfolded] = useState(false);
   if (!next) return null;
   const left = staying(turns).length;
   return (
     <div className="banners">
-      <div className="banner" role="status">
+      <div className={unfolded ? "banner fold open" : "banner fold"} role="status">
+        <button className="link fold-line" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>
+          続きがあります。{left > 0 && `残った入力${left}件`}
+        </button>
         <p>
           <strong>この会話の続きは「{nameOf(talks.find((one) => one.id === next))}」にあります</strong>
           {left > 0 && `残った入力 ${left}件は、まだ続きの会話に送っていません。`}
