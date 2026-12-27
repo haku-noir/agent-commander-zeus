@@ -5,8 +5,8 @@
 //!
 //! 結果の分からない判断がある対象には、次の判断を受けない。先の結果しだいで、意味が変わるため。
 //!
-//! 相手が控えから戻ったら、待ちの判断は、もう送らない（[`restored`]）。同じ更新番号が、利用者の見ていない中身を指すことが
-//! あるため。
+//! 判断には、下したときの、相手の変化の位置を付ける。送り直す前に、その位置が通じるかを確かめ、相手が控えから戻っていれば、
+//! もう送らない（[`Decided::Restored`]）。同じ更新番号が、利用者の見ていない中身を指すことがあるため。
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
@@ -18,7 +18,7 @@ use super::names::number;
 use super::read::rows;
 use super::reread::Object;
 use super::with::{self, Notice};
-use crate::db::{Reader, WriteTx, Writer};
+use crate::db::{Reader, Writer};
 use crate::{Applied, Operation, StoreError, Ulid};
 
 /// `outbox` のうち、判断の分。担当の登録は、会話を待たせるので、別に扱う
@@ -37,6 +37,8 @@ pub struct NewDecision<'a> {
     /// 利用者が見ていた更新番号。受けない操作では `None`
     pub expect: Option<i64>,
     pub input: &'a Value,
+    /// 下したときの、相手の変化の位置。分からなければ `None`
+    pub position: Option<&'a str>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -63,6 +65,7 @@ pub struct ToDecide {
     pub reference: String,
     pub expect: Option<i64>,
     pub input: Value,
+    pub position: Option<String>,
     /// 判断した利用者。`wmh:actor/<ID>`
     pub by: String,
 }
@@ -81,6 +84,8 @@ pub enum Decided {
         code: String,
         message: String,
     },
+    /// 前に送った結果が分からないまま、相手が控えから戻っていた
+    Restored,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -139,36 +144,7 @@ fn unsettled(conn: &Connection, new: &NewDecision<'_>) -> Result<Option<Ulid>, T
         .transpose()
 }
 
-/// `product` が控えから戻った。結果の分からない判断を `missing` にし、決め直してもらう。変えた数を返す
-pub(super) fn restored(tx: &mut WriteTx<'_>, product: &str) -> Result<usize, TurnError> {
-    let sql = format!(
-        "UPDATE outbox SET state = 'missing', result = '{{\"code\":\"restored\"}}', finished_at = ?2
-         WHERE product = ?1 AND state = 'pending' AND {MINE}
-         RETURNING op_id, input ->> '$.what', input ->> '$.ref'"
-    );
-    let now = tx.now();
-    type Read = (String, Option<String>, Option<String>);
-    let all: Vec<Read> = rows(tx.conn(), &sql, [product, &now], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-    })?;
-    for (op, what, reference) in &all {
-        let notice = Notice {
-            kind: "decision_not_made".into(),
-            thread: None,
-            body: json!({ "what": what, "ref": reference, "product": product, "state": "missing", "code": "restored" }),
-            once: Some(format!("decision_not_made:{op}")),
-        };
-        with::notify(tx, &notice)?;
-    }
-    Ok(all.len())
-}
-
 impl Writer {
-    /// 送る前に、`product` が控えから戻っていたと分かった
-    pub fn decisions_restored(&mut self, product: &str) -> Result<usize, TurnError> {
-        self.change(|tx| restored(tx, product))
-    }
-
     /// 判断を残す。送るのは、呼ぶ側
     pub fn decide(
         &mut self,
@@ -180,7 +156,8 @@ impl Writer {
             if let Some(op) = unsettled(tx.conn(), new)? {
                 return Err(DecideError::Unsettled(op));
             }
-            let input = json!({ "what": new.what, "ref": new.reference, "expect": new.expect, "input": new.input });
+            let input = json!({ "what": new.what, "ref": new.reference, "expect": new.expect, "input": new.input,
+                               "position": new.position });
             let row = params![
                 operation.id.to_string(),
                 new.product,
@@ -200,7 +177,7 @@ impl Writer {
         })
     }
 
-    /// 相手の答えを残す。もう答えのあるものなら、何もせずに偽。送っている間に `missing` になったものには、答えを残す。`tell` なら、行われなかったことを利用者に知らせる
+    /// 相手の答えを残す。もう答えのあるものなら、何もせずに偽。`tell` なら、行われなかったことを利用者に知らせる
     pub fn decided(&mut self, op: Ulid, answer: &Decided, tell: bool) -> Result<bool, TurnError> {
         self.change(|tx| {
             let short = |message: &str| message.chars().take(SAID).collect::<String>();
@@ -212,9 +189,10 @@ impl Writer {
                 Decided::Refused { code, message } => {
                     ("refused", json!({ "code": code, "message": short(message) }))
                 }
+                Decided::Restored => ("missing", json!({ "code": "restored" })),
             };
             let sql = "UPDATE outbox SET state = ?2, result = ?3, finished_at = ?4
-                       WHERE op_id = ?1 AND state IN ('pending', 'missing')
+                       WHERE op_id = ?1 AND state = 'pending'
                        RETURNING input ->> '$.what', input ->> '$.ref', product";
             let row = params![op.to_string(), state, result.to_string(), tx.now()];
             let found = tx.conn().query_row(sql, row, |row| {
@@ -256,6 +234,7 @@ impl Reader {
                 command,
                 reference: input["ref"].as_str().unwrap_or_default().into(),
                 expect: input["expect"].as_i64(),
+                position: input["position"].as_str().map(Into::into),
                 input: input["input"].take(),
                 by,
             })
