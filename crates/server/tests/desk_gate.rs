@@ -562,3 +562,23 @@ fn the_files_of_turns_taken_out_are_not_read() {
         assert_eq!(desk.rule(&read(&file)), Deny, "{taken_out}");
     }
 }
+
+/// 分岐した会話は、写した入力が指す添付を読める。行の持ち主は、元の会話のまま
+#[test]
+fn a_fork_reads_the_files_of_the_copied_turns() {
+    let mut desk = Desk::new();
+    let who = desk.who;
+    let (sent, file) = attached(&mut desk, who, 501);
+    let (_, unsent) = attached(&mut desk, who, 502);
+    desk.say_with_files("見て", &[sent]);
+    desk.sql("UPDATE turns SET state = 'completed', received_at = sent_at, ended_at = sent_at");
+    let made = desk.writer.fork(&common::operation(600), who, None);
+    desk.who = ThreadId(common::made(made.unwrap()).number());
+    let owner = format!("SELECT thread_id FROM attachments WHERE id = '{sent}'");
+    let first = Ulid::from_number(who.0).to_string();
+    assert_eq!(desk.one(&owner), first, "持ち主は、元の会話のまま");
+    assert_eq!(desk.rule(&read(&file)), Allow);
+    assert_eq!(desk.rule(&write(&file)), Deny);
+    // 写さなかったものは、分岐先でも読めない
+    assert_eq!(desk.rule(&read(&unsent)), Deny);
+}
