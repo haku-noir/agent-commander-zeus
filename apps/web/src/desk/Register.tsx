@@ -51,14 +51,17 @@ export function Register({ onDone }: { onDone?: (workspace: string) => void }) {
     setTo({ path: "", name: "" });
     onDone?.(done.items[0].ref.split("/").pop()!);
   });
+  // 窓は欄の外に置く。中に置くと、窓のボタンで欄が送られる
   return (
-    <form className="card" aria-label="作業場所の登録" onSubmit={(e) => (e.preventDefault(), void add())}>
-      <input aria-label="フォルダの場所" placeholder="フォルダの、絶対の場所" value={to.path} onChange={(e) => setTo({ ...to, path: e.target.value })} />
-      <input aria-label="名前" placeholder="名前（なければフォルダの名前）" value={to.name} onChange={(e) => setTo({ ...to, name: e.target.value })} />
-      <button type="button" onClick={() => setPicking(true)}>フォルダから選ぶ…</button>
-      <button disabled={busy || !to.path.trim()}>作業場所を登録する</button>
-      {said}
+    <>
+      <form className="card" aria-label="作業場所の登録" onSubmit={(e) => (e.preventDefault(), void add())}>
+        <input aria-label="フォルダの場所" placeholder="フォルダの、絶対の場所" value={to.path} onChange={(e) => setTo({ ...to, path: e.target.value })} />
+        <input aria-label="名前" placeholder="名前（なければフォルダの名前）" value={to.name} onChange={(e) => setTo({ ...to, name: e.target.value })} />
+        <button type="button" onClick={() => setPicking(true)}>フォルダから選ぶ…</button>
+        <button disabled={busy || !to.path.trim()}>作業場所を登録する</button>
+        {said}
+      </form>
       {picking && <Folders onClose={() => setPicking(false)} onPick={(path) => (setTo((last) => ({ ...last, path })), setPicking(false))} />}
-    </form>
+    </>
   );
 }

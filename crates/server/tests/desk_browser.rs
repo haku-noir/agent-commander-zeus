@@ -1467,6 +1467,8 @@ fn acz_56_workspaces_are_managed_on_the_screen() {
     // フォルダの名前だけの一覧から選ぶ
     edge.press("フォルダから選ぶ…");
     edge.press("home");
+    // 窓のボタンで、登録の欄が送られないように、窓は欄の外に置く
+    edge.wait("document.querySelector('dialog[open]') && !document.querySelector('form dialog')");
     edge.press("copy");
     edge.press("このフォルダにする");
     closed(&mut edge);
