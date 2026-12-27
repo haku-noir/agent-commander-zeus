@@ -5,6 +5,7 @@ import { Mark, useAct } from "./parts.tsx";
 import { type Action, banner } from "./state.ts";
 import type { Talk, Turn } from "./types.ts";
 import { clock } from "./words.ts";
+import { unsure as unsureOf } from "./yours.ts";
 
 export type Choose = { to: "same" | "other" } | "actor";
 
@@ -14,10 +15,7 @@ export function Holds({ talk, turns, choose }: { talk: Talk; turns: Turn[]; choo
   const at = `/api/v1/threads/${talk.id}`;
   // 「何番から後」は、止めたときの知らせの文にある。新しい順
   const told = notices.find((one) => one.thread === talk.id && one.kind === "confirm_send")?.body;
-  const unsure = turns.flatMap((turn) => [
-    ...(turn.state === "unknown" ? [{ turn: turn.number, input: null, what: "入力" }] : []),
-    ...turn.inputs.filter((one) => one.steer === "unknown").map((one) => ({ turn: turn.number, input: one.id, what: "差し込み" })),
-  ]);
+  const unsure = unsureOf(turns);
   const does = (action: Action) => {
     if (action.do === "release") return void act(() => change("POST", `${at}/release`, { reason: action.reason, peer: action.peer }));
     if (action.do === "workspaces") return go("places");

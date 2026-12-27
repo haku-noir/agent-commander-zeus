@@ -37,29 +37,40 @@ function Reach({ talk }: { talk: Talk }) {
   const others = (server?.providers ?? []).filter((one) => one !== talk.provider);
   const list = others.join(",");
   const [found, setFound] = useState<Record<string, Reached>>({});
-  const [again, setAgain] = useState(0);
+  // 何を見ているか。「確かめ直す」は、今見ているものの分だけ、製品に尋ねる
+  const seeing = `${talk.id} ${talk.provider} ${talk.answered_at} ${list}`;
+  const [asked, setAsked] = useState({ seeing: "", times: 0 });
   useEffect(() => {
-    let gone = false;
+    const stop = new AbortController();
+    const kept = asked.seeing !== seeing;
     setFound({});
     for (const to of list ? list.split(",") : []) {
-      const put = (one: Omit<Reached, "at">) => gone || setFound((before) => ({ ...before, [to]: { ...one, at: new Date().toISOString() } }));
-      ask<SwitchView>("GET", `/api/v1/threads/${talk.id}/switch?provider=${encodeURIComponent(to)}`).then(
+      const put = (one: Omit<Reached, "at">) => stop.signal.aborted || setFound((before) => ({ ...before, [to]: { ...one, at: new Date().toISOString() } }));
+      const query = `provider=${encodeURIComponent(to)}${kept ? "&remembered=true" : ""}`;
+      ask<SwitchView>("GET", `/api/v1/threads/${talk.id}/switch?${query}`, undefined, stop.signal).then(
         (view) => put({ view }),
         (error: Error) => put({ failed: error.message }),
       );
     }
-    return () => void (gone = true);
-  }, [talk.id, talk.provider, talk.answered_at, list, again]);
+    return () => stop.abort();
+  }, [seeing, asked]);
   if (talk.archived_at) return null;
   return (
     <section aria-label="この会話を送れる先">
-      <h2>この会話を送れる先<button className="link" onClick={() => setAgain(again + 1)}>確かめ直す</button></h2>
+      <h2>この会話を送れる先<button className="link" onClick={() => setAsked({ seeing, times: asked.times + 1 })}>確かめ直す</button></h2>
       <ul>
         <li>今は {providerName(talk.provider)}</li>
         {others.map((to) => <Target key={to} name={providerName(to)} found={found[to]} />)}
       </ul>
     </section>
   );
+}
+
+/** 覚えている値で答えたものは、ほかの製品の値を確かめた時刻を示す。 */
+function when({ remembered }: SwitchView, at: string): string {
+  if (!remembered?.count) return `${time(at)}に確かめた`;
+  if (!remembered.oldest) return "WMHとKBPの値を確かめた時刻は、分からない";
+  return `WMHとKBPの値は、${time(remembered.oldest)}に確かめたもの`;
 }
 
 function Target({ name, found }: { name: string; found?: Reached }) {
@@ -72,7 +83,7 @@ function Target({ name, found }: { name: string; found?: Reached }) {
       {blocked ? <span className="stop"><Mark tone="stop" />{view.thread_denied ? `${name}には送れない` : `${name}には、${view.first_blocked}番から後を送れない`}</span> : `${name}に送れる`}
       {!view.thread_denied && view.sources.slice(0, 1).map((one, n) => <div className="x" key={n}><span>{sourceWords(one)}</span></div>)}
       {view.unconfirmed.map((one) => <div className="x" key={one.product}><span>{unconfirmedWords(one)}</span></div>)}
-      <div className="x"><span>{time(at)}に確かめた</span></div>
+      <div className="x"><span>{when(view, at)}</span></div>
     </li>
   );
 }

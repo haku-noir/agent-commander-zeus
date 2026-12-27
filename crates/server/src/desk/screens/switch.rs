@@ -5,11 +5,11 @@
 use std::time::{Duration, Instant};
 
 use acz_rules::ThreadId;
-use acz_store::{ChangeError, Operation, SwitchChoice, SwitchView, Switching};
+use acz_store::{ChangeError, Operation, SwitchChoice, SwitchView, Switching, TurnError};
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::get;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Done, number, provider};
@@ -32,6 +32,26 @@ struct To {
     provider: String,
     /// 利用者が見て渡してよいと選んだTurnの番号。`,` で区切る
     allow: Option<String>,
+    /// 製品を呼ばず、覚えている値で答える。会話を開くたびの表示に使う
+    #[serde(default)]
+    remembered: bool,
+}
+
+/// 覚えている値で答えたときの、ほかの製品の元の古さ
+#[derive(Serialize)]
+struct Remembered {
+    /// 元の数
+    count: usize,
+    /// いちばん古い確かめの時刻。覚えていなければ `None`
+    oldest: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Checked {
+    #[serde(flatten)]
+    view: SwitchView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remembered: Option<Remembered>,
 }
 
 /// 一度に選べるTurnの数
@@ -62,18 +82,46 @@ fn look(desk: &Desk, who: ThreadId, to: &str, allow: &[u64]) -> Result<Option<Sw
     Ok(desk.read_apart(|reader| reader.switch_check(who, to, allow, reopened.unconfirmed))?)
 }
 
+/// どの製品にも尋ねずに確かめる。値が古いことがあるので、替えるときは [`look`] で開き直す
+fn recall(
+    desk: &Desk,
+    who: ThreadId,
+    to: &str,
+    allow: &[u64],
+) -> Result<Option<(Switching, Remembered)>, Refused> {
+    let found = desk.read_apart(|reader| {
+        desk.reopener.follow_places(reader)?;
+        let all = reader.origins(who)?;
+        let remembered = Remembered {
+            count: all.len(),
+            oldest: all.into_iter().filter_map(|one| one.checked_at).min(),
+        };
+        let found = reader.switch_check(who, to, allow, vec![])?;
+        Ok::<_, TurnError>(found.map(|found| (found, remembered)))
+    })?;
+    Ok(found)
+}
+
 /// 替えられるかを確かめる
 async fn check(
     screen: Screen,
     Path(thread): Path<String>,
     Params(to): Params<To>,
-) -> Result<Json<SwitchView>, Refused> {
+) -> Result<Json<Checked>, Refused> {
     let allow = allowed(to.allow.as_deref())?;
+    let as_kept = to.remembered;
     let (who, to) = (talk(&thread)?, provider(to.provider)?);
     let work = move || {
-        let found = look(&screen.desk, who, &to, &allow)?;
-        let found = found.ok_or_else(|| Refused::not_found("その会話はない"))?;
-        Ok(Json(found.view))
+        let found = match as_kept {
+            true => recall(&screen.desk, who, &to, &allow)?
+                .map(|(found, remembered)| (found, Some(remembered))),
+            false => look(&screen.desk, who, &to, &allow)?.map(|found| (found, None)),
+        };
+        let (found, remembered) = found.ok_or_else(|| Refused::not_found("その会話はない"))?;
+        Ok(Json(Checked {
+            view: found.view,
+            remembered,
+        }))
     };
     blocking(work).await?
 }

@@ -259,6 +259,27 @@ fn acz_22_what_cannot_be_reopened_is_shown_with_its_last_check() {
     assert_eq!(switch(&house, &seen, "go", &[]).status, 200);
 }
 
+/// 会話を開くたびの表示は、製品に尋ねず、覚えている値で答える。いつ確かめた値かを示す
+#[test]
+fn the_remembered_values_answer_without_asking_the_products() {
+    let (house, _live) = quoted(&[]);
+    assert_eq!(check(&house, "")["remembered"], Value::Null);
+    let at = "SELECT min(source_checked_at) FROM given_items WHERE ref IN ('{a}', '{b}')";
+    let at = house.one(&at.replace("{a}", DOC).replace("{b}", KNOWN));
+    set(&house, &now(&[item(DOC, no("codex")), item(KNOWN, open())]));
+    let seen = check(&house, "&remembered=true");
+    assert_eq!(
+        seen["blocked"],
+        json!([]),
+        "尋ねていれば、厳しくなっている {seen}"
+    );
+    assert_eq!(seen["remembered"], json!({ "count": 2, "oldest": at }));
+    // 尋ねて厳しくなった値は、覚えている値になる
+    assert_eq!(check(&house, "")["blocked"], json!([2]));
+    let seen = check(&house, "&remembered=true");
+    assert_eq!(seen["blocked"], json!([2]), "{seen}");
+}
+
 /// 許して替えた後に、別の資料が送れなくなったら、次のTurnの前に止まる
 #[test]
 fn acz_22_another_paper_closing_after_a_permission_stops_the_talk() {

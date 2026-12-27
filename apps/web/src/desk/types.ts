@@ -46,7 +46,7 @@ export interface Ref { name: string; before: string | null; after: string | null
 export interface Approval {
   id: string; thread: string; turn: number; kind: string; state: string; answer: string | null; created_at: string;
   subject: {
-    tool?: string; act?: unknown; outside?: unknown; reasons?: string[]; raw?: unknown; refs?: Ref[]; first_host?: boolean;
+    tool?: string; act?: unknown; outside?: unknown; reasons?: string[]; raw?: unknown; refs?: Ref[]; first_host?: boolean; by_hook?: boolean;
     question?: string; choices?: string[];
   };
   push: {
@@ -97,6 +97,8 @@ export interface SwitchView {
   /** 今の値を確かめ直せず、最後に確かめた値で見たもの。 */
   unconfirmed: { product: string; count: number; oldest: string | null }[];
   check: string;
+  /** 製品に尋ねず、覚えている値で答えたときだけある。 */
+  remembered?: { count: number; oldest: string | null };
 }
 
 /** 現在地の一つの版。`items` は、欄の名前ごと。 */

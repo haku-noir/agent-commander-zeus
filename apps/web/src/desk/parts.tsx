@@ -34,8 +34,8 @@ export function Pick({ value, from, words, label, onPick }: {
   );
 }
 
-export const Fold = ({ title, children }: { title: string; children: ReactNode }) => (
-  <details><summary>{title}</summary><pre>{children}</pre></details>
+export const Fold = ({ title, open, children }: { title: string; open?: boolean; children: ReactNode }) => (
+  <details open={open}><summary>{title}</summary><pre>{children}</pre></details>
 );
 
 const SHAPES: Record<Exclude<Tone, "none">, ReactNode> = {

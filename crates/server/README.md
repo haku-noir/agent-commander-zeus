@@ -73,7 +73,7 @@
 | `GET /api/v1/attachments/{番号}` | | 添付の中身。画像の4種だけをその形で、ほかは保存させる形で返す |
 | `POST …/inputs/{入力}/withdraw` | | まだ送っていない入力を取り下げる |
 | `POST …/inputs/{入力}/withhold` | | 送ってよいか確かめられない依頼か返信（`holds` が `confirm_send`）を、届けないと決める。確認待ちも外れ、送り手には、断りか、届けられなかったことだけが届く |
-| `GET …/switch` | `provider`、`allow`（応答の番号を `,` で区切る） | プロバイダを替えられるかを確かめる。会話の中身の元を、WMHとKBPで開き直してから答えるので、10秒までかかる。送れない応答（`blocked`、`first_blocked`）と、その元（`sources`。番号と題。届いたものには種類の `kind`、渡したものでなくエージェントが開いたものには `opened`）、そのうち見ても渡せないもの（`unverified`）、「ここまで」の番号（`until`）と抜く範囲（`leave_out`）、その間に変わったファイル（`files`、`outside`）、会話の値そのものが送れないか（`thread_denied`）、確かめの印（`check`）を返す。`unconfirmed` は、今の値を確かめ直せず、最後に確かめた値を使ったもの。製品（`product`）ごとの件数（`count`）と、いちばん古い確かめの時刻（`oldest`。覚えていなければ `null`） |
+| `GET …/switch` | `provider`、`allow`（応答の番号を `,` で区切る）、`remembered` | プロバイダを替えられるかを確かめる。会話の中身の元を、WMHとKBPで開き直してから答えるので、10秒までかかる。送れない応答（`blocked`、`first_blocked`）と、その元（`sources`。番号と題。届いたものには種類の `kind`、渡したものでなくエージェントが開いたものには `opened`）、そのうち見ても渡せないもの（`unverified`）、「ここまで」の番号（`until`）と抜く範囲（`leave_out`）、その間に変わったファイル（`files`、`outside`）、会話の値そのものが送れないか（`thread_denied`）、確かめの印（`check`）を返す。`unconfirmed` は、今の値を確かめ直せず、最後に確かめた値を使ったもの。製品（`product`）ごとの件数（`count`）と、いちばん古い確かめの時刻（`oldest`。覚えていなければ `null`）。`remembered=true` なら、製品を呼ばず、覚えている値で答える（10秒は待たない。`unconfirmed` は空）。このときだけ `remembered` に、元の数（`count`）と、いちばん古い確かめの時刻（`oldest`）を返す。画面は、会話を開くたびの表示にこれを使う |
 | `POST …/switch` | `provider`、`check`、`answer`（`go`、`cut`、`stay`）、`allow`（番号の並び） | 替える。もう一度開き直し、見せたものと違えば `conflict`。`cut` は、送れるところまでで続ける |
 | `POST …/stop` | | 応答をやめさせ、次を始めない |
 | `POST …/close` | | 使っていないCLIを閉じる。裏の処理と予約は失われる（`link.kept`） |
@@ -232,14 +232,17 @@
 |---|---|
 | `api.ts` | 口を呼ぶ。鍵、操作ID、返事がないときの送り直し |
 | `live.ts` | 読んだものと、変化の知らせ。変わったものだけを読み直す |
-| `App.tsx` | 画面の枠（上の帯、あなたの番、知らせ、設定） |
+| `App.tsx` | 画面の枠（上の帯、設定） |
+| `Yours.tsx`、`Notices.tsx` | 「あなたの番」のページ、知らせの画面（会話ごとのまとめ） |
 | `TalkList.tsx`、`TalkView.tsx`、`Turn.tsx`、`Detail.tsx` | 会話の一覧と、開いた会話、応答の「くわしく」 |
 | `Side.tsx`、`Note.tsx` | 右の欄（現在地、この会話を送れる先、CLI、担当） |
 | `TurnOps.tsx`、`TalkOps.tsx`、`opsParts.tsx`、`ops.css` | 会話を変える操作（巻き戻し、分岐、続ける、担当を替える、保管）の窓、続きの会話の知らせ、保管した会話の並び |
 | `Holds.tsx`、`Composer.tsx` | 止めている理由と次にできること、待っている入力と入力欄 |
 | `Dialogs.tsx`、`Blocked.tsx`、`NewTalk.tsx` | CLIを閉じる前とプロバイダの切替の窓（送れない番号を選ぶ所）、会話を作る窓と担当を選び直す窓 |
-| `Permits.tsx`、`Places.tsx` | 許可とpush、作業場所と凍結 |
+| `Permits.tsx`、`Places.tsx` | 許可と問いの欄、pushの確認、まとめての許し、作業場所と凍結 |
+| `steady.tsx` | 一覧が変わっても、読んでいる所と押そうとしているボタンを動かさない |
 | `words.ts` | 記号を、画面の言葉にする |
+| `yours.ts`、`permit.ts`、`notices.ts` | 「あなたの番」の並びと残し方、実行の許可の文と見えない文字の印、知らせのまとめ方。単独で試験する |
 | `state.ts`、`given.ts`、`switching.ts`、`ops.ts` | 会話の様子（言葉、あなたの番、読んでいない返事、一覧の組分け、止めている理由の次の手）、渡したものの言葉、切替で番号を選ぶ決まり、会話を変える操作の数え方。画面の部品から離してあり、単独で試験する |
 
 利用者、エージェント、リポジトリから来た文は、Reactの文字として出す。エージェントの返事は、`src/markdown.ts` でMarkdownの形にする（HTMLは解釈せず、画像は読み込まない）。

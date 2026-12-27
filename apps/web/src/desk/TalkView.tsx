@@ -9,19 +9,20 @@ import { pick, readOlder, useView } from "./live.ts";
 import { answered } from "./merge.ts";
 import { ActorDialog } from "./NewTalk.tsx";
 import { useAct } from "./parts.tsx";
-import { Permit } from "./Permits.tsx";
+import { TalkPermits } from "./Permits.tsx";
 import { Continued } from "./TalkOps.tsx";
 import { TurnView } from "./Turn.tsx";
+import { takeWanted } from "./Yours.tsx";
 import type { Talk } from "./types.ts";
 import { cliWords, nameOf, providerName } from "./words.ts";
 
 export function TalkView({ id, onSide }: { id: string; onSide: () => void }) {
-  const { talks, listed, turns, events, older, writing, approvals, places, profiles } = useView();
+  const { talks, listed, turns, events, older, writing, places, profiles } = useView();
   const talk = talks.find((one) => one.id === id);
   const { busy, act, said } = useAct();
   const end = useRef<HTMLDivElement>(null);
   const near = useRef(true);
-  const [dialog, setDialog] = useState<Choose | "close" | null>(null);
+  const [dialog, setDialog] = useState<Choose | "close" | null>(() => takeWanted(id));
   const close = () => setDialog(null);
   useEffect(() => {
     if (near.current) end.current?.scrollIntoView();
@@ -49,7 +50,7 @@ export function TalkView({ id, onSide }: { id: string; onSide: () => void }) {
       <div className="log" onScroll={({ currentTarget: log }) => (near.current = log.scrollHeight - log.scrollTop - log.clientHeight < 80)}>
         {(older.events || older.turns) && <button disabled={busy} onClick={() => act(readOlder)}>前を読む</button>}
         {shown.map((turn) => <TurnView key={turn.number} talk={talk} turn={turn} events={events} writing={writing?.turn === turn.number ? writing.text : ""} />)}
-        {approvals.filter((one) => one.thread === id && one.state === "waiting").map((one) => <Permit key={one.id} permit={one} />)}
+        <TalkPermits talk={id} />
         {said}
         <div ref={end} />
       </div>
