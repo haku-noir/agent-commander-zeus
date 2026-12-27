@@ -363,6 +363,23 @@ impl Writer {
         })
     }
 
+    /// 作業場所を片付ける。一覧と、新しい会話の選び先から外すだけで、フォルダとブランチは消さない。同じ場所を
+    /// 登録し直すと戻る
+    pub fn archive_workspace(
+        &mut self,
+        operation: &Operation<'_>,
+        workspace: Ulid,
+    ) -> Result<Applied, ChangeError> {
+        self.apply(operation, |tx| {
+            let (me, at) = (workspace.to_string(), tx.now());
+            let sql = "UPDATE workspaces SET archived_at = ?2, rev = rev + 1
+                       WHERE id = ?1 AND archived_at IS NULL AND making IS NULL RETURNING rev";
+            let rev = tx.conn().query_row(sql, [&me, &at], |row| row.get(0));
+            let rev = rev.optional()?.ok_or(ChangeError::NotThere("作業場所"))?;
+            Ok(vec![item("workspace", &me, Some(rev), false)])
+        })
+    }
+
     /// 利用者が、担当なしの会話を作る。値は、どのプロバイダにも送れるもので始める（9章）
     pub fn add_thread(
         &mut self,

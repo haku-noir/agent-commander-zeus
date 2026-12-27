@@ -55,6 +55,9 @@
 | `POST /api/v1/notices/read` | `notices`（番号の並び） | 読んだことにする。何度行っても同じなので、`operation` は要らない |
 | `GET /api/v1/workspaces` | `archived` | 作業場所の一覧 |
 | `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す。ネットワークの場所は、開かずに断る |
+| `GET /api/v1/workspaces/look` | `path` | 登録の前に、登録と同じ見方で調べる。何も書かない。本当の場所（`path`）、付ける名前（`name`）、Gitか（`git`）、最初のコミット（`roots`）、もう登録して使っている作業場所（`workspace`）、登録すると当たり得るリポジトリの今の設定（`repositories`。`GET /api/v1/repositories` と同じ形）。登録で断る場所は、同じ文で断る |
+| `POST /api/v1/workspaces/{作業場所}/worktrees` | `name` | この作業場所のリポジトリから、worktreeと新しいブランチを作って登録する（10章）。`path`、`branch`、`warnings` も返す。利用者には今のプロバイダがないので、送らない場所では断らず、規則を新しい場所へ引き継ぐ |
+| `POST /api/v1/workspaces/{作業場所}/archive` | | 片付ける。一覧と、新しい会話の選び先から外すだけで、フォルダとブランチは消さない。使っている会話は、そのまま続く。同じ場所を登録し直すと戻る |
 | `GET /api/v1/workspaces/{作業場所}/diff` | | 今のコミットと作業フォルダの違い（`files`）。`path`（作業ツリーの根から）、`code`（`git status --porcelain` の2文字）、`patch`、`binary`（バイナリか、4 MBを超える）、`cut`（差分が途中まで。1件64 KB、全部で1 MB）。Gitの知らないファイルは、大きさ（`size`）まで。一覧は1,000件までで、超えれば全体の `cut`。Gitの中にないか、読めなければ `blocked` |
 | `GET /api/v1/conflicts` | | 同じリポジトリの別々のworktreeで、保存していない変更が重なるファイル（`conflicts` の `path` と `threads`）。保管していない会話の作業場所を読む。読めなかった作業場所は `unread` |
 | `GET /api/v1/setup` | | 初めの設定の様子。データがあれば `ready`（`true`）と `path`。準備の状態では `ready` は `false` で、`path` のほかに、`from`（`argument`、`environment`、`cosmos_file`、`os`）と `fixed`（画面で変えられない） |

@@ -1,11 +1,13 @@
-//! 作業場所の一覧と登録。
+//! 作業場所の一覧、登録の前の下調べ、登録、worktreeを作る、片付ける。
 
 use std::path::Path;
 
-use acz_store::{GitPlace, NewWorkspace, Operation, WorkspaceRow};
+use acz_cli::ask::Warning;
+use acz_store::{GitPlace, Item, NewWorkspace, Operation, RepositoryRow, WorkspaceRow};
 use acz_workspace_git::{Oid, Reading};
 use axum::Router;
-use axum::routing::get;
+use axum::extract::Path as Url;
+use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -14,10 +16,16 @@ use crate::desk::Desk;
 use crate::desk::changes::Change;
 use crate::desk::folders::{self, Followed, follow};
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
+use crate::desk::places::make_for_user;
 use crate::desk::talks::settled;
 
 pub(super) fn router() -> Router<Hub> {
-    Router::new().route("/api/v1/workspaces", get(list).post(add))
+    let one = |rest| format!("/api/v1/workspaces/{{workspace}}{rest}");
+    Router::new()
+        .route("/api/v1/workspaces", get(list).post(add))
+        .route("/api/v1/workspaces/look", get(look))
+        .route(&one("/worktrees"), post(worktree))
+        .route(&one("/archive"), post(archive))
 }
 
 #[derive(Deserialize)]
@@ -66,6 +74,132 @@ async fn add(screen: Screen, Body(add): Body<Add>) -> Result<Json<Done>, Refused
         let done = settled(screen.desk.talks.ask(save))?;
         screen.desk.changes.tell(Change::Workspaces);
         Ok::<_, Refused>(Json(done.into()))
+    };
+    blocking(work).await?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct New {
+    operation: String,
+    /// フォルダとブランチの名前
+    name: String,
+}
+
+#[derive(Serialize)]
+struct Made {
+    items: Vec<Item>,
+    again: bool,
+    warnings: Vec<Warning>,
+    path: String,
+    branch: String,
+}
+
+/// この作業場所のリポジトリから、worktreeと新しいブランチを作る。
+async fn worktree(
+    screen: Screen,
+    Url(workspace): Url<String>,
+    Body(new): Body<New>,
+) -> Result<Json<Made>, Refused> {
+    let from = number(&workspace, "作業場所")?;
+    let id = number(&new.operation, "操作")?;
+    let caller = screen.caller();
+    let work = move || {
+        let input = json!({ "workspace": workspace, "name": new.name });
+        let operation = Operation {
+            id,
+            name: "worktree",
+            caller: &caller,
+            input: &input,
+        };
+        let built = make_for_user(&screen.desk, &operation, from, &new.name)?;
+        let made = built.items.first();
+        let made = made.and_then(|item| item.reference.rsplit('/').next());
+        let all = screen.desk.read(|reader| reader.workspaces(true))?;
+        let row = all.into_iter().find(|row| Some(&*row.id) == made);
+        let row = row.ok_or_else(Refused::internal)?;
+        Ok::<_, Refused>(Json(Made {
+            items: built.items,
+            again: built.again,
+            warnings: built.warnings,
+            path: row.path,
+            branch: row.name,
+        }))
+    };
+    blocking(work).await?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Once {
+    operation: String,
+}
+
+/// 作業場所を片付ける。フォルダとブランチは消さない。
+async fn archive(
+    screen: Screen,
+    Url(workspace): Url<String>,
+    Body(once): Body<Once>,
+) -> Result<Json<Done>, Refused> {
+    let target = number(&workspace, "作業場所")?;
+    let id = number(&once.operation, "操作")?;
+    let caller = screen.caller();
+    let work = move || {
+        let input = json!({ "workspace": workspace });
+        let operation = Operation {
+            id,
+            name: "workspace_archive",
+            caller: &caller,
+            input: &input,
+        };
+        let save =
+            |runner: &acz_runner::Runner| runner.save(|w| w.archive_workspace(&operation, target));
+        let done = settled(screen.desk.talks.ask(save))?;
+        screen.desk.changes.tell(Change::Workspaces);
+        Ok::<_, Refused>(Json(done.into()))
+    };
+    blocking(work).await?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct At {
+    path: String,
+}
+
+#[derive(Serialize)]
+struct Looked {
+    /// 本当の場所と、付ける名前
+    path: String,
+    name: String,
+    git: bool,
+    /// 最初のコミット。同じものがあれば、同じリポジトリ
+    roots: Vec<String>,
+    /// もう登録して使っている作業場所
+    workspace: Option<String>,
+    /// 登録すると当たり得るリポジトリの、今の設定
+    repositories: Vec<RepositoryRow>,
+}
+
+/// 登録の前に、登録と同じ見方で調べる。何も書かない。
+async fn look(screen: Screen, Params(at): Params<At>) -> Result<Json<Looked>, Refused> {
+    let work = move || {
+        let found = place(&screen.desk, &at.path, None)?;
+        let roots = found.git.as_ref().map(|git| git.roots.clone());
+        let roots = roots.unwrap_or_default();
+        let (workspace, known, all) = screen.desk.read(|reader| {
+            let (workspace, known) = reader.placed(&found.path, &roots)?;
+            Ok::<_, acz_store::TurnError>((workspace, known, reader.repositories()?))
+        })?;
+        let all = all.into_iter();
+        Ok::<_, Refused>(Json(Looked {
+            path: found.path,
+            name: found.name,
+            git: found.git.is_some(),
+            roots,
+            workspace,
+            repositories: all.filter(|one| known.contains(&one.id)).collect(),
+        }))
     };
     blocking(work).await?
 }

@@ -22,13 +22,13 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::time::Instant;
 
+use super::Desk;
 use super::changes::{Change, thread};
 use super::http::{Hub, Refused, bearer, blocking, waiting};
 use super::materials::{self, SeenTask};
 use super::notes;
 use super::succeed::Succeeded;
 use super::talks::{Talks, settled};
-use super::{Desk, Here};
 
 pub use super::screens::Done;
 pub use acz_cli::ask::{Asked, Claims};
@@ -314,6 +314,18 @@ impl Acting<'_> {
         self.once(save)
     }
 
+    /// この操作を、画面の操作と共に使う手順に渡す
+    pub(super) fn operation<T>(&self, run: impl FnOnce(&Desk, &Operation<'_>) -> T) -> T {
+        let caller = self.caller();
+        let operation = Operation {
+            id: self.id,
+            name: self.name,
+            caller: &caller,
+            input: &self.input,
+        };
+        run(self.desk, &operation)
+    }
+
     /// 何度かに分けて保存する操作の、一回分。最後の一回を [`Acting::apply`] で行うまで、操作IDは残らない。
     pub(super) fn save<T, E: Into<Refused>>(
         &self,
@@ -328,11 +340,6 @@ impl Acting<'_> {
         };
         let save = |writer: &mut Writer| save(writer, &operation);
         settled(self.desk.talks.ask(|runner| runner.save(save)))
-    }
-
-    /// 動いている間は変わらない、場所と口。
-    pub(super) fn here(&self) -> &Here {
-        &self.desk.here
     }
 
     /// このプロバイダが、今の現在地を読めるか。
