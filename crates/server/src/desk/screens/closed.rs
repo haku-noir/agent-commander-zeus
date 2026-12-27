@@ -11,6 +11,7 @@ use serde_json::json;
 use super::{Done, number};
 use crate::desk::Desk;
 use crate::desk::changes::Change;
+use crate::desk::folders::{Followed, follow};
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::talks::settled;
 
@@ -33,7 +34,7 @@ async fn list(screen: Screen) -> Result<Json<All>, Refused> {
 }
 
 /// 登録してある場所は、そのまま（フォルダがもうなくても、直せて外せる）。初めての場所は、リンクを解く。別の書き方で、
-/// 同じ場所を二つに分けないため
+/// 同じ場所を二つに分けないため。ネットワークの場所は、開かずに断る
 fn place(desk: &Desk, path: &str) -> Result<String, Refused> {
     let found = desk.read(|reader| Ok(reader.near_place(path)?))?;
     if let Some(rule) = found.rule {
@@ -43,9 +44,13 @@ fn place(desk: &Desk, path: &str) -> Result<String, Refused> {
     if !path.is_absolute() {
         return Err(Refused::invalid("場所は、絶対の場所で書く"));
     }
-    let real = acz_os_platform::real_place(path);
-    let real = real.map_err(|_| Refused::invalid("その場所がないか、開けない"))?;
-    Ok(real.to_string_lossy().into_owned())
+    match follow(path) {
+        Followed::At(real) => Ok(real.to_string_lossy().into_owned()),
+        Followed::Network => Err(Refused::invalid("ネットワークの場所は、登録できない")),
+        Followed::Unreadable | Followed::Missing => {
+            Err(Refused::invalid("その場所がないか、開けない"))
+        }
+    }
 }
 
 #[derive(Deserialize)]

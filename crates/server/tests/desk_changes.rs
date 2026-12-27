@@ -212,6 +212,9 @@ fn a_loose_mode_keeps_what_is_always_asked_and_denied() {
     house.set_script(&script);
     let set = |mut body: Value| {
         body["operation"] = json!(new_operation());
+        let state = house.get("/api/v1/state");
+        body["seen"] =
+            json!({ "approval_mode": state["approval_mode"], "pass_names": state["pass_names"] });
         house.change("PATCH", "/api/v1/settings", &body)
     };
     let loose = json!({ "approval_mode": "full_access", "pass_names": ["SOME_SECRET_TOKEN"] });

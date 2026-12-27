@@ -288,6 +288,9 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("GET", "/api/v1/inbox".into()),
         ("GET", "/api/v1/outside".into()),
         ("GET", "/api/v1/outside/said".into()),
+        ("GET", one("wrote")),
+        ("GET", one("erase")),
+        ("POST", one("erase")),
         ("GET", "/api/v1/decisions".into()),
         ("POST", "/api/v1/decisions".into()),
         ("POST", "/api/v1/resume".into()),
@@ -631,12 +634,13 @@ fn acz_56_every_change_is_done_once() {
         twice(method, &house.thread(path), note, other);
     }
 
-    let mode = json!({ "approval_mode": "turbo", "auto_resume": false });
+    let seen = json!({ "approval_mode": "default" });
+    let mode = json!({ "approval_mode": "turbo", "auto_resume": false, "seen": seen });
     twice(
         "PATCH",
         "/api/v1/settings",
         mode,
-        json!({ "approval_mode": "auto" }),
+        json!({ "approval_mode": "auto", "seen": seen }),
     );
     let state = house.get("/api/v1/state");
     let set = (&state["approval_mode"], &state["auto_resume"]);

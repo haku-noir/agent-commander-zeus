@@ -42,7 +42,7 @@
 | 口 | 渡すもの | すること |
 |---|---|---|
 | `GET /api/v1/state` | | 版、DBの世代（`generation`）、つないでいる製品（`connected`）、プロバイダ、始めたときの様子、設定、pushを受けられるか、エージェントに渡していない環境変数の名前とわけ |
-| `PATCH /api/v1/settings` | `approval_mode`、`auto_resume`、`pass_names` | 設定のうち、書いたものだけを変える |
+| `PATCH /api/v1/settings` | `approval_mode`、`auto_resume`、`pass_names`、`seen` | 設定のうち、書いたものだけを変える。`approval_mode` と `pass_names` を変えるときは、見ていた値を `seen` の同じ名前に必ず付け、今の値と違えば `conflict` |
 | `POST /api/v1/tickets` | | 変化の知らせにつなぐ札を受け取る。20秒の間に、一度だけ使える |
 | `GET /api/v1/backups` | | 控えの様子。最後に作れた時刻（`last`）、今日の分が作れていないわけ（`failed`。`no_space`、`cannot_read`、`cannot_write`、`damaged`、`busy`、`internal`）、使えない控えの数（`unusable`）、壊れて移したDBの数（`broken`） |
 | `POST /api/v1/backups` | | 今すぐ取る。写し終えてから、同じ形を返す。送り直しても、控えは一つ |
@@ -51,7 +51,7 @@
 | `GET /api/v1/notices` | `unread`、`limit` | 利用者への知らせ。新しい順 |
 | `POST /api/v1/notices/read` | `notices`（番号の並び） | 読んだことにする。何度行っても同じなので、`operation` は要らない |
 | `GET /api/v1/workspaces` | `archived` | 作業場所の一覧 |
-| `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す |
+| `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す。ネットワークの場所は、開かずに断る |
 | `GET /api/v1/workspaces/{作業場所}/diff` | | 今のコミットと作業フォルダの違い（`files`）。`path`（作業ツリーの根から）、`code`（`git status --porcelain` の2文字）、`patch`、`binary`（バイナリか、4 MBを超える）、`cut`（差分が途中まで。1件64 KB、全部で1 MB）。Gitの知らないファイルは、大きさ（`size`）まで。一覧は1,000件までで、超えれば全体の `cut`。Gitの中にないか、読めなければ `blocked` |
 | `GET /api/v1/conflicts` | | 同じリポジトリの別々のworktreeで、保存していない変更が重なるファイル（`conflicts` の `path` と `threads`）。保管していない会話の作業場所を読む。読めなかった作業場所は `unread` |
 | `GET /api/v1/setup` | | 初めの設定の様子。データがあれば `ready`（`true`）と `path`。準備の状態では `ready` は `false` で、`path` のほかに、`from`（`argument`、`environment`、`cosmos_file`、`os`）と `fixed`（画面で変えられない） |
@@ -81,8 +81,10 @@
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |
 | `POST …/resolve` | `turn`、`input`、`resend` | 届いたか分からないものを、もう一度送るか、届いたものとする |
 | `POST …/carry` | `inputs`（入力の番号の並び） | 担当を移した後、前の会話に残る利用者の入力を、続きの今の会話へ送る。取り下げと追加は一度に行い、添付も指す。前の会話の「送ってよい先」が、続きの会話より厳しければ `blocked`。残っていない番号があれば `conflict`。利用者だけの操作 |
-| `GET …/archive` | | 保管する前に知らせるもの。応答中か（`answering`）、終わりになる依頼と質問（`letters`。`id`、`kind`、この会話が出したものかの `mine`、相手の会話の `peer`）、未記録の決定の数（`unrecorded`）、まだ送っていない入力（`inputs`）、担当（`actor`。WMHにつないでいるときだけ） |
-| `POST …/archive` | `letters`（番号の並び）、`inputs`、`unrecorded` | 保管する。渡すのは、見る口が返したもの。見た後に増えていれば `conflict`。応答中は `blocked`。依頼と質問の取り下げや知らせ、入力の取り下げは、同じ保存で行う。開いているCLIは閉じる。戻す操作はない |
+| `GET …/archive` | | 保管する前に知らせるもの。応答中か（`answering`）、終わりになる依頼と質問（`letters`。`id`、`kind`、この会話が出したものかの `mine`、相手の会話の `peer`）、未記録の決定の数（`unrecorded`）、まだ送っていない入力（`inputs`）、担当（`actor`。WMHにつないでいるときだけ）、担当を「活動の終わり」にするかを尋ねてよいか（`retire`） |
+| `POST …/archive` | `letters`（番号の並び）、`inputs`、`unrecorded`、`retire` | 保管する。`retire` を真にすると、担当を「活動の終わり」にする操作も、同じ保存で残し、裏で送る（`GET /api/v1/decisions` に `actor.retire` として出る）。断られても保管は済んだままで、知らせ（`decision_not_made`）を出す。渡すのは、見る口が返したもの。見た後に増えていれば `conflict`。応答中は `blocked`。依頼と質問の取り下げや知らせ、入力の取り下げは、同じ保存で行う。開いているCLIは閉じる。戻す操作はない |
+| `GET …/erase` | | 会話を消す前に見るもの。消す口に渡す `seen`、応答中か（`answering`）、終わりになる依頼と質問（`letters`。`archive` と同じ形）、まだ送っていない入力の数（`inputs`）、未記録の決定の数（`unrecorded`）、失われる裏の処理（`background`）、相手の会話に残る依頼と返信（`sent`）、写しか続きの残る会話（`heirs`。`kind` は `fork` か `continued`）、WMHとKBPに書いたもの（`wrote`。`…/wrote` の `products` と同じ形）、結果の分からない操作（`unsettled`）、期限まで残る控え（`backups`） |
+| `POST …/erase` | `seen`、`accept`（`wmh_unread`、`kbp_unread`、`unsettled` の並び） | 会話を消す。戻せない。会話を止め、CLIが終わるのを待つので、25秒ほど返らないことがある。見た後に増えていれば `conflict`。応答中は `blocked`。調べられない製品か、結果の分からない操作があれば `blocked` で断り、`needs` に承知の要るもの、`detail` にわけを入れる。調べないまま消したら、知らせ（`erased_unchecked`。`thread`、`unread`）に残す。一時ファイルが使用中で残れば、知らせ（`erased_files_left`。`thread`）を出し、後でまた消す |
 | `GET …/rewind` | `to`（応答の番号） | 巻き戻す前に見るもの。何も変えない。行う口に渡す `seen`、もう一度届くもの（`again`。元の順）、取り下げる待ちの入力（`withdrawn`）と、相手がまだ読んでいないもの（`called_off`）、取り下げる許可と問いの数（`approvals`）、取り消す応答で頼んだことへの返事のうち待ちに残る数（`replies_waiting`）、現在地の版と項目の数の今（`note`）と後（`note_after`）、答え待ちの数（`awaited`）、止まる裏の処理（`background`）、戻らないもの（`kept`。変わったファイル `files`、つないでいる製品 `products`、送ったpush `pushes`、起動した会話 `started`、ほかの会話が受け取ったもの `received`）。応答中や不明があれば `blocked`。`again`、`withdrawn`、`called_off` の各項目は `id`、`kind`、相手の会話の `peer`。`again` と `withdrawn` は、本文があれば、初めの200文字を `text` に持つ |
 | `POST …/rewind` | `to`、`seen` | 指定した応答より後を取り消す。会話を止め、CLIが終わるのを待ってから、一度に保存する。25秒ほど返らないことがある。間に合わなければ `unavailable`（会話は止まったまま。同じ操作IDで続きから行う）。見た後に変わっていれば `conflict` |
 | `GET …/fork` | `at` | 分岐する前に見るもの。何も変えない。分岐点（`at`）、写す応答の数（`turns`）、作業場所（`workspace`）、写さないものの数（`left`）、つないでいる製品（`products`）。行えないときは、行うときと同じわけで `blocked`。行う口は、見た後に変わっていても断らず、行った時の数を返す |
@@ -97,13 +99,13 @@
 | `GET /api/v1/profiles` | `archived` | Profileの一覧と、今の中身。作った順 |
 | `GET /api/v1/profiles/{Profile}` | `version` | 中身と、版の並び（`versions`）。`version` を書くと、前の版 |
 | `POST /api/v1/profiles` | 下の欄 | 作る。`name` のほかは省ける |
-| `PATCH /api/v1/profiles/{Profile}` | `rev`、下の欄 | 書いたものだけを直す。`rev` は、見ていた更新番号 |
+| `PATCH /api/v1/profiles/{Profile}` | `rev`、`generation`、下の欄 | 書いたものだけを直す。`rev` は見ていた更新番号、`generation` は `state` のDBの世代。違えば `conflict` |
 | `POST …/archive` | | 片付ける。新しい会話で選べなくなる。使っている会話は、そのまま続く |
 | `GET /api/v1/instructions` | | 共通の指示。先頭が全体、続きが作業場所ごと。`unwritten` は、まだ書いていない所を書くときの `seen` |
-| `PUT /api/v1/instructions` | `workspace`、`seen`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの |
+| `PUT /api/v1/instructions` | `workspace`、`seen`、`generation`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの。`generation` は、DBの世代 |
 | `GET /api/v1/rules` | `profile`、`workspace`、`provider` | 会話を開くときに渡す「守ること」。部分ごとの文と分量（`bytes`）、上限（`limit`）。会話ごとに違う一時フォルダの場所は `<会話ごとの場所>` と出すので、渡すものとは分量が少し違う |
 | `GET /api/v1/path-rules` | | 送らない場所（`rules` の `path`、`ai`、`added_at`） |
-| `GET /api/v1/path-rules/near` | `path` | 場所の周り。登録する形の場所（`path`。初めての場所は、リンクを解く）、今の規則（`rule`）、上に重なる規則（`above`）、作業フォルダがその中にある会話（`inside`）と、作業フォルダが場所を含む会話（`around`）。ない場所と相対の場所は断る |
+| `GET /api/v1/path-rules/near` | `path` | 場所の周り。登録する形の場所（`path`。初めての場所は、リンクを解く）、今の規則（`rule`）、上に重なる規則（`above`）、作業フォルダがその中にある会話（`inside`）と、作業フォルダが場所を含む会話（`around`）。ない場所と相対の場所は断る。ネットワークの場所は、開かずに断る（`PUT` も同じ） |
 | `PUT /api/v1/path-rules` | `path`、`ai`（送らないプロバイダが1つは要る）、`seen`（見ていた `ai`。まだない場所は `null`。省けない） | 足すか直す。今の値が `seen` と違えば `conflict` |
 | `POST /api/v1/path-rules/remove` | `path`、`seen` | 外す。今の値が `seen` と違えば `conflict` |
 | `GET /api/v1/tool-classes` | | MCPの道具（`tools` の `tool`、`server`、`name`、`class`）。分類したものと、許可を尋ねたことのあるもの。`class` は `read`、`external` か `null` |
@@ -121,7 +123,7 @@
 | `POST /api/v1/push-grants/{許し}/renew` | `hours`、`every_thread` | 時間を選び直すか、どの会話にも広げる。新しい許しに替わる |
 | `POST …/revoke` | | 取り消す。`operation` は要らない |
 | `GET /api/v1/repositories` | | リポジトリの公開の区分、pushの方針、凍結した時刻。作業場所の `repository` と結び付く |
-| `PATCH /api/v1/repositories/{リポジトリ}` | `audience`、`push_policy`、`push_refs` | 書いたものだけを変える。`push_refs` は、方針が `listed` のときに要る |
+| `PATCH /api/v1/repositories/{リポジトリ}` | `audience`、`push_policy`、`push_refs`、`generation`、`seen` | 書いたものだけを変える。`push_refs` は、方針が `listed` のときに要る。`seen` は見ていた `audience`、`push_policy`、`push_refs`（決めていないものは書かない）で、必ず付ける。今と違うか、DBの世代が違えば `conflict` |
 | `POST …/look`、`…/check` | | 凍結の前の調べ、付いているかの確かめ。何も変えないので、`operation` は要らない。仕事を返す |
 | `POST …/freeze`、`…/thaw` | | 凍結、解除。始めたら返す。`again` と `work`（仕事）が付く |
 | `GET /api/v1/products` | | WMHとKBPの様子。`linked`（つないだ）、`usable`（使える）、`program`（場所）、`state`（`fits`、`other`（版が合わない）、`unknown`（見つからないか、確かめられない））、`version`、`why`、`data`（`ready`、`missing`（`init` が要る）、`unknown`）。結んだ担当（`user_actor`、`automation_actor`）と、KBPだけのときの利用者の名前（`kbp_user`）も返す |
@@ -132,6 +134,7 @@
 | `GET /api/v1/inbox` | `product` | 「あなたの番」のうち、WMHとKBPの分（`products`。書かなければ両方）。`product`、`state`、`why`、`items`（製品の `inbox` の形のまま）、`last`（取得できないとき、最後に読めた `items` と時刻の `at`。なければ `null`）、`sending`（まだ結果の分からない判断。下の `decisions` の行）。製品ごとに呼べば、遅い方を待たない |
 | `GET /api/v1/outside` | `ref`、`record` | WMHかKBPの対象を、利用者として開く。`state`、`why`、`item`（製品の `show` か `proposal show` の形のまま。なければ `null`）。`record`（「あなたの番」の代理の記録の番号）を書くと、`item` の代わりに `record`（記録した人の `by`、`decided_by`、`source`、`at`、`reason`）。`source` は、発端を一つに決められなければ `null` |
 | `GET /api/v1/outside/said` | `source`（`acz:thread/<ID>#turn=<番号>`） | 代理の記録の、元の発言。`state`、書いたままの `words`（`text`、問いへの答えなら `question`、`at`）、分岐して写した応答なら元の応答（`from`） |
+| `GET …/wrote` | `from`（応答の番号） | この会話を発端や根拠にした、WMHとKBPの記録（`products`）。`product`、`state`、`why`、対象の数の `count`、結び方ごとの `items`（製品の `links` の形のまま。KBPの `excerpt_bytes` が0より大きければ、写した抜粋がKBPに残る）。`from` を書くと、その番号から後の応答の分だけ。巻き戻す前に見せる |
 | `POST /api/v1/decisions` | `what`、`ref`、`expect`、`input` | 判断を送る。結果を10秒まで待ち、下の行を返す。まだ分からなければ `state` は `pending` で、裏で送り直す。同じ対象に `pending` のものがあれば `blocked` で断り、`detail.pending` にその行を入れる |
 | `GET /api/v1/decisions` | `open`、`limit` | 送った判断（`decisions`）。新しい順。`open` なら、終わっていないものだけ |
 | `GET /api/v1/works` | | 長くかかる仕事の様子と結果。新しい順 |
@@ -166,7 +169,7 @@
 
 - **`state` は、どの口でも同じ。** `read`（読めた。`items` が空か、`item` が `null` なら、本当にない）、`unavailable`（取得できない。`why` を出す）、`unlinked`（つないでいない）。読めなかったとき、`items` は空ではなく `null`。空の一覧を「ない」と出してよいのは、`read` のときだけ。
 - `said` の `state` は、`said`（利用者の発言がある）、`none`（ない）、`undone`（あったが、取り消した応答。`words` は返す）、`undelivered`（送っていないか、届いたか分からない）、`lost`（会話を消したか、控えから戻して失った）、`not_found`。
-- **判断の行**は、`op`、`product`、`what`、`ref`、`state`、`code`、`message`（断られたわけ）、`trouble`（`pending` で、最後に送ったときに分からなかったわけ）、`items`（変わった対象の `ref`、`state`、`rev`）、`at`、`finished_at`。`state` は、`pending`、`done`、`conflict`（見た後に変わっていた。読み直して見せ、新しい `operation` で決め直してもらう）、`refused`、`missing`（控えから戻した相手から消えた）。
+- **判断の行**は、`op`、`product`、`what`、`ref`、`state`、`code`、`message`（断られたわけ）、`trouble`（`pending` で、最後に送ったときに分からなかったわけ）、`items`（変わった対象の `ref`、`state`、`rev`）、`at`、`finished_at`。`state` は、`pending`、`done`、`conflict`（見た後に変わっていた。読み直して見せ、新しい `operation` で決め直してもらう）、`refused`、`missing`（結果が分からないまま、相手が控えから戻った。今の様子を見て、決め直す）。
 - `expect` は、画面に見せたものの `rev` をそのまま渡す。変更案の `ref` には、見せた版を付ける。
 
 | `what` | `input` |

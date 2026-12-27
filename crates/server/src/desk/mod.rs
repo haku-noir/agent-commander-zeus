@@ -25,6 +25,7 @@ pub mod gate;
 mod handover;
 pub mod http;
 pub mod keys;
+mod leftovers;
 mod letters;
 pub mod materials;
 pub mod notes;
@@ -264,7 +265,7 @@ impl Desk {
         let started = Runner::start(writer, parts).map_err(|error| error.to_string());
         let (runner, started) = started?;
         let talks = Talks::new(runner, changes.clone());
-        let sweeper = sweeping::Sweeper::start(talks.users());
+        let sweeper = sweeping::Sweeper::start(talks.users(), here.data.clone());
         let sweeper = sweeper.map_err(|error| format!("添付の片付けを始められない: {error}"))?;
         daily.attach(talks.users());
         reopener.attach(talks.users());

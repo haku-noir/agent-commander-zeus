@@ -155,3 +155,22 @@ fn acz_22_a_place_closed_after_launch_holds_at_the_next_tool_call() {
         assert_eq!(allowed, [true, false], "{} {asked:?}", kind.name());
     });
 }
+
+/// ネットワークの場所は、開かずに断る。開けば、相手につなぎに行き、待たされる（10章）
+#[cfg(windows)]
+#[test]
+fn acz_22_a_network_place_is_refused_without_being_opened() {
+    let house = House::new(Kind::Claude, &Script::new());
+    let _live = house.start();
+    // このPCの共有の書き方。守りがなくても、外へは出ない
+    let path = r"\\localhost\acz-no-such-share\a";
+    let told = put(&house, Path::new(path), &deny("codex"), &Value::Null);
+    let body = json!({ "operation": new_operation(), "path": path });
+    let added = house.change("POST", "/api/v1/workspaces", &body);
+    for told in [told, added] {
+        assert_eq!(told.status, 400, "{told:?}");
+        let why = told.body["message"].as_str().unwrap();
+        assert!(why.contains("ネットワークの場所"), "{why}");
+    }
+    assert_eq!(house.get(RULES), json!({ "rules": [] }));
+}

@@ -12,7 +12,7 @@ use serde_json::json;
 use super::{Done, number, short};
 use crate::desk::Desk;
 use crate::desk::changes::Change;
-use crate::desk::folders;
+use crate::desk::folders::{self, Followed, follow};
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::talks::settled;
 
@@ -75,8 +75,14 @@ fn place(desk: &Desk, path: &str, name: Option<String>) -> Result<NewWorkspace, 
     if !path.is_absolute() {
         return Err(Refused::invalid("作業場所は、絶対の場所で書く"));
     }
-    // 別の書き方で、同じ場所を二つに分けない
-    let real = acz_os_platform::real_place(path).ok();
+    // 別の書き方で、同じ場所を二つに分けない。ネットワークの場所は、開かずに断る
+    let real = match follow(path) {
+        Followed::At(real) => Some(real),
+        Followed::Network => {
+            return Err(Refused::invalid("ネットワークの場所は、作業場所にできない"));
+        }
+        Followed::Unreadable | Followed::Missing => None,
+    };
     let real = real.filter(|real| real.is_dir());
     let real = real.ok_or_else(|| Refused::invalid("そのフォルダがないか、開けない"))?;
     if folders::is_within(&real, &folders::products(desk)) {

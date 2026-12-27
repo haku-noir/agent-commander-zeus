@@ -3,15 +3,20 @@
 //! どの返事も、製品ごとの `state` で、読めた（`read`）、取得できない（`unavailable`）、つないでいない（`unlinked`）を分ける。
 //! 読めなかったときは、中身を空ではなく `null` にする。
 
+use std::collections::BTreeSet;
+
 use acz_rules::{ThreadId, TurnNo};
 use acz_store::{Statement, Ulid};
 use axum::Router;
+use axum::extract::Path;
 use axum::routing::get;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::decisions::{Row, shown};
 use super::number;
+use super::threads::{row, talk};
+use crate::desk::Desk;
 use crate::desk::http::{Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::outside::pointed;
 use crate::desk::peers::Product;
@@ -21,6 +26,7 @@ pub(super) fn router() -> Router<Hub> {
         .route("/api/v1/inbox", get(inbox))
         .route("/api/v1/outside", get(outside))
         .route("/api/v1/outside/said", get(said))
+        .route("/api/v1/threads/{thread}/wrote", get(wrote))
 }
 
 #[derive(Deserialize)]
@@ -65,6 +71,52 @@ async fn inbox(screen: Screen, Params(which): Params<Which>) -> Result<Json<Valu
         });
         let products = products.collect::<Result<Vec<_>, _>>()?;
         Ok(Json(json!({ "products": products })))
+    };
+    blocking(work).await?
+}
+
+/// 会話がWMHとKBPに書いたもの。製品ごとの `state`、対象の数の `count`、結び方ごとの `items`
+pub(super) fn all_wrote(
+    desk: &Desk,
+    who: ThreadId,
+    from: Option<u64>,
+) -> Result<Vec<Value>, Refused> {
+    let read = std::thread::scope(|scope| {
+        let read = Product::ALL.map(|one| scope.spawn(move || desk.wrote(one, who, from)));
+        read.map(|one| one.join())
+    });
+    let all = Product::ALL.into_iter().zip(read).map(|(product, read)| {
+        let mut told = read.map_err(|_| Refused::internal())??.told("items");
+        let refs = told["items"].as_array().map(|items| {
+            let refs = items.iter().filter_map(|one| one["ref"].as_str());
+            refs.collect::<BTreeSet<_>>().len()
+        });
+        told["count"] = refs.into();
+        told["product"] = product.name().into();
+        Ok(told)
+    });
+    all.collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Since {
+    from: Option<u64>,
+}
+
+async fn wrote(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Params(since): Params<Since>,
+) -> Result<Json<Value>, Refused> {
+    let who = talk(&thread)?;
+    if since.from == Some(0) {
+        return Err(Refused::invalid("`from` は、1からの番号で書く"));
+    }
+    let work = move || {
+        row(&screen, who)?;
+        let all = all_wrote(&screen.desk, who, since.from)?;
+        Ok(Json(json!({ "products": all })))
     };
     blocking(work).await?
 }

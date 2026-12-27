@@ -14,6 +14,7 @@ mod classes;
 mod closed;
 mod decisions;
 mod detail;
+mod erasing;
 mod feed;
 mod fork;
 mod freeze;
@@ -75,6 +76,7 @@ pub(crate) fn open_thread(conn: &rusqlite::Connection, me: &str) -> Result<(), C
     }
 }
 
+pub(crate) use actors::linked;
 pub use actors::{
     ACTOR_NAME, ActorRefusal, ActorRow, ActorWish, Choosing, Registered, RegisteringRow,
     Registration, is_actor,
@@ -82,12 +84,13 @@ pub use actors::{
 pub use agents::LetterTask;
 pub(crate) use agents::related;
 use agents::relations as relations_of;
-pub use archive::{ArchiveError, Leaving, OpenLetter, Seen};
+pub use archive::{ArchiveError, Leaving, OpenLetter, Retire, Seen};
 pub use asks::{AGENT_NOTICE, Replied};
 pub use checks::{CheckList, MOST_WORDS, NewWord, WordRow};
 pub use closed::{NearPlace, NearTalk, PathRule};
 pub use decisions::{DecideError, Decided, DecisionRow, NewDecision, ToDecide};
 pub use detail::{GivenRow, TurnDetail, UsedRow, WholeTurn};
+pub use erasing::{EraseError, EraseRehearsal, EraseSeen, Heir};
 pub use feed::{
     Arrival, Fed, FeedSave, Gone, Listening, ToReread, Wait, Waiting, WaitsFound, known_actors,
     target_of, target_ref,

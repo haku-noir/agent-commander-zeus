@@ -31,6 +31,8 @@ use crate::{Applied, Operation, StoreError, Ulid};
 
 /// 登録の、約束の操作の名前
 const ADD: &str = "actor add";
+/// 「活動の終わり」にする操作の名前
+pub(super) const RETIRE: &str = "actor edit";
 /// 設定の名前。利用者の担当、ACZ自身の自動処理の担当、つないだ製品
 pub(super) const USER: &str = "user_actor";
 pub(super) const AUTOMATION: &str = "automation_actor";
@@ -79,6 +81,8 @@ pub enum ActorRefusal {
     NotYours,
     #[error("その担当は、今は使われている")]
     InUse,
+    #[error("その担当は、「活動の終わり」にしてある")]
+    Retired,
     #[error("一度付けた担当は、この会話の中では替えられない")]
     AlreadyBound,
     #[error("前の登録の結果が、まだ分からない。待つか、別の担当か、担当なしを選ぶ")]
@@ -155,6 +159,15 @@ pub fn is_actor(text: &str) -> bool {
 fn actor_id(text: &str) -> Option<ActorId> {
     let id = text.strip_prefix("wmh:actor/")?.parse::<Ulid>().ok()?;
     Some(ActorId(id.number()))
+}
+
+/// ACZから「活動の終わり」にしたか、その結果を待っている担当。もう選べない
+fn retired(conn: &Connection) -> Result<BTreeSet<String>, TurnError> {
+    let sql = "SELECT input ->> '$.ref' FROM outbox WHERE product = 'wmh' AND command = ?1
+               AND state IN ('pending', 'done') AND input ->> '$.ref' NOTNULL";
+    Ok(rows(conn, sql, [RETIRE], |row| row.get(0))?
+        .into_iter()
+        .collect())
 }
 
 /// ACZが登録した担当の、付けた名前など
@@ -306,7 +319,7 @@ fn kbp_name(conn: &Connection) -> Result<Option<String>, TurnError> {
     Ok(value.flatten())
 }
 
-pub(super) fn linked(conn: &Connection) -> Result<Vec<String>, TurnError> {
+pub(crate) fn linked(conn: &Connection) -> Result<Vec<String>, TurnError> {
     let value = screen::setting(conn, LINKED)?;
     let value = value.map(|value| serde_json::from_str(&value));
     Ok(value
@@ -409,6 +422,9 @@ pub(super) fn choose(
         ActorWish::Without => (ActorChoice::Without, None),
         ActorWish::Existing(actor) => {
             let of = actor_id(actor).ok_or(unknown)?;
+            if by == Chooser::User && retired(tx.conn())?.contains(actor) {
+                return Err(ActorRefusal::Retired.into());
+            }
             (ActorChoice::Existing(of), Some(of))
         }
     };
@@ -718,6 +734,7 @@ impl Reader {
     pub fn free_actors(&self) -> Result<Vec<ActorRow>, TurnError> {
         let known = known(&self.conn)?;
         let mut added = added(&self.conn)?;
+        let retired = retired(&self.conn)?;
         let used: BTreeSet<&str> = known
             .iter()
             .filter(|one| one.used)
@@ -725,7 +742,8 @@ impl Reader {
             .collect();
         let mut last: BTreeMap<&str, &Known> = BTreeMap::new();
         for one in &known {
-            if used.contains(one.actor.as_str()) || actor_id(&one.actor).is_none() {
+            let gone = used.contains(one.actor.as_str()) || retired.contains(&one.actor);
+            if gone || actor_id(&one.actor).is_none() {
                 continue;
             }
             let place = last.entry(&one.actor).or_insert(one);

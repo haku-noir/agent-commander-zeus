@@ -33,6 +33,9 @@ fn asked(house: &House) -> String {
 fn set(house: &House, what: Value) {
     let mut body = what;
     body["operation"] = json!(new_operation());
+    let state = house.get("/api/v1/state");
+    body["seen"] =
+        json!({ "approval_mode": state["approval_mode"], "pass_names": state["pass_names"] });
     let told = house.change("PATCH", "/api/v1/settings", &body);
     assert_eq!(told.status, 200, "{told:?}");
 }
