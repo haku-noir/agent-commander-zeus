@@ -666,6 +666,9 @@ impl CodexReader {
         // 別のエージェントからの問い合わせは、応答が終わっても続く。
         const ENDED: &str = "応答が終わりました";
         let ended = |q: &Question<Door>| q.of == Some(token) && !q.background;
+        // 中断を求めた直後に終わりが届いても、取り下げた問い合わせを先に伝える
+        let given_up = std::mem::take(&mut self.given_up);
+        self.drop_asks(out, given_up, STOPPED);
         let gone = self.asks.refuse_where(ended, &no(ENDED));
         self.drop_asks(out, gone, ENDED);
         match broken {
