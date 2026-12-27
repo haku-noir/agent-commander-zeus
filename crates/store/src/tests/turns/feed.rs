@@ -208,6 +208,7 @@ fn save(place: &Place) -> FeedSave {
         seats: reader.listening(&BTreeSet::new()).unwrap().seats,
         waits: found(Q, &[A], Waiting::Over).waits,
         arrivals: vec![arrival(1, "質問返し"), arrival(2, "確定")],
+        gone: vec![],
         user_only: vec![(key(3, Recipient::User), notice)],
         notices: vec![],
         position: Some("g:9".into()),
