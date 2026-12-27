@@ -94,6 +94,22 @@ export function OpDialog({ title, onClose, children, said, ok, more, cancel = "�
   );
 }
 
+/** 緩める前や、取り消せない操作の前の確かめ。行えたら閉じる */
+export function Confirm({ title, ok, onOk, onClose, children }: {
+  title: string; ok: string; onOk: () => Promise<unknown>; onClose: () => void; children: ReactNode;
+}) {
+  const { busy, act, said } = useOp();
+  const run = () => act(async () => {
+    await onOk();
+    onClose();
+  });
+  return (
+    <OpDialog title={title} onClose={onClose} said={said} ok={<button className="main" disabled={busy} onClick={run}>{ok}</button>}>
+      {children}
+    </OpDialog>
+  );
+}
+
 /** 見出しと、その下の並び。ないものは「なし」と書く。 */
 export function Part({ title, all }: { title: string; all: ReactNode[] }) {
   const shown = all.filter(Boolean);

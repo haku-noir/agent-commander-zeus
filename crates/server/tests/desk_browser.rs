@@ -961,3 +961,122 @@ fn acz_22_closed_places_are_managed_on_the_screen() {
     assert_eq!(house.one(rules), "");
     assert_clean(&house, &edge);
 }
+
+/// ACZ-27：守りの設定は、緩める向きなら、何が起きるかを出してから変える
+#[test]
+fn acz_27_guard_settings_are_loosened_only_after_a_look() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let script = kind.begin(Script::new().with(launch(1)));
+    let mut house = House::with(kind, &script.with(text("返答")).then("complete"), "");
+    house.web = Some(web);
+    house.env.push(("PROBE_API_KEY".into(), "架空の値".into()));
+    let _live = house.start();
+    let _yard = Yard(&house);
+    house.sql("INSERT INTO tool_classes VALUES ('mail/send', 'external', 'x')");
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("設定");
+    let saved = |key: &str| {
+        house.one(&format!(
+            "SELECT coalesce(max(value), '') FROM settings WHERE key = '{key}'"
+        ))
+    };
+    let mode = |edge: &mut Edge, to: &str| {
+        edge.wait(&format!(
+            "(() => {{ const at = document.querySelector('[aria-label=\"承認モード\"]');
+             if (!at) return false; at.value = '{to}';
+             at.dispatchEvent(new Event('change', {{ bubbles: true }})); return true; }})()"
+        ));
+    };
+
+    // 確認が減る向きは、窓で確かめる。増える向きは、すぐ変える
+    edge.see("承認モード");
+    mode(&mut edge, "full_access");
+    asked(&mut edge);
+    edge.see("尋ねる操作が減ります");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(saved("approval_mode"), "");
+    mode(&mut edge, "full_access");
+    edge.press("このモードにする");
+    closed(&mut edge);
+    assert_eq!(saved("approval_mode"), r#""full_access""#);
+    mode(&mut edge, "request_review");
+    edge.wait("document.querySelector('[aria-label=\"承認モード\"]').value === 'request_review'");
+    edge.wait("!document.querySelector('dialog[open]')");
+    house.until(
+        "SELECT value FROM settings WHERE key = 'approval_mode'",
+        r#""request_review""#,
+    );
+
+    let class = "SELECT class FROM tool_classes";
+    edge.see("mail の send");
+    edge.press("読むだけにする…");
+    asked(&mut edge);
+    edge.see("この道具が外へ送らないことは、ACZには確かめられない");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one(class), "external");
+    edge.press("読むだけにする…");
+    edge.press("読むだけにする");
+    closed(&mut edge);
+    assert_eq!(house.one(class), "read");
+    edge.press("外へ書く・課金があるにする");
+    house.until(class, "external");
+
+    let words = "SELECT count(*) FROM scan_words";
+    edge.fill("足す語（1行に1つ）", "架空の語");
+    edge.press("語を足す");
+    edge.see("••••");
+    edge.miss("架空の語");
+    assert_eq!(house.one(words), "1");
+    edge.press("消す…");
+    asked(&mut edge);
+    edge.see("見つけなくなります");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one(words), "1");
+    edge.press("消す…");
+    edge.press("この語を消す");
+    closed(&mut edge);
+    house.until(words, "0");
+
+    let addresses =
+        "SELECT coalesce(group_concat(value), '') FROM settings WHERE key LIKE '%address%'";
+    edge.fill("メールアドレス", "Dev@Example.test");
+    edge.press("メールアドレスを足す…");
+    asked(&mut edge);
+    edge.see("このアドレスを理由に止めなくなります");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one(addresses), "");
+    edge.press("メールアドレスを足す…");
+    edge.press("このアドレスを許す");
+    closed(&mut edge);
+    edge.see("dev@example.test");
+    edge.press("消す");
+    edge.miss("dev@example.test");
+
+    let key = "document.querySelector('[aria-label=\"PROBE_API_KEY\"] button')";
+    click(&mut edge, "document.querySelector('.page details summary')");
+    click(&mut edge, key);
+    asked(&mut edge);
+    edge.see("名前が鍵らしいので、渡していなかったものです");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(saved("pass_names"), "");
+    click(&mut edge, key);
+    edge.press("この名前を渡す");
+    closed(&mut edge);
+    edge.see("PROBE_API_KEY（足して渡している）");
+    assert!(saved("pass_names").contains("PROBE_API_KEY"));
+    edge.press("渡すのをやめる");
+    edge.miss("足して渡している）");
+
+    edge.press("今すぐ控えを取る");
+    edge.miss("まだない");
+    edge.see("最後に作れた時刻");
+    assert_clean(&house, &edge);
+}

@@ -2,7 +2,7 @@
 import { useState } from "react";
 
 import { change } from "./api.ts";
-import { OpDialog, useList, useOp } from "./opsParts.tsx";
+import { Confirm, useList, useOp } from "./opsParts.tsx";
 
 const AT = "/api/v1/tool-classes";
 
@@ -38,16 +38,10 @@ export function ToolClasses() {
 }
 
 function ReadDialog({ tool, onClose }: { tool: Tool; onClose: () => void }) {
-  const { busy, act, said } = useOp();
-  const save = () => act(async () => {
-    await decide(tool, "read");
-    onClose();
-  });
   return (
-    <OpDialog title="読むだけの道具にする" onClose={onClose} said={said}
-      ok={<button className="main" disabled={busy} onClick={save}>{WORDS.read}にする</button>}>
+    <Confirm title="読むだけの道具にする" ok={`${WORDS.read}にする`} onOk={() => decide(tool, "read")} onClose={onClose}>
       <p>「{called(tool)}」は、これから、承認モードが「すべて確認」でなければ、尋ねずに通ります。どの会話でも同じです。</p>
       <p className="bad">この道具が外へ送らないことは、ACZには確かめられない。</p>
-    </OpDialog>
+    </Confirm>
   );
 }
