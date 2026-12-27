@@ -213,20 +213,31 @@ impl Finder {
     /// 鍵の本体のように続く行は、終わりの行まで伏せる。
     pub fn veil(&self, text: &str) -> String {
         const SIGN: &str = "［伏せた行］";
+        let lines = text.split_inclusive('\n').zip(self.hidden_lines(text));
+        let shown = lines.map(|(line, hidden)| match hidden {
+            true if line.ends_with('\n') => [SIGN, "\n"].concat(),
+            true => SIGN.into(),
+            false => line.into(),
+        });
+        shown.collect()
+    }
+
+    /// `split_inclusive('\n')` で分けた行ごとに、伏せるか。検査で見つけるもののほかに、会話の記録で伏せる
+    /// 秘密らしいものも伏せる。
+    pub(crate) fn hidden_lines(&self, text: &str) -> Vec<bool> {
         let hits: HashSet<usize> = self.lines(text).into_iter().map(|(_, line)| line).collect();
-        let mut out = String::with_capacity(text.len());
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        let secret = acz_rules::veil_parts(&lines);
         let mut within = false;
-        for (at, line) in text.split_inclusive('\n').enumerate() {
-            within |= line.contains("-----BEGIN ") && hits.contains(&at);
-            if within || hits.contains(&at) {
-                out += SIGN;
-                out += if line.ends_with('\n') { "\n" } else { "" };
-            } else {
-                out += line;
-            }
+        let each = lines.iter().zip(secret).enumerate();
+        each.map(|(at, (line, veiled))| {
+            let found = hits.contains(&at) || veiled != *line;
+            within |= line.contains("-----BEGIN ") && found;
+            let hidden = within || found;
             within &= !line.contains("-----END ");
-        }
-        out
+            hidden
+        })
+        .collect()
     }
 }
 

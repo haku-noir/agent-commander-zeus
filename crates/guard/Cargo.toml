@@ -8,7 +8,9 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+acz-rules.workspace = true
 acz-workspace-git.workspace = true
+serde.workspace = true
 regex = "1"
 repo-guard = { path = "../../tools/repo-guard" }
 

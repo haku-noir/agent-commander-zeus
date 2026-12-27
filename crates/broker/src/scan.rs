@@ -195,17 +195,35 @@ fn inspect<B: Books>(
     Ok(listed(&scanned))
 }
 
-fn reinspect<B: Books>(inner: &Inner<B>, push: &Unscanned) -> Outcome {
+/// 保存した確認の内容から、調べて送るものを読み戻す。
+pub(crate) struct Asked {
+    pub place: String,
+    pub refs: Vec<(String, Oid)>,
+    /// 確認を求めたときに、送り先が持っていた番号。
+    pub before: Vec<Oid>,
+}
+
+pub(crate) fn asked(subject: &serde_json::Value) -> Result<Asked, Refused> {
     let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
-    let place = text(&push.subject["place"]).ok_or(Refused::Broken)?;
-    let mut refs = vec![];
-    for one in push.subject["refs"].as_array().into_iter().flatten() {
+    let place = text(&subject["place"]).ok_or(Refused::Broken)?;
+    let (mut refs, mut before) = (vec![], vec![]);
+    for one in subject["refs"].as_array().into_iter().flatten() {
         let name = text(&one["name"]).ok_or(Refused::Broken)?;
+        before.extend(text(&one["before"]).and_then(|oid| Oid::new(&oid)));
         // 削除には、送るものがない。
         if let Some(after) = text(&one["after"]) {
             refs.push((name, Oid::new(&after).ok_or(Refused::Broken)?));
         }
     }
+    Ok(Asked {
+        place,
+        refs,
+        before,
+    })
+}
+
+fn reinspect<B: Books>(inner: &Inner<B>, push: &Unscanned) -> Outcome {
+    let Asked { place, refs, .. } = asked(&push.subject)?;
     let reading = Reading::open(&inner.rooms, Path::new(&place))?;
     let to = Destination::read(&push.remote, Path::new("")).map_err(Refused::Destination)?;
     let outside = Outside::new(&reading, inner.config.clone());

@@ -938,3 +938,59 @@ fn acz_35_an_input_before_the_ban_is_back_waits_for_the_thaw() {
     assert_eq!((yard.arrivals("二番"), yard.arrivals("三番")), (1, 1));
     yard.check();
 }
+
+/// 確認の画面の差分。調べた番号からだけ作り、見つけたもののある行は、消した側も、名前もコミット文も伏せる。
+/// 中身は、DBにもサーバーの出力にも残さない
+#[test]
+fn the_diff_to_confirm_hides_what_was_found_and_is_kept_nowhere() {
+    let script = push_to(KIND.begin(Script::new().with(launch(1))), "a").then("complete");
+    let (yard, live) = Yard::new(&answers(script, 2));
+    let words = json!([{ "kind": "personal", "word": "架空 太郎" }]);
+    yard.adjust("scan-words", json!({ "words": words }));
+    let work = yard.at("work");
+    let commit = |message: &str| {
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "-m", message]);
+    };
+    let key = ["ghp_", &"a1".repeat(18)].concat();
+    let added = format!("sentinel-seen-in-diff\n架空 太郎\n{key}\n");
+    std::fs::write(work.join("c.txt"), added).unwrap();
+    std::fs::write(work.join("架空太郎.txt"), "x\n").unwrap();
+    std::fs::write(work.join("d.bin"), b"ab\0cd").unwrap();
+    commit("c\n\n架空 太郎のこと");
+    // 前からある、見つかる行を消す
+    std::fs::write(work.join("b.txt"), "kept\n").unwrap();
+    commit("d");
+    yard.say("一番");
+    let id = yard.asked("a");
+    // 確認の後に枝が進んでも、見えるものは変わらない
+    std::fs::write(work.join("later.txt"), "sentinel-later\n").unwrap();
+    commit("later");
+
+    let asked = yard.get(&format!("/api/v1/approvals/{id}"));
+    let tip = asked["subject"]["refs"][0]["after"].as_str().unwrap();
+    let count = git(&work, &["rev-list", "--count", tip]);
+    let diff = yard.get(&push(&id, "diff"));
+    assert_eq!(diff["total"].as_u64().unwrap().to_string(), count.trim());
+    assert_eq!(diff["partial"], json!(false));
+    let text = diff.to_string();
+    for part in [
+        "sentinel-seen-in-diff",
+        "［伏せた行］",
+        "（名前を伏せた）",
+        "二進のファイル",
+        "kept",
+    ] {
+        assert!(text.contains(part), "{part} がない：{text}");
+    }
+    for part in ["架空", "太郎", &key, "someone", "sentinel-later"] {
+        assert!(!text.contains(part), "{part} がある");
+    }
+    for (what, kept) in [("DB", all_records(&yard)), ("サーバーの出力", live.said())] {
+        assert!(!kept.contains("sentinel-seen-in-diff"), "{what}");
+    }
+
+    yard.done(&push(&id, "deny"), json!({}));
+    let gone = yard.change("GET", &push(&id, "diff"), &Value::Null);
+    assert_eq!(refused(&gone).0, 409, "{gone:?}");
+}

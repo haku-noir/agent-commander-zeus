@@ -8,7 +8,9 @@ mod decode;
 mod finder;
 mod report;
 mod scan;
+mod show;
 
 pub use finder::{BadWord, Finder, WordKind};
 pub use report::{Finding, Kind, Name, Place, Scanned, Sent, Unscanned, Why};
 pub use scan::{Limits, Push, scan};
+pub use show::{ShowLimits, Shown, ShownCommit, ShownFile, ShownLine, show};

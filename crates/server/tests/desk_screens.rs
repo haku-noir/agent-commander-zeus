@@ -360,6 +360,7 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", format!("{approval}/push/deny")),
         ("POST", format!("{approval}/push/seen")),
         ("POST", format!("{approval}/push/check")),
+        ("GET", format!("{approval}/push/diff")),
         ("GET", "/api/v1/push-grants".into()),
         ("POST", format!("{grant}/renew")),
         ("POST", format!("{grant}/revoke")),
