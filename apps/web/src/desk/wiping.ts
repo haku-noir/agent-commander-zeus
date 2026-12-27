@@ -113,6 +113,12 @@ export function ready(look: Looked, before: ErasingSide[] | undefined, typed: Ty
 export const clean = ({ state, result }: ErasingSide) =>
   state === "done" && !result?.unsure && !result?.unchecked && result?.again === undefined;
 
+/** 続きで消すのは、済んでいない製品だけ。済んだと言えないまま残るものは、新しい消去で確かめる */
+export function resumeNote(side: ErasingSide): string {
+  if (side.state !== "done") return "";
+  return clean(side) ? "済んでいるので、消さない" : "この続きでは消さない。確かめて消すには、新しく「秘密を消す」から始める";
+}
+
 export function stateWords(side: ErasingSide, now: Product | null): string {
   const { state, result } = side;
   if (now === side.product && state !== "done") return "消しています";
@@ -157,7 +163,9 @@ const KINDS: Record<string, string> = {
 export function leftWords(all: Beyond[], named: (id: string) => string) {
   const word = (one: Beyond) =>
     `${KINDS[one.kind] ?? visible(one.kind)}：${placeWords(one.place, named)}${one.at ? `（${time(one.at)}）` : ""}`;
-  return { together: all.filter((one) => one.together).map(word), stays: all.filter((one) => !one.together).map(word) };
+  // いくつかの製品が、同じ所を挙げる
+  const words = (together: boolean) => [...new Set(all.filter((one) => one.together === together).map(word))];
+  return { together: words(true), stays: words(false) };
 }
 
 /** どの消去でも、消えずに残り得るもの */

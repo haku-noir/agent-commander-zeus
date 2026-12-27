@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  type ErasingSide, type Looked, type Side, clean, guardWords, leftWords, needs, placeWords, ready, sideHead, stateWords, verdict,
+  type ErasingSide, type Looked, type Side, clean, guardWords, leftWords, needs, placeWords, ready, resumeNote, sideHead, stateWords, verdict,
 } from "./wiping.ts";
 
 const read = (product: Side["product"], count: number, more: Partial<Side> = {}): Side => ({
@@ -116,4 +116,14 @@ test("acz_46 場所は会話の名前と番号で示す。守りは、緩むこ�
   assert.equal(guardWords({ table: "path_rules", row: "x", effect: { widened: { to: "C:/a" } }, loosens: false }), "送らない場所を、上のフォルダ C:/a へ広げる");
   assert.equal(guardWords({ table: "scan_words", row: "x", effect: "removed", loosens: true }), "検査で探す語がなくなる（守りが緩む）");
   assert.equal(guardWords({ table: "settings", row: "x", effect: "changed", loosens: false }), "設定の中の文字列が置き換わる");
+});
+
+test("acz_46 続きで消さない製品は、済んでいなければ、新しい消去が要ると書く。同じ所は、一度だけ出す", () => {
+  assert.equal(resumeNote(side("pending", {})), "");
+  assert.equal(resumeNote(side("done", {})), "済んでいるので、消さない");
+  for (const result of [{ again: 2 }, { unchecked: true }, { unsure: true }]) {
+    assert.equal(resumeNote(side("done", result)), "この続きでは消さない。確かめて消すには、新しく「秘密を消す」から始める");
+  }
+  const one = { kind: "original", place: "wmh:doc/1", at: null, together: true };
+  assert.deepEqual(leftWords([one, one], () => "").together, ["写した元：wmh:doc/1"]);
 });

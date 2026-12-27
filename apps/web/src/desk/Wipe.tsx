@@ -8,7 +8,7 @@ import { useView } from "./live.ts";
 import { OpDialog, Part, useList, useOp } from "./opsParts.tsx";
 import { visible } from "./permit.ts";
 import {
-  ALWAYS_LEFT, PRODUCTS, clean, counted, fieldWords, guardWords, leftWords, needs, nothing, placeWords, ready, sideHead,
+  ALWAYS_LEFT, PRODUCTS, clean, counted, fieldWords, guardWords, leftWords, needs, nothing, placeWords, ready, resumeNote, sideHead,
   stateWords, verdict, type Erasure, type Extra, type Looked, type Product, type Side, type Warning,
 } from "./wiping.ts";
 import { nameOf, time } from "./words.ts";
@@ -54,8 +54,8 @@ const warned = (all: Warning[], named: (id: string) => string) => [...new Set(al
   .filter((one) => one.code !== "revoke_secret")
   .map((one) => `${visible(one.message)}${one.ref ? `（${placeWords(one.ref, named)}）` : ""}`))];
 
-/** 製品ごとの様子。終わったと言えないものは、色を変える */
-function Sides({ erasure }: { erasure: Erasure }) {
+/** 製品ごとの様子。終わったと言えないものは、色を変える。`named` を渡すと、製品の知らせも出す */
+function Sides({ erasure, named }: { erasure: Erasure; named?: (id: string) => string }) {
   return (
     <ul>
       {erasure.products.map((one) => (
@@ -63,6 +63,7 @@ function Sides({ erasure }: { erasure: Erasure }) {
           <b>{PRODUCTS[one.product]}</b>：<span className={clean(one) ? undefined : "bad"}>{stateWords(one, erasure.now)}</span>
           {one.result?.why && <span className="muted">　{visible(one.result.why)}</span>}
           {one.state === "pending" && <Lines all={(one.result?.remaining ?? []).map(visible)} />}
+          {named && <Lines all={warned(one.result?.warnings ?? [], named)} />}
         </li>
       ))}
     </ul>
@@ -235,7 +236,7 @@ function Found({ side, named }: { side: Side; named: (id: string) => string }) {
       {was && (
         <p className="muted">
           初めに見せた件数：{was.shown === null ? "分からない" : `${was.shown}件`}。前の様子：{stateWords(was, null)}
-          {was.state === "done" && "（済んでいるので、消さない）"}
+          {resumeNote(was) && `（${resumeNote(was)}）`}
         </p>
       )}
       <Lines all={(side.found ?? []).map((one) => `${placeWords(one.ref, named)}・${fieldWords(one.field)} ${one.count}件`)} />
@@ -286,10 +287,12 @@ function Following({ erasure, onClose }: { erasure: Erasure; onClose: () => void
           : erasure.products.every(clean) ? "消し終えました。"
           : "済んでいない製品があります。設定の「秘密を消す」に残ります。"}
       </p>
-      <Sides erasure={erasure} />
+      {!running && erasure.products.some((one) => one.state === "done" && !clean(one)) && (
+        <p className="bad">また書かれた所や、確かめられない所は、続きでは消せません。もう一度「秘密を消す…」で探してください。</p>
+      )}
+      <Sides erasure={erasure} named={running ? undefined : named} />
       {!running && (
         <>
-          <Lines all={warned(results.flatMap((one) => one?.warnings ?? []), named)} />
           <Leftovers sides={results.map((one) => ({ outside: one?.outside }))} named={named} />
         </>
       )}
