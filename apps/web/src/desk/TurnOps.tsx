@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 
 import { ask, change } from "./api.ts";
+import { type Wrote, writtenWords } from "./erasing.ts";
 import { open, useView } from "./live.ts";
 import { type ForkShown, LETTERS, type Moved, type RewindShown, leftWords, ranges } from "./ops.ts";
 import { OpDialog, Part, openOp, useLook, useOp } from "./opsParts.tsx";
@@ -27,7 +28,13 @@ export function RewindDialog({ talk, to, onClose }: { talk: Talk; to: number; on
   const { talks } = useView();
   const at = `/api/v1/threads/${talk.id}/rewind`;
   const { found, failed, reload } = useLook<RewindShown>(`${at}?to=${to}`);
+  // 取り消す番号から後で、WMHとKBPに書いたもの。製品を呼ぶので、別に読む
+  const wrote = useLook<{ products: Wrote[] }>(`/api/v1/threads/${talk.id}/wrote?from=${to + 1}`);
   const { busy, act, said, clear } = useOp();
+  const written = wrote.failed
+    ? [`WMHとKBPに書いたものは取得できない（${wrote.failed}）。あるかは分からない`]
+    : writtenWords(wrote.found?.products ?? []);
+  const reading = !wrote.found && !wrote.failed;
   const named = (id: string) => `「${nameOf(talks.find((one) => one.id === id))}」`;
   const input = (one: Moved) => (
     <>
@@ -43,8 +50,8 @@ export function RewindDialog({ talk, to, onClose }: { talk: Talk; to: number; on
   const note = (one: RewindShown["note"]) => (one.version ? `第${one.version}版（${one.items}件）` : "なし");
   return (
     <OpDialog title={`${to}番より後を巻き戻しますか`} onClose={onClose} said={said}
-      more={(failed || said) && <button onClick={() => (clear(), reload())}>読み直す</button>}
-      ok={count > 0 && <button className="danger" disabled={busy} onClick={go}>{found!.background ? "裏の処理を失い、" : ""}{count}件を取り消して、会話を止める</button>}>
+      more={(failed || said || wrote.failed) && <button onClick={() => (clear(), reload(), wrote.reload())}>読み直す</button>}
+      ok={count > 0 && <button className="danger" disabled={busy || reading} onClick={go}>{found!.background ? "裏の処理を失い、" : ""}{count}件を取り消して、会話を止める</button>}>
       {!found && !failed && <p className="muted">確かめています。</p>}
       {failed && <p className="said" role="status">巻き戻せない：{failed}</p>}
       {found && count === 0 && <p>この番より後の応答はありません。</p>}
@@ -58,8 +65,10 @@ export function RewindDialog({ talk, to, onClose }: { talk: Talk; to: number; on
             ...found.kept.pushes.map((one) => `送ったpush：${one.remote}（${sendWords(one.state)}）`),
             ...found.kept.started.map((id) => `起動した会話：${named(id)}`),
             ...found.kept.received.map((one) => `${named(one.thread)}が受け取ったもの ${one.count}件`),
-            found.kept.products.length > 0 && `${upper(found.kept.products)}に書いたもの（あれば残る）`,
+            ...written,
           ]} />
+          {reading && <p className="muted" role="status">WMHとKBPに書いたものを確かめています。</p>}
+          {written.length > 0 && <p className="muted">巻き戻しても、WMHとKBPに書いたものは残ります。</p>}
           {found.background && <p className="bad">{found.background}。</p>}
           <Part title="取り下げるもの" all={[
             ...found.withdrawn.map(input),

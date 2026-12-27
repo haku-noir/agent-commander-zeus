@@ -11,6 +11,7 @@ use acz_server::desk::web::Web;
 use serde_json::json;
 
 use common::live::*;
+use common::outside;
 use common::wmh::{Wmh, begin_with_web, house, idle};
 use edge::{Edge, web};
 
@@ -1630,5 +1631,119 @@ fn acz_56_workspaces_are_managed_on_the_screen() {
 
     edge.width(390);
     edge.see("一覧のファイルから");
+    assert_clean(&house, &edge);
+}
+
+/// ACZ-9：消す前に、失うものと残るものを見せ、調べられないものは承知を求める。巻き戻しは残るものを示し、保管は担当を尋ねる
+#[test]
+fn acz_9_what_stays_is_shown_before_a_talk_is_rewound_archived_or_erased() {
+    let Some(web) = web() else { return };
+    let row = |number: u32, title: &str, copied: u32| json!({ "ref": format!("wmh:question/000000000000000000000000{number}"), "role": "source", "title": title, "state": "open", "excerpt_bytes": copied });
+    let ended = outside::data(
+        json!({ "items": [{ "ref": format!("{}@1", common::wmh::LEAD), "state": "retired", "version": 1, "rev": 4, "made": false, "title": "題" }] }),
+    );
+    let wmh = |rows: &[serde_json::Value]| json!({ "links": outside::data(json!({ "items": rows })), "actor edit": ended.clone() });
+    let kbp =
+        |rows: &[serde_json::Value]| json!({ "links": outside::data(json!({ "results": [{ "items": rows }] })) });
+    let busy = json!({ "links": outside::refuse("busy") });
+    let kind = Kind::Claude;
+    let turn = |script, reply| kind.begin(script).with(text(reply)).then("complete");
+    let script = turn(turn(Script::new(), "一つ目"), "二つ目");
+    let first = row(71, "並べ方", 0);
+    let mut house = outside::house_with(&script, &wmh(std::slice::from_ref(&first)), &busy);
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("題のない会話");
+    for (words, reply) in [("一番", "一つ目"), ("二番", "二つ目")] {
+        say(&mut edge, words);
+        edge.see(reply);
+        house.settle();
+    }
+
+    // 取り消す番号から後で書いたもの。取得できないものを、ないとしない
+    edge.press("1番をくわしく");
+    edge.press("この番より後を巻き戻す…");
+    asked(&mut edge);
+    edge.see("WMHに書いたもの 1件：「並べ方」");
+    edge.see("KBPに書いたものは取得できない（架空のわけ）");
+    edge.see("巻き戻しても、WMHとKBPに書いたものは残ります");
+    edge.press("やめる");
+    closed(&mut edge);
+    let looked = outside::sent(&house, "wmh", "links");
+    let after = looked.iter().any(|(words, _)| words[1].contains("#turn=2-"));
+    assert!(after, "{looked:?}");
+
+    // 担当を「活動の終わり」にするかは、初めは「残す」
+    house.sql(&format!(
+        "INSERT INTO thread_actors (thread_id, actor, attached_at) SELECT id, '{}', 'x' FROM threads",
+        common::wmh::LEAD
+    ));
+    let radio = |on: usize| {
+        format!("document.querySelectorAll('dialog input[type=radio]')[{on}]?.checked === true")
+    };
+    edge.press("この会話を保管する…");
+    asked(&mut edge);
+    edge.wait(&radio(0));
+    edge.see("残す");
+    click(&mut edge, "document.querySelectorAll('dialog input[type=radio]')[1]");
+    edge.see("終わりにした担当は、ACZからは、もう選べません");
+    edge.press("保管する（担当を終わりにする）");
+    closed(&mut edge);
+    edge.see("保管した会話です。");
+    house.until("SELECT count(*) FROM outbox WHERE state = 'pending'", "0");
+    assert_eq!(outside::sent(&house, "wmh", "actor edit").len(), 1);
+
+    // 消す窓。調べられない製品があるうちは、承知の印がないと押せない
+    let left = "SELECT count(*) FROM threads WHERE deleted_at IS NULL";
+    let off = "document.querySelector('dialog button.danger')?.disabled === true";
+    let on = "document.querySelector('dialog button.danger')?.disabled === false";
+    let tick = "document.querySelector('dialog input[type=checkbox]')";
+    edge.press("この会話を消す…");
+    asked(&mut edge);
+    edge.see("元に戻せません");
+    edge.see("失うもの");
+    edge.see("消しても残るもの");
+    edge.see("WMHに書いたもの 1件：「並べ方」");
+    edge.see("KBPを調べないまま消す");
+    edge.wait(off);
+    click(&mut edge, tick);
+    edge.wait(on);
+    // 見た後に増えていれば、消さずに読み直す。印は外れる
+    let both = [first, row(72, "後から", 0)];
+    outside::set(&house, &wmh(&both), &busy);
+    edge.press("会話を消す");
+    edge.see("見た後に増えたので、読み直しました");
+    edge.see("WMHに書いたもの 2件：「並べ方」、「後から」");
+    edge.wait(off);
+    assert_eq!(house.one(left), "1");
+    // 調べられるようになれば、抜粋が残ることを出し、承知は要らない
+    outside::set(&house, &wmh(&both), &kbp(&[row(73, "撮影日の読み方", 33)]));
+    edge.press("読み直す");
+    edge.see("写した抜粋がKBPに残る：「撮影日の読み方」");
+    edge.miss("調べないまま消す");
+    edge.wait(on);
+    // 押すときに調べられなくなれば、わけを出して、承知を求める
+    outside::set(&house, &wmh(&both), &busy);
+    edge.press("会話を消す");
+    edge.see("KBPを調べないまま消す");
+    edge.see("わけ：架空のわけ");
+    edge.wait(off);
+    assert_eq!(house.one(left), "1");
+    edge.width(390);
+    edge.wait("document.querySelector('dialog[open]')?.checkVisibility()");
+    edge.width(1280);
+    click(&mut edge, tick);
+    edge.wait(on);
+    edge.press("会話を消す");
+    closed(&mut edge);
+    edge.miss("保管した会話です。");
+    edge.miss("題のない会話");
+    assert_eq!(house.one(left), "0");
+    let told = "SELECT count(*) FROM notifications WHERE kind = 'erased_unchecked'";
+    assert_eq!(house.one(told), "1");
     assert_clean(&house, &edge);
 }

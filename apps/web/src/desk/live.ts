@@ -215,6 +215,12 @@ export function pick(id: string | null) {
   void readPicked();
 }
 
+/** 消した会話は、知らせを待たずに、一覧から外して、閉じる */
+export function forget(id: string) {
+  set({ talks: view.talks.filter((one) => one.id !== id) });
+  if (view.picked === id) pick(null);
+}
+
 /** 作ったばかりの会話は、一覧の知らせを待たずに、読んでから開く。 */
 export async function open(id: string) {
   await readTalk(id);
