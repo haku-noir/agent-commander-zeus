@@ -284,15 +284,19 @@ function ResumeDialog({ talk, reason, peer, onClose }: { talk: Talk; reason: str
   );
 }
 
-/** 続きの会話がある会話の上に出す帯。 */
+/** 続きの会話がある会話の上に出す帯。狭い画面では1行にして、押すと開く。 */
 export function Continued({ talk, turns }: { talk: Talk; turns: Turn[] }) {
   const { talks } = useView();
   const next = talk.continued_by;
+  const [unfolded, setUnfolded] = useState(false);
   if (!next) return null;
   const left = staying(turns).length;
   return (
     <div className="banners">
-      <div className="banner" role="status">
+      <div className={unfolded ? "banner fold open" : "banner fold"} role="status">
+        <button className="link fold-line" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>
+          続きがあります。{left > 0 && `残った入力${left}件`}
+        </button>
         <p>
           <strong>この会話の続きは「{nameOf(talks.find((one) => one.id === next))}」にあります</strong>
           {left > 0 && `残った入力 ${left}件は、まだ続きの会話に送っていません。`}

@@ -724,6 +724,20 @@ fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
     closed(&mut edge);
     edge.see("この会話の続きは");
     edge.see("残った入力 1件は、まだ続きの会話に送っていません");
+    // 狭い幅では、帯は1行。押すと全文とボタンが開く
+    let line = "続きがあります。残った入力1件";
+    edge.width(390);
+    edge.see(line);
+    edge.miss("まだ続きの会話に送っていません");
+    edge.miss("続きの会話を開く");
+    edge.press(line);
+    edge.see("まだ続きの会話に送っていません");
+    edge.see("続きの会話を開く");
+    edge.press(line);
+    edge.miss("まだ続きの会話に送っていません");
+    edge.width(1280);
+    edge.see("まだ続きの会話に送っていません");
+    edge.miss(line);
 
     // 前の会話で再開すると、残った入力はこの会話で送られる。先に示す
     edge.press("再開する");
