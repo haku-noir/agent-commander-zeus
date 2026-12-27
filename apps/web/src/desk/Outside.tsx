@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 
 import { Judge } from "./Judge.tsx";
+import { Missing } from "./Missing.tsx";
+import { missingFor } from "./missing.ts";
 import { type Inbox, PRODUCT_NAMES, PRODUCTS, type Product, type Turn, base, decisionWords, latestFor, oldestTurns, turnKey, turnWords } from "./inbox.ts";
 import { reread, useView } from "./live.ts";
 import { visible } from "./permit.ts";
@@ -28,6 +30,9 @@ function Turns({ product, inbox, held }: { product: Product; inbox: Inbox; held:
   const [opened, setOpened] = useState<Record<string, Turn>>({});
   const read = inbox[product];
   const name = PRODUCT_NAMES[product];
+  /** ここで送り直すか、送らないと決めたもの。結果を見て閉じるまで残す */
+  const [handled, setHandled] = useState<string[]>([]);
+  const lost = [...missingFor(decided, product), ...decided.filter((one) => handled.includes(one.op) && one.state !== "missing" && one.product === product)];
   if (read?.state === "unlinked") return null;
   const items = read?.items ?? [];
   const now = new Map(items.map((turn) => [turnKey(turn), turn]));
@@ -41,7 +46,10 @@ function Turns({ product, inbox, held }: { product: Product; inbox: Inbox; held:
     <section aria-label={`${name}の判断`}>
       <h2>{name}の判断</h2>
       {!read && <p className="muted">{name}を読んでいる。</p>}
-      {read?.state === "read" && !items.length && <p className="muted">{name}で、決めることはありません。</p>}
+      {lost.map((one) => (
+        <Missing key={one.op} decision={one} items={items} onHandle={() => setHandled((all) => [...all, one.op])} onClose={() => setHandled((all) => all.filter((op) => op !== one.op))} />
+      ))}
+      {read?.state === "read" && !items.length && !lost.length && <p className="muted">{name}で、決めることはありません。</p>}
       {read?.state === "unavailable" && (
         <>
           <p className="warn">{name}を取得できない：{read.why}　<button onClick={() => reread.inbox()}>もう一度読む</button></p>
