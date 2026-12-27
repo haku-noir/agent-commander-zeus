@@ -2,15 +2,16 @@
 import { useEffect, useState } from "react";
 
 import { Judge } from "./Judge.tsx";
-import { type Inbox, PRODUCT_NAMES, PRODUCTS, type Product, type Turn, decisionWords, latestFor, oldestTurns, turnKey, turnWords } from "./inbox.ts";
+import { type Inbox, PRODUCT_NAMES, PRODUCTS, type Product, type Turn, base, decisionWords, latestFor, oldestTurns, turnKey, turnWords } from "./inbox.ts";
 import { reread, useView } from "./live.ts";
 import { visible } from "./permit.ts";
+import { ownFirst, ownWords } from "./proxy.ts";
 import { Lingering } from "./steady.tsx";
 import { clock, time } from "./words.ts";
 import "./inbox.css";
 
 const flags = (turn: Turn) => [
-  turn.person_only && "あなただけが決められる", turn.target_changed && "対象が新しい版になった", turn.own_result && "実行した本人の記録",
+  turn.person_only && "あなただけが決められる", turn.target_changed && "対象が新しい版になった", turn.kind !== "proxy_review" && turn.own_result && "実行した本人の記録",
   turn.old_version && "報告は古い版のもの", turn.why_text,
 ].filter(Boolean).join("　");
 
@@ -31,7 +32,7 @@ function Turns({ product, inbox, held }: { product: Product; inbox: Inbox; held:
   const items = read?.items ?? [];
   const now = new Map(items.map((turn) => [turnKey(turn), turn]));
   const kept = Object.entries(opened).filter(([key]) => !now.has(key)).map(([, turn]) => turn);
-  const rows = oldestTurns([...items, ...kept]).map((turn) => ({ key: turnKey(turn), item: turn }));
+  const rows = ownFirst(oldestTurns([...items, ...kept])).map((turn) => ({ key: turnKey(turn), item: turn }));
   const toggle = (key: string, turn: Turn) => {
     const { [key]: was, ...rest } = opened;
     setOpened(was ? rest : { ...opened, [key]: turn });
@@ -58,8 +59,9 @@ function Turns({ product, inbox, held }: { product: Product; inbox: Inbox; held:
           const key = turnKey(turn);
           const current = now.get(key) ?? null;
           const shown = current ?? turn;
-          const last = latestFor(decided, turn.ref);
-          const sending = read?.sending.find((one) => latestFor([one], turn.ref));
+          const last = latestFor(decided, turn.ref, turn.record);
+          // 結果の分からない判断は、同じ対象の、どの行も止める
+          const sending = read?.sending.find((one) => base(one.ref) === base(turn.ref));
           const why = read?.state !== "read" ? `${name}を取得できないので、今は判断できない` : sending ? "前に送った判断の結果がまだ分からないので、次の判断は送れない" : null;
           return (
             <div className="card turn" role="group" aria-label={visible(shown.title)}>
@@ -69,10 +71,11 @@ function Turns({ product, inbox, held }: { product: Product; inbox: Inbox; held:
                 <span className="muted">{clock(shown.since)}から</span>
               </p>
               {shown.summary && <p className="muted">{visible(shown.summary)}</p>}
+              {ownWords(shown) && shown.kind === "proxy_review" && <p className="warn"><b>{ownWords(shown)}</b></p>}
               {flags(shown) && <p className="muted">{flags(shown)}</p>}
               {last && <p className={last.state === "done" ? "muted" : "warn"} role="status">前に送った判断　{decisionWords(last)}</p>}
-              {shown.kind === "proxy_review" && <p className="muted">代理の記録の確認は、まだこの画面でできない。</p>}
-              {!!opened[key] && shown.kind !== "proxy_review" && <Judge turn={opened[key]} now={current} held={why} />}
+              {last?.warnings?.map((one, n) => <p className="warn" key={n}>{visible(one.message)}{one.next && `　直す操作：${visible(one.next)}`}</p>)}
+              {!!opened[key] && <Judge turn={opened[key]} now={current} held={why} />}
               {!!opened[key] && !current && <button onClick={() => toggle(key, turn)}>閉じる</button>}
             </div>
           );
