@@ -21,6 +21,7 @@ mod detail;
 mod erased;
 mod feed;
 mod follow;
+mod fork;
 mod freeze;
 mod grants;
 mod guarded;

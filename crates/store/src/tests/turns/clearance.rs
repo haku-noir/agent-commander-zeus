@@ -15,7 +15,7 @@ fn operation_at(number: u128) -> Operation<'static> {
 }
 
 /// `provider` の新しいSessionで、次のTurnを応答中にする
-fn answering(writer: &mut Writer, provider: &str, words: &str) -> Token {
+pub(super) fn answering(writer: &mut Writer, provider: &str, words: &str) -> Token {
     let new = NewSession {
         thread: A,
         provider: provider.into(),
@@ -45,12 +45,12 @@ fn answering(writer: &mut Writer, provider: &str, words: &str) -> Token {
     token
 }
 
-fn denies(provider: &str) -> String {
+pub(super) fn denies(provider: &str) -> String {
     format!(r#"{{"all":"allow","except":{{"{provider}":"deny"}}}}"#)
 }
 
 /// Aの `turn` で、`denied` に送れないものか、どこにも送れるものを開く
-fn read(writer: &mut Writer, turn: u64, reference: &str, denied: Option<&str>) {
+pub(super) fn read(writer: &mut Writer, turn: u64, reference: &str, denied: Option<&str>) {
     read_in(writer, A, turn, reference, denied);
 }
 
@@ -87,7 +87,7 @@ fn blocked(place: &Place) -> Vec<u64> {
 }
 
 /// `allow` を見て許して、codexに替える
-fn allow(writer: &mut Writer, place: &Place, number: u128, turns: &[u64]) {
+pub(super) fn allow(writer: &mut Writer, place: &Place, number: u128, turns: &[u64]) {
     let found = found(place, "codex", turns);
     assert_eq!(found.view.allow, turns);
     assert!(found.view.blocked.is_empty(), "{:?}", found.view.blocked);
@@ -335,7 +335,7 @@ fn acz_24_a_clearance_whose_denials_cannot_be_read_does_not_hold() {
 }
 
 /// 自分の会話の参照を、値のファイルから読ませる。`told` は、エージェントが使う道具の書く値
-fn reads_itself(writer: &mut Writer, place: &Place, rest: &str, told: &str) {
+pub(super) fn reads_itself(writer: &mut Writer, place: &Place, rest: &str, told: &str) {
     use std::io::Write as _;
     writer.begin_values(A, None).unwrap().unwrap();
     let own = Ulid::from_number(A.0);

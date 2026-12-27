@@ -367,7 +367,12 @@ pub(super) fn choose(
     let wish = match (&choosing.wish, choosing.connected) {
         (Some(wish), _) => wish.clone(),
         // 後から付けるときと、替えるときに、担当なしは選べない
-        (None, false) if matches!(scene, BindScene::UserCreates | BindScene::AgentStarts) => {
+        (None, false)
+            if matches!(
+                scene,
+                BindScene::UserCreates | BindScene::AgentStarts | BindScene::Fork
+            ) =>
+        {
             ActorWish::Without
         }
         (None, _) => ActorWish::New { name: None },
