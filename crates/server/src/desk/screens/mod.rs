@@ -51,7 +51,7 @@ pub(super) use notes::refusal as note_refusal;
 use super::Desk;
 use super::PROVIDERS;
 use super::env::is_ours;
-use super::http::{Hub, Refused, Screen, known_screen};
+use super::http::{Hub, Refused, Screen, known_screen, known_terminal};
 use super::works::{Kind, Work};
 
 /// 画面が見ていた版の、DBの世代。控えから戻すと替わり、更新番号や版が重なることがある。戻すのはサーバーを止めて
@@ -104,6 +104,18 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(closed::router())
         .merge(given::router())
         .route_layer(middleware::from_fn_with_state(hub, known_screen))
+}
+
+/// 初めの設定の処理のうち、端末の `acz setup` が使うものを、端末の鍵で出す。
+pub fn terminal(hub: Hub) -> Router<Hub> {
+    Router::new()
+        .merge(setup::terminal())
+        .merge(products::terminal())
+        .merge(providers::terminal())
+        .merge(profiles::terminal())
+        .merge(settings::terminal())
+        .merge(places::terminal())
+        .route_layer(middleware::from_fn_with_state(hub, known_terminal))
 }
 
 /// 変わった対象。

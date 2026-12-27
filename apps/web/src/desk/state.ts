@@ -116,7 +116,7 @@ export type Action =
 
 export interface Banner { tone: "you" | "stop"; title: string; detail: string; actions: Action[] }
 
-/** 送ってよいか確かめられないのが、ある番から後の内容。 */
+/** 送れないか、送ってよいか確かめられないのが、ある番から後の内容。 */
 const FROM_TURN = /Turn (\d+) から後/;
 
 /** 止めている理由の一つと、次にできること。`told` は、止めたときの知らせの本文（サーバーが書いたまま）。 */
@@ -140,11 +140,15 @@ export function banner(talk: Talk, hold: Hold, clock: (at: string) => string, to
     case "confirm_send": {
       const range: Action = { do: "switch", label: "送る範囲を選び直す", to: "same" };
       const other: Action = { do: "switch", label: "ほかのプロバイダに替える", to: "other" };
-      const { why } = (told ?? {}) as { why?: unknown };
+      const { why, known } = (told ?? {}) as { why?: unknown; known?: unknown };
+      // 送れないと分かったのか、確かめられないのかを、分けて言う
+      const sure = known === true;
       const from = FROM_TURN.exec(typeof why === "string" ? why : "")?.[1];
       // 知らせが取れないこともあるので、番号が分からなくても、どれも押せる
-      if (!from) return made("送ってよいか確かめられないものがある。", range, other, release("確かめ直す"));
-      return { ...made(`${from}番から後に、今のプロバイダに送ってよいか確かめられない内容がある。`, range, other), title: "今のプロバイダに送れなくなった" };
+      const what = sure ? "送れない" : "送ってよいか確かめられない";
+      if (!from) return made(`${what}ものがある。`, range, other, release("確かめ直す"));
+      const title = sure ? "今のプロバイダに送れなくなった" : "今のプロバイダに送ってよいか確かめられない";
+      return { ...made(`${from}番から後に、今のプロバイダに${what}内容がある。`, range, other), title };
     }
     case "cannot_start":
       return made("CLIが入っていて、ログインしているかを確かめる。", release("もう一度始める"));

@@ -415,6 +415,9 @@ fn acz_23_24_what_cannot_be_given_is_not_handed_over() {
     pair.house.until(&pair.holds(), "confirm_send");
     let told = "SELECT count(*) FROM notifications WHERE kind = 'confirm_send'";
     pair.house.until(told, "1");
+    // 送れないと分かって止めた
+    let known = "SELECT body ->> 'known' FROM notifications WHERE kind = 'confirm_send'";
+    assert_eq!(pair.house.one(known), "1");
 
     // 外しても、確かめ直して、また止まる。同じことは、もう知らせない
     let body = json!({ "operation": new_operation(), "reason": "confirm_send" });

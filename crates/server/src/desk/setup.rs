@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use acz_cli::setup::SETUP_PATH;
 use acz_cli::terminal::{LINKS_PATH, OpenLink};
 use acz_os_platform::write_private;
 use acz_store::{DataRoot, Held, Origin, Places, SystemSource, Writer, claim_cosmos, holds};
@@ -174,6 +175,8 @@ fn router(waiting: Waiting) -> Router {
         .route(LINKS_PATH, post(link))
         .route("/api/v1/setup", get(show))
         .route("/api/v1/setup/data", post(make))
+        .route(SETUP_PATH, get(show_to_terminal))
+        .route(&format!("{SETUP_PATH}/data"), post(make_at_terminal))
         .route("/api/v1/folders", get(folder))
         .fallback(other)
         .layer(middleware::from_fn(unkept))
@@ -203,15 +206,23 @@ async fn other(
     }
 }
 
-/// `acz open`。端末の鍵だけを受ける。
-async fn link(
-    State(waiting): State<Waiting>,
-    headers: HeaderMap,
-) -> Result<Json<OpenLink>, Refused> {
-    let terminal = bearer(&headers).is_some_and(|key| digest(key) == waiting.0.terminal);
-    if !terminal {
-        return Err(Refused::unknown_caller());
+/// 端末の鍵で呼んだもの。
+struct AtTerminal;
+
+impl FromRequestParts<Waiting> for AtTerminal {
+    type Rejection = Refused;
+
+    async fn from_request_parts(parts: &mut Parts, waiting: &Waiting) -> Result<Self, Refused> {
+        let ours = |key| digest(key) == waiting.0.terminal;
+        match bearer(&parts.headers).is_some_and(ours) {
+            true => Ok(Self),
+            false => Err(Refused::unknown_caller()),
+        }
     }
+}
+
+/// `acz open`。端末の鍵だけを受ける。
+async fn link(_: AtTerminal, State(waiting): State<Waiting>) -> Result<Json<OpenLink>, Refused> {
     let code = waiting.0.links.give(Instant::now());
     let code = code.map_err(|_| Refused::internal())?;
     Ok(Json(OpenLink {
@@ -248,6 +259,14 @@ struct Status {
 }
 
 async fn show(_: Known, State(waiting): State<Waiting>) -> Json<Status> {
+    status(&waiting)
+}
+
+async fn show_to_terminal(_: AtTerminal, State(waiting): State<Waiting>) -> Json<Status> {
+    status(&waiting)
+}
+
+fn status(waiting: &Waiting) -> Json<Status> {
     let data = &waiting.0.places.data;
     Json(Status {
         ready: false,
@@ -289,6 +308,15 @@ struct Made {
 
 async fn make(
     _: Known,
+    State(waiting): State<Waiting>,
+    Body(ask): Body<Make>,
+) -> Result<Json<Made>, Refused> {
+    let work = move || create(&waiting.0, ask);
+    blocking(work).await?
+}
+
+async fn make_at_terminal(
+    _: AtTerminal,
     State(waiting): State<Waiting>,
     Body(ask): Body<Make>,
 ) -> Result<Json<Made>, Refused> {

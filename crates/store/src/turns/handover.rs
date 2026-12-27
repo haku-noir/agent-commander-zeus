@@ -36,8 +36,12 @@ pub struct Before {
     /// このTurnの依頼、質問、返信、連絡、WMHとKBPからの知らせと、問いへの答えのうち、このプロバイダに渡してはいけないもの。送れないものと、
     /// 確かめられないものの両方（ACZ-23、ACZ-24）
     pub unsendable: Vec<InputId>,
+    /// `unsendable` に、確かめた値で送れないと分かったものがある。偽なら、どれも確かめられないだけ。利用者に示す文を分ける
+    pub unsendable_known: bool,
     /// この会話は、このプロバイダに送れない設定になっている。続けるSessionでは、送れないTurnがあるときも
     pub denied: bool,
+    /// `denied` が、確かめた値で送れないと分かったもの
+    pub denied_known: bool,
     /// 続けるSessionで、送れない最初のTurn。あれば、次を始めずに止める（9章「今のプロバイダに送れなくなったとき」）
     pub blocked_from: Option<TurnNo>,
     /// 会話から抜いてあるTurn。送るとき（T3）に渡す
@@ -261,9 +265,12 @@ impl Reader {
         let nothing =
             answered.is_empty() && !inputs && again == Again::Changed && !back && edited.is_none();
         // 会話の値は、計算しなくても分かる。応答したTurnがない会話も、送れない設定なら始めない
-        before.denied = !own(&tx, me)?.allows(provider);
-        for input in values::outside_denied(&tx, me, turn.0.cast_signed(), provider)? {
+        let saved = saved_value(&tx, me)?;
+        before.denied_known = saved.as_ref().is_some_and(|value| !value.allows(provider));
+        before.denied = before.denied_known || saved.is_none();
+        for (input, known) in values::outside_denied(&tx, me, turn.0.cast_signed(), provider)? {
             before.unsendable.push(InputId(number(&input)?));
+            before.unsendable_known |= known;
         }
         let all = match nothing {
             true => None,
@@ -273,11 +280,14 @@ impl Reader {
             for (input, message) in &letters {
                 if all.can_give(message, who, provider) != CanGive::Yes {
                     before.unsendable.push(InputId(number(input)?));
+                    before.unsendable_known |= all.forbids(message, who, provider);
                 }
             }
             for (input, asked, reads, asker) in &answers {
-                if all.can_give_written(asker, *asked, *reads, who, provider) != CanGive::Yes {
+                let given = all.can_give_written(asker, *asked, *reads, who, provider);
+                if given != CanGive::Yes {
                     before.unsendable.push(InputId(number(input)?));
+                    before.unsendable_known |= given == CanGive::No;
                 }
             }
         }
@@ -298,6 +308,10 @@ impl Reader {
                     let mut blocked = check.blocked().iter();
                     before.blocked_from = blocked.find(|no| answered.contains(no)).copied();
                     before.denied |= before.blocked_from.is_some();
+                    before.denied_known |= check
+                        .blocked()
+                        .iter()
+                        .any(|no| answered.contains(no) && !check.unverified().contains(no));
                 }
             }
             // 渡し直すのは、今の版。同じ続きでは利用者が直したもの、戻ったときは離れていた間に変わったもの
@@ -385,11 +399,15 @@ fn attached(conn: &Connection, me: &str) -> Result<Vec<(TurnNo, Ulid)>, TurnErro
 
 /// 利用者が決めた、会話の値。読めなければ、どこにも送れない
 fn own(conn: &Connection, me: &str) -> Result<AiValue, TurnError> {
+    Ok(saved_value(conn, me)?.unwrap_or_else(AiValue::closed))
+}
+
+/// 保存してある会話の値。ないか読めなければ `None`
+fn saved_value(conn: &Connection, me: &str) -> Result<Option<AiValue>, TurnError> {
     let sql = "SELECT ai FROM threads WHERE id = ?1";
     let mut read = conn.prepare_cached(sql)?;
     let found: Option<Option<String>> = read.query_row([me], |row| row.get(0)).optional()?;
-    let found = found.flatten().and_then(|text| text.parse().ok());
-    Ok(found.unwrap_or_else(AiValue::closed))
+    Ok(found.flatten().and_then(|text| text.parse().ok()))
 }
 
 /// 替えるときに抜くと決めたTurn。決めていなければ `None`

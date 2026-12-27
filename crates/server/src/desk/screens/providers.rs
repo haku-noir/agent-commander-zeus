@@ -79,6 +79,11 @@ pub(super) fn router() -> Router<Hub> {
     Router::new().route("/api/v1/providers", get(show))
 }
 
+/// `acz setup` が呼ぶ、同じ処理の口
+pub(super) fn terminal() -> Router<Hub> {
+    Router::new().route("/terminal/v1/setup/providers", get(show))
+}
+
 async fn show(screen: Screen) -> Result<Json<All>, Refused> {
     let desk = screen.desk.clone();
     let work = move || {

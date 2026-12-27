@@ -23,6 +23,11 @@ pub(super) fn router() -> Router<Hub> {
         .route("/api/v1/tickets", post(ticket))
 }
 
+/// `acz setup` が呼ぶ、同じ処理の口
+pub(super) fn terminal() -> Router<Hub> {
+    Router::new().route("/terminal/v1/setup/state", get(state))
+}
+
 /// サーバーの様子と、設定。
 #[derive(Serialize)]
 struct State {

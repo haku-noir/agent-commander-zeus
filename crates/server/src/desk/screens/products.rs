@@ -38,6 +38,15 @@ pub(super) fn router() -> Router<Hub> {
         .route("/api/v1/products/{product}/unlink", post(unlink))
 }
 
+/// `acz setup` が呼ぶ、同じ処理の口
+pub(super) fn terminal() -> Router<Hub> {
+    Router::new()
+        .route("/terminal/v1/setup/products", get(products))
+        .route("/terminal/v1/setup/products/wmh/people", get(people))
+        .route("/terminal/v1/setup/products/{product}/init", post(init))
+        .route("/terminal/v1/setup/products/{product}/link", post(link))
+}
+
 #[derive(Serialize)]
 struct Products {
     products: Vec<Row>,
