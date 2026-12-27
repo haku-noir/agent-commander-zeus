@@ -24,4 +24,4 @@ dialog ul.op-pick { list-style: none; padding: 0; }
 /* 秘密を消す窓。消す文字列は、初めは伏せる */
 .wipe-word, .wipe-reason { display: block; margin: 8px 0; }
 .wipe-word textarea, .wipe-word input, .wipe-reason input { display: block; width: 100%; }
-.veiled { -webkit-text-security: disc; }
+.wipe-veiled { -webkit-text-security: disc; }

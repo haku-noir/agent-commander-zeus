@@ -109,7 +109,7 @@ function Word({ value, onChange, disabled }: { value: string; onChange: (value: 
   return (
     <>
       <label className="wipe-word">消す文字列
-        {shown || VEILS ? <textarea rows={2} className={shown ? undefined : "veiled"} {...field} /> : <input type="password" {...field} />}
+        {shown || VEILS ? <textarea rows={2} className={shown ? undefined : "wipe-veiled"} {...field} /> : <input type="password" {...field} />}
       </label>
       <label><input type="checkbox" checked={shown} onChange={(e) => setShown(e.target.checked)} />文字列を表示する</label>
     </>
