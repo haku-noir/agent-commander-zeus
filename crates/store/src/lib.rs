@@ -94,13 +94,13 @@ pub use turns::{
     RegisteringRow, Registration, is_actor,
 };
 pub use turns::{
-    AGENT_NOTICE, Allowing, ApprovalRow, ChangeError, CheckList, ContextPolicy, CutResult, CutTurn,
-    EventRow, GateFacts, GitPlace, GrantRow, GrantedPush, HoldRow, InputFile, InputRow, LinkSeats,
-    MOST_WORDS, NewProfile, NewThread, NewWord, NewWorkspace, NoteBy, NoteEntry, NoteRow,
-    NoteVersion, NoticeRow, Page, ProfileChange, ProfileContent, ProfileRow, PushRow, Replied,
-    RepositoryChange, RepositoryPlace, RepositoryRow, RunAs, RunChoice, SendEnd, SentLetter,
-    SettingChange, SharedRow, StoredRef, ThreadChange, ThreadRow, ThreadValue, ToSend, Together,
-    ToldRules, TurnRow, UnsettledPush, VersionRow, WordRow, WorkspaceRow, note_kind_name,
+    AGENT_NOTICE, Allowing, ApprovalRow, BrowserRow, ChangeError, CheckList, ContextPolicy,
+    CutResult, CutTurn, EventRow, GateFacts, GitPlace, GrantRow, GrantedPush, HoldRow, InputFile,
+    InputRow, LinkSeats, MOST_WORDS, NewProfile, NewThread, NewWord, NewWorkspace, NoteBy,
+    NoteEntry, NoteRow, NoteVersion, NoticeRow, Page, ProfileChange, ProfileContent, ProfileRow,
+    PushRow, Replied, RepositoryChange, RepositoryPlace, RepositoryRow, RunAs, RunChoice, SendEnd,
+    SentLetter, SettingChange, SharedRow, StoredRef, ThreadChange, ThreadRow, ThreadValue, ToSend,
+    Together, ToldRules, TurnRow, UnsettledPush, VersionRow, WordRow, WorkspaceRow, note_kind_name,
     note_kind_named, permissions_named, push_step_name, send_why_words,
 };
 pub use turns::{

@@ -14,7 +14,7 @@
 | `letters.rs` | 会話の間のやり取りの口と、届いた依頼や返信を会話に渡す文 |
 | `others.rs` | 会話から、ほかの会話を起動する、止める、様子を見る口 |
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
-| `open.rs` | 画面を開く人の確かめ（リンクと、ブラウザの鍵）、札 |
+| `open.rs` | 画面を開く人の確かめ（リンク、番号、ブラウザの鍵）、札 |
 | `redact.rs` | 秘密を消す、端末の口。答えは `acz-cli` の `redact` が作る |
 | `data.rs` | 控えと書き出しの、端末の口。答えは `acz-cli` の `backup` が作る |
 | `daily.rs` | 日ごとの控えと掃除。その日の最初のTurnの前にすることは、ここ |
@@ -34,7 +34,7 @@
 | `POST /terminal/v1/links` | `sky/local.key` | 60秒の間に一度だけ使えるリンクを作る。`acz open` が呼ぶ |
 | `POST /terminal/v1/redact` | `sky/local.key` | 秘密を消す。`acz redact` が呼ぶ。終わるまで返らない。本文に消す文字列が入るので、読めない本文のわけを返さない |
 | `POST /terminal/v1/data` | `sky/local.key` | 控えを作る、確かめる、書き出す。`acz backup` と `acz export` が、サーバーが鍵を持っているときに呼ぶ。終わるまで返らないが、写す間も会話は続けられる |
-| `POST /api/v1/browsers` | なし | リンクの符号（`code`）と名前（`name`）を渡し、ブラウザの鍵を受け取る |
+| `POST /api/v1/browsers` | なし | リンクの符号か8桁の番号（`code`）と名前（`name`）を渡し、ブラウザの鍵を受け取る。違う、切れた、使われた番号は、同じ文で断る |
 | `POST /agent/v1/push/list`、`offer` | 会話の鍵 | `git-remote-acz` が呼ぶ |
 
 次は、ブラウザの鍵が要る。変える口は、画面が作る操作ID（`operation`。ULID）を受け、変わった対象（`items`）と、送り直しだったか（`again`）を返す。返事がなければ、**同じ操作IDで送り直す**。一度しか行わない。
@@ -44,6 +44,9 @@
 | `GET /api/v1/state` | | 版、DBの世代（`generation`）、つないでいる製品（`connected`）、プロバイダ、始めたときの様子、設定、pushを受けられるか、エージェントに渡していない環境変数の名前とわけ |
 | `PATCH /api/v1/settings` | `approval_mode`、`auto_resume`、`pass_names`、`seen` | 設定のうち、書いたものだけを変える。`approval_mode` と `pass_names` を変えるときは、見ていた値を `seen` の同じ名前に必ず付け、今の値と違えば `conflict`。`pass_names` は、続いている会話にも、次の応答から効く |
 | `POST /api/v1/tickets` | | 変化の知らせにつなぐ札を受け取る。20秒の間に、一度だけ使える |
+| `GET /api/v1/browsers` | | 覚えたブラウザの一覧（`me` は呼んだブラウザ）と、呼んだブラウザが出した番号の様子（`number`。`waiting`、`used`（`name`）、`burned`、`expired`。なければ `null`） |
+| `POST /api/v1/browser-numbers` | | 別の端末を足す番号（`number`）を出す。`seconds` の間に一度だけ使える。`url` は新しい端末で開く場所。前の番号は使えなくなる。Tailscaleの口がなければ `blocked` |
+| `POST /api/v1/browsers/{id}/remove` | `operation` | 一覧から外す。接続を切り、札と、出した番号も使えなくする |
 | `GET /api/v1/backups` | | 控えの様子。最後に作れた時刻（`last`）、今日の分が作れていないわけ（`failed`。`no_space`、`cannot_read`、`cannot_write`、`damaged`、`busy`、`internal`）、使えない控えの数（`unusable`）、壊れて移したDBの数（`broken`） |
 | `POST /api/v1/backups` | | 今すぐ取る。写し終えてから、同じ形を返す。送り直しても、控えは一つ |
 | `GET /api/v1/quota` | | プロバイダごとの利用枠（`providers` の `windows`）。枠の名前（`label`）、長さ（`window_mins`。分）、使った割合（`used_percent`）、戻る時刻（`resets_at`）、状態（`status`。`ok`、`warning`、`exhausted`、`unknown`）、知らされた時刻（`seen_at`）。知らされていない値は `null`。プロバイダへは読みに行かず、覚えている値を返すので、サーバーを起動し直すと空になる |
@@ -251,7 +254,7 @@
 | `link` | `thread`、`link` | CLIの様子は、欄のとおり |
 | `text` | `thread`、`turn`、`text` | 書いている途中の文章の続き。`{"watch": "<会話>"}` を送った画面にだけ届く。保存した記録が原本 |
 | `decisions` | | 送った判断と、「あなたの番」 |
-| `approvals`、`notices`、`workspaces`、`repositories`、`works`、`settings`、`profiles` | | それぞれの一覧。`profiles` には、共通の指示も入る。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある。`settings` は、設定と、pushの検査の設定（許すアドレス、ホスト、探す語） |
+| `approvals`、`notices`、`workspaces`、`repositories`、`works`、`settings`、`profiles`、`browsers` | | それぞれの一覧。`profiles` には、共通の指示も入る。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある。`settings` は、設定と、pushの検査の設定（許すアドレス、ホスト、探す語）。`browsers` は、覚えたブラウザと、番号の様子 |
 
 - サーバーを止めるときと、始め直すときは、番号1012で閉じる。札を取り直して、つなぎ直す。
 - つながっている画面は、実行係を持たない。持たせると、始め直しと停止を待たせる。

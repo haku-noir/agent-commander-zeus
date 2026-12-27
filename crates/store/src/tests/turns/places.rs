@@ -394,6 +394,41 @@ fn browsers_settings_and_notices_are_kept() {
     assert_eq!(reader.notices(true, 9).unwrap(), (vec![], 0));
 }
 
+/// ACZ-54：番号を出したブラウザが外された後は、その番号では足さない
+#[test]
+fn acz_54_a_removed_browser_adds_no_other() {
+    let (place, mut writer, _) = made_thread();
+    let reader = Reader::open(&place.root).unwrap();
+    let first = writer.add_browser("このPC", &[1; 32]).unwrap();
+    let second = writer
+        .add_browser_by(first, "電話", &[2; 32])
+        .unwrap()
+        .unwrap();
+    let names: Vec<_> = reader
+        .browsers()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.name)
+        .collect();
+    assert_eq!(names, ["このPC", "電話"]);
+
+    writer.remove_browser(&op_id(9001), first).unwrap();
+    assert!(reader.browser(&[1; 32]).unwrap().is_none());
+    assert_eq!(
+        writer.add_browser_by(first, "別の端末", &[3; 32]).unwrap(),
+        None
+    );
+    assert!(reader.browser(&[3; 32]).unwrap().is_none());
+    assert_eq!(reader.browsers().unwrap().len(), 1);
+    assert_eq!(reader.browser(&[2; 32]).unwrap().unwrap().0, second);
+
+    // 送り直しは前の返事。もうないものは、外せない
+    let again = writer.remove_browser(&op_id(9001), first).unwrap();
+    assert!(matches!(again, crate::Applied::Again(_)), "{again:?}");
+    let gone = writer.remove_browser(&op_id(9002), first);
+    assert!(matches!(gone, Err(ChangeError::NotThere(_))), "{gone:?}");
+}
+
 /// 登録し直しで、禁止と凍結が外れない（ACZ-25）
 mod registering_again {
     use super::*;

@@ -398,6 +398,12 @@ impl Refused {
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", say)
     }
 
+    /// 番号が違っても、切れていても、使われていても、同じ文にする。
+    pub fn used_number() -> Self {
+        let say = "番号が違うか、もう使えない。番号を出した画面で、出し直す";
+        Self::new(StatusCode::UNAUTHORIZED, "unauthorized", say)
+    }
+
     pub fn used_ticket() -> Self {
         let say = "札が切れているか、もう使われている。もう一度受け取る";
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", say)

@@ -5,6 +5,7 @@
 //!
 //! つながっている画面は、実行係を持たない。画面が残っていても、始め直しと停止を待たせない。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -65,6 +66,8 @@ pub enum Change {
     /// Profileか、共通の指示。
     Profiles,
     Settings,
+    /// 覚えたブラウザか、端末を足す番号の様子。
+    Browsers,
 }
 
 /// 停止を保存した後は、会話の `sent` がなくても、`stopping` の間は、CLIがまだ動いている。
@@ -107,6 +110,8 @@ pub struct Changes {
     told: broadcast::Sender<Arc<Change>>,
     /// 偽になったら、つながっている画面を閉じる。
     open: Arc<watch::Sender<bool>>,
+    /// 外したブラウザ。その画面は閉じる。後からつないだものにも、同じに効く。
+    gone: Arc<watch::Sender<HashSet<Ulid>>>,
 }
 
 impl Default for Changes {
@@ -114,6 +119,7 @@ impl Default for Changes {
         Self {
             told: broadcast::Sender::new(KEPT),
             open: Arc::new(watch::Sender::new(true)),
+            gone: Arc::default(),
         }
     }
 }
@@ -127,6 +133,13 @@ impl Changes {
     pub fn thread(&self, who: ThreadId) {
         self.tell(Change::Thread {
             thread: thread(who),
+        });
+    }
+
+    /// 外したブラウザの画面を、すぐ閉じる。
+    pub fn cut(&self, browser: Ulid) {
+        self.gone.send_modify(|gone| {
+            gone.insert(browser);
         });
     }
 
@@ -185,14 +198,18 @@ async fn connect(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Refused> {
     let desk = hub.desk(waiting()).await?;
-    if !desk.tickets.take(&ask.ticket, std::time::Instant::now()) {
-        return Err(Refused::used_ticket());
-    }
+    let owner = desk
+        .tickets
+        .take_owned(&ask.ticket, std::time::Instant::now());
+    let changes = &desk.changes;
+    let gone = changes.gone.subscribe();
+    let owner = owner.filter(|owner| !gone.borrow().contains(owner));
+    let owner = owner.ok_or_else(Refused::used_ticket)?;
     // 札を確かめた後は、実行係を持ち続けない
-    let (heard, open) = (desk.changes.told.subscribe(), desk.changes.open.subscribe());
+    let (heard, open) = (changes.told.subscribe(), changes.open.subscribe());
     drop(desk);
     let upgrade = upgrade.max_message_size(LONGEST).max_frame_size(LONGEST);
-    Ok(upgrade.on_upgrade(move |line| serve(line, heard, open)))
+    Ok(upgrade.on_upgrade(move |line| serve(line, heard, open, (owner, gone))))
 }
 
 /// 画面が送る、ただ一つの形。
@@ -207,7 +224,9 @@ async fn serve(
     mut line: WebSocket,
     mut heard: broadcast::Receiver<Arc<Change>>,
     mut open: watch::Receiver<bool>,
+    (owner, mut gone): (Ulid, watch::Receiver<HashSet<Ulid>>),
 ) {
+    const REMOVED: (u16, &str) = (close_code::POLICY, "外された");
     let mut watching = None;
     let mut alive = Instant::now();
     let mut beat = interval(BEAT);
@@ -215,8 +234,13 @@ async fn serve(
     let mut next = Some(text(&Change::Hello));
     let end = loop {
         if let Some(message) = next.take() {
+            // 外した後に届いたものは、送らない
+            if gone.borrow().contains(&owner) {
+                break REMOVED;
+            }
             tokio::select! {
                 _ = open.wait_for(|open| !open) => break (close_code::RESTART, ""),
+                _ = gone.wait_for(|gone| gone.contains(&owner)) => break REMOVED,
                 sent = timeout(SENDING, line.send(message)) => match sent {
                     Ok(Ok(())) => {}
                     _ => return,
@@ -225,6 +249,7 @@ async fn serve(
         }
         next = tokio::select! {
             _ = open.wait_for(|open| !open) => break (close_code::RESTART, ""),
+            _ = gone.wait_for(|gone| gone.contains(&owner)) => break REMOVED,
             _ = beat.tick() => match alive.elapsed() > BEAT * 3 {
                 true => return,
                 false => Some(Message::Ping(vec![].into())),
