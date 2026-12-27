@@ -2,7 +2,7 @@
 //!
 //! 台本は `fake-wmh.json`、`fake-kbp.json`。操作の名前ごとに、答えか、呼ばれた順の答えの並び（足りなければ、最後のもの）を
 //! 書く。`<操作> <参照>`、`<操作> <参照> <読む相手>` と書けば、その参照と相手のときだけの答えになる。`<操作> --after <位置>` なら、
-//! その位置から読むときだけの答え。
+//! その位置から読むときだけの答え。`<操作> --dry-run` なら、見るだけのときの答え。
 //!
 //! 書いていない `version`、`actor add`、`changes`、`links` は、約束どおりに
 //! 答える。後の二つは、何もないと答える。
@@ -70,7 +70,9 @@ fn named(script: &Value, operation: &str, argv: &[String]) -> String {
     let after = argv.iter().position(|word| word == "--after");
     let after = after.and_then(|at| argv.get(at + 1));
     let after = after.map(|after| format!("{operation} --after {after}"));
-    let all = [after, both, one].into_iter().flatten();
+    let dry = argv.iter().any(|word| word == "--dry-run");
+    let dry = dry.then(|| format!("{operation} --dry-run"));
+    let all = [after, dry, both, one].into_iter().flatten();
     let mut all = all.filter(|key| !script[key].is_null());
     all.next().unwrap_or_else(|| operation.into())
 }
@@ -102,10 +104,15 @@ pub fn run(name: &str) {
     let ours = format!("{}_CONFIG", name.to_uppercase());
     let config = PathBuf::from(std::env::var_os(ours).expect("設定のフォルダが渡されていない"));
     let mut input = String::new();
-    if argv.iter().any(|word| word == "--input") {
+    let secret = argv.iter().any(|word| word == "--match");
+    if secret || argv.iter().any(|word| word == "--input") {
         std::io::stdin().read_to_string(&mut input).unwrap();
     }
-    let input: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+    // 消す文字列は、そのままの文字
+    let input = match secret {
+        true => json!(input),
+        false => serde_json::from_str(&input).unwrap_or(Value::Null),
+    };
     let operation = operation(&argv);
     let before = calls(&config, name);
     let same = |call: &&Value| call["operation"] == operation.as_str();

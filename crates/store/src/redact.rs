@@ -18,6 +18,7 @@
 //! 返すものにも、誤りの文にも、文字列と、その前後の文は入れない。
 
 mod copies;
+mod elsewhere;
 mod files;
 mod needle;
 mod pending;
@@ -45,6 +46,7 @@ use crate::results::{ResultStore, Sweeping};
 use crate::sealed::UNFINISHED;
 use crate::{Item, Operation, StoreError, TurnError, Ulid};
 
+pub use elsewhere::{ErasingSide, Everywhere, SideState};
 pub use files::{Left, OtherAttachment};
 pub use needle::{Secrets, TooPlain};
 pub use pending::{Pending, pending_erasures};

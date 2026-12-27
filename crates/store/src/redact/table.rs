@@ -33,6 +33,7 @@ const JSON: &[(&str, &str)] = &[
     ("outbox", "input"),
     ("outbox", "result"),
     ("erasures", "outside"),
+    ("erasures_elsewhere", "result"),
     ("settings", "value"),
 ];
 
@@ -51,6 +52,7 @@ const OWN: &[(&str, &str, Own)] = &[
     ("outbox", "input", Own::All),
     ("outbox", "result", Own::All),
     ("erasures", "outside", Own::All),
+    ("erasures_elsewhere", "result", Own::All),
     ("notifications", "body", Own::All),
     ("settings", "value", Own::All),
 ];

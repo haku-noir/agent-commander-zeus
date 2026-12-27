@@ -1249,3 +1249,118 @@ fn kbp_alone_what_was_closed_does_not_reach_codex() {
         assert!(!got.contains(words), "{words}\n{got}");
     }
 }
+
+/// 名前に `part` の入ったファイルを、読めるが、置き換えられないように持つ
+#[cfg(windows)]
+fn hold(folder: &std::path::Path, part: &str) -> Vec<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut held = vec![];
+    for file in std::fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_dir() {
+            held.extend(hold(&path, part));
+        } else if path.to_string_lossy().contains(part) {
+            let file = std::fs::File::options()
+                .read(true)
+                .share_mode(1)
+                .open(&path);
+            held.extend(file);
+        }
+    }
+    held
+}
+
+/// 本物のWMHとKBPと、ACZの会話から、同じ文字列を一度の操作で消す。使用中の控えがあれば残りとして示し、文字列を入れ直すと、
+/// 同じ操作IDで続きを終える
+#[cfg(windows)]
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn acz_46_a_word_is_erased_from_the_real_products() {
+    const KEY: &str = "hidden-word-77";
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let said = Kind::Claude
+        .begin(Script::new())
+        .with(text(&format!("鍵は {KEY} です")));
+    house.set_script(&said.then("complete"));
+    let _live = house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let shared = ["--as", &admin];
+    let new = json!({ "name": "索引", "kind": "automation" });
+    let index = real.made("wmh", &[&["actor", "add"], &shared[..]].concat(), new);
+    let data = house.root.path().to_string_lossy().into_owned();
+    let people = json!({ "admin": admin, "automation": index });
+    real.run("kbp", &["init", "--data", &data], people);
+    real.post("/api/v1/products/kbp/link", json!({}));
+    let doc = json!({ "title": "架空の文書", "summary": "要点", "body": format!("本文 {KEY}") });
+    real.made("wmh", &[&["doc", "add"], &shared[..]].concat(), doc);
+    let entry = json!({ "body": format!("投入 {KEY}") });
+    real.made("kbp", &[&["capture"], &shared[..]].concat(), entry);
+    for product in ["wmh", "kbp"] {
+        real.run(
+            product,
+            &[&["backup", "create"], &shared[..]].concat(),
+            Value::Null,
+        );
+    }
+    house.say("一番");
+    house.until(STATES, "completed");
+
+    let look = |of: Option<&str>| {
+        let told = house.change(
+            "POST",
+            "/api/v1/erasures/look",
+            &json!({ "word": KEY, "of": of }),
+        );
+        assert_eq!(told.status, 200, "{told:?}");
+        told.body
+    };
+    let seen = look(None);
+    let counts: Vec<_> = seen["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["count"].as_u64())
+        .collect();
+    assert_eq!(
+        (counts, &seen["whole"]),
+        (vec![Some(1); 3], &json!(true)),
+        "{seen}"
+    );
+    let states = "SELECT group_concat(product || ':' || state, ' ') FROM (SELECT * FROM erasures_elsewhere ORDER BY product = 'acz', product = 'kbp')";
+    let idle = || {
+        let end = Instant::now() + LIMIT;
+        while !house.get("/api/v1/erasures")["erasures"][0]["now"].is_null() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        house.get("/api/v1/erasures")["erasures"][0].clone()
+    };
+    let held = hold(&house.root.path().join("main/ocean/backups"), ".sqlite3");
+    assert!(!held.is_empty());
+    let body = json!({ "word": KEY, "seen": seen["seen"], "reason": "架空の鍵を貼った" });
+    let op = real.post("/api/v1/erasures", body)["op"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let one = idle();
+    assert_eq!(
+        house.one(states),
+        "wmh:done kbp:pending acz:done",
+        "{one:#}"
+    );
+    let left = &one["products"][1]["result"]["remaining"];
+    assert!(left.to_string().contains(".sqlite3"), "{one:#}");
+    drop(held);
+    let seen = look(Some(&op));
+    assert_eq!(seen["whole"], json!(false), "{seen:#}");
+    let body = json!({ "word": KEY, "seen": seen["seen"] });
+    let told = house.change("POST", &format!("/api/v1/erasures/{op}/resume"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    let one = idle();
+    assert_eq!(house.one(states), "wmh:done kbp:done acz:done", "{one:#}");
+    let seen = look(None);
+    let all = seen["products"].as_array().unwrap();
+    assert!(all.iter().all(|one| one["count"] == json!(0)), "{seen}");
+}

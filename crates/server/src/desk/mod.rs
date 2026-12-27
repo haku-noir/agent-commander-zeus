@@ -18,6 +18,7 @@ pub mod daily;
 mod data;
 mod decisions;
 pub mod env;
+mod erasures;
 pub mod feed;
 pub mod first;
 mod folders;
@@ -203,6 +204,7 @@ pub struct Desk {
     pub changes: Changes,
     pub daily: Daily,
     pub works: Works,
+    erasures: erasures::Erasures,
     /// 凍結で、会話の応答とCLIが終わるのを待つ上限。
     pub halting: Duration,
     /// 始めたときの様子。
@@ -305,6 +307,7 @@ impl Desk {
             tickets: open::Codes::tickets(),
             numbers: open::Numbers::default(),
             works: Works::new(changes.clone()),
+            erasures: erasures::Erasures::default(),
             changes,
             daily,
             _sweeper: sweeper,
@@ -320,6 +323,7 @@ impl Desk {
             browsers: Mutex::default(),
             reader,
         };
+        desk.tell_unfinished_erasures();
         Ok((desk, started))
     }
 

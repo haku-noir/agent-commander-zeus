@@ -151,6 +151,7 @@ const REWRITTEN: &[(&str, &[&str])] = &[
     ("tool_classes", &["tool"]),
     ("path_rules", &["path_key", "path"]),
     ("outbox", &["result"]),
+    ("erasures_elsewhere", &["result"]),
     ("browsers", &["name"]),
     ("notifications", &["body"]),
     ("settings", &["value"]),
@@ -198,6 +199,7 @@ pub(crate) fn blank(table: &str, column: &str) -> String {
         | ("notes", "content")
         | ("approvals", "subject")
         | ("outbox", "input" | "result")
+        | ("erasures_elsewhere", "result")
         | ("profile_versions", "run" | "permissions" | "context") => "'{}'".into(),
         ("settings", "value") => "'null'".into(),
         ("given_texts" | "attachments", "digest") => "randomblob(32)".into(),
@@ -283,6 +285,14 @@ impl Fix<'_> {
                 )?;
             }
             self.fixed.redactions.push(one);
+        }
+        if self.now {
+            // ほかの製品で消したことは、ACZを戻しても変わらない。済んだものを、残りと言わない
+            self.copy.execute(
+                "INSERT INTO main.erasures_elsewhere SELECT * FROM now.erasures_elsewhere WHERE true
+                 ON CONFLICT DO UPDATE SET state = excluded.state, result = excluded.result, updated_at = excluded.updated_at",
+                [],
+            )?;
         }
         Ok(())
     }

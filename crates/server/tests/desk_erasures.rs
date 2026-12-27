@@ -1,0 +1,530 @@
+//! 同じ文字列を、3製品から消す画面の口（11章「秘密を消す」）。本物のサーバーと、偽の `wmh`・`kbp` で動かす。文字列は架空。
+
+mod common;
+
+use std::path::Path;
+
+use acz_fake_provider::binary;
+use acz_fake_provider::harness::Script;
+use acz_fake_provider::peer::{calls, script};
+use serde_json::{Value, json};
+
+use common::live::*;
+use common::wmh::USER;
+
+const KEY: &str = "hidden-word-77";
+const LOOK: &str = "/api/v1/erasures/look";
+const DOC: &str = "wmh:doc/00000000000000000000000071@1";
+const ENTRY: &str = "kbp:entry/00000000000000000000000072";
+
+/// 製品の答え。`found` は、参照と件数
+fn told(found: &[(&str, u64)], outside: Value) -> Value {
+    let found = found
+        .iter()
+        .map(|(reference, count)| json!({ "ref": reference, "field": "body", "count": count }));
+    json!({ "data": { "found": found.collect::<Vec<_>>(), "erased": false, "pending": false,
+        "backups_erased": 0, "outside": outside } })
+}
+
+fn dry(answer: Value) -> Value {
+    json!({ "redact --dry-run": answer })
+}
+
+/// WMHとKBPをつないであり、一つの返答がある
+fn house(said: &str, wmh: &Value, kbp: &Value) -> House {
+    let kind = Kind::Claude;
+    let script_ = kind.begin(Script::new()).with(text(said)).then("complete");
+    let house = House::new(kind, &script_);
+    let rest = std::fs::read_to_string(house.at("conf/rest.toml")).unwrap();
+    let programs = ["wmh", "kbp"].map(|name| {
+        let program = binary(&format!("fake-{name}"));
+        format!("{name} = '{program}'\n")
+    });
+    let rest = rest.replace(
+        "[programs]\n",
+        &format!("[programs]\n{}", programs.concat()),
+    );
+    std::fs::write(house.at("conf/rest.toml"), rest).unwrap();
+    house.sql(&format!(
+        r#"INSERT INTO settings VALUES ('user_actor', '"{USER}"', 'x'), ('linked_products', '["kbp","wmh"]', 'x')"#
+    ));
+    script(&house.at("conf"), "wmh", wmh);
+    script(&house.at("conf"), "kbp", kbp);
+    house
+}
+
+fn look(house: &House) -> Value {
+    let told = house.change("POST", LOOK, &json!({ "word": KEY }));
+    assert_eq!(told.status, 200, "{told:?}");
+    told.body
+}
+
+/// `redact` を呼ばれたもの
+fn asked(house: &House, name: &str) -> Vec<Value> {
+    let all = calls(&house.at("conf"), name).into_iter();
+    all.filter(|call| call["operation"] == "redact").collect()
+}
+
+/// データのどのファイルにも、文字列がない
+#[track_caller]
+fn assert_nowhere(folder: &Path) {
+    for file in std::fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_dir() {
+            assert_nowhere(&path);
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let has = |part: &[u8]| part == KEY.as_bytes();
+        assert!(!bytes.windows(KEY.len()).any(has), "{path:?}");
+    }
+}
+
+/// 製品ごとに分けて示す。文字列は標準入力だけで渡し、利用者として読む。一緒に消えるものは、残るものと分ける
+#[test]
+fn acz_46_three_products_are_looked_at_and_shown_apart() {
+    let outside = json!([
+        { "kind": "source", "place": "acz:thread/00000000000000000000000001#turn=1", "at": null },
+        { "kind": "original", "place": DOC, "at": null },
+        { "kind": "backup_copy", "place": format!("保存場所 {KEY}"), "at": "2030-04-01T09:40:00.000Z" },
+    ]);
+    let wmh = dry(told(&[(DOC, 2), (DOC, 1)], json!([])));
+    let house = house(
+        &format!("鍵は {KEY} です"),
+        &wmh,
+        &dry(told(&[(ENTRY, 1)], outside)),
+    );
+    let _live = house.start();
+    house.say("一番");
+    house.until(STATES, "completed");
+    let seen = look(&house);
+    let of = |at: usize| &seen["products"][at];
+    let brief = |at: usize| (of(at)["product"].clone(), of(at)["count"].clone());
+    assert_eq!(
+        [brief(0), brief(1), brief(2)],
+        [("wmh", 3), ("kbp", 1), ("acz", 1)].map(|(name, count)| (json!(name), json!(count))),
+        "{seen}"
+    );
+    assert_eq!(
+        (&seen["whole"], &seen["needs_count"], &seen["needs"]),
+        (&json!(true), &json!(false), &json!([]))
+    );
+    let outside = of(1)["outside"].as_array().unwrap().iter();
+    let together: Vec<_> = outside.map(|one| one["together"].as_bool()).collect();
+    assert_eq!(together, [Some(true), Some(true), Some(false)], "{seen}");
+    assert_eq!(of(1)["outside"][2]["place"], json!("保存場所 ［消去］"));
+    assert!(!seen.to_string().contains("redact` でも消す"), "{seen}");
+    for name in ["wmh", "kbp"] {
+        let all = asked(&house, name);
+        let [call] = &all[..] else {
+            panic!("{all:?}");
+        };
+        assert_eq!(call["input"], json!(KEY));
+        let argv = call["argv"].to_string();
+        for word in [
+            "--dry-run",
+            USER,
+            "\"--for\",\"human\"",
+            "\"--match\",\"-\"",
+        ] {
+            assert!(argv.contains(word), "{argv}");
+        }
+        assert!(!argv.contains(KEY) && !call["env"].to_string().contains(KEY));
+    }
+}
+
+/// 読めない製品は、読めないと示す。見つからなかったとは言わない。わけにも、文字列は出ない
+#[test]
+fn acz_46_an_unread_product_is_never_shown_as_empty() {
+    let none = dry(told(&[], json!([])));
+    let house = house("何もない", &none, &none);
+    let _live = house.start();
+    assert_eq!(look(&house)["whole"], json!(true));
+    let mut pending = told(&[], json!([]));
+    pending["data"]["pending"] = json!(true);
+    pending["data"]["remaining"] = json!(["使用中の控え"]);
+    let mut odd = told(&[(DOC, 1)], json!([]));
+    odd["data"]["found"][0]["count"] = json!("一つ");
+    for (says, state) in [
+        (
+            json!({ "error": ["unavailable", format!("{KEY} を読めない")] }),
+            "unavailable",
+        ),
+        (json!({ "raw": format!("壊れた返事 {KEY}") }), "unavailable"),
+        (odd, "unavailable"),
+        (pending, "read"),
+    ] {
+        script(&house.at("conf"), "wmh", &dry(says));
+        let seen = look(&house);
+        let one = &seen["products"][0];
+        assert_eq!(
+            (&one["state"], &seen["whole"]),
+            (&json!(state), &json!(false)),
+            "{seen}"
+        );
+        assert_eq!(one["count"].is_null(), state == "unavailable", "{seen}");
+        assert!(!seen.to_string().contains(KEY), "{seen}");
+    }
+    // KBPだけにつなぎ、WMHの担当がなければ、名前で名乗る
+    house.sql(
+        r#"UPDATE settings SET value = '["kbp"]' WHERE key = 'linked_products'; DELETE FROM settings WHERE key = 'user_actor';
+           INSERT INTO settings VALUES ('kbp_user', '"架空の利用者"', 'x')"#,
+    );
+    let unlinked = house.change(
+        "POST",
+        "/api/v1/products/wmh/unlink",
+        &json!({ "operation": new_operation() }),
+    );
+    assert_eq!(unlinked.status, 200, "{unlinked:?}");
+    // つないでいない製品の中は、一緒には消えない
+    let left = json!([{ "kind": "original", "place": DOC, "at": null }]);
+    script(&house.at("conf"), "kbp", &dry(told(&[], left)));
+    let seen = look(&house);
+    assert_eq!(seen["products"][0]["state"], json!("unlinked"), "{seen}");
+    assert_eq!(
+        seen["products"][1]["outside"][0]["together"],
+        json!(false),
+        "{seen}"
+    );
+    let last = asked(&house, "kbp").pop().unwrap();
+    assert!(
+        last["argv"].to_string().contains("name:架空の利用者"),
+        "{last}"
+    );
+}
+
+/// 見る途中で落ちても、読めない本文でも、使えない文字列でも、文字列はどこにも残らない
+#[test]
+fn acz_46_the_word_is_left_nowhere() {
+    let echo = dry(json!({ "error": ["blocked", format!("{KEY} に当たる")] }));
+    let house = house("何もない", &echo, &dry(json!({ "hang": true })));
+    let live = house.start();
+    for body in [
+        json!({ "word": KEY, "more": KEY }),
+        json!({ KEY: 1 }),
+        json!({ "word": "x" }),
+    ] {
+        let told = house.change("POST", LOOK, &body);
+        assert_eq!(told.status, 400, "{told:?}");
+        assert!(!told.body.to_string().contains(KEY), "{told:?}");
+    }
+    assert!(asked(&house, "wmh").is_empty());
+    std::thread::scope(|scope| {
+        scope.spawn(|| house.post(Some(&house.key), LOOK, &json!({ "word": KEY })));
+        let end = std::time::Instant::now() + LIMIT;
+        while asked(&house, "kbp").is_empty() {
+            assert!(std::time::Instant::now() < end, "{}", house.picture());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!live.said().contains(KEY));
+        live.kill();
+    });
+    assert_nowhere(house.root.path());
+}
+
+const ALL: &str = "/api/v1/erasures";
+const SIDES: &str = "SELECT ifnull(group_concat(product || ':' || state, ' '), '') FROM (SELECT * FROM erasures_elsewhere ORDER BY product = 'acz', product = 'kbp')";
+const LEFT: &str = "SELECT count(*) FROM notifications WHERE kind = 'erasure_unfinished'";
+
+/// 消した答え
+fn erased(found: &[(&str, u64)]) -> Value {
+    let mut told = told(found, json!([]));
+    told["data"]["erased"] = json!(true);
+    told["data"]["backups_erased"] = json!(2);
+    told
+}
+
+fn ask(op: &str, seen: &Value) -> Value {
+    json!({ "operation": op, "word": KEY, "seen": seen["seen"], "reason": "鍵を貼った" })
+}
+
+fn see_again(house: &House, op: &str) -> Value {
+    let told = house.change("POST", LOOK, &json!({ "word": KEY, "of": op }));
+    assert_eq!(told.status, 200, "{told:?}");
+    told.body
+}
+
+fn resume(house: &House, op: &str, seen: &Value) -> Told {
+    let body = json!({ "word": KEY, "seen": seen["seen"] });
+    house.change("POST", &format!("{ALL}/{op}/resume"), &body)
+}
+
+/// 消し終えて、どれもこの様子になる
+#[track_caller]
+fn ends(house: &House, states: [&str; 3]) -> Value {
+    let [wmh, kbp, acz] = states;
+    house.until(SIDES, &format!("wmh:{wmh} kbp:{kbp} acz:{acz}"));
+    let end = std::time::Instant::now() + LIMIT;
+    loop {
+        let one = house.get(ALL)["erasures"][0].clone();
+        if one["now"].is_null() {
+            return one;
+        }
+        assert!(std::time::Instant::now() < end, "{one}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// 話した会話のある家
+fn talked(wmh: &Value, kbp: &Value) -> (House, Live) {
+    let house = house(&format!("鍵は {KEY} です"), wmh, kbp);
+    let live = house.start();
+    house.say("一番");
+    house.until(STATES, "completed");
+    (house, live)
+}
+
+/// WMH、KBP、ACZの順に、同じ操作IDで消す。終わりにもう一度見て、また書かれていれば示す。送り直しても、二度は消さない
+#[test]
+fn acz_46_one_word_is_erased_from_three_products_in_order() {
+    let some = told(&[(DOC, 3)], json!([]));
+    let wmh = json!({ "redact --dry-run": [some, some, some, told(&[], json!([]))], "redact": erased(&[(DOC, 3)]) });
+    // KBPでは、WMHで消した分の写しが先に減り、終わりには、また書かれている
+    let (many, few) = (
+        told(&[(ENTRY, 4)], json!([])),
+        told(&[(ENTRY, 1)], json!([])),
+    );
+    let kbp = json!({ "redact --dry-run": [many, few, few, few], "redact": erased(&[(ENTRY, 1)]) });
+    let (house, _live) = talked(&wmh, &kbp);
+    let (seen, op) = (look(&house), new_operation());
+    for _ in 0..2 {
+        let told = house.change("POST", ALL, &ask(&op, &seen));
+        assert_eq!(told.status, 200, "{told:?}");
+    }
+    let one = ends(&house, ["done"; 3]);
+    let at = |at: usize| {
+        one["products"][at]["updated_at"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(one["products"][2]["result"]["count"], json!(1), "{one}");
+    assert!(at(0) <= at(2), "会話からは最後に消す: {one}");
+    let again = |at: usize| one["products"][at]["result"]["again"].clone();
+    assert_eq!((again(0), again(1)), (Value::Null, json!(1)), "{one}");
+    for (name, count) in [("wmh", "3"), ("kbp", "1")] {
+        let all = asked(&house, name);
+        assert_eq!(
+            all.len(),
+            4,
+            "見る、直前に見る、消す、終わりに見る: {all:?}"
+        );
+        let argv: Vec<_> = all[2]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let after = |word: &str| argv[argv.iter().position(|one| *one == word).unwrap() + 1];
+        assert_eq!(
+            (
+                after("--count"),
+                after("--op"),
+                after("--reason"),
+                after("--as")
+            ),
+            (count, op.as_str(), "鍵を貼った", USER)
+        );
+        assert!(!argv.join(" ").contains(KEY) && all[2]["input"] == json!(KEY));
+    }
+    assert_nowhere(house.root.path());
+    assert_eq!(house.one(LEFT), "0");
+}
+
+/// 打ち間違い、わけに混ざった文字列、見られなかった製品では、どの製品も呼ばずに断る
+#[test]
+fn acz_46_nothing_starts_when_it_is_not_what_was_seen() {
+    let bad = dry(json!({ "error": ["unavailable", "架空のわけ"] }));
+    let (house, _live) = talked(&bad, &dry(told(&[], json!([]))));
+    let seen = look(&house);
+    let before = asked(&house, "kbp").len();
+    let with = |name: &str, value: Value| {
+        let mut body = ask(&new_operation(), &seen);
+        body[name] = value;
+        house.change("POST", ALL, &body)
+    };
+    for (told, status, error) in [
+        (with("word", json!("hidden-word-78")), 409, "conflict"),
+        (with("seen", json!(new_operation())), 409, "conflict"),
+        (
+            with("reason", json!("HIDDEN-WORD を貼った")),
+            400,
+            "invalid_input",
+        ),
+        (with("reason", json!(" ")), 400, "invalid_input"),
+        (
+            with("accept", json!(["accept_unreachable"])),
+            409,
+            "blocked",
+        ),
+    ] {
+        assert_eq!(
+            (told.status, &told.body["error"]),
+            (status, &json!(error)),
+            "{told:?}"
+        );
+    }
+    assert_eq!(
+        with("accept", json!([])).body["needs"],
+        json!(["wmh_unread"])
+    );
+    assert_eq!(asked(&house, "kbp").len(), before);
+    assert_eq!(house.one(SIDES), "");
+    // 承知すれば、ほかを先に消す。見られなかった製品は、残る
+    assert_eq!(with("accept", json!(["wmh_unread"])).status, 200);
+    script(
+        &house.at("conf"),
+        "kbp",
+        &json!({ "redact --dry-run": told(&[], json!([])), "redact": erased(&[]) }),
+    );
+    house.until(LEFT, "1");
+    assert!(
+        house.one(SIDES).starts_with("wmh:waiting "),
+        "{}",
+        house.one(SIDES)
+    );
+    assert_nowhere(house.root.path());
+}
+
+/// 途中で落ちたら、済んだものと残りを示す。自動では続けない。文字列を入れ直すと、残りだけを続け、消えたのか文字列が違うのか
+/// 分からなければ、そう示す
+#[test]
+fn acz_46_a_crash_between_products_is_told_and_resumed() {
+    let wmh =
+        json!({ "redact --dry-run": told(&[(DOC, 1)], json!([])), "redact": erased(&[(DOC, 1)]) });
+    let some = told(&[(ENTRY, 1)], json!([]));
+    let (house, live) = talked(
+        &wmh,
+        &json!({ "redact --dry-run": some, "redact": { "hang": true } }),
+    );
+    let op = new_operation();
+    let told_ = house.change("POST", ALL, &ask(&op, &look(&house)));
+    assert_eq!(told_.status, 200, "{told_:?}");
+    house.until(SIDES, "wmh:done kbp:unknown acz:waiting");
+    let end = std::time::Instant::now() + LIMIT;
+    while asked(&house, "kbp").len() < 3 {
+        assert!(std::time::Instant::now() < end);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let one = house.get(ALL)["erasures"][0].clone();
+    assert_eq!(one["now"], json!("kbp"), "{one}");
+    let other = house.change("POST", ALL, &ask(&new_operation(), &look(&house)));
+    assert_eq!(other.body["error"], json!("blocked"), "同時には一つだけ");
+    live.kill();
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    let none = told(&[], json!([]));
+    script(
+        &house.at("conf"),
+        "kbp",
+        &json!({ "redact --dry-run": none, "redact": none }),
+    );
+    let calls = asked(&house, "wmh").len();
+    let _live = house.start();
+    assert_eq!(
+        (house.one(LEFT), house.one(SIDES)),
+        ("1".into(), "wmh:done kbp:unknown acz:waiting".into())
+    );
+    assert_eq!(asked(&house, "wmh").len(), calls, "自動では続けない");
+
+    let stale = resume(&house, &op, &look(&house));
+    assert_eq!(
+        stale.status, 409,
+        "続きとして見たものだけを受ける: {stale:?}"
+    );
+    let seen = see_again(&house, &op);
+    let before = &seen["products"][1];
+    assert_eq!(
+        (
+            &before["before"]["state"],
+            &before["before"]["shown"],
+            &before["count"]
+        ),
+        (&json!("unknown"), &json!(1), &json!(0))
+    );
+    let calls = asked(&house, "wmh").len();
+    assert_eq!(resume(&house, &op, &seen).status, 200);
+    let one = ends(&house, ["done"; 3]);
+    assert_eq!(one["products"][1]["result"]["unsure"], json!(true), "{one}");
+    assert_eq!(one["products"][2]["result"]["unsure"], Value::Null, "{one}");
+    assert_eq!(asked(&house, "wmh").len(), calls, "済んだ製品は呼ばない");
+    let last = asked(&house, "kbp");
+    let last = last
+        .iter()
+        .rfind(|call| !call["argv"].to_string().contains("--dry-run"))
+        .unwrap();
+    assert!(
+        last["argv"].to_string().contains("鍵を貼った"),
+        "わけは初めのもの: {last}"
+    );
+    assert_nowhere(house.root.path());
+}
+
+/// どれかが断られても、分からなくても、残りがあっても、次へ進む。見せた時と違えば消さない。短い文字列では、減っても消さない
+#[test]
+fn acz_46_each_failure_is_told_and_the_rest_goes_on() {
+    let some = told(&[(DOC, 2)], json!([]));
+    let mut pending = erased(&[(ENTRY, 1)]);
+    pending["data"]["pending"] = json!(true);
+    pending["data"]["remaining"] = json!(["使用中の控え"]);
+    let refused = |code: &str| json!({ "error": [code, format!("{KEY} は消せない")] });
+    let (grown, less) = (told(&[(DOC, 3)], json!([])), told(&[(DOC, 1)], json!([])));
+    let fine = json!({ "redact --dry-run": told(&[], json!([])), "redact": erased(&[]) });
+    for (wmh, first, kbp, second) in [
+        (
+            json!({ "redact --dry-run": some, "redact": refused("not_permitted") }),
+            "refused",
+            json!({ "redact --dry-run": told(&[(ENTRY, 1)], json!([])), "redact": pending }),
+            "pending",
+        ),
+        (
+            json!({ "redact --dry-run": some, "redact": { "raw": KEY } }),
+            "unknown",
+            fine.clone(),
+            "done",
+        ),
+        (
+            json!({ "redact --dry-run": some, "redact": refused("busy") }),
+            "waiting",
+            fine.clone(),
+            "done",
+        ),
+        (
+            json!({ "redact --dry-run": some, "redact": refused("blocked") }),
+            "changed",
+            fine.clone(),
+            "done",
+        ),
+        (
+            json!({ "redact --dry-run": [some, grown], "redact": erased(&[]) }),
+            "changed",
+            fine.clone(),
+            "done",
+        ),
+    ] {
+        let (house, _live) = talked(&wmh, &kbp);
+        let told_ = house.change("POST", ALL, &ask(&new_operation(), &look(&house)));
+        assert_eq!(told_.status, 200, "{told_:?}");
+        let one = ends(&house, [first, second, "done"]);
+        assert!(one["products"][0]["result"]["why"].is_string(), "{one}");
+        assert!(!one.to_string().contains(KEY), "{one}");
+        assert_eq!(
+            one.to_string().contains("管理者と、その文章を書いた人"),
+            first == "refused"
+        );
+        assert_eq!(
+            one.to_string().contains("使用中の控え"),
+            second == "pending"
+        );
+        house.until(LEFT, "1");
+        assert_nowhere(house.root.path());
+    }
+    let (house, _live) = talked(
+        &json!({ "redact --dry-run": [some, less], "redact": erased(&[]) }),
+        &fine,
+    );
+    let short = |seen: &Value| json!({ "operation": new_operation(), "word": "です", "seen": seen["seen"], "reason": "わけ" });
+    let seen = house.change("POST", LOOK, &json!({ "word": "です" })).body;
+    assert_eq!(seen["needs_count"], json!(true), "{seen}");
+    assert_eq!(house.change("POST", ALL, &short(&seen)).status, 200);
+    ends(&house, ["changed", "done", "done"]);
+}

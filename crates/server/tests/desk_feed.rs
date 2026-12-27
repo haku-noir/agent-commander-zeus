@@ -1558,4 +1558,14 @@ fn acz_46_what_a_product_erased_is_erased_here_and_told() {
         assert_eq!(world.one(told), want, "一度だけ示す");
         world.sql("UPDATE feed_positions SET position = '前:1'");
     }
+    // ACZが3製品から消したときの変化なら、写しは消すが、知らせない
+    let world = World::that_read(&wmh, &Value::Null, false);
+    world.sql(&format!(
+        "UPDATE given_items SET title = '題' || position;
+         INSERT INTO erasures_elsewhere VALUES ('{}', 'wmh', 'done', 1, 'わけ', NULL, 'x', 'x')",
+        op(5)
+    ));
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    assert_eq!(world.one(titles), "［消去］ 題2 題3");
+    assert_eq!(world.one(told), format!("source_lost {DOC2} 1"));
 }
