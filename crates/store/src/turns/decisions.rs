@@ -151,7 +151,9 @@ pub(super) fn insert(
     new: &NewDecision<'_>,
 ) -> Result<(), DecideError> {
     let by = acting(tx.conn(), new.product)?.ok_or(DecideError::NoUser)?;
-    if let Some(op) = unsettled(tx.conn(), new.product, new.reference)? {
+    // これから作るもの（`wmh:task`）どうしは、別のもの
+    let is_made = new.reference.contains('/');
+    if is_made && let Some(op) = unsettled(tx.conn(), new.product, new.reference)? {
         return Err(DecideError::Unsettled(op));
     }
     let input = json!({ "what": new.what, "ref": new.reference, "expect": new.expect, "input": new.input,
@@ -277,7 +279,8 @@ impl Writer {
             if seen != expect {
                 return Err(AgainError::Changed);
             }
-            if let Some(first) = unsettled(tx.conn(), &product, &reference)? {
+            let is_made = reference.contains('/');
+            if is_made && let Some(first) = unsettled(tx.conn(), &product, &reference)? {
                 return Err(DecideError::Unsettled(first).into());
             }
             let position = json!({ "position": position }).to_string();
@@ -315,11 +318,14 @@ pub struct Sent {
 }
 
 impl Reader {
-    /// `product` で行われた操作。相手が控えから戻ったときに、残っているかを確かめる
+    /// `product` で行われた操作。新しく作ったものは、作った対象で確かめる。相手が控えから戻ったときに、残っているかを確かめる
     pub fn sent_decisions(&self, product: &str) -> Result<Vec<Sent>, TurnError> {
         let sql = format!(
-            "SELECT op_id, input ->> '$.ref', input ->> '$.input.items[0].record' FROM outbox
-             WHERE product = ?1 AND state = 'done' AND {MINE} AND input ->> '$.ref' NOTNULL ORDER BY op_id"
+            "SELECT op_id, of, record FROM (
+                 SELECT op_id, input ->> '$.input.items[0].record' AS record,
+                     iif(input ->> '$.ref' LIKE '%/%', input ->> '$.ref', result ->> '$.items[0].ref') AS of
+                 FROM outbox WHERE product = ?1 AND state = 'done' AND {MINE})
+             WHERE of LIKE '%/%' ORDER BY op_id"
         );
         type Read = (String, String, Option<String>);
         let all: Vec<Read> = rows(&self.conn, &sql, [product], |row| {

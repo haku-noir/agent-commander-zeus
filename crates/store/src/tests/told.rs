@@ -175,6 +175,43 @@ fn both_operations_end_when_the_rest_is_done() {
     assert_eq!((before.found.len(), before.pending), (2, false));
 }
 
+/// 会話から消えて、もう調べる会話がなくても、初めに示した作業フォルダのファイルは、同じ操作IDの続きから落とさない
+#[test]
+fn acz_46_a_file_told_first_is_told_by_the_rest_of_the_same_operation() {
+    let (place, mut writer) = written();
+    fs::write(work(&place).join("a.txt"), KEY).unwrap();
+    changed(&mut writer, "a.txt");
+    let id = backups(&place.root).unwrap()[0].id;
+    fs::write(place.root.backup().join(format!("{id}.sqlite3.gz")), "x").unwrap();
+    let first = wish(KEY);
+    let accepted = || Wish {
+        accept_unreachable: true,
+        ..same(&first)
+    };
+    let kinds = |told: &Told| -> Vec<_> { told.outside.iter().map(|one| one.kind).collect() };
+    let both = [BeyondKind::WorkspaceFile, BeyondKind::UnusableBackup];
+    let told = writer.redact(accepted()).unwrap().done().told;
+    assert_eq!((kinds(&told), told.pending), (both.to_vec(), true));
+    // 残りがある間の続き
+    let again = writer.redact(accepted()).unwrap().done().told;
+    assert_eq!(
+        (kinds(&again), again.pending, &again.found),
+        (both.to_vec(), true, &told.found)
+    );
+    // 使えない控えがなくなれば、それだけを外して終わる
+    writer.backups().remove_unusable(id).unwrap();
+    let last = match writer.redact(accepted()).unwrap() {
+        Redacted::Done(done) => done.told,
+        Redacted::Before(past) => past.told.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        (kinds(&last), last.pending),
+        (vec![BeyondKind::WorkspaceFile], false)
+    );
+    assert_eq!(sent_again(&mut writer, &first), Some(last));
+}
+
 /// 使えない控えがなくなって、自動で終わったら、残っていないことになる
 #[test]
 fn an_erasure_that_ends_by_itself_is_no_longer_pending() {

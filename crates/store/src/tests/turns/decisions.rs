@@ -167,3 +167,32 @@ fn acz_29_a_lost_decision_is_sent_again_only_when_chosen() {
     let again = writer.decide_again(&asked(95), op(3), Some(3), None);
     assert!(matches!(again, Err(AgainError::NotMissing)));
 }
+
+/// これから作るものどうしは、待ち合わない。相手が戻った後は、作った対象の履歴で確かめる
+#[test]
+fn acz_29_what_is_made_new_is_not_one_target() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    place.raw(r#"INSERT INTO settings VALUES ('user_actor', '"wmh:actor/00000000000000000000000001"', 'x')"#);
+    for number in [1, 2] {
+        decide(&mut writer, number, "wmh:question").unwrap();
+    }
+    let done = |items| Decided::Done(items);
+    writer
+        .decided(op(1), &done(json!([{ "ref": Q, "rev": 1 }])), false)
+        .unwrap();
+    writer.decided(op(2), &done(json!([])), false).unwrap();
+    let sent = Reader::open(&place.root)
+        .unwrap()
+        .sent_decisions("wmh")
+        .unwrap();
+    let sent: Vec<_> = sent
+        .iter()
+        .map(|one| (one.op, one.reference.as_str()))
+        .collect();
+    assert_eq!(
+        sent,
+        [(op(1), Q)],
+        "作った対象が分からないものは、確かめられない"
+    );
+}

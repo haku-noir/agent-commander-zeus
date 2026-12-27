@@ -1,7 +1,7 @@
 //! WMHとKBPの「あなたの番」と、その対象を見る口（docs/DETAIL.md 11章、12章「あなたの番」）。
 //!
 //! どの返事も、製品ごとの `state` で、読めた（`read`）、取得できない（`unavailable`）、つないでいない（`unlinked`）を分ける。
-//! 読めなかったときは、中身を空ではなく `null` にする。
+//! 読めなかったときは、中身を空ではなく `null` にする。`position` は、読む前の相手の位置。判断と一緒に、そのまま返してもらう。
 
 use std::collections::BTreeSet;
 
@@ -50,14 +50,18 @@ async fn inbox(screen: Screen, Params(which): Params<Which>) -> Result<Json<Valu
             .collect();
         // 応答のない一つが、もう一つを待たせない
         let read = std::thread::scope(|scope| {
-            let read = all.iter().map(|one| scope.spawn(|| desk.inbox(*one)));
+            let read = all
+                .iter()
+                .map(|one| scope.spawn(|| desk.read_at(*one, || desk.inbox(*one))));
             let read: Vec<_> = read.collect();
             let read = read.into_iter().map(|one| one.join());
             read.collect::<Result<Vec<_>, _>>()
         });
         let read = read.map_err(|_| Refused::internal())?;
         let products = all.iter().zip(read).map(|(product, read)| {
-            let mut told = read?.told("items");
+            let (read, position) = read?;
+            let mut told = read.told("items");
+            told["position"] = position.into();
             // 取得できなければ、最後に読めたものと、その時刻も
             told["last"] = match told["state"] == "unavailable" {
                 true => desk.last_turns.of(*product),
@@ -136,10 +140,19 @@ async fn outside(screen: Screen, Params(point): Params<Point>) -> Result<Json<Va
     let record = record.transpose()?;
     let work = move || {
         let desk = &*screen.desk;
-        Ok(Json(match &record {
-            None => desk.look_at(&one)?.told("item"),
-            Some(record) => desk.record(&one, record)?.told("record"),
-        }))
+        let (mut told, position) = match &record {
+            None => {
+                let (read, position) = desk.read_at(one.product, || desk.look_at(&one))?;
+                (read.told("item"), position)
+            }
+            Some(record) => {
+                let read = || desk.record(&one, record);
+                let (read, position) = desk.read_at(one.product, read)?;
+                (read.told("record"), position)
+            }
+        };
+        told["position"] = position.into();
+        Ok(Json(told))
     };
     blocking(work).await?
 }

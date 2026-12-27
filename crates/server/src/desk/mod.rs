@@ -53,6 +53,7 @@ mod succeed;
 mod sweeping;
 pub mod talks;
 pub mod web;
+mod work;
 mod works;
 
 use std::collections::HashMap;

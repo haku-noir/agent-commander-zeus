@@ -5,7 +5,8 @@
 //! 行われたか分からない答え（時間切れ、読めない、版が合わない、後でなら通る）では、待ちのまま、同じ操作IDで送り直す。
 //! 版が合わないときも、前の呼び出しが届いていたかもしれないので、行われなかったとは言わない。
 //!
-//! 送り直す前には、判断を下した後に相手が控えから戻っていないかを確かめる。戻っていれば、もう送らずに、利用者に返す。
+//! 送る前には、画面が対象を読んだ後に、相手が控えから戻っていないかを確かめる。戻っていれば、同じ更新番号が別の中身を指し
+//! 得るので、送らずに、利用者に返す。
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,7 +17,8 @@ use serde_json::{Value, json};
 
 use super::Desk;
 use super::changes::Change;
-use super::outside::HUMAN;
+use super::http::Refused;
+use super::outside::{HUMAN, Reach};
 use super::peers::{Call, Failed, Peers, Product, Reply};
 use super::reopen::INDEX;
 use super::repeat::{Errand, Repeater};
@@ -94,7 +96,7 @@ struct Calls {
     talks: Talks,
     reader: Reader,
     watched: Watched,
-    /// 一度は送ったもの
+    /// 一度は送ったか、送ろうとしたもの
     tried: HashSet<Ulid>,
 }
 
@@ -124,6 +126,37 @@ fn changes(
 }
 
 impl Desk {
+    /// 対象を読む。`read` の前に取った、相手の変化の位置も返す。後に取ると、間に相手が戻ったことに気付けない。変化を扱えない
+    /// 版なら、位置は `None`
+    pub(super) fn read_at<T>(
+        &self,
+        product: Product,
+        read: impl FnOnce() -> Result<Reach<T>, Refused>,
+    ) -> Result<(Reach<T>, Option<String>), Refused> {
+        match self.position(product)? {
+            Reach::Read(position) => Ok((read()?, position)),
+            Reach::Unavailable(why) => Ok((Reach::Unavailable(why), None)),
+            Reach::Unlinked => Ok((Reach::Unlinked, None)),
+        }
+    }
+
+    /// 今の、相手の変化の位置。
+    pub(super) fn position(&self, product: Product) -> Result<Reach<Option<String>>, Refused> {
+        let linked = |peers: &&Peers| peers.connected().is_linked(product.name());
+        let Some(peers) = self.here.peers.as_ref().filter(linked) else {
+            return Ok(Reach::Unlinked);
+        };
+        let by = self.read_apart(|reader| reader.acting_automation(product.name()))?;
+        Ok(match changes(peers, by.as_deref(), product, &["changes"]) {
+            Ok(now) => match now.data["position"].as_str() {
+                Some(position) => Reach::Read(Some(position.to_owned())),
+                None => Reach::Unavailable(format!("{}の返事を読めない", product.shown())),
+            },
+            Err(failed) if is_refused(&failed, "unsupported") => Reach::Read(None),
+            Err(failed) => Reach::Unavailable(failed.why().into()),
+        })
+    }
+
     /// 今の、相手の変化の位置。届かなければ、前に読み終えた位置
     pub(super) fn position_now(&self, product: Product) -> Result<Option<String>, TurnError> {
         let by = self.read(|reader| reader.acting_automation(product.name()))?;
@@ -165,8 +198,9 @@ impl Calls {
     fn send(&self, op: Ulid, one: &ToDecide) -> Result<Decided, String> {
         let expect = one.expect.map(|expect| expect.to_string());
         let mut words: Vec<&str> = one.command.split(' ').collect();
-        // `review` は、対象ではなく、記録の番号で指す
-        if one.command != "review" {
+        // この二つは、記録か権利の番号で指す。これから作るものは、まだ番号がない
+        let by_number = ["review", "grant revoke"].contains(&one.command.as_str());
+        if !by_number && one.reference.contains('/') {
             words.push(&one.reference);
         }
         words.extend(expect.iter().flat_map(|expect| ["--expect", expect]));
@@ -201,14 +235,21 @@ impl Errand for Calls {
     }
 
     fn call(&mut self, op: Ulid, one: &ToDecide) -> Option<Result<(), String>> {
-        // 画面が見て、すぐに送る初めの一回のほかは、間が空いている
+        // まだ一度も送っていないと言い切れるのは、画面が待っている、初めの一回だけ
         let is_first = is_watched(&self.watched, op) && self.tried.insert(op);
         if !self.peers.connected().is_linked(self.product.name()) {
             return Some(Err(format!("{}につないでいない", self.product.shown())));
         }
-        let position = one.position.as_deref().filter(|_| !is_first);
-        let restored = position.map_or(Ok(false), |position| self.is_restored(position));
+        let restored = one.position.as_deref();
+        let restored = restored.map_or(Ok(false), |position| self.is_restored(position));
         let answer = restored.and_then(|restored| match restored {
+            true if is_first => Ok(Decided::Conflict {
+                code: "resync".into(),
+                message: format!(
+                    "見た後に、{}が控えから戻った。まだ送っていない。読み直して、決め直す",
+                    self.product.shown()
+                ),
+            }),
             true => Ok(Decided::Restored),
             false => self.send(op, one),
         });

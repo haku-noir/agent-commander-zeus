@@ -222,7 +222,7 @@ fn acz_kbp_alone_is_used_by_name_until_wmh_comes() {
     let read = sent(&house, "kbp", "inbox");
     assert!(read.last().unwrap().contains(&by_name), "{read:?}");
     let body = json!({ "operation": new_operation(), "what": "proposal.return", "ref": PROPOSAL,
-                       "expect": 1, "input": { "reason": "例が足りない" } });
+                       "expect": 1, "position": "試験:1", "input": { "reason": "例が足りない" } });
     let told = ok(house.change("POST", "/api/v1/decisions", &body));
     assert_eq!(told["state"], "done", "{told}");
     let decided = sent(&house, "kbp", "proposal return");

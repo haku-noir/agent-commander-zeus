@@ -7,7 +7,7 @@
 //! 書いていない `version`、`actor add`、`changes`、`links` は、約束どおりに
 //! 答える。後の二つは、何もないと答える。
 //!
-//! `--limit` が約束の上限（`wmh` は200、`kbp` は50）を超えれば、台本に関わらず断る。
+//! `--limit` が約束の上限（`wmh` は200、`kbp` は50）を超えるか、`history` に版の付いた参照を渡せば、台本に関わらず断る。
 //!
 //! | 項目 | 動き |
 //! |---|---|
@@ -148,6 +148,9 @@ pub fn run(name: &str) {
         // 本物と同じに、約束の上限を超えれば、台本に関わらず断る
         _ if limit.is_some_and(|limit| limit > most) => {
             json!({ "error": ["invalid_input", "指定の値の形が違う: --limit"] })
+        }
+        _ if operation == "history" && argv.get(1).is_some_and(|one| one.contains('@')) => {
+            json!({ "error": ["invalid_input", "履歴は、版ごとには分けられない"] })
         }
         Value::Array(all) => all[count.min(all.len() - 1)].clone(),
         Value::Null => usual(name, &operation, &argv),

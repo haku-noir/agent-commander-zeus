@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acz_store::{Notice, SentDecision, Ulid};
+use acz_store::{Notice, Object, SentDecision, Ulid};
 use serde_json::{Value, json};
 
 use super::super::outside::HUMAN;
@@ -130,9 +130,11 @@ impl Feed {
             let all = reply.data["decisions"].as_array().ok_or(None)?;
             return Ok(ops(all, |one| vec![&one["op"], &one["withdrawn"]["op"]]));
         }
+        // 画面が見せた参照には、版が付いている。履歴は、版ごとには分かれていない
+        let reference = Object::of(reference).base;
         let (mut kept, mut after) = (BTreeSet::new(), None::<String>);
         for _ in 0..PAGES {
-            let mut words = vec!["history", reference, "--limit", self.product.page()];
+            let mut words = vec!["history", &reference, "--limit", self.product.page()];
             words.extend(after.iter().flat_map(|after| ["--after", after]));
             let reply = match ask(&words) {
                 Err(failed) if is_gone(&failed) => return Ok(BTreeSet::new()),

@@ -116,7 +116,8 @@ fn the_source_of_a_proxy_record_is_found() {
     let find = |reference: &str, record: &str| {
         house.get(&format!("/api/v1/outside?ref={reference}&record={record}"))
     };
-    let told = find(Q, RECORD);
+    // 「あなたの番」の行の参照には、版が付いている
+    let told = find(&format!("{Q}@1"), RECORD);
     assert_eq!(
         told["record"],
         json!({ "by": LEAD, "decided_by": USER, "source": source, "at": "t2", "reason": "わけ" }),

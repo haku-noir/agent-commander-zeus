@@ -140,12 +140,15 @@
 | `POST /api/v1/products/{製品}/link` | `user_actor`（WMHだけ。必ず要る）、`user_name`（KBPだけ） | つなぐ。`製品` は `wmh` か `kbp`。ACZの自動処理の担当がなければ作る。WMHの担当を結んでいなければ、KBPは利用者の名前が要り（`needs` は `user_name`）、WMHの担当で作られたKBPは、先にWMHをつなぐ（`needs` は `wmh`）。覚えた名前があって担当を結んだ後は、`kbp actor link` でつないで、名前を忘れる。版が合わなければ `unsupported`、データがまだない、返事がないときは `unavailable`、相手が断ったら `blocked`（`detail.code` に相手の記号） |
 | `POST /api/v1/products/{製品}/unlink` | | 外す。結んだ担当は残る |
 | `GET /api/v1/providers` | | Claude、Codex、agyの様子（`providers` の `name`、`found`、`version`、`login`（`done`、`missing`、`unknown`）、`why`）。AIは呼ばない。返るまでに最長20秒ほど |
-| `GET /api/v1/inbox` | `product` | 「あなたの番」のうち、WMHとKBPの分（`products`。書かなければ両方）。`product`、`state`、`why`、`items`（製品の `inbox` の形のまま）、`last`（取得できないとき、最後に読めた `items` と時刻の `at`。なければ `null`）、`sending`（まだ結果の分からない判断。下の `decisions` の行）。製品ごとに呼べば、遅い方を待たない |
-| `GET /api/v1/outside` | `ref`、`record` | WMHかKBPの対象を、利用者として開く。`state`、`why`、`item`（製品の `show` か `proposal show` の形のまま。なければ `null`）。`record`（「あなたの番」の代理の記録の番号）を書くと、`item` の代わりに `record`（記録した人の `by`、`decided_by`、`source`、`at`、`reason`）。`source` は、発端を一つに決められなければ `null` |
+| `GET /api/v1/inbox` | `product` | 「あなたの番」のうち、WMHとKBPの分（`products`。書かなければ両方）。`product`、`state`、`why`、`position`、`items`（製品の `inbox` の形のまま）、`last`（取得できないとき、最後に読めた `items` と時刻の `at`。なければ `null`）、`sending`（まだ結果の分からない判断。下の `decisions` の行）。製品ごとに呼べば、遅い方を待たない |
+| `GET /api/v1/outside` | `ref`、`record` | WMHかKBPの対象を、利用者として開く。`state`、`why`、`position`、`item`（製品の `show` か `proposal show` の形のまま。なければ `null`）。`record`（「あなたの番」の代理の記録の番号）を書くと、`item` の代わりに `record`（記録した人の `by`、`decided_by`、`source`、`at`、`reason`）。`source` は、発端を一つに決められなければ `null` |
 | `GET /api/v1/outside/said` | `source`（`acz:thread/<ID>#turn=<番号>`） | 代理の記録の、元の発言。`state`、書いたままの `words`（`text`、問いへの答えなら `question`、`at`）、分岐して写した応答なら元の応答（`from`） |
 | `GET …/wrote` | `from`（応答の番号） | この会話を発端や根拠にした、WMHとKBPの記録（`products`）。`product`、`state`、`why`、対象の数の `count`、結び方ごとの `items`（製品の `links` の形のまま。KBPの `excerpt_bytes` が0より大きければ、写した抜粋がKBPに残る）。`from` を書くと、その番号から後の応答の分だけ。巻き戻す前に見せる |
-| `POST /api/v1/decisions` | `what`、`ref`、`expect`、`input` | 判断を送る。結果を10秒まで待ち、下の行を返す。まだ分からなければ `state` は `pending` で、裏で送り直す。同じ対象に `pending` のものがあれば `blocked` で断り、`detail.pending` にその行を入れる |
-| `POST /api/v1/decisions/{判断}/resend` | `expect` | 相手が控えから戻って `missing` になった判断を、同じ操作IDと同じ中身で送り直す。`expect` は、今の様子を見せた後の `rev`。下したときと違えば `conflict` で断るので、新しい判断として決め直してもらう。更新番号を渡さない判断では、書かない。返事は `POST /api/v1/decisions` と同じ |
+| `GET /api/v1/outside/list` | `kind`、`state`（`,` で区切る）、`goal`、`depth`、`project`、`assignee`、`limit`（200まで。初めは50）、`after` | WMHの一覧（目標、問い、作業、実行など）。`state`、`why`、`position`、`page`（`items`、続きがあれば `limited` と `next`）。`next` を `after` に渡して続ける |
+| `GET /api/v1/outside/grants` | `target`、`to` | 任せた権利（`grants`。WMHの `grant list` の形のまま）。全部を読み切ってから返し、読み切れなければ `unavailable` |
+| `POST /api/v1/decisions/try` | `what`（`visibility` か `grant.give`）、`ref`、`expect`、`input` | 送る前に、何が変わり、何が緩むかを見る。何も保存しない。`changes` に、`items`（`ref`、`title`、今の `ai`・`external`、新しく送れるようになる `opens`）、`loosens`、`hidden`（参照を示せないものの数）、`given`（同じ相手に、もう任せてあるもの）、`refused`（送っても断られるなら、記号とわけ） |
+| `POST /api/v1/decisions` | `what`、`ref`、`expect`、`position`、`input` | 判断を送る。結果を10秒まで待ち、下の行を返す。まだ分からなければ `state` は `pending` で、裏で送り直す。同じ対象に `pending` のものがあれば `blocked` で断り、`detail.pending` にその行を入れる |
+| `POST /api/v1/decisions/{判断}/resend` | `expect`、`position` | 相手が控えから戻って `missing` になった判断を、同じ操作IDと同じ中身で送り直す。`expect` は、今の様子を見せた後の `rev`。下したときと違えば `conflict` で断るので、新しい判断として決め直してもらう。更新番号を渡さない判断では、書かない。返事は `POST /api/v1/decisions` と同じ |
 | `POST /api/v1/decisions/{判断}/drop` | | `missing` の判断を、もう送らないと決める（`abandoned`） |
 | `POST /api/v1/erasures/look` | `word`（消す文字列。操作IDは要らない）、`of`（続ける消去。書くと、製品ごとの `before` に、これまでの様子と初めの件数が付く） | 同じ文字列を、WMH、KBP、ACZで探す。何も変えず、何も残さない。次に渡す番号（`seen`）、製品ごとの分（`products`。消す順）、`whole`、`needs_count`、`needs`、`guards`（消すと変わる守り）、`attachments`（文章ではない添付。`found` なら、入っている）。下の「秘密を消す」 |
 | `POST /api/v1/erasures` | `word`、`seen`、`reason`（240文字までの1行）、`accept`、`attachments`（消す添付の番号） | WMH、KBP、ACZの順に消し始める。終わりは待たない。返すのは、下の「消去」。見た時と違う文字列なら `conflict`。`needs` にあるもの（`accept_unreachable`、`wmh_unread`、`kbp_unread`）は、承知したら `accept` に入れる。送り直しは、今の様子を返す |
@@ -187,10 +190,20 @@
 - **判断の行**は、`op`、`product`、`what`、`ref`、`state`、`code`、`message`（断られたわけ）、`trouble`（`pending` で、最後に送ったときに分からなかったわけ）、`items`（変わった対象の `ref`、`state`、`rev`）、`at`、`finished_at`。`state` は、`pending`、`done`、`conflict`（見た後に変わっていた。読み直して見せ、新しい `operation` で決め直してもらう）、`refused`、`missing`（相手が控えから戻った。`code` が `lost` なら、行われた後に消えた。`restored` なら、結果が分からないまま。今の様子を見て、送り直すか、送らないかを決めてもらう）、`abandoned`（送らないと決めた）。
 - **秘密を消す（`erasures`）**：製品ごとの分は、`product`（`wmh`、`kbp`、`acz`）、`state`（`read`、`unavailable`、`unlinked`）、`why`。`read` のときだけ、`found`（`ref`、`field`、`count`）、`count`（その製品の合計）、`pending`、`remaining`、`outside`（消去が届かない所。`together` が真なら、つないだほかの製品の中なので、一緒に消える）、`warnings`。**件数は、製品をまたいで足さない。`whole` が真のときだけ、見つからない文字列を「3製品の中には、ほかにない」と示してよい。** 作業フォルダや、KBPが取り込んだ元の文書のような、製品の外の調べ残しは、`warnings`（`not_checked`、`index_unavailable`）にある。 `needs_count` なら短いので、件数を確かめてもらう。`needs` に `accept_unreachable` があれば、残ることの承知が要る。
 - **消去**は、`op`、`reason`、`at`、`now`（今消している製品。動いていなければ `null`）、`products`。製品ごとに、`product`、`state`、`shown`（初めに見せた件数。見られなかったなら `null`）、`result`、`updated_at`。`state` は、`waiting`（まだ呼んでいない）、`unknown`（行われたか分からない）、`done`、`pending`（残りがある。`result.remaining`）、`changed`（見せた時と違うので、消していない）、`refused`。`result` は、`why` か、見るときと同じ形。`result.again` は、終わりに見たら、また書かれていた件数。`unchecked` は、終わりに見られなかった。`unsure` は、消えたのか、文字列が違うのか、分からない。
+- **`position` は、対象と同じ返事で受け取ったものを、`null` でもそのまま渡す。** ほかの返事のものと混ぜない。その対象を読んだ後に相手が控えから戻っていれば、送らずに `conflict`（`code` は `resync`）を返す。`pending` になった後に戻ったと分かれば、`missing`。
 - `expect` は、画面に見せたものの `rev` をそのまま渡す。変更案の `ref` には、見せた版を付ける。
 
 | `what` | `input` |
 |---|---|
+| `question.ask`、`task.add`、`goal.add` | 新しく作る。`ref` と `expect` は書かない（`position` は、一覧と一緒に受け取ったもの）。項目は、WMHの同じ操作のとおり。`title` は要る。問いは `kind` と `text` も。作ったものは、返事の `items` |
+| `question.edit`、`task.edit`、`goal.edit` | 直す項目だけ。要点や範囲は、空の文字で消せる。作業の `parent` は、`null` で外す（`reason` も要る） |
+| `question.withdraw`、`question.reopen`、`task.correct`、`task.cancel`、`task.reopen`、`goal.abandon`、`goal.reopen` | `reason`。省ける：`task.cancel` の `keep`・`end_runs`、`task.reopen` の `detach` |
+| `task.ready`、`goal.start` | なし |
+| `goal.assess` | `criterion`、`result`。省ける：`evidence`、`note` |
+| `run.settle` | `to`（`unknown`、`failed`、`interrupted`）、`reason` |
+| `grant.give` | `right`、`to`。省ける：`may_delegate`、`on_behalf_of` |
+| `grant.revoke` | `grant`（権利の番号）。省ける：`reason`。`ref` は、その権利の対象 |
+| `visibility` | `ai` か `external`。省ける：`linked`、`reason`。**緩むなら、先に `try` で見せ、`items` の参照の全部を `seen` に入れる。** なければ `needs` に `seen`、見た後に増えていれば `conflict` |
 | `question.answer` | `kind`（`answer` か `counter`）、`text`。省ける：`evidence` |
 | `question.conclude` | `choice` か `text`。省ける：`scope`、`evidence`、`for_old_target` |
 | `question.defer` | `condition`。省ける：`reason` |
