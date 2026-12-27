@@ -107,9 +107,12 @@ pub fn new_operation() -> String {
     Ulid::from_number(now.as_millis() << 80 | count).to_string()
 }
 
-fn free_port() -> u32 {
-    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    taken.local_addr().unwrap().port().into()
+/// 空いている番号を2つ（ふだんの口と、Tailscaleの口）。
+/// 2つとも開いてから番号を読むので、同じ番号にならない。
+fn free_ports() -> (u32, u32) {
+    let taken = [(); 2].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let [port, remote] = taken.map(|one| one.local_addr().unwrap().port().into());
+    (port, remote)
 }
 
 pub fn git(at: &Path, args: &[&str]) -> String {
@@ -198,6 +201,7 @@ impl House {
         std::fs::write(at("conf/rest.toml"), text).unwrap();
         // 台本の場所に `.records` を付けたものが、記録の場所になる
         let records = Records::new(at(&format!("work/{SCRIPT_FILE}.records")));
+        let (port, remote) = free_ports();
         Self {
             root,
             who: ThreadId(0),
@@ -206,8 +210,8 @@ impl House {
             web: None,
             env: vec![],
             kind,
-            port: AtomicU32::new(free_port()),
-            remote: AtomicU32::new(free_port()),
+            port: AtomicU32::new(port),
+            remote: AtomicU32::new(remote),
             starts: AtomicU32::new(0),
             said: std::sync::Mutex::default(),
             dir,
@@ -298,8 +302,9 @@ impl House {
                 if live.child.try_wait().unwrap().is_some() {
                     // 空いていた番号を、ほかのプログラムが先に取った
                     if live.said().contains("待ち受けられない") {
-                        self.use_port(free_port());
-                        self.remote.store(free_port(), Ordering::Relaxed);
+                        let (port, remote) = free_ports();
+                        self.use_port(port);
+                        self.remote.store(remote, Ordering::Relaxed);
                         break;
                     }
                     panic!("始まらない: {}", live.said());
