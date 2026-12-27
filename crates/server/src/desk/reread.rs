@@ -18,8 +18,7 @@ use super::changes::thread;
 use super::peers::{Call, Failed, Mark, Product, Reply};
 use super::reopen::{Heard, INDEX, Reopener};
 
-/// 一回の呼び出しで返させる件数と、続けて読むページの上限。
-pub(super) const PAGE: &str = "200";
+/// 続けて読むページの上限。
 const PAGES: usize = 1000;
 /// 消されたか失われた対象を渡したTurnを、知らせに並べる数。残りは件数だけ。
 const SHOWN: usize = 20;
@@ -37,6 +36,7 @@ pub struct Caught {
 
 /// 省いた分がなくなるまで、`changes` を読む。`after` がなければ、今の位置だけを取る。形が読めなければ `Err(None)`
 pub(super) fn pages(
+    product: Product,
     call: &dyn Fn(&[&str]) -> Result<Reply, Failed>,
     after: Option<&str>,
 ) -> Result<(Vec<Value>, String), Option<Failed>> {
@@ -45,7 +45,7 @@ pub(super) fn pages(
     for _ in 0..PAGES {
         let mut words = vec!["changes"];
         if let Some(at) = &at {
-            words.extend(["--after", at, "--limit", PAGE]);
+            words.extend(["--after", at, "--limit", product.page()]);
         }
         let mut reply = call(&words).map_err(Some)?;
         let position = reply.data["position"].as_str().ok_or(None)?.to_owned();
@@ -179,14 +179,14 @@ impl Reopener {
         };
         let mark = peers.mark(product);
         let mut heard = match self.can_hear(product, &mark) {
-            true => pages(&call, state.position.as_deref()),
+            true => pages(product, &call, state.position.as_deref()),
             false => Ok(Default::default()),
         };
         // 相手が控えから戻った。今の位置から、全部を開き直す
         let restored = matches!(&heard, Err(Some(failed)) if is_refused(failed, "resync"));
         if restored {
             self.restored[product as usize].store(true, Ordering::Relaxed);
-            heard = pages(&call, None);
+            heard = pages(product, &call, None);
         }
         let (items, position) = match heard {
             Ok((items, position)) => (items, Some(position).filter(|at| !at.is_empty())),

@@ -18,8 +18,7 @@ use super::peers::{Call, Failed, Product, Reply};
 pub(super) const HUMAN: &str = "human";
 /// 一回の呼び出しの上限より、短くはしない。上限そのものは、呼ぶ部品が持つ。
 const LONG: Duration = Duration::from_secs(3600);
-/// 一度に読む履歴の件数と、読むページの上限。
-const PAGE: &str = "200";
+/// 読むページの上限。
 const PAGES: usize = 50;
 
 /// 読めたか。
@@ -231,7 +230,7 @@ impl Desk {
         let (mut found, mut after): (Vec<Value>, Option<String>) = (vec![], None);
         for page in 0.. {
             let odd = || Reach::Unavailable("WMHの履歴を読めない".into());
-            let mut words = vec!["history", one.text.as_str(), "--limit", PAGE];
+            let mut words = vec!["history", one.text.as_str(), "--limit", one.product.page()];
             words.extend(after.iter().flat_map(|after| ["--after", after]));
             let reply = match self.as_human(one.product, &words)? {
                 Reach::Read(Some(reply)) if page < PAGES => reply,

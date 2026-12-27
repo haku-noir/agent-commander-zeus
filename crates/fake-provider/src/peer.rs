@@ -7,6 +7,8 @@
 //! 書いていない `version`、`actor add`、`changes`、`links` は、約束どおりに
 //! 答える。後の二つは、何もないと答える。
 //!
+//! `--limit` が約束の上限（`wmh` は200、`kbp` は50）を超えれば、台本に関わらず断る。
+//!
 //! | 項目 | 動き |
 //! |---|---|
 //! | `data`、`more`、`warnings` | 成功 |
@@ -130,8 +132,15 @@ pub fn run(name: &str) {
 
     let script = std::fs::read(config.join(format!("fake-{name}.json"))).unwrap_or_default();
     let script: Value = serde_json::from_slice(&script).unwrap_or(Value::Null);
+    let limit = argv.iter().position(|word| word == "--limit");
+    let limit = limit.and_then(|at| argv.get(at + 1)?.parse::<u32>().ok());
+    let most = if name == "kbp" { 50 } else { 200 };
     let key = named(&script, &operation, &argv);
     let say = match &script[&key] {
+        // 本物と同じに、約束の上限を超えれば、台本に関わらず断る
+        _ if limit.is_some_and(|limit| limit > most) => {
+            json!({ "error": ["invalid_input", "指定の値の形が違う: --limit"] })
+        }
         Value::Array(all) => all[count.min(all.len() - 1)].clone(),
         Value::Null => usual(name, &operation, &argv),
         one => one.clone(),

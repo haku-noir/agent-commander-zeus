@@ -534,7 +534,7 @@ fn acz_22_what_was_closed_later_does_not_reach_codex() {
         "{got}"
     );
 
-    // 控えから戻した後の様子にする。値も、控えの時の緩いものに戻っている。`changes` を扱えない製品も、読み終える
+    // 控えから戻した後の様子にする。値も、控えの時の緩いものに戻っている。どちらも、全部を開き直して読み終える
     house.sql(&format!(
         "DROP TRIGGER IF EXISTS given_items_value_moved;
          UPDATE given_items SET enforced_ai = '{{\"all\":\"allow\"}}', source_ai = '{{\"all\":\"allow\"}}' WHERE ref IN ('{secret}', '{known}');
@@ -542,7 +542,7 @@ fn acz_22_what_was_closed_later_does_not_reach_codex() {
     ));
     let read = "SELECT group_concat(product || (generation IS (SELECT generation FROM meta)) || (position IS NULL), ' ')
                 FROM (SELECT * FROM feed_positions WHERE purpose = 'visibility' ORDER BY product)";
-    house.until(read, "kbp11 wmh10");
+    house.until(read, "kbp10 wmh10");
     assert_eq!(
         (house.one(&row(&secret)), house.one(&row(&known))),
         (NO_CODEX.into(), NO_CODEX.into())
@@ -997,4 +997,52 @@ fn acz_29_decisions_from_the_screen_are_made_once_in_the_real_products() {
     assert_eq!(done["state"], json!("done"), "{done}");
     let shown = real.house.get(&format!("/api/v1/outside?ref={proposal}"));
     assert_eq!(shown["item"]["state"], json!("accepted"), "{shown}");
+}
+
+/// 本物のKBPの変化を読み、画面で差し戻した変更案の判断が、待っている会話に一度だけ届く
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn a_ruling_in_the_real_kbp_reaches_the_waiting_talk() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let rest = std::fs::read_to_string(house.at("conf/rest.toml")).unwrap();
+    let quick = "[intervals]\nchanges_viewing_seconds = 0.5\nchanges_waiting_seconds = 0.5\n";
+    std::fs::write(
+        house.at("conf/rest.toml"),
+        rest.replace("[intervals]\n", quick),
+    )
+    .unwrap();
+    let _live = house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let actor = |name: &str, kind: &str| {
+        let new = json!({ "name": name, "kind": kind });
+        real.made("wmh", &["actor", "add", "--as", &admin], new)
+    };
+    let (agent, index) = (actor("担当", "agent"), actor("索引", "automation"));
+    let data = house.root.path().to_string_lossy().into_owned();
+    real.run(
+        "kbp",
+        &["init", "--data", &data],
+        json!({ "admin": admin, "automation": index }),
+    );
+    real.post("/api/v1/products/kbp/link", json!({}));
+    house.until(
+        "SELECT count(*) FROM feed_positions WHERE purpose = 'inputs'",
+        "2",
+    );
+    let new = json!({ "action": "new", "about": "変更", "reason": "理由", "kind": "知見", "support": "仮説",
+        "impact": "通常", "title": "架空の知識", "summary": "要点", "applies_when": "架空の場面",
+        "exceptions": ["架空の例外"], "checked_scope": "架空の範囲", "body": "架空の本文",
+        "topics": ["写真"], "cues": ["写真"] });
+    let proposal = real.made("kbp", &["proposal", "add", "--as", &agent], new);
+    let target = proposal.split('@').next().unwrap();
+    house.sql(&format!(
+        "INSERT INTO thread_holds (thread_id, reason, at) SELECT id, 'stopped', 'x' FROM threads;
+         INSERT INTO awaited (id, thread_id, target_ref, asked_at) SELECT printf('%026d', 1), id, '{target}', 'x' FROM threads"
+    ));
+    let body = json!({ "what": "proposal.return", "ref": proposal, "expect": 1, "input": { "reason": "例が足りない" } });
+    assert_eq!(real.post("/api/v1/decisions", body)["state"], json!("done"));
+    let arrived = "SELECT count(*) || max(body LIKE '%差し戻された%例が足りない%') FROM turn_inputs WHERE kind = 'kbp'";
+    house.until(arrived, "11");
 }
