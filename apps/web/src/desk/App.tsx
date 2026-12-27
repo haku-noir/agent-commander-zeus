@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 
 import { type Page, go, useView } from "./live.ts";
 import { Notices } from "./Notices.tsx";
+import { DataPlace } from "./setup/DataPlace.tsx";
+import { useWizard, Wizard } from "./setup/Wizard.tsx";
 import { useWide } from "./parts.tsx";
 import { Places } from "./Places.tsx";
 import { Settings } from "./Settings.tsx";
@@ -20,6 +22,7 @@ export function App() {
   // 狭い画面で右の欄を開いた会話。閉じても残すのは、書きかけを消さないため
   const [side, setSide] = useState<{ id: string; open: boolean } | null>(null);
   const wide = useWide();
+  const wizard = useWizard();
   const sided = !!picked && side?.id === picked && side.open;
   const talk = talks.find((one) => one.id === picked);
   const yours = talks.filter((one) => !one.archived_at && status(one).yours).length;
@@ -27,6 +30,7 @@ export function App() {
     document.title = `${yours ? `(${yours}) ` : ""}Agent Commander Zeus`;
   }, [yours]);
   if (phase === "opening") return <p className="empty">開いています。</p>;
+  if (phase === "setup") return <DataPlace />;
   if (phase === "locked") {
     return (
       <main className="page">
@@ -36,6 +40,7 @@ export function App() {
       </main>
     );
   }
+  if (wizard.open) return <Wizard onClose={wizard.close} />;
   const count: Partial<Record<Page, number>> = { permits: yours, notices: unread };
   return (
     <>
