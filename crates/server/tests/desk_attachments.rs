@@ -1,0 +1,208 @@
+//! 添付を上げて読む口。本物のサーバーを動かし、画面と同じ呼び方をする。
+
+mod common;
+
+use std::fs::File;
+use std::io::Read;
+use std::time::{Duration, SystemTime};
+
+use acz_fake_provider::harness::Script;
+use acz_store::MOST_ATTACHMENT;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
+use common::live::*;
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0";
+
+/// 答え。`headers` は、名前を指定して読む。
+struct Got {
+    status: u16,
+    answer: ureq::Response,
+}
+
+impl Got {
+    fn header(&self, name: &str) -> &str {
+        self.answer.header(name).unwrap_or_default()
+    }
+
+    fn json(self) -> Value {
+        serde_json::from_reader(self.answer.into_reader()).unwrap_or(Value::Null)
+    }
+
+    fn bytes(self) -> Vec<u8> {
+        let mut body = vec![];
+        self.answer.into_reader().read_to_end(&mut body).unwrap();
+        body
+    }
+}
+
+fn send(house: &House, method: &str, path: &str, key: &str, body: &[u8]) -> Got {
+    let url = format!("http://127.0.0.1:{}{path}", house.port());
+    let mut request = ureq::request(method, &url).timeout(LIMIT);
+    if !key.is_empty() {
+        request = request.set("Authorization", &format!("Bearer {key}"));
+    }
+    let answer = match method {
+        "GET" => request.call(),
+        _ => request.send_bytes(body),
+    };
+    let answer = match answer {
+        Ok(answer) | Err(ureq::Error::Status(_, answer)) => answer,
+        Err(error) => panic!("{path} {error}"),
+    };
+    Got {
+        status: answer.status(),
+        answer,
+    }
+}
+
+fn upload(house: &House, operation: &str, name: &str, body: &[u8]) -> (u16, Value) {
+    let path = format!(
+        "{}?operation={operation}&name={name}",
+        house.thread("attachments")
+    );
+    let got = send(house, "POST", &path, &house.key, body);
+    (got.status, got.json())
+}
+
+fn read(house: &House, id: &str, key: &str) -> Got {
+    send(house, "GET", &format!("/api/v1/attachments/{id}"), key, &[])
+}
+
+#[test]
+fn a_file_is_put_and_read_back() {
+    let house = House::new(Kind::Claude, &Script::new());
+    let _live = house.start();
+    // `図 1.png`
+    let name = "%E5%9B%B3%201.png";
+    let operation = new_operation();
+    let (status, put) = upload(&house, &operation, name, PNG);
+    assert_eq!(status, 200, "{put}");
+    assert_eq!(
+        (
+            &put["name"],
+            &put["media_type"],
+            &put["bytes"],
+            &put["again"]
+        ),
+        (
+            &json!("図 1.png"),
+            &json!("image/png"),
+            &json!(PNG.len()),
+            &json!(false)
+        )
+    );
+    let id = put["id"].as_str().unwrap();
+    let (status, again) = upload(&house, &operation, name, PNG);
+    assert_eq!(
+        (status, &again["id"], &again["again"]),
+        (200, &put["id"], &json!(true))
+    );
+    let (status, other) = upload(&house, &operation, name, b"text");
+    assert_eq!(
+        (status, &other["error"]),
+        (409, &json!("op_mismatch")),
+        "{other}"
+    );
+    assert_eq!(house.one("SELECT count(*) FROM attachments"), "1");
+
+    // 画像4種だけを、そのままの形で返す
+    let got = read(&house, id, &house.key);
+    assert_eq!(got.status, 200);
+    for (header, value) in [
+        ("content-type", "image/png"),
+        ("content-disposition", ""),
+        ("x-content-type-options", "nosniff"),
+        ("cache-control", "no-store"),
+        ("content-security-policy", "default-src 'none'; sandbox"),
+    ] {
+        assert_eq!(got.header(header), value, "{header}");
+    }
+    assert_eq!(got.bytes(), PNG);
+
+    // HTMLとSVGは、文章として受けて、保存だけにする
+    for body in [
+        &b"<!doctype html><script>fetch('/api/v1/state')</script>"[..],
+        b"<svg xmlns='http://www.w3.org/2000/svg' onload='x()'/>",
+    ] {
+        let (status, put) = upload(&house, &new_operation(), "a.html", body);
+        assert_eq!((status, &put["media_type"]), (200, &json!("text/plain")));
+        let got = read(&house, put["id"].as_str().unwrap(), &house.key);
+        assert_eq!(got.header("content-type"), "application/octet-stream");
+        assert_eq!(
+            got.header("content-disposition"),
+            "attachment; filename=\"a.html\"; filename*=UTF-8''a.html"
+        );
+        assert_eq!(
+            got.header("content-security-policy"),
+            "default-src 'none'; sandbox"
+        );
+        assert_eq!(got.bytes(), body);
+    }
+
+    // 鍵がなければ、上げることも読むこともできない
+    assert_eq!(read(&house, id, "").status, 401);
+    let local = std::fs::read_to_string(house.root.sky().join("local.key")).unwrap();
+    assert_eq!(read(&house, id, &local).status, 401);
+    let none = "00000000000000000000000009";
+    assert_eq!(read(&house, none, &house.key).status, 404);
+}
+
+#[test]
+fn what_cannot_be_put_is_refused() {
+    let house = House::new(Kind::Claude, &Script::new());
+    let _live = house.start();
+    let put = |body: &[u8]| {
+        let (status, told) = upload(&house, &new_operation(), "a", body);
+        (
+            status,
+            told["error"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    let invalid = (400, "invalid_input".to_owned());
+    assert_eq!(put(b""), invalid);
+    assert_eq!(put(b"MZ\x90\0\x03\0"), invalid);
+    let large = vec![b'a'; MOST_ATTACHMENT + 1];
+    assert_eq!(put(&large), (413, "invalid_input".into()));
+    assert_eq!(put(&large[1..]).0, 200);
+    // ほかの口の上限は、変わらない。大きく超えると接続が切れることがあるので、1バイトだけ超える
+    let over = vec![b' '; (2 << 20) + 1];
+    let inputs = send(&house, "POST", &house.thread("inputs"), &house.key, &over);
+    assert_eq!(inputs.status, 413);
+
+    let path = format!(
+        "/api/v1/threads/00000000000000000000000009/attachments?operation={}&name=a",
+        new_operation()
+    );
+    assert_eq!(send(&house, "POST", &path, &house.key, b"a").status, 404);
+    assert_eq!(house.one("SELECT count(*) FROM attachments"), "1");
+    let left = std::fs::read_dir(house.root.sky().join("attachments")).unwrap();
+    assert_eq!(left.count(), 1);
+}
+
+/// 使わなかった添付は、起動したときに片付ける
+#[test]
+fn an_unused_file_is_gone_after_a_day_and_a_start() {
+    let house = House::new(Kind::Claude, &Script::new());
+    let live = house.start();
+    let (_, old) = upload(&house, &new_operation(), "old", b"old");
+    let (_, young) = upload(&house, &new_operation(), "young", b"young");
+    live.kill();
+    let id = old["id"].as_str().unwrap();
+    let db = Connection::open(house.root.sky().join("acz.sqlite3")).unwrap();
+    let sql = "UPDATE attachments SET at = '2000-01-01T00:00:00.000Z' WHERE id = ?1";
+    assert_eq!(db.execute(sql, [id]).unwrap(), 1);
+    drop(db);
+    let file = house.root.sky().join(format!("attachments/{id}.txt"));
+    let then = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    let open = File::options().write(true).open(&file).unwrap();
+    open.set_modified(then).unwrap();
+    drop(open);
+
+    let _live = house.start();
+    assert_eq!(read(&house, id, &house.key).status, 404);
+    assert!(!file.exists());
+    let young = young["id"].as_str().unwrap();
+    assert_eq!(read(&house, young, &house.key).status, 200);
+}

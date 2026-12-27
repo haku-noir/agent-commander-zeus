@@ -94,7 +94,7 @@ impl Desk {
         let from = ask.from;
         let left = match self.save(|writer| writer.rehearse_succession(operation, ask))? {
             Rehearsal::Again(items) => {
-                return self.succeeded(from, Done { items, again: true });
+                return self.succeeded(from, acz_store::Applied::Again(items).into());
             }
             Rehearsal::Fine(left) => left,
         };

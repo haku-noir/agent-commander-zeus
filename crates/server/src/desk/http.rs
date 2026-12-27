@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use acz_rules::{Refusal, Rule};
 use acz_runner::NotClosed;
-use acz_store::{ActorRefusal, ChangeError, OpenError, Remote, StoreError, TurnError, Ulid};
+use acz_store::{
+    ActorRefusal, ChangeError, MOST_ATTACHMENT, OpenError, Remote, StoreError, TurnError, Ulid,
+};
 use axum::body::to_bytes;
 use axum::extract::{FromRequest, FromRequestParts, Query, Request, State};
 use axum::http::request::Parts;
@@ -128,11 +130,19 @@ async fn unkept(request: Request, next: Next) -> Response {
     answer
 }
 
+/// 添付を上げる口だけは、添付の上限まで受ける。
+fn most(method: &Method, path: &str) -> usize {
+    let talk = path.strip_prefix("/api/v1/threads/");
+    let talk = talk.and_then(|rest| rest.strip_suffix("/attachments"));
+    let upload = method == Method::POST && talk.is_some_and(|talk| !talk.contains('/'));
+    if upload { MOST_ATTACHMENT } else { MOST }
+}
+
 /// 本文を受け取り終えてから、中へ渡す。読まずに断って接続を閉じると、まだ送っている相手には、断った答えが届かず、
 /// つながらなかったように見える。
 pub async fn whole(request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
-    match to_bytes(body, MOST).await {
+    match to_bytes(body, most(&parts.method, parts.uri.path())).await {
         Ok(body) => next.run(Request::from_parts(parts, body.into())).await,
         Err(_) => Refused::too_large().into_response(),
     }
@@ -469,7 +479,7 @@ impl From<OpenError> for Refused {
             OpenError::Invalid(_) => Self::invalid(error.to_string()),
             // 送れない会話は、ない会話と同じ
             OpenError::NotFound | OpenError::Withheld(_) => Self::not_found("その会話はない"),
-            OpenError::Untold => Self::unavailable_because(error.to_string()),
+            OpenError::Untold | OpenError::Unread => Self::unavailable_because(error.to_string()),
             OpenError::Store(error) => Self::broken(&error.sort()),
             OpenError::UnknownKind(_) => Self::broken("Open.UnknownKind"),
             OpenError::Resync => Self::broken("Open.Resync"),

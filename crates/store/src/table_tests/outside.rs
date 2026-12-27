@@ -55,17 +55,23 @@ fn a_decision_is_delivered_to_a_thread_once() {
 fn positions_are_kept_for_each_way_of_reading() {
     let db = Db::new();
     db.accept(
-        "INSERT INTO feed_positions VALUES ('wmh', 'inputs', 'g:1', '@1');
-         INSERT INTO feed_positions VALUES ('wmh', 'visibility', 'g:5', '@1')",
+        "INSERT INTO feed_positions VALUES ('wmh', 'inputs', 'g:1', '@1', NULL);
+         INSERT INTO feed_positions VALUES ('wmh', 'visibility', 'g:5', '@1', NULL)",
     );
     db.refuse(
         "UNIQUE",
-        "INSERT INTO feed_positions VALUES ('wmh', 'inputs', 'g:2', '@1')",
+        "INSERT INTO feed_positions VALUES ('wmh', 'inputs', 'g:2', '@1', NULL)",
     );
     db.refuse(
         "CHECK",
-        "INSERT INTO feed_positions VALUES ('wmh', 'other', 'g:2', '@1')",
+        "INSERT INTO feed_positions VALUES ('wmh', 'other', 'g:2', '@1', NULL)",
     );
+    // 位置を取っていないことがあるのは、値のための読み方だけ
+    db.refuse(
+        "CHECK",
+        "INSERT INTO feed_positions VALUES ('kbp', 'inputs', NULL, '@1', NULL)",
+    );
+    db.accept("INSERT INTO feed_positions VALUES ('kbp', 'visibility', NULL, '@1', NULL)");
 }
 
 #[test]

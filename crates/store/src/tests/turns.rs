@@ -14,6 +14,7 @@ use crate::{
 mod actors;
 mod agents;
 mod asks;
+mod attached;
 mod checks;
 mod clearance;
 mod detail;
@@ -30,6 +31,7 @@ mod places;
 mod profiles;
 mod pushed;
 mod reopen;
+mod reread;
 mod restored;
 mod restored_actors;
 mod rewind;

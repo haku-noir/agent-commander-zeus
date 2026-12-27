@@ -1,0 +1,260 @@
+//! WMHとKBPの値を、変化と、控えから戻したことに合わせて読み直す（docs/DETAIL.md 11章「値の読み直し」）。
+//!
+//! 値を決めるのは、いつも `resolve` の答え（[`Reopener`]）。`changes` は、どの参照が変わったかを知る合図にだけ使う。
+//! 元に従って値が変わっても、`changes` に出ない対象がある（WMHの実行など）ので、合図だけで「読み終えた」とはしない。
+//!
+//! 一つの製品を読むのは、一度に一つだけ。読む係と、会話の準備が、同じ口を使う。
+
+use std::collections::BTreeSet;
+use std::sync::PoisonError;
+use std::time::{Duration, Instant};
+
+use acz_store::{Notice, Reader, StoreError, TurnError, base_of};
+use serde_json::{Value, json};
+
+use super::peers::{Call, Failed, Mark, Product, Reply};
+use super::reopen::{Heard, INDEX, Reopener};
+
+/// 一回の呼び出しで返させる件数と、続けて読むページの上限。
+pub(super) const PAGE: &str = "200";
+const PAGES: usize = 1000;
+/// 消されたか失われた対象を渡したTurnを、知らせに並べる数。残りは件数だけ。
+const SHOWN: usize = 20;
+/// ほかの読み手が終わるのを見る間隔。
+const LOOK: Duration = Duration::from_millis(10);
+
+/// 読み直した結果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Caught {
+    /// 前より厳しくなったものがある
+    pub tightened: bool,
+    /// 控えから戻した後の読み直しが、終わっている
+    pub done: bool,
+}
+
+/// 省いた分がなくなるまで、`changes` を読む。`after` がなければ、今の位置だけを取る。形が読めなければ `Err(None)`
+pub(super) fn pages(
+    call: &dyn Fn(&[&str]) -> Result<Reply, Failed>,
+    after: Option<&str>,
+) -> Result<(Vec<Value>, String), Option<Failed>> {
+    let mut all = vec![];
+    let mut at = after.map(str::to_owned);
+    for _ in 0..PAGES {
+        let mut words = vec!["changes"];
+        if let Some(at) = &at {
+            words.extend(["--after", at, "--limit", PAGE]);
+        }
+        let mut reply = call(&words).map_err(Some)?;
+        let position = reply.data["position"].as_str().ok_or(None)?.to_owned();
+        if at.is_none() {
+            return Ok((vec![], position));
+        }
+        all.append(reply.data["items"].as_array_mut().ok_or(None)?);
+        if reply.more["limited"].as_u64().ok_or(None)? == 0 {
+            return Ok((all, position));
+        }
+        if at.as_ref() == Some(&position) {
+            break;
+        }
+        at = Some(position);
+    }
+    Err(None)
+}
+
+/// `code` で断られたか。
+pub(super) fn is_refused(failed: &Failed, code: &str) -> bool {
+    matches!(failed, Failed::Refused { code: said, .. } if said == code)
+}
+
+fn notice(kind: &str, body: Value, once: String) -> Notice {
+    Notice {
+        kind: kind.into(),
+        thread: None,
+        body,
+        once: Some(once),
+    }
+}
+
+impl Reopener {
+    /// 控えから戻した後の読み直しが終わっていない製品。空でない間は、どの会話も送らない。
+    pub fn unread(&self, reader: &Reader) -> Result<Vec<Product>, TurnError> {
+        let all = reader.unread_products()?;
+        Ok(all.iter().filter_map(|name| Product::named(name)).collect())
+    }
+
+    /// 読み終えていないので止めていることを、利用者に一度だけ知らせる。
+    pub fn tell_unread(&self, reader: &Reader, product: Product) -> Result<(), TurnError> {
+        let name = product.name();
+        let once = format!("restored_unread:{}:{name}", reader.generation()?);
+        self.tell(&notice("restored_unread", json!({ "product": name }), once));
+        Ok(())
+    }
+
+    pub(super) fn can_hear(&self, product: Product, mark: &Option<Mark>) -> bool {
+        let unable = self.unable.lock().unwrap_or_else(PoisonError::into_inner);
+        unable.get(product.name()).is_none_or(|old| old != mark)
+    }
+
+    /// この実行ファイルは、`changes` を扱えない。
+    pub(super) fn cannot_hear(&self, product: Product, mark: Option<Mark>) {
+        let mut unable = self.unable.lock().unwrap_or_else(PoisonError::into_inner);
+        unable.insert(product.name(), mark);
+    }
+
+    /// 変化を読み、変わった参照を開き直す。控えから戻した後と、相手の位置が使えなくなったときは、全部を開き直す。
+    ///
+    /// `until` までに返る。途中までに分かった厳しさは、反映してある。保存できなければ誤りを返す。
+    pub fn catch_up(
+        &self,
+        reader: &Reader,
+        product: Product,
+        until: Instant,
+    ) -> Result<Caught, TurnError> {
+        let name = product.name();
+        let Some(peers) = self.peers.as_ref() else {
+            return Ok(Caught::default());
+        };
+        let _only = loop {
+            match self.reading[product as usize].try_lock() {
+                Ok(only) => break only,
+                Err(std::sync::TryLockError::Poisoned(broken)) => break broken.into_inner(),
+                Err(_) if Instant::now() >= until => return Ok(Caught::default()),
+                Err(_) => std::thread::sleep(LOOK),
+            }
+        };
+        let state = reader.rereading(name)?;
+        let so_far = |tightened| Caught {
+            tightened,
+            done: state.done,
+        };
+        if !peers.connected().is_linked(name) {
+            return Ok(so_far(false));
+        }
+        let by = reader.automation_actor()?;
+        let call = |words: &[&str]| {
+            let call = Call {
+                words,
+                by: by.as_deref(),
+                reader: Some(INDEX),
+                op: None,
+                input: None,
+                until,
+            };
+            peers.call(product, call)
+        };
+        let mark = peers.mark(product);
+        let mut heard = match self.can_hear(product, &mark) {
+            true => pages(&call, state.position.as_deref()),
+            false => Ok(Default::default()),
+        };
+        // 相手が控えから戻った。今の位置から、全部を開き直す
+        let restored = matches!(&heard, Err(Some(failed)) if is_refused(failed, "resync"));
+        if restored {
+            heard = pages(&call, None);
+        }
+        let (items, position) = match heard {
+            Ok((items, position)) => (items, Some(position).filter(|at| !at.is_empty())),
+            // 扱えない版なら、実行ファイルが入れ替わるまで呼ばない
+            Err(Some(failed)) if is_refused(&failed, "unsupported") => {
+                self.cannot_hear(product, mark);
+                (vec![], None)
+            }
+            Err(_) => return Ok(so_far(false)),
+        };
+        self.follow_erased(reader, &items, by.as_deref())?;
+        // 位置を持っていなかった製品も、相手が戻ったときと同じに読む
+        let whole = restored || !state.done || (state.position.is_none() && position.is_some());
+        let of = |kind: &str| {
+            let of = items.iter().filter(|one| one["type"] == kind);
+            of.filter_map(|one| one["ref"].as_str())
+                .collect::<BTreeSet<_>>()
+        };
+        // 古い版の値も、いちばん新しい版の参照だけで知らされる
+        let moved: BTreeSet<&str> = of("visibility").into_iter().map(base_of).collect();
+        let mut all = match whole || !moved.is_empty() {
+            true => reader.outside_refs(name)?,
+            false => vec![],
+        };
+        all.retain(|one| whole || moved.contains(base_of(&one.reference)));
+        let answers = self.look(name, all, by.as_deref(), until);
+        let (mut values, mut gone, mut unheard) = (vec![], vec![], false);
+        for (origin, answer) in answers {
+            match answer {
+                Heard::Value(value) => values.push((origin.reference, value)),
+                Heard::Gone => gone.push(origin.checked_at),
+                Heard::Nothing => unheard = true,
+            }
+        }
+        let tightened = self.save(&values)?;
+        if unheard {
+            return Ok(so_far(tightened));
+        }
+        let mut notices = vec![];
+        if !state.done && !gone.is_empty() {
+            // 控えの前に確かめた値を、使い続ける
+            let count = gone.len();
+            let oldest = gone.into_iter().flatten().min();
+            let body = json!({ "product": name, "count": count, "oldest": oldest });
+            let once = format!("values_unconfirmed:{}:{name}", reader.generation()?);
+            notices.push(notice("values_unconfirmed", body, once));
+        }
+        self.keep(|writer| writer.reread_to(name, position.as_deref(), true, &notices))?;
+        Ok(Caught {
+            tightened,
+            done: true,
+        })
+    }
+
+    /// 相手で本文が消されたか、実体が失われたもの。渡したか開いた会話があれば、利用者に示す。消されたものは、写しも消す
+    fn follow_erased(
+        &self,
+        reader: &Reader,
+        items: &[Value],
+        by: Option<&str>,
+    ) -> Result<(), TurnError> {
+        for item in items {
+            let (Some(reference), Some(kind)) = (item["ref"].as_str(), item["type"].as_str())
+            else {
+                continue;
+            };
+            let kind = match kind {
+                "redacted" => "source_redacted",
+                "lost" => "source_lost",
+                _ => continue,
+            };
+            let given = reader.given_in(reference)?;
+            if given.is_empty() {
+                continue;
+            }
+            if kind == "source_redacted"
+                && self.keep(|writer| writer.erase_copies(reference, by))?
+            {
+                // 消す前に読んだ準備が、写しを書き戻さないように
+                let runner = self.runner.get();
+                runner.and_then(|runner| runner.ask(|runner| runner.forget_prepared().is_ok()));
+            }
+            let (count, first) = (given.len(), given.into_iter().take(SHOWN));
+            let first: Vec<Value> = first
+                .map(|(thread, turn)| json!(format!("acz:thread/{thread}#turn={turn}")))
+                .collect();
+            let body = json!({ "ref": reference, "count": count, "turns": first });
+            let once = format!(
+                "{kind}:{reference}:{}",
+                item["op"].as_str().unwrap_or_default()
+            );
+            self.tell(&notice(kind, body, once));
+        }
+        Ok(())
+    }
+
+    pub(super) fn keep<T>(
+        &self,
+        save: impl FnOnce(&mut acz_store::Writer) -> Result<T, TurnError>,
+    ) -> Result<T, TurnError> {
+        let runner = self.runner.get();
+        match runner.and_then(|runner| runner.ask(|runner| runner.save(save))) {
+            Some(Ok(saved)) => saved,
+            _ => Err(StoreError::Busy.into()),
+        }
+    }
+}

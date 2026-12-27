@@ -21,6 +21,7 @@
 //! ```
 
 mod ai;
+mod attachments;
 mod backup;
 mod clearances;
 mod config;
@@ -54,6 +55,7 @@ mod turns;
 mod values;
 
 pub use ai::{Access, AiValue, AiValueError};
+pub use attachments::{Attached, Attachment, MOST_ATTACHMENT, Staged, stage_attachment};
 pub use backup::{
     Backup, BackupAsked, BackupFault, BackupInfo, BackupReason, Backups, BrokenDb, Listed, Tidied,
     backups, backups_apart, broken_dbs,
@@ -114,7 +116,7 @@ pub use turns::{
     target_ref,
 };
 pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
-pub use turns::{ForkLeft, GuardedPlace, Opens};
+pub use turns::{ForkLeft, GuardedPlace, Opens, Rereading, base_of};
 pub use turns::{GivenRow, TurnDetail, UsedRow, WholeTurn};
 pub use turns::{Moved, RewindPreview, RewindRehearsal, RewindSeen, SentPush};
 pub use turns::{SwitchChoice, SwitchSource, SwitchView, Switching, Unconfirmed};

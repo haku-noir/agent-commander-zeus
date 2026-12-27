@@ -111,6 +111,7 @@ impl Reader {
         let Target::Thread(id, range) = target(reference)? else {
             return Err(OpenError::Invalid("会話の参照を渡してください"));
         };
+        self.is_settled(reading)?;
         let from: Option<i64> = after.map(str::parse).transpose().unwrap_or(Some(0));
         if from.is_some_and(|from| from < 1) || limit == Some(0) {
             let say = "--after には前の返事の next を、--limit には1以上の数を渡してください";

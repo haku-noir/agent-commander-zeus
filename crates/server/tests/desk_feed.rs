@@ -18,6 +18,7 @@ use acz_runner::{AskAlways, Parts, PrepareError, Ready, Runner, Scene, ToPrepare
 use acz_server::desk::changes::Changes;
 use acz_server::desk::feed::{Feed, Feeds, Rhythm, Round};
 use acz_server::desk::peers::{Peers, Product, Setup};
+use acz_server::desk::reopen::Reopener;
 use acz_server::desk::talks::Talks;
 use acz_store::{DataRoot, Programs, Reader, Ulid};
 use serde_json::{Value, json};
@@ -37,7 +38,7 @@ const TASK: &str = "wmh:task/00000000000000000000000075";
 const NO_CODEX: &str = r#"{"all":"allow","except":{"codex":"deny"}}"#;
 
 const POSITION: &str = "SELECT ifnull(group_concat(product || position, ' '), '-')
-    FROM (SELECT * FROM feed_positions ORDER BY product)";
+    FROM (SELECT * FROM feed_positions WHERE purpose = 'inputs' ORDER BY product)";
 
 /// 会話を動かさない。入力が届くまでだけを見る
 struct Still;
@@ -101,6 +102,7 @@ struct World {
     root: DataRoot,
     peers: Peers,
     talks: Talks,
+    reopener: Reopener,
     who: [ThreadId; 3],
     // DBを開いているものより、後に捨てる
     folder: Folder,
@@ -153,11 +155,15 @@ impl World {
             waits: Waits::default(),
         };
         let (runner, _) = Runner::start(writer, parts).unwrap();
+        let talks = Talks::new(runner, Changes::default());
+        let reopener = Reopener::new(Some(peers.clone()));
+        reopener.attach(talks.users());
         let world = Self {
             folder,
             root,
             peers,
-            talks: Talks::new(runner, Changes::default()),
+            talks,
+            reopener,
             who,
         };
         world.sql("INSERT INTO thread_holds (thread_id, reason, at) SELECT id, 'stopped', 'x' FROM threads");
@@ -166,7 +172,13 @@ impl World {
 
     fn feed(&self, product: Product) -> Feed {
         let reader = Reader::open(&self.root).unwrap();
-        Feed::new(product, self.peers.clone(), self.talks.clone(), reader)
+        Feed::new(
+            product,
+            self.peers.clone(),
+            self.talks.clone(),
+            self.reopener.clone(),
+            reader,
+        )
     }
 
     fn wmh(&self, says: &Value) {
@@ -206,7 +218,7 @@ impl World {
     /// もう読み始めている
     fn read_from(&self, product: &str) {
         self.sql(&format!(
-            "INSERT INTO feed_positions VALUES ('{product}', 'inputs', 'g:0', 'x')"
+            "INSERT INTO feed_positions VALUES ('{product}', 'inputs', 'g:0', 'x', NULL)"
         ));
     }
 
@@ -726,7 +738,13 @@ fn acz_49_a_product_that_cannot_tell_changes_stops_nothing_else() {
     };
     let (feeds, waking) = Feeds::new();
     waking
-        .start(Some(&world.peers), &world.talks, rhythm, read)
+        .start(
+            Some(&world.peers),
+            &world.talks,
+            &world.reopener,
+            rhythm,
+            read,
+        )
         .unwrap();
     world.until(POSITION, "wmhg:9");
     assert_eq!(world.arrived()[0], "1");
@@ -753,20 +771,260 @@ fn nothing_is_read_while_nobody_waits() {
     };
     let (feeds, waking) = Feeds::new();
     waking
-        .start(Some(&world.peers), &world.talks, rhythm, read)
+        .start(
+            Some(&world.peers),
+            &world.talks,
+            &world.reopener,
+            rhythm,
+            read,
+        )
         .unwrap();
     world.until(POSITION, "kbp試験:1");
+    // 値のための位置は、別に取る
+    world.until(READ, "kbp試験:11");
     let before = world.called("kbp", "changes");
     // 終わったTurnを尋ね終えるまで、係は何度も回っている
     world.ended(0);
     feeds.wake();
     world.until("SELECT kbp_links FROM turns", "seen");
-    assert_eq!((before, world.called("kbp", "changes")), (1, 1));
+    assert_eq!((before, world.called("kbp", "changes")), (2, 2));
     world.waits(0, P);
     feeds.wake();
     let end = Instant::now() + LIMIT;
-    while world.called("kbp", "changes") < 3 {
+    while world.called("kbp", "changes") < 5 {
         assert!(Instant::now() < end, "読みに行かない");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// ── 値の読み直し ──
+
+const DOC: &str = "wmh:doc/00000000000000000000000081";
+const DOC2: &str = "wmh:doc/00000000000000000000000082@1";
+const KNOWN: &str = "kbp:knowledge/00000000000000000000000083@1";
+const OPEN: &str = r#"{"all":"allow"}"#;
+/// 覚えている値が、Codexに送れないか。参照の順
+const VALUES: &str = "SELECT group_concat(ifnull(enforced_ai ->> '$.except.codex', 'allow'), ' ')
+    FROM (SELECT * FROM given_items WHERE ref NOTNULL ORDER BY ref)";
+const READ: &str = "SELECT group_concat(product || ifnull(position, '-') || (generation IS (SELECT generation FROM meta)), ' ')
+    FROM (SELECT * FROM feed_positions WHERE purpose = 'visibility' ORDER BY product)";
+
+fn moved(position: &str, all: &[&str]) -> Value {
+    let one = |reference: &&str| json!({ "ref": reference, "type": "visibility", "source": null, "actor": USER, "op": op(9), "at": "x" });
+    page(position, &all.iter().map(one).collect::<Vec<_>>(), 0)
+}
+
+/// `resolve` の答え。`status` が `ok` なら、Codexに送れないとする
+fn answers(all: &[(&str, &str)]) -> Value {
+    let no: Value = serde_json::from_str(NO_CODEX).unwrap();
+    let one = |(reference, status): &(&str, &str)| match *status {
+        "ok" => json!({ "ref": reference, "status": "ok", "ai": no }),
+        "open" => {
+            json!({ "ref": reference, "status": "ok", "ai": { "all": "allow", "except": {} } })
+        }
+        status => json!({ "ref": reference, "status": status }),
+    };
+    data(json!({ "items": all.iter().map(one).collect::<Vec<_>>() }))
+}
+
+impl World {
+    /// 会話が、三つの対象を、どこにも送れるものとして読んだ。控えから戻した後の様子にもできる
+    fn that_read(wmh: &Value, kbp: &Value, restored: bool) -> Self {
+        let world = Self::new(wmh, kbp);
+        let who = world.who[0];
+        let content = || acz_store::Content {
+            body: Some("読んで".into()),
+            ..Default::default()
+        };
+        let saved = world.talks.ask(|runner| {
+            runner.save(|writer| {
+                let with = acz_store::With {
+                    input: Some(content()),
+                    ..Default::default()
+                };
+                let arrive = |new: &mut acz_store::Fresh<'_, '_>| acz_rules::Op::Arrive {
+                    input: new.input(acz_rules::Source::User),
+                    duplicate: false,
+                };
+                writer.turn(who, arrive, &with)
+            })
+        });
+        saved.unwrap().unwrap().unwrap();
+        for (at, reference) in [&format!("{DOC}@1"), DOC2, KNOWN].into_iter().enumerate() {
+            world.sql(&format!(
+                "INSERT INTO given_items (thread_id, turn, position, how, ref, source_ai, source_checked_at, enforced_ai)
+                 VALUES ('{}', 1, {}, 'opened', '{reference}', '{OPEN}', '2030-01-01T00:00:00.000Z', '{OPEN}')",
+                ulid(who), at + 1
+            ));
+        }
+        let generation = if restored {
+            "NULL"
+        } else {
+            "(SELECT generation FROM meta)"
+        };
+        world.sql(&format!(
+            "INSERT INTO feed_positions SELECT column1, 'visibility', '前:1', 'x', {generation}
+                 FROM (VALUES ('wmh'), ('kbp'))"
+        ));
+        world
+    }
+
+    /// 厳しくなったか、読み終えたか
+    fn caught(&self, product: Product) -> (bool, bool) {
+        let reader = Reader::open(&self.root).unwrap();
+        let until = Instant::now() + LIMIT;
+        let caught = self.reopener.catch_up(&reader, product, until).unwrap();
+        (caught.tightened, caught.done)
+    }
+
+    fn unread(&self) -> usize {
+        Reader::open(&self.root)
+            .unwrap()
+            .unread_products()
+            .unwrap()
+            .len()
+    }
+
+    /// 開き直した参照
+    fn reopened(&self, name: &str) -> Vec<String> {
+        let all = calls(&self.folder.path().join("config"), name);
+        let all = all.iter().filter(|call| call["operation"] == "resolve");
+        let words = all.flat_map(|call| call["argv"].as_array().unwrap().clone());
+        let words = words.filter_map(|word| word.as_str().map(str::to_owned));
+        words
+            .filter(|word| {
+                word.starts_with(name) && word.contains('/') && !word.contains(":actor/")
+            })
+            .collect()
+    }
+}
+
+/// ふだんは、変化に出た参照だけを開き直す。知らされた版が違っても、同じ対象なら見る。答えが出なければ、位置を進めない
+#[test]
+fn acz_22_what_changed_is_reopened_whatever_its_version() {
+    let doc = format!("{DOC}@1");
+    let wmh = json!({ "changes": [moved("後:2", &[&format!("{DOC}@2")]), moved("後:2", &[&format!("{DOC}@2")]), page("後:2", &[], 0)],
+        "resolve": [answers(&[(&doc, "unavailable")]), answers(&[(&doc, "ok")])] });
+    let world = World::that_read(&wmh, &Value::Null, false);
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    assert_eq!(world.one(READ), "kbp前:11 wmh前:11", "取り直す");
+    assert_eq!(world.caught(Product::Wmh), (true, true));
+    assert_eq!(world.one(READ), "kbp前:11 wmh後:21");
+    assert_eq!(world.one(VALUES), "allow deny allow");
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    assert_eq!(world.reopened("wmh"), [doc.clone(), doc]);
+}
+
+/// ACZを控えから戻した後は、変化に出ていなくても、全部を開き直すまで、読み終えたことにしない。片方の製品だけでは足りず、
+/// 答えのないものが一つでもあれば、まだ。途中までに分かった厳しさは残る
+#[test]
+fn acz_24_after_a_restore_everything_is_reopened() {
+    let doc = format!("{DOC}@1");
+    let wmh = json!({ "changes": page("後:2", &[], 0),
+        "resolve": [answers(&[(&doc, "ok")]), answers(&[(&doc, "ok"), (DOC2, "unavailable")]), answers(&[(&doc, "open"), (DOC2, "ok")])] });
+    let kbp = json!({ "changes": [json!({ "error": ["busy", "架空"] }), page("後:5", &[], 0)], "resolve": answers(&[(KNOWN, "open")]) });
+    let world = World::that_read(&wmh, &kbp, true);
+    let read = |reader| {
+        let reading = acz_store::Reading::by(reader);
+        let own = [format!("acz:thread/{}", ulid(world.who[1]))];
+        Reader::open(&world.root)
+            .unwrap()
+            .resolve(&own, &reading)
+            .map(|_| ())
+    };
+    assert_eq!(world.unread(), 2);
+    for reader in [acz_rules::Reader::Index, acz_rules::Reader::AnyAi] {
+        assert_eq!(read(reader).unwrap_err().code(), "unavailable");
+    }
+    read(acz_rules::Reader::Human).unwrap();
+    assert_eq!(world.caught(Product::Wmh), (true, false));
+    assert_eq!(world.caught(Product::Wmh), (false, false));
+    assert_eq!(world.one(VALUES), "allow deny allow");
+    assert_eq!(world.caught(Product::Wmh), (true, true));
+    // 緩んだ答えでは、緩めない
+    assert_eq!(world.one(VALUES), "allow deny deny");
+    assert_eq!(world.caught(Product::Kbp), (false, false));
+    assert_eq!(world.unread(), 1);
+    assert_eq!(world.caught(Product::Kbp), (false, true));
+    assert_eq!(world.unread(), 0);
+    read(acz_rules::Reader::Index).unwrap();
+    assert_eq!(world.one(READ), "kbp後:51 wmh後:21");
+}
+
+/// なくなっていた対象は、最後に確かめた値を使い、数と、いつの値かを利用者に示す
+#[test]
+fn what_is_gone_after_a_restore_is_told_with_the_time_of_its_value() {
+    let doc = format!("{DOC}@1");
+    let wmh = json!({ "changes": page("後:2", &[], 0), "resolve": answers(&[(&doc, "not_found"), (DOC2, "lost")]) });
+    let world = World::that_read(&wmh, &Value::Null, true);
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    let told = "SELECT group_concat(body ->> 'count' || ' ' || (body ->> 'oldest')) FROM notifications WHERE kind = 'values_unconfirmed'";
+    assert_eq!(world.one(told), "2 2030-01-01T00:00:00.000Z");
+}
+
+/// `changes` を扱えない製品も、全部を開き直せたら、読み終える。後で扱えるようになったら、位置を取って、もう一度全部を開き直す
+#[test]
+fn a_product_without_changes_is_read_by_reopening_everything() {
+    let kbp = json!({ "changes": refuse("unsupported"), "resolve": answers(&[(KNOWN, "ok")]) });
+    let mut world = World::that_read(&Value::Null, &kbp, true);
+    assert_eq!(world.caught(Product::Kbp), (true, true));
+    assert_eq!(world.one(READ), "kbp-1 wmh前:10");
+    // ふだんは、もう何も開き直さず、`changes` も呼ばない
+    assert_eq!(world.caught(Product::Kbp), (false, true));
+    assert_eq!(world.reopened("kbp"), [KNOWN]);
+    let conf = world.folder.path().join("config");
+    let changes = || {
+        calls(&conf, "kbp")
+            .iter()
+            .filter(|call| call["operation"] == "changes")
+            .count()
+    };
+    assert_eq!(changes(), 1);
+    // 新しい実行ファイル。扱えないことを、忘れる
+    script(
+        &conf,
+        "kbp",
+        &json!({ "resolve": answers(&[(KNOWN, "ok")]) }),
+    );
+    world.reopener = Reopener::new(Some(world.peers.clone()));
+    world.reopener.attach(world.talks.users());
+    assert_eq!(world.caught(Product::Kbp), (false, true));
+    assert_eq!(world.reopened("kbp"), [KNOWN, KNOWN]);
+    assert_eq!(world.one(READ), "kbp試験:11 wmh前:10");
+}
+
+/// 相手が控えから戻ったら、今の位置を取ってから、全部を開き直す。値が緩んで戻っていても、ACZの値は緩まない
+#[test]
+fn acz_22_a_restored_product_does_not_loosen_what_acz_knows() {
+    let doc = format!("{DOC}@1");
+    let wmh = json!({ "changes": [refuse("resync"), page("新:7", &[], 0), refuse("resync"), page("新:7", &[], 0)],
+        "resolve": [answers(&[(&doc, "ok")]), answers(&[(&doc, "open"), (DOC2, "open")])] });
+    let world = World::that_read(&wmh, &Value::Null, false);
+    // 途中で答えがなくなった。位置は前のまま
+    assert_eq!(world.caught(Product::Wmh), (true, true));
+    assert_eq!(world.one(READ), "kbp前:11 wmh前:11");
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    assert_eq!(world.one(READ), "kbp前:11 wmh新:71");
+    assert_eq!(world.one(VALUES), "allow deny allow");
+}
+
+/// 相手で消された対象は、写しを消し、渡したTurnを利用者に示す。実体が失われただけなら、写しは残す。渡していないものは示さない
+#[test]
+fn acz_46_what_a_product_erased_is_erased_here_and_told() {
+    let one = |reference: &str, kind: &str, number| change(reference, kind, number, Value::Null);
+    let wmh = json!({ "changes": page("後:2", &[one(DOC, "redacted", 5), one(DOC2.trim_end_matches("@1"), "lost", 6),
+        one("wmh:doc/00000000000000000000000099", "redacted", 7)], 0) });
+    let world = World::that_read(&wmh, &Value::Null, false);
+    world.sql("UPDATE given_items SET title = '題' || position");
+    let titles =
+        "SELECT group_concat(title, ' ') FROM (SELECT * FROM given_items ORDER BY position)";
+    let told = "SELECT group_concat(kind || ' ' || (body ->> 'ref') || ' ' || (body ->> 'count'), char(10))
+                FROM (SELECT * FROM notifications ORDER BY id)";
+    let want = format!("source_redacted {DOC}@1 1\nsource_lost {DOC2} 1");
+    for _ in 0..2 {
+        assert_eq!(world.caught(Product::Wmh), (false, true));
+        assert_eq!(world.one(titles), "［消去］ 題2 題3");
+        assert_eq!(world.one(told), want, "一度だけ示す");
+        world.sql("UPDATE feed_positions SET position = '前:1'");
     }
 }

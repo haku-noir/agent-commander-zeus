@@ -3,9 +3,12 @@
 
 mod common;
 
+use std::io::Read;
 use std::time::{Duration, Instant};
 
 use acz_fake_provider::harness::Script;
+use acz_rules::{Op, Source};
+use acz_store::{Content, Fresh, Operation, SystemSource, Ulid, With, Writer, stage_attachment};
 use serde_json::{Value, json};
 
 use common::live::*;
@@ -79,7 +82,7 @@ fn a_fork_starts_from_the_talk_up_to_the_fork_point() {
         let script = turn(script.with(launch(2)), "分岐の返答");
         let house = House::new(kind, &script);
         let _live = house.start();
-        let me = acz_store::Ulid::from_number(house.who.0).to_string();
+        let me = Ulid::from_number(house.who.0).to_string();
         let fork = |at: Value, operation: &str| {
             let body = json!({ "operation": operation, "at": at });
             house.change("POST", &house.thread("fork"), &body)
@@ -150,4 +153,79 @@ fn a_fork_starts_from_the_talk_up_to_the_fork_point() {
         assert!(!source.contains("分岐の依頼"), "{kind:?} {source}");
         assert!(!forked.contains("三番の依頼"), "{kind:?} {forked}");
     });
+}
+
+/// 添付の付いた依頼を、一度で待ちにする。画面の入力の口は、まだ添付を受けないので、サーバーを起こす前に置く
+fn attached(house: &House, words: &str, body: &[u8]) -> String {
+    let mut writer = Writer::open(&house.root, SystemSource).unwrap();
+    let staged = stage_attachment(&house.root, body).unwrap().unwrap();
+    let put = writer
+        .add_attachment(
+            new_operation().parse().unwrap(),
+            "acz:browser/1",
+            house.who,
+            "a.txt",
+            &staged,
+        )
+        .unwrap();
+    let content = Content {
+        body: Some(words.into()),
+        attachments: vec![put.id],
+        ..Content::default()
+    };
+    let with = With {
+        input: Some(content),
+        ..With::default()
+    };
+    let arrive = |new: &mut Fresh<'_, '_>| Op::Arrive {
+        input: new.input(Source::User),
+        duplicate: false,
+    };
+    writer.turn(house.who, arrive, &with).unwrap();
+    put.id.to_string()
+}
+
+/// ACZ-10：分岐先の応答に写った添付は、元の会話を消した後も、口から読める
+#[test]
+fn a_copied_attachment_is_read_from_the_fork() {
+    let kind = Kind::Claude;
+    let script = kind.begin(Script::new().with(launch(1)));
+    let house = House::new(kind, &script.with(text("返答")).then("complete"));
+    let body = "添付の中身".as_bytes();
+    let file = attached(&house, "読んで", body);
+    let live = house.start();
+    let me = Ulid::from_number(house.who.0).to_string();
+    until(&house, &me, "completed");
+    let ask = json!({ "operation": new_operation() });
+    let told = house.change("POST", &house.thread("fork"), &ask);
+    assert_eq!(told.status, 200, "{told:?}");
+    let made = told.body["thread"].as_str().unwrap().to_owned();
+
+    live.kill();
+    let mut writer = Writer::open(&house.root, SystemSource).unwrap();
+    let input = json!({});
+    let operation = Operation {
+        id: new_operation().parse().unwrap(),
+        name: "erase_talk",
+        caller: "acz:browser/1",
+        input: &input,
+    };
+    writer
+        .erase_talk(&operation, house.who, Some("acz:browser/1"), false)
+        .unwrap();
+    drop(writer);
+    let _live = house.start();
+    // 応答の一覧の口は、まだ添付の番号を返さないので、写した行から読む
+    let copied = format!("SELECT attachments FROM turn_inputs WHERE thread_id = '{made}'");
+    assert_eq!(house.one(&copied), format!("[\"{file}\"]"));
+    let url = format!(
+        "http://127.0.0.1:{}/api/v1/attachments/{file}",
+        house.port()
+    );
+    let bearer = format!("Bearer {}", house.key);
+    let request = ureq::get(&url).timeout(LIMIT);
+    let answer = request.set("Authorization", &bearer).call().unwrap();
+    let mut read = vec![];
+    answer.into_reader().read_to_end(&mut read).unwrap();
+    assert_eq!(read, body);
 }

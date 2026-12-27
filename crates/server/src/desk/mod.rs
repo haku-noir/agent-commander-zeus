@@ -35,6 +35,7 @@ mod places;
 pub mod pushes;
 mod redact;
 pub mod reopen;
+pub mod reread;
 mod rewind;
 pub mod rules;
 pub mod run;
@@ -43,6 +44,7 @@ mod screens;
 mod shell;
 pub mod sources;
 mod succeed;
+mod sweeping;
 pub mod talks;
 pub mod web;
 mod works;
@@ -199,6 +201,8 @@ pub struct Desk {
     browsers: Mutex<HashMap<Ulid, Instant>>,
     /// 画面のために読む口。許可の判断と会話の準備は、それぞれ別の口を使う。
     reader: Mutex<Reader>,
+    /// 捨てると、片付けの係が終わる
+    _sweeper: sweeping::Sweeper,
 }
 
 impl Desk {
@@ -219,6 +223,7 @@ impl Desk {
         };
         let settled = writer.settle_worktrees(there);
         settled.map_err(|error| format!("作りかけの作業場所を片付けられない: {error}"))?;
+        sweeping::sweep(&mut writer);
         let read = || Reader::open(&here.data).map_err(|error| error.to_string());
         let keys = Keys::default();
         let changes = Changes::default();
@@ -251,6 +256,8 @@ impl Desk {
         let started = Runner::start(writer, parts).map_err(|error| error.to_string());
         let (runner, started) = started?;
         let talks = Talks::new(runner, changes.clone());
+        let sweeper = sweeping::Sweeper::start(talks.users());
+        let sweeper = sweeper.map_err(|error| format!("添付の片付けを始められない: {error}"))?;
         daily.attach(talks.users());
         reopener.attach(talks.users());
         // つないでいなければ、待っている登録もない。動いている間につなぐこともある
@@ -259,7 +266,7 @@ impl Desk {
             viewing: settings.intervals.changes_viewing,
             waiting: settings.intervals.changes_waiting,
         };
-        waking.start(here.peers.as_ref(), &talks, rhythm, read)?;
+        waking.start(here.peers.as_ref(), &talks, &reopener, rhythm, read)?;
         let broker = Broker::new(acz_broker::Parts {
             books: talks.clone(),
             data: here.data.clone(),
@@ -284,6 +291,7 @@ impl Desk {
             works: Works::new(changes.clone()),
             changes,
             daily,
+            _sweeper: sweeper,
             halting: {
                 let process = &settings.process;
                 process.stop_limit + process.keep_after_answer + process.exit_limit + OPENING

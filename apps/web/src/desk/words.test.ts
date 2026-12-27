@@ -8,7 +8,7 @@ test("知らせは、内部の名前を出さず、知らない種類でも壊�
     "turn_ended", "push_ended", "push_not_scanned", "process_remains", "mismatch", "limit_not_resumed", "cannot_start", "too_large",
     "confirm_send", "agent", "left_behind", "rescued", "self_stopped", "value_file_unread", "owner_failed", "repository_replaced",
     "freeze_incomplete", "freeze_left", "worktree_left", "round_trip", "cycle", "restored", "provider_switched", "provider_not_switched",
-    "actor_refused", "actor_free", "task_unchecked", "ruling_without_talk", "awaited_hidden", "backup_failed", "backup_unusable", "backup_broken",
+    "actor_refused", "actor_free", "task_unchecked", "ruling_without_talk", "awaited_hidden", "restored_unread", "values_unconfirmed", "source_redacted", "source_lost", "backup_failed", "backup_unusable", "backup_broken",
   ];
   const body = { turn: 9, from: "claude", to: "codex", why: "in_a_row", text: "読んでください", backup_at: "2026-01-01T00:00:00Z", unsure: {} };
   for (const kind of [...kinds, "something_new", "toString"]) {
@@ -40,4 +40,11 @@ test("値を確かめ直せなかったものは、取り消されたのでは�
   assert.equal(words, "WMHの2件は、今の値を確かめられない。最後に確かめた値で見ている（いつ確かめたかは分からない）。");
   assert.doesNotMatch(words, /取り消|削除|消えた/);
   assert.match(unconfirmedWords({ product: "kbp", count: 1, oldest: "2026-01-02T03:04:00Z" }), /^KBPの1件.*いちばん古いのは/);
+});
+
+test("控えから戻した後の知らせは、すべきことと、値がいつのものかを言う", () => {
+  assert.match(noticeText("restored", { changed: ["path_rules"] }) ?? "", /登録し直す/);
+  assert.doesNotMatch(noticeText("restored", { changed: ["settings"] }) ?? "", /登録し直す/);
+  assert.match(noticeText("restored_unread", { product: "kbp" }) ?? "", /^KBPの値/);
+  assert.match(noticeText("values_unconfirmed", { product: "wmh", count: 2, oldest: "2030-01-02T00:00:00Z" }) ?? "", /^WMHの2件.*1\/2/);
 });

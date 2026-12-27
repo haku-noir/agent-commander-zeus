@@ -4,6 +4,7 @@
 
 mod actors;
 mod archive;
+mod attachments;
 mod backups;
 mod checks;
 mod diffs;
@@ -31,7 +32,7 @@ pub(super) use threads::title_of;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use acz_store::{Applied, Item, Page, Ulid};
+use acz_store::{Applied, Item, Page, Ulid, Warning};
 use axum::{Router, middleware};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -51,6 +52,7 @@ const MOST: usize = 500;
 pub fn router(hub: Hub) -> Router<Hub> {
     Router::new()
         .merge(archive::router())
+        .merge(attachments::router())
         .merge(backups::router())
         .merge(diffs::router())
         .merge(folders::router())
@@ -82,6 +84,9 @@ pub struct Done {
     pub items: Vec<Item>,
     /// 前に受けた操作の送り直し。何も変えていない
     pub again: bool,
+    /// 行ったが、知っておいてほしいこと
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Warning>,
 }
 
 impl From<Applied> for Done {
@@ -90,7 +95,11 @@ impl From<Applied> for Done {
             Applied::First(items) => (items, false),
             Applied::Again(items) => (items, true),
         };
-        Self { items, again }
+        Self {
+            items,
+            again,
+            warnings: vec![],
+        }
     }
 }
 

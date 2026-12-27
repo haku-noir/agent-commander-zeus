@@ -129,6 +129,7 @@ impl Writer {
         prepare_to_write(&conn)?;
         let results = ResultStore::open(root, lock)?;
         crate::backup::clear_unfinished(root)?;
+        crate::attachments::clear_uploading(root)?;
         bring_up(&mut conn, forms(), &mut ids, |_, ids| {
             crate::backup::before_form(&results, ids).map(|_| ())
         })?;

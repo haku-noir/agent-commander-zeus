@@ -399,7 +399,11 @@ async fn say(
                 Steered::Again(items) => (items, true, None, None),
             };
             Said {
-                done: Done { items, again },
+                done: Done {
+                    items,
+                    again,
+                    warnings: vec![],
+                },
                 steer,
                 why: why.map(|why| why.to_string()),
             }

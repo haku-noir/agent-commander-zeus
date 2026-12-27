@@ -534,6 +534,20 @@ fn acz_22_what_was_closed_later_does_not_reach_codex() {
         "{got}"
     );
 
+    // 控えから戻した後の様子にする。値も、控えの時の緩いものに戻っている。`changes` を扱えない製品も、読み終える
+    house.sql(&format!(
+        "DROP TRIGGER IF EXISTS given_items_value_moved;
+         UPDATE given_items SET enforced_ai = '{{\"all\":\"allow\"}}', source_ai = '{{\"all\":\"allow\"}}' WHERE ref IN ('{secret}', '{known}');
+         UPDATE feed_positions SET generation = NULL WHERE purpose = 'visibility'"
+    ));
+    let read = "SELECT group_concat(product || (generation IS (SELECT generation FROM meta)) || (position IS NULL), ' ')
+                FROM (SELECT * FROM feed_positions WHERE purpose = 'visibility' ORDER BY product)";
+    house.until(read, "kbp11 wmh10");
+    assert_eq!(
+        (house.one(&row(&secret)), house.one(&row(&known))),
+        (NO_CODEX.into(), NO_CODEX.into())
+    );
+
     // 元が多いとき。半分ずつ、WMHの文書とKBPの投入にする
     let mut count = 0;
     for most in [100, 500] {
