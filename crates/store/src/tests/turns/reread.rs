@@ -300,6 +300,7 @@ fn acz_24_a_value_is_refused_only_for_the_turns_that_hold_the_unsure_one() {
         read.map(|read| read.data["title"].is_null())
             .map_err(|error| error.code())
     };
+    place.raw("UPDATE threads SET title = '架空の題'");
     // 題は、会話の全体の値に従うので、まだ渡せない
     assert_eq!([read("1"), read("2")], [Ok(true), Err("unavailable")]);
 
@@ -311,6 +312,7 @@ fn acz_24_a_value_is_refused_only_for_the_turns_that_hold_the_unsure_one() {
         all_ok,
         "読み終えるたびに、入れ替える"
     );
+    assert_eq!([read("1"), read("2")], [Ok(false); 2]);
     drop(writer);
     back(&place, &info).unwrap();
     let mut writer = place.open().unwrap();

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use acz_rules::ThreadId;
@@ -184,6 +185,7 @@ impl Reopener {
         // 相手が控えから戻った。今の位置から、全部を開き直す
         let restored = matches!(&heard, Err(Some(failed)) if is_refused(failed, "resync"));
         if restored {
+            self.restored[product as usize].store(true, Ordering::Relaxed);
             heard = pages(&call, None);
         }
         let (items, position) = match heard {

@@ -1080,6 +1080,44 @@ fn nothing_is_read_while_nobody_waits() {
     }
 }
 
+/// だれも待っていなくても、消えた判断は、それに頼っている会話に知らせる。準備で値を読んだときに気付くか、始めたときに読む
+#[test]
+fn acz_30_a_lost_ruling_is_told_even_if_nobody_waits() {
+    for at_start in [true, false] {
+        let lost = restored(&[(Q, history(&[]))]);
+        let fine = json!({ "changes": page("g:0", &[], 0) });
+        let world = World::new(if at_start { &lost } else { &fine }, &json!({}));
+        world.read_from("wmh");
+        world.told(0, Q, 5);
+        world.sql(
+            "INSERT INTO feed_positions SELECT 'wmh', 'visibility', 'g:0', 'x', generation FROM meta",
+        );
+        let read = || Ok(Reader::open(&world.root).unwrap());
+        let rhythm = Rhythm {
+            viewing: Duration::from_millis(20),
+            waiting: Duration::from_millis(20),
+        };
+        let (_feeds, waking) = Feeds::new();
+        let (peers, talks) = (&world.peers, &world.talks);
+        waking
+            .start(Some(peers), talks, &world.reopener, rhythm, read)
+            .unwrap();
+        if !at_start {
+            let end = Instant::now() + LIMIT;
+            while world.called("wmh", "changes") < 2 {
+                assert!(Instant::now() < end, "始めたときに読まない");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(world.one(NOTICES), "");
+            world.wmh(&lost);
+            assert_eq!(world.caught(Product::Wmh), (false, true));
+        }
+        world.until(NOTICES, &format!("ruling_vanished {Q}"));
+        assert_eq!(world.arrived(), ["1", "0", "0"]);
+        assert_eq!(world.one(POSITION), "kbp試験:1 wmh新:7");
+    }
+}
+
 // ── 値の読み直し ──
 
 const DOC: &str = "wmh:doc/00000000000000000000000081";

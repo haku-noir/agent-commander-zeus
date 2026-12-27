@@ -7,6 +7,7 @@
 //! - 呼び出しの間は、DBの鍵も、会話の持ち主も待たせない。
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
@@ -35,6 +36,8 @@ pub struct Reopener {
     pub(super) reading: Arc<[Mutex<()>; 2]>,
     /// `changes` を扱えない実行ファイル。入れ替わるまで呼ばない
     pub(super) unable: Arc<Mutex<BTreeMap<&'static str, Option<Mark>>>>,
+    /// 相手が控えから戻ったと、値を読んで気付いた。決まったことも読み直すまで真
+    pub(super) restored: Arc<[AtomicBool; 2]>,
 }
 
 /// 開き直した結果。

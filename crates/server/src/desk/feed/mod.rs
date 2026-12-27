@@ -15,6 +15,7 @@ mod record;
 mod words;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -239,8 +240,21 @@ impl Feed {
             let due = every.is_some_and(|every| last.is_none_or(|last| last.elapsed() >= every));
             let unread = self.is_unread();
             let unsure = self.has_unsure() && last.is_none_or(|last| last.elapsed() >= UNSURE);
-            if due || unread || unsure || self.has_no_position() {
-                if self.read() == Round::Over || self.values() == Round::Over {
+            // だれも待っていなくても、相手が戻って消えた判断は、頼っている会話に知らせる。始めたときに一度読むのは、
+            // 気付いた後に落ちたときのため
+            let noticed = self.reopener.restored.clone();
+            let noticed = &noticed[self.product as usize];
+            let restored = last.is_none_or(|last| {
+                noticed.load(Ordering::Relaxed) && last.elapsed() >= AGAIN.min(rhythm.waiting)
+            });
+            if due || unread || unsure || restored || self.has_no_position() {
+                // 先に下ろす。読む間に気付いた分を、消さないように
+                noticed.store(false, Ordering::Relaxed);
+                let read = self.read();
+                if restored && read == Round::Again {
+                    noticed.store(true, Ordering::Relaxed);
+                }
+                if read == Round::Over || self.values() == Round::Over {
                     return;
                 }
                 last = Some(Instant::now());

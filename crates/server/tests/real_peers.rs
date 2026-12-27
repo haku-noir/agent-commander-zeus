@@ -593,7 +593,7 @@ fn acz_30_what_the_user_decides_in_wmh_reaches_the_talk_that_asked() {
     let script = script
         .with(json!({ "do": "run", "argv": ask }))
         .then("complete");
-    let script = (0..4).fold(script, |script, _| {
+    let script = (0..5).fold(script, |script, _| {
         Kind::Claude.begin(script).then("complete")
     });
     house.set_script(&script);
@@ -635,6 +635,8 @@ fn acz_30_what_the_user_decides_in_wmh_reaches_the_talk_that_asked() {
     decide("answer", json!({ "kind": "counter", "text": "急ぎますか" }));
     house.until(&state(2), "completed");
     assert_eq!(house.one(asked), "1", "質問返しでは、まだ待っている");
+    let create = ["backup", "create", "--as", &admin];
+    let backup = real.run("wmh", &create, Value::Null);
     let began = Instant::now();
     decide("conclude", json!({ "choice": 1, "text": "甲で進める" }));
     house.until(&state(3), "completed");
@@ -660,6 +662,31 @@ fn acz_30_what_the_user_decides_in_wmh_reaches_the_talk_that_asked() {
     let position = house.one("SELECT position FROM feed_positions WHERE product = 'wmh'");
     let now = real.run("wmh", &[&["changes"], &shared[..]].concat(), Value::Null);
     assert_eq!(now["position"], position.as_str());
+
+    // WMHを、確定の前に戻す。だれも待っていなくても、次のTurnの準備で気付く。残っている質問返しは届かず、消えた確定を一度だけ
+    // 示し、確定し直すと、また届く
+    let restore = ["backup", "restore", "--as", &admin];
+    let number = &backup["backup"]["id"];
+    real.run("wmh", &restore, json!({ "backup": number }));
+    let path = format!("/api/v1/threads/{thread}/inputs");
+    real.post(&path, json!({ "text": "続けて" }));
+    house.until(&state(5), "completed");
+    assert_eq!(house.one(asked), "1", "また待っている");
+    decide("conclude", json!({ "choice": 2, "text": "乙で進める" }));
+    house.until(&state(6), "completed");
+    house.until(asked, "0");
+    let got = house.records.of("stdin");
+    let got: Vec<String> = got.iter().map(Value::to_string).collect();
+    let having = |words: &str| got.iter().filter(|one| one.contains(words)).count();
+    let all = [
+        "質問：急ぎますか",
+        "選んだもの：甲",
+        "残っていない",
+        "選んだもの：乙",
+    ];
+    assert_eq!(all.map(having), [1; 4], "{got:?}");
+    let told = "SELECT count(*) FROM notifications WHERE kind = 'ruling_vanished'";
+    assert_eq!(house.one(told), "1");
     drop(live);
 }
 
