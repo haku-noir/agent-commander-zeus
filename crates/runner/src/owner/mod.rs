@@ -740,14 +740,14 @@ impl Owner {
     }
 
     /// 利用者が止めを外しても、送れないままなら、また止まる。同じ入力のことは、一度だけ知らせる。
-    fn confirm_send_notice(&self, why: &str, inputs: &[InputId]) -> Notice {
+    fn confirm_send_notice(&self, why: &str, inputs: &[InputId], known: bool) -> Notice {
         let inputs = inputs.iter().map(|id| Ulid::from_number(id.0).to_string());
         let inputs: Vec<_> = inputs.collect();
         Notice {
             kind: "confirm_send".into(),
             thread: Some(self.who),
             once: inputs.last().map(|last| format!("confirm_send:{last}")),
-            body: json!({ "why": why, "inputs": inputs }),
+            body: json!({ "why": why, "inputs": inputs, "known": known }),
         }
     }
 

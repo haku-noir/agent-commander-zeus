@@ -288,8 +288,9 @@ impl Owner {
                     PrepareError::CannotStart(why) => {
                         with.notices.push(self.cannot_start_notice(why));
                     }
-                    PrepareError::ConfirmSend { why, inputs } => {
-                        with.notices.push(self.confirm_send_notice(why, inputs));
+                    PrepareError::ConfirmSend { why, inputs, known } => {
+                        let notice = self.confirm_send_notice(why, inputs, *known);
+                        with.notices.push(notice);
                     }
                     PrepareError::TooLarge(why) => {
                         with.notices.push(self.why_notice("too_large", why));

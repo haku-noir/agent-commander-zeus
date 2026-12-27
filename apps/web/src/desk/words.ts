@@ -55,6 +55,12 @@ export const noticeWords = closed({
   backup_failed: "今日の控えを作れなかった", backup_unusable: "使えない控えがある（自動では消さない）", backup_broken: "壊れて移したDBが残っている（自動では消さない）",
 }, "お知らせ（この画面が知らない種類）");
 
+/** 知らせの見出し。送れないと分かって止めたときは、「確かめられない」と言わない。 */
+export function noticeTitle(kind: string, body: unknown): string {
+  const known = typeof body === "object" && body !== null && (body as { known?: unknown }).known === true;
+  return kind === "confirm_send" && known ? "送れないものがあるので、止めた" : noticeWords(kind);
+}
+
 export const providerName = closed({ claude: "Claude", codex: "Codex", agy: "agy" }, "決まっていない");
 
 /** サーバーが書いた文の「Turn 12」と、プロバイダの名前を、画面の言い方にする。 */

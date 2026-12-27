@@ -486,7 +486,14 @@ fn a_talk_that_can_no_longer_be_sent_stops_before_the_next_turn() {
     let sent = json!(house.records.of("stdin")).to_string();
     assert!(!sent.contains("三番の依頼"), "{sent}");
     let why = "SELECT body ->> 'why' FROM notifications WHERE kind = 'confirm_send'";
-    assert!(house.one(why).contains("Turn 2"), "{}", house.one(why));
+    // 送れないと分かっていれば、「確かめられない」とは言わない
+    let said = house.one(why);
+    assert!(
+        said.contains("Turn 2") && said.contains("送れない内容"),
+        "{said}"
+    );
+    let known = "SELECT body ->> 'known' FROM notifications WHERE kind = 'confirm_send'";
+    assert_eq!(house.one(known), "1");
 
     let seen = check(&house, kind);
     assert_eq!(seen["blocked"], json!([2]), "{seen}");

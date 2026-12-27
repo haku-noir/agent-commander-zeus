@@ -289,7 +289,11 @@ fn acz_23_what_arrives_from_outside_is_checked_before_it_is_sent() {
         let denied = |provider: &str| {
             let again = crate::Again::All;
             let before = reader.before_sending(A, TurnNo(1), provider, again, None);
-            before.unwrap().unsendable.len()
+            let before = before.unwrap();
+            // 値がないものは、送れないと分かったのではなく、確かめられない
+            let known = value.is_some() && !before.unsendable.is_empty();
+            assert_eq!(before.unsendable_known, known, "{value:?} {provider}");
+            before.unsendable.len()
         };
         assert_eq!(
             (denied("claude"), denied("codex")),

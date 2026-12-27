@@ -98,7 +98,7 @@ export function SwitchDialog({ talk, same, onClose }: { talk: Talk; same: boolea
       {shown?.unconfirmed.map((one) => <p className="stop" key={one.product}>{unconfirmedWords(one)}</p>)}
       {first && shown && !shown.thread_denied && (first.blocked.length > 0 ? (
         <>
-          <p>{first.first_blocked}番から後に、{name}に送ってよいか確かめられない内容があります。</p>
+          <p>{first.first_blocked}番から後に、{name}に{first.unverified.includes(first.first_blocked!) ? "送ってよいか確かめられない" : "送れない"}内容があります。</p>
           <ul>
             {first.sources.map((one, n) => <li key={n}>{sourceWords(one)}</li>)}
           </ul>

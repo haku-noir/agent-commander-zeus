@@ -73,6 +73,8 @@ pub enum PrepareError {
     ConfirmSend {
         why: String,
         inputs: Vec<InputId>,
+        /// 確かめた値で、送れないと分かった。偽なら、確かめられない
+        known: bool,
     },
     CannotStart(String),
 }

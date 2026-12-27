@@ -511,6 +511,12 @@ fn acz_23_24_what_cannot_be_given_is_found_before_the_turn() {
             .unsendable
             .len()
     };
+    // 送れないと分かったものがあるか
+    let known = |provider: &str| {
+        let reader = Reader::open(&place.root).unwrap();
+        let before = reader.before_sending(worker, TurnNo(2), provider, Again::Changed, None);
+        before.unwrap().unsendable_known
+    };
     say(&mut writer, worker, "次");
     assert_eq!(
         held("claude"),
@@ -521,7 +527,7 @@ fn acz_23_24_what_cannot_be_given_is_found_before_the_turn() {
     assert_eq!(mail(&mut writer, 600, (lead, worker), notice), Ok(true));
     assert_eq!(held("claude"), 0);
     value(r#"{"all":"deny"}"#);
-    assert_eq!(held("claude"), 1);
+    assert_eq!((held("claude"), known("claude")), (1, true));
     value(r#"{"all":"allow","except":{"codex":"deny"}}"#);
     assert_eq!((held("claude"), held("codex")), (0, 1));
     // 読んだものの記録が足りなければ、確かめられない。送ってよいとは扱わない
@@ -534,7 +540,7 @@ fn acz_23_24_what_cannot_be_given_is_found_before_the_turn() {
     let mut unsure = letter(1, "記録の足りない連絡");
     unsure.letter.as_mut().unwrap().reads = 9;
     writer.message(send, &unsure).unwrap();
-    assert_eq!(held("claude"), 1);
+    assert_eq!((held("claude"), known("claude")), (1, false));
     // 送った後で、元の会話が厳しくなっても、渡す前に分かる
     place.raw(r#"UPDATE threads SET ai = '{"all":"deny"}' WHERE id = printf('%026d', 1)"#);
     assert_eq!(held("claude"), 2);
