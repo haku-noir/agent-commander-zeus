@@ -13,11 +13,11 @@ use std::time::Duration;
 use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Ask, ToolAct};
 use acz_rules::{OriginRefusal, ThreadId, TurnNo, proxy_origin};
-use acz_runner::{Gate, Heard, OpenAs, Ruling};
+use acz_runner::{Gate, Heard, OpenAs, Ruling, Starts};
 use acz_store::{ApprovalKind, GateFacts, Opens, Reader, TurnError, Ulid};
 use acz_tool_rules::{
     ApprovalMode, AskKind, Cwds, EvalContext, Facts, Given, Judged, McpClass, NoPushList, Origin,
-    RuleOverrides, ToolRuleEngine, Verdict, judge_ask, touched,
+    RuleOverrides, ToolRuleEngine, Verdict, judge_ask, start_of, touched,
 };
 use serde_json::Value;
 
@@ -74,13 +74,25 @@ impl Gate for RuleGate {
         self.judge(who, ask).0
     }
 
-    fn judge(&self, who: ThreadId, ask: &Ask) -> (Ruling, Opens) {
+    fn judge(&self, who: ThreadId, ask: &Ask) -> (Ruling, Opens, Option<Starts>) {
         let cwd = self.0.origin(who, ask);
-        let (inner, ask) = (self.0.clone(), ask.clone());
-        let judged = in_time(move || inner.rule(who, &ask, cwd.as_ref()));
+        let (inner, asked) = (self.0.clone(), ask.clone());
+        let judged = in_time(move || {
+            let (ruling, opens) = inner.rule(who, &asked, cwd.as_ref());
+            let starts = match ruling {
+                Ruling::AskPerson { .. } => inner.starts(who, &asked.act, cwd.as_ref()),
+                _ => None,
+            };
+            (ruling, opens, starts)
+        });
         judged.unwrap_or_else(|| {
             let why = "規則で判断できなかった";
-            (ask_person(ApprovalKind::Run, why), Opens::Unclear)
+            let unknown = !shells(&ask.act).is_empty();
+            let starts = unknown.then(|| Starts {
+                unknown,
+                ..Starts::default()
+            });
+            (ask_person(ApprovalKind::Run, why), Opens::Unclear, starts)
         })
     }
 
@@ -130,6 +142,20 @@ impl Gate for RuleGate {
     }
 }
 
+/// 問い合わせの中の、コマンドの起点。
+fn shells(act: &ToolAct) -> Vec<&ShellOrigin> {
+    match act {
+        ToolAct::Shell { cwd, .. } => vec![cwd],
+        ToolAct::Many(all) => all.iter().flat_map(shells).collect(),
+        _ => vec![],
+    }
+}
+
+/// 同じフォルダと確かめられる。確かめられなければ、違うものとして場所を出す
+fn same_place(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 impl Inner {
     /// 今の設定。作業フォルダだけは、動いているCLIのもの。応答の途中で作業場所を移っても、動いているCLIは、閉じる
     /// まで前の場所にいる。相対の場所を、新しい場所から読まないため
@@ -157,6 +183,37 @@ impl Inner {
             }
             ShellOrigin::Session | ShellOrigin::Directory(_) => None,
         }
+    }
+
+    /// コマンドが始まる場所を、画面に出すために求める。判断と同じ起点（`tracked` は [`Inner::origin`]）を使う。
+    /// 会話の今の作業場所だけなら `None`
+    fn starts(&self, who: ThreadId, act: &ToolAct, tracked: Option<&Cwds>) -> Option<Starts> {
+        let from = shells(act);
+        if from.is_empty() {
+            return None;
+        }
+        let here = locked(&self.reader).gate_facts(who).ok().flatten();
+        let (Some(here), Ok(Some(facts))) = (here, self.facts(who)) else {
+            return Some(Starts {
+                unknown: true,
+                ..Starts::default()
+            });
+        };
+        let ctx = self.context(who, &facts);
+        let mut all = Cwds::default();
+        for from in from {
+            all.merge(start_of(&ctx, tracked, from));
+        }
+        let (places, unknown) = all.shown();
+        let here = Path::new(&here.place);
+        let usual = !unknown && places.iter().all(|place| same_place(place, here));
+        (!usual).then(|| Starts {
+            places: places
+                .iter()
+                .map(|place| place.to_string_lossy().into_owned())
+                .collect(),
+            unknown,
+        })
     }
 
     fn context(&self, who: ThreadId, facts: &GateFacts) -> EvalContext {

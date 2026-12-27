@@ -22,6 +22,7 @@ mod freeze;
 mod meet;
 mod scan;
 mod send;
+mod show;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -114,6 +114,7 @@
 | `POST /api/v1/approvals/{許可}/push/allow` | `hours`、`every_thread` | pushを許す。`hours`（1、4、8）を書くと、続くpushもまとめて許す。送るのは裏で、結果は `push.send_state` に出る。`operation` は要らず、同じ許し方の送り直しは受ける |
 | `POST …/push/deny` | `text` | pushを断る。`operation` は要らない |
 | `POST …/push/seen` | `findings`（並びの番号。0から） | 見つけたものに、確かめた印を付ける。外すことはない |
+| `GET …/push/diff` | | 許す前に見る差分。調べた番号から表示のたびに作り、見つけたもののある行、名前、コミットの文を伏せる。返すのは、`total`（送るコミットの数）、`commits`（`id`、`message`、`files`）、`tags`、`more_files`、`partial`。行は `mark`（`+`、`-`、空白、`@`）、`text`、`hidden`。二進、大きいもの、会話の記録などは、行の代わりに `note`。どこにも保存しない。答えを待っていない確認には返さない |
 | `POST …/push/check` | | `send_state` が `unknown` のpushを、もう一度確かめる。送らない。仕事を返す |
 | `GET /api/v1/push-grants` | `ended`、`limit` | 効いているまとめての許しと、それで送ったもの。`ended` なら、終わったものも |
 | `POST /api/v1/push-grants/{許し}/renew` | `hours`、`every_thread` | 時間を選び直すか、どの会話にも広げる。新しい許しに替わる |

@@ -222,7 +222,7 @@ fn file(facts: &Facts<'_>, op: FileOp, path: &str) -> Decision {
 /// 3製品の公開操作だけのコマンドなら、真と一緒に返す。
 fn shell(facts: &Facts<'_>, command: &str, shell: Shell, from: &ShellOrigin) -> (bool, Decision) {
     let ctx = facts.overrides.apply_to_context(facts.ctx);
-    let cwd = start_of(facts, &ctx, from);
+    let cwd = start_of(&ctx, facts.cwd, from);
     let given = facts.ctx.given.as_ref();
     let dialect = dialect_of(shell);
     let products = given.and_then(|given| products::only_products(given, command, dialect));
@@ -286,10 +286,10 @@ fn touches(ctx: &EvalContext, cwd: Option<&Cwds>, act: &ToolAct, raw: &str) -> b
     decision.has_rule(rule::DATA_ACCESS) || decision.has_rule(rule::GUARDED_UNCLEAR)
 }
 
-/// コマンドが始まる場所。
-fn start_of(facts: &Facts<'_>, ctx: &EvalContext, from: &ShellOrigin) -> Cwds {
+/// コマンドが始まる場所。`tracked` は、追っている現在地（[`Facts::cwd`]）。
+pub fn start_of(ctx: &EvalContext, tracked: Option<&Cwds>, from: &ShellOrigin) -> Cwds {
     let start = || Cwds::start(ctx.worktree_root.clone());
-    match (from, facts.cwd) {
+    match (from, tracked) {
         (ShellOrigin::Directory(path), _) => Cwds::from_directory(ctx, path),
         (_, Some(tracked)) => tracked.clone(),
         (ShellOrigin::Session, None) => start(),

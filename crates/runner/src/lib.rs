@@ -20,7 +20,7 @@ mod shared;
 mod waits;
 
 pub use erase::{Cleared, Memory};
-pub use gate::{AskAlways, Gate, Heard, Ruling};
+pub use gate::{AskAlways, Gate, Heard, Ruling, Starts};
 pub use linked::{Kept, LinkState, Linked};
 pub use news::News;
 pub use orders::{NotClosed, NotSteered, Request, Steered};

@@ -35,10 +35,28 @@ export async function ask<T>(method: string, path: string, body?: object, stop?:
     throw new Silent("サーバーの返事がない");
   }
   if (answer.ok) return said as T;
+  throw unfit(answer.status, said, key);
+}
+
+function unfit(status: number, said: { error?: string; message?: string; needs?: string[] }, key: string | null): Error {
   // ほかのタブが新しい鍵を置いていれば、それは残す
-  if (answer.status === 401 && key && localStorage.getItem(KEY) === key) localStorage.removeItem(KEY);
-  if (answer.status >= 500) throw new Silent(said.message ?? "サーバーの中で誤りが起きた");
-  throw new Refused(said.error ?? "", said.message ?? `断られた（${said.error}）`, said.needs);
+  if (status === 401 && key && localStorage.getItem(KEY) === key) localStorage.removeItem(KEY);
+  if (status >= 500) return new Silent(said.message ?? "サーバーの中で誤りが起きた");
+  return new Refused(said.error ?? "", said.message ?? `断られた（${said.error}）`, said.needs);
+}
+
+/** 中身そのものを、送るか受ける。大きいので、電話からでも終わるように長く待つ。 */
+export async function transfer(method: string, path: string, body?: Blob): Promise<Response> {
+  const key = localStorage.getItem(KEY);
+  const headers: Record<string, string> = key ? { Authorization: `Bearer ${key}` } : {};
+  let answer: Response;
+  try {
+    answer = await fetch(path, { method, headers, body, signal: AbortSignal.timeout(600_000), cache: "no-store", redirect: "error" });
+  } catch {
+    throw new Silent("サーバーの返事がない");
+  }
+  if (answer.ok) return answer;
+  throw unfit(answer.status, await answer.json().catch(() => ({})), key);
 }
 
 /** リンクの符号を取り出し、すぐアドレス欄と履歴から消す。 */

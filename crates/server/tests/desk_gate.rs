@@ -7,7 +7,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use acz_provider_traits::ShellOrigin;
-use acz_provider_traits::link::{Shell, ToolAct};
+use acz_provider_traits::link::{Permission, Shell, ToolAct};
 use acz_rules::{ThreadId, TurnNo};
 use acz_store::ApprovalKind::{External, Run, Tool};
 use acz_store::{DataRoot, GivenItem, How, Reader, Records, Ulid, stage_attachment};
@@ -581,4 +581,62 @@ fn a_fork_reads_the_files_of_the_copied_turns() {
     assert_eq!(desk.rule(&write(&file)), Deny);
     // 写さなかったものは、分岐先でも読めない
     assert_eq!(desk.rule(&read(&unsent)), Deny);
+}
+
+/// 尋ねるときは、コマンドが会話の作業場所のほかで始まることを、画面に出せる形で返す。起点は、判断と同じもの
+#[test]
+fn a_command_that_starts_elsewhere_says_where() {
+    let desk = Desk::new();
+    let run = |cwd: ShellOrigin| ToolAct::Shell {
+        command: "npm publish".into(),
+        shell: Shell::Posix,
+        cwd,
+    };
+    let src = ShellOrigin::Directory(shown(&desk.work.join("src")));
+    assert_eq!(desk.starts(&run(ShellOrigin::Session)), None);
+    let same = ShellOrigin::Directory(shown(&desk.work));
+    assert_eq!(desk.starts(&run(same)), None);
+    let away = desk.starts(&run(src)).unwrap();
+    assert!(!away.unknown);
+    assert_eq!(away.places.len(), 1);
+    assert!(Path::new(&away.places[0]).ends_with("src"), "{away:?}");
+    let lost = desk.starts(&run(ShellOrigin::Unknown)).unwrap();
+    assert!(lost.unknown, "{lost:?}");
+    // コマンドでないものには、ない
+    assert_eq!(desk.starts(&read(&desk.work.join("src"))), None);
+}
+
+/// Claude Codeは場所を伝えないので、追った現在地を出す。続きから開いた直後は、分からない
+#[test]
+fn the_followed_place_is_told_and_a_resumed_talk_does_not_know() {
+    let desk = Desk::new();
+    let tracked = || ToolAct::Shell {
+        command: "npm publish".into(),
+        shell: Shell::Posix,
+        cwd: ShellOrigin::Tracked { call_id: None },
+    };
+    desk.open(false);
+    // 尋ねる前に、呼び出しが会話に出る。その呼び出しが始まる場所を出す
+    let ask = || {
+        let input = serde_json::json!({ "command": "npm publish" });
+        desk.call("c", input, tracked());
+        let told = desk.starts(&tracked());
+        desk.result("c", Some(false), Permission::Allowed);
+        told
+    };
+    assert_eq!(ask(), None);
+    std::fs::create_dir_all(desk.work.join("src")).unwrap();
+    let moved = ToolAct::Shell {
+        command: "cd src".into(),
+        shell: Shell::Posix,
+        cwd: ShellOrigin::Tracked { call_id: None },
+    };
+    desk.call("m", serde_json::json!({ "command": "cd src" }), moved);
+    desk.result("m", Some(false), Permission::Allowed);
+    let now = ask().unwrap();
+    assert!(Path::new(&now.places[0]).ends_with("src"), "{now:?}");
+
+    desk.open(true);
+    let resumed = desk.starts(&tracked()).unwrap();
+    assert!(resumed.unknown, "{resumed:?}");
 }

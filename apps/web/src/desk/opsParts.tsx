@@ -13,6 +13,8 @@ export type Asked = { thread: string } & (
   | { what: "carry" | "made"; next?: string }
   | { what: "rewind" | "fork"; turn: number }
   | { what: "resume"; reason: string; peer: string | null }
+  /** 続きのある会話で、書いた入力を送る前。`go` は、入力欄の送る操作 */
+  | { what: "send"; text: string; files: string[]; now: boolean; go: () => void }
 );
 
 let asked: Asked | null = null;

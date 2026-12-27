@@ -27,7 +27,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use cwd::{Cwds, ShellTransition, shell_after};
-pub use judge::{AskKind, Facts, Judged, McpClass, Origin, judge, judge_ask, mcp_key, touched};
+pub use judge::{
+    AskKind, Facts, Judged, McpClass, Origin, judge, judge_ask, mcp_key, start_of, touched,
+};
 pub use mode::{AUTO_RULES, ApprovalMode, verdict_under};
 pub use overrides::{OverrideError, PathOverride, RuleOverrides, ShellOverride};
 pub use paths::{FsPathResolver, PathResolver};

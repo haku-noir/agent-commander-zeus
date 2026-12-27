@@ -1052,6 +1052,7 @@ impl CodexReader {
         let item_id = text_of(&params, "itemId").unwrap_or_default();
         let known = self.items.get(&Self::item_key(&params, &item_id));
         let given = !params["additionalPermissions"].is_null();
+        let mut written = None;
         let (tool, act, call_id, door) = match method {
             "item/commandExecution/requestApproval" => {
                 let cwd = match params["cwd"].is_null() {
@@ -1076,6 +1077,10 @@ impl CodexReader {
                     true => known.map_or(ToolAct::Unknown, act_of),
                     false => ToolAct::Unknown,
                 };
+                if act != ToolAct::Unknown {
+                    // 求めには、書く中身がない。画面の「元の中身」で読めるように、項目の変更を足す
+                    written = known.map(|item| item["changes"].clone());
+                }
                 let door = Door::Decision(id.clone());
                 ("apply_patch".to_string(), act, item_id, door)
             }
@@ -1097,6 +1102,10 @@ impl CodexReader {
             _ => return self.decline(&id, method, &params, out),
         };
         let reason = text_of(&params, "reason").filter(|text| !text.is_empty());
+        let mut raw = params.clone();
+        if let Some(changes) = written {
+            raw["changes"] = changes;
+        }
         let ask = Ask {
             id: AskId(id.to_string()),
             of: self.owner(&params).0.filter(|_| self.turn.is_some()),
@@ -1106,7 +1115,7 @@ impl CodexReader {
             outside: (method == "item/commandExecution/requestApproval")
                 .then_some(reason)
                 .flatten(),
-            raw: params.clone(),
+            raw,
         };
         let question = Question {
             id: ask.id.clone(),

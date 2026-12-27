@@ -1,6 +1,6 @@
 // 会話そのものを変える操作。新しい会話で続ける、担当を替える、保管する、残った入力を送る。どれも、行う前に、起きることを
 // 数と名前で出す。開いている窓の置き場、続きの会話の知らせ、保管した会話の並びも、ここにある。
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { Refused, change } from "./api.ts";
 import { CloseDialog } from "./Dialogs.tsx";
@@ -49,6 +49,7 @@ export function TalkDialogs({ talk }: { talk: Talk }) {
     case "rewind": return <RewindDialog talk={talk} to={asked.turn} onClose={close} />;
     case "fork": return <ForkDialog talk={talk} at={asked.turn} onClose={close} />;
     case "resume": return <ResumeDialog talk={talk} reason={asked.reason} peer={asked.peer} onClose={close} />;
+    case "send": return <SendDialog talk={talk} {...asked} onClose={close} />;
     case "carry":
     case "made": return <CarryDialog talk={talk} made={asked.what === "made"} next={asked.next} onClose={close} />;
   }
@@ -189,8 +190,8 @@ function SucceedDialog({ talk, keep, onClose }: { talk: Talk; keep: boolean; onC
   );
 }
 
-/** 残った入力の、本文と添付の名前 */
-function Quoted({ input }: { input: Input }) {
+/** 入力の、本文と添付の名前 */
+function Quoted({ input }: { input: { body: Input["body"]; attachments?: { name: string }[] } }) {
   const files = input.attachments?.map((one) => one.name) ?? [];
   return (
     <span className="op-quote">
@@ -264,23 +265,47 @@ function CarryDialog({ talk, made, next, onClose }: { talk: Talk; made: boolean;
   );
 }
 
-/** 続きのある会話を再開する前に、この会話で送られるものを示す。 */
+/** 続きのある会話で、残った利用者の入力が送られる前の窓。何が送られるかを示し、続きの会話へ送る道も出す。 */
+function HereDialog({ talk, title, onClose, said, ok, says, children }: {
+  talk: Talk; title: string; onClose: () => void; said?: ReactNode; ok: ReactNode; says: (count: number) => string; children?: ReactNode;
+}) {
+  const all = staying(useView().turns);
+  return (
+    <OpDialog title={title} onClose={onClose} said={said} ok={ok}
+      more={all.length > 0 && <button onClick={() => openOp({ thread: talk.id, what: "carry" })}>続きの会話に送る…</button>}>
+      <p>この会話には、続きの会話があります。{says(all.length)}</p>
+      <Part title="この会話で送られる入力" all={all.map((one) => <Quoted input={one} />)} />
+      {children}
+    </OpDialog>
+  );
+}
+
 function ResumeDialog({ talk, reason, peer, onClose }: { talk: Talk; reason: string; peer: string | null; onClose: () => void }) {
-  const { turns, server } = useView();
+  const { server } = useView();
   const { busy, act, said } = useOp();
-  const all = staying(turns);
   const seat = !server?.connected.wmh ? "" : talk.actor ? `（担当：${talk.actor.name ?? "名前は取得できない"}）` : "（担当なし）";
   const release = () => act(async () => {
     await change("POST", `/api/v1/threads/${talk.id}/release`, { reason, peer });
     onClose();
   });
   return (
-    <OpDialog title="前の会話を再開しますか" onClose={onClose} said={said}
-      more={all.length > 0 && <button onClick={() => openOp({ thread: talk.id, what: "carry" })}>続きの会話に送る…</button>}
-      ok={<button className="main" disabled={busy} onClick={release}>再開して、ここで送る</button>}>
-      <p>この会話には、続きの会話があります。再開すると、残った利用者の入力{all.length}件が、この会話{seat}で送られます。</p>
-      <Part title="この会話で送られる入力" all={all.map((one) => <Quoted input={one} />)} />
-    </OpDialog>
+    <HereDialog talk={talk} title="前の会話を再開しますか" onClose={onClose} said={said}
+      ok={<button className="main" disabled={busy} onClick={release}>再開して、ここで送る</button>}
+      says={(count) => `再開すると、残った利用者の入力${count}件が、この会話${seat}で送られます。`} />
+  );
+}
+
+/** 書いた入力を送る前。「やめる」では、書いた文は入力欄に残る。 */
+function SendDialog({ talk, text, files, now, go, onClose }: {
+  talk: Talk; text: string; files: string[]; now: boolean; go: () => void; onClose: () => void;
+}) {
+  return (
+    <HereDialog talk={talk} title="この会話に送りますか" onClose={onClose}
+      ok={<button className="main" onClick={() => (onClose(), go())}>ここで送る</button>}
+      // 差し込みは今の応答に渡るので、「先に」とは言わない
+      says={(count) => `残っている入力${count}件も、${now ? "" : "先に"}この会話で送られます。`}>
+      <Part title="今書いた文" all={[<Quoted input={{ body: text, attachments: files.map((name) => ({ name })) }} />]} />
+    </HereDialog>
   );
 }
 

@@ -1,0 +1,12 @@
+/* 入力に添えるファイルと、送った入力の添付。 */
+.attach { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-height: 22dvh; overflow: auto; }
+.chips, .attached { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px 0 8px; max-width: 100%; }
+.chips .name, .attached .name { overflow-wrap: anywhere; }
+.attached { margin: 4px 0; }
+.attached li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+button.thumb { padding: 2px; margin: 0; }
+.thumb img { display: block; max-width: min(200px, 60vw); max-height: 140px; }
+dialog.large { width: auto; max-width: min(95vw, 1100px); text-align: center; }
+dialog.large img { max-width: 100%; max-height: 80dvh; }
+.dropping { outline: 2px dashed var(--you); outline-offset: -4px; }

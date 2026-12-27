@@ -1,17 +1,20 @@
 // 許可と問いの欄、pushの確認、まとめての許し。
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
 
 import { ask, change, settle } from "./api.ts";
 import { useView } from "./live.ts";
 import { Fold, Pick, useAct } from "./parts.tsx";
-import { clip, lines, type Step, steps, visible } from "./permit.ts";
+import { clip, lines, startsAt, type Step, steps, visible } from "./permit.ts";
 import { Audience, Works } from "./Places.tsx";
+import { PushDiff, usePushDiff } from "./PushDiff.tsx";
 import { Lingering, useArmed } from "./steady.tsx";
 import type { Approval, Grant } from "./types.ts";
 import { approvalWords, audienceWords, findingWords, json, kindWords, nameOf, sendWords, stepWords, time } from "./words.ts";
 import { isOpen, oldest } from "./yours.ts";
 
-export const Permit = ({ permit }: { permit: Approval }) => (permit.kind === "ask" ? <Question permit={permit} /> : <Confirm permit={permit} />);
+/** `head` は、欄の中の一番上に出す。 */
+export const Permit = ({ permit, head }: { permit: Approval; head?: ReactNode }) =>
+  permit.kind === "ask" ? <Question permit={permit} head={head} /> : <Confirm permit={permit} head={head} />;
 
 /** 開いた会話の、答えを待っている許可。答えた欄は、結果を出して少し残す。 */
 export function TalkPermits({ talk }: { talk: string }) {
@@ -28,7 +31,7 @@ export function TalkPermits({ talk }: { talk: string }) {
 const once = (event: KeyboardEvent) => event.repeat && event.key === "Enter" && event.preventDefault();
 
 /** `acz ask` の問い。答えは、尋ねた会話の次の入力になる。 */
-function Question({ permit: { id, state, answer, subject } }: { permit: Approval }) {
+function Question({ permit: { id, state, answer, subject }, head }: { permit: Approval; head?: ReactNode }) {
   const [text, setText] = useState("");
   const { busy, act, said } = useAct();
   const armed = useArmed();
@@ -37,6 +40,7 @@ function Question({ permit: { id, state, answer, subject } }: { permit: Approval
   const reply = (words: string) => act(() => settle(`${at}/reply`, { text: words }));
   return (
     <div className="card permit" aria-label="問い" role="group" onKeyDown={once}>
+      {head}
       <b>エージェントからの問い</b>
       <pre>{subject.question}</pre>
       {state === "waiting" ? (
@@ -54,7 +58,7 @@ function Question({ permit: { id, state, answer, subject } }: { permit: Approval
   );
 }
 
-function Confirm({ permit }: { permit: Approval }) {
+function Confirm({ permit, head }: { permit: Approval; head?: ReactNode }) {
   const [text, setText] = useState("");
   // 長くて省いたものは、全部を出すまで許せない
   const [whole, setWhole] = useState(false);
@@ -68,6 +72,7 @@ function Confirm({ permit }: { permit: Approval }) {
   const deny = () => act(() => (push ? settle(`${at}/push/deny`, { text }) : settle(`${at}/answer`, { allow: false, text })));
   return (
     <div className="card permit" aria-label={`${kindWords(permit.kind)}の確認`} role="group" onKeyDown={once}>
+      {head}
       <b>{kindWords(permit.kind)}　{subject.tool && visible(subject.tool)}</b>
       {push ? <Push permit={permit} off={off} /> : <Act permit={permit} todo={todo} whole={whole} onWhole={() => setWhole(true)} />}
       {state === "waiting" ? (
@@ -88,6 +93,7 @@ function Confirm({ permit }: { permit: Approval }) {
 function Act({ permit: { thread, subject }, todo, whole, onWhole }: { permit: Approval; todo: Step[]; whole: boolean; onWhole: () => void }) {
   const { talks, places } = useView();
   const place = places.find((one) => one.id === talks.find((talk) => talk.id === thread)?.workspace);
+  const from = startsAt(subject.from);
   return (
     <>
       {todo.map((step, n) => {
@@ -102,6 +108,7 @@ function Act({ permit: { thread, subject }, todo, whole, onWhole }: { permit: Ap
         );
       })}
       <p className="muted">会話の作業場所：{place ? `${place.name}（${place.path}）` : "取得できない"}</p>
+      {from && <p className="warn">{from}</p>}
       {subject.reasons?.map((one) => <p className="muted" key={one}>確認するわけ：{one}</p>)}
       {subject.outside != null && <p className="warn">囲いの外で動かそうとしている。エージェントが書いたわけ：{visible(json(subject.outside))}</p>}
       <Fold title="届いたままの中身" open={todo.some((step) => !step.sure)}>{visible(json(subject.raw))}</Fold>
@@ -119,6 +126,7 @@ function Push({ permit: { id, state, subject, push }, off }: { permit: Approval;
   const [hours, setHours] = useState(0);
   const [every, setEvery] = useState(false);
   const { busy, act, said } = useAct();
+  const read = usePushDiff(id, state === "waiting");
   if (!push) return null;
   const at = `/api/v1/approvals/${id}/push`;
   const repository = repositories.find((one) => one.id === push.repository);
@@ -133,7 +141,8 @@ function Push({ permit: { id, state, subject, push }, off }: { permit: Approval;
         {findingWords(one.kind)}：{visible(one.place)}{one.seen && "（確かめた）"}
       </label>
     ));
-  const commits = push.commits?.length ?? 0;
+  // `push.commits` は、ブランチの先の番号だけ。件数は、差分を作るときに数える
+  const commits = read.diff ? `コミット${read.diff.total}件` : "コミット";
   const lost = subject.refs?.filter((ref) => ref.step === "forced" || ref.step === "delete") ?? [];
   return (
     <>
@@ -141,7 +150,7 @@ function Push({ permit: { id, state, subject, push }, off }: { permit: Approval;
       {subject.first_host && <p className="warn">初めてのホストです。送り先の今の番号は、まだ確かめていません。</p>}
       {subject.by_hook && <p className="muted">Gitのフックで受けたpush。</p>}
       {subject.refs?.map((ref) => <p key={ref.name}>{visible(ref.name)}：{stepWords(ref.step)}　{ref.before?.slice(0, 10) ?? "なし"} → {ref.after?.slice(0, 10) ?? "なし"}</p>)}
-      <Fold title={`送るコミット　${push.commits?.length ?? 0}件`}>{push.commits?.join("\n")}</Fold>
+      {state === "waiting" && <PushDiff {...read} />}
       {!push.findings && <p className="warn">調べています。終わるまで許せません。</p>}
       {push.findings && !push.findings.some((one) => scanned(one.kind)) && <p>見つけたものはありません。</p>}
       {push.findings?.some((one) => scanned(one.kind)) && <><p><b>見つけたもの</b></p>{found(false)}</>}
@@ -151,7 +160,7 @@ function Push({ permit: { id, state, subject, push }, off }: { permit: Approval;
           {push.findings?.some((one) => !one.seen) && <button disabled={busy || !marked.length} onClick={() => act(async () => (await settle(`${at}/seen`, { findings: marked }), setMarked([])))}>選んだものに、確かめた印を付ける</button>}
           {repository && <Audience repository={repository} />}
           <p className={lost.length ? "warn" : undefined}>
-            許すと、コミット{commits}件を {visible(push.remote)} の {subject.refs?.map((ref) => branch(ref.name)).join("、")} に送る。
+            許すと、{commits}を {visible(push.remote)} の {subject.refs?.map((ref) => branch(ref.name)).join("、")} に送る。
             {lost.length > 0 && `${lost.map((ref) => `${branch(ref.name)}は${stepWords(ref.step)}`).join("、")}。`}
             送ったものは取り消せない。
           </p>
@@ -224,7 +233,7 @@ function Sent({ approval, at, send_state }: Grant["pushes"][number]) {
         time(at),
         one ? nameOf(talks.find((talk) => talk.id === one.thread)) : "会話は取得できない",
         sendWords(send_state ?? ""),
-        commits ? `コミット${commits.length}件（${commits.map((commit) => commit.slice(0, 8)).join(" ")}）` : "コミットは取得できない",
+        commits ? `送った先の番号 ${commits.map((commit) => commit.slice(0, 8)).join(" ")}` : "番号は取得できない",
         `検査で見つけたもの：${found === undefined ? "取得できない" : found ? `${found}件` : "なし"}`,
       ].join("　")}
     </p>

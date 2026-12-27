@@ -278,7 +278,7 @@ impl<B: Books> Inner<B> {
 
 impl<B: Books> Inner<B> {
     /// 前に送って、届いたと分かっている番号。
-    fn sent_to(&self, to: &Destination) -> Result<Vec<Oid>, Refused> {
+    pub fn sent_to(&self, to: &Destination) -> Result<Vec<Oid>, Refused> {
         let sent = self.books(|w| w.sent_pushes())?.into_iter();
         let sent = sent.filter(|(remote, _)| remote == to.url());
         let sent = sent.flat_map(|(_, commits)| commits);

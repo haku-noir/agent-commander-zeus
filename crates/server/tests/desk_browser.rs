@@ -38,6 +38,8 @@ fn assert_clean(house: &House, edge: &Edge) {
     let own = [
         format!("\"http://127.0.0.1:{}/", house.port()),
         format!("\"ws://127.0.0.1:{}/", house.port()),
+        // 鍵を付けて取った添付を、この画面の中で示す
+        format!("\"blob:http://127.0.0.1:{}/", house.port()),
     ];
     let out = edge
         .called
@@ -196,6 +198,12 @@ fn a_push_and_a_freeze_are_decided_on_the_screen() {
 
     edge.press("あなたの番");
     edge.see("絶対パス：b.txt:1");
+    // 件数は、ブランチの数ではなく、送るコミットの数。差分は、見つけたもののある行を伏せる
+    let sent = git(&house.at("work"), &["rev-list", "--count", "main"]);
+    assert_ne!(sent.trim(), "1");
+    edge.see(&format!("許すと、コミット{}件を", sent.trim()));
+    edge.eval("document.querySelectorAll('details.diff, details.diff details').forEach((one) => one.open = true)");
+    edge.see("［伏せた行］");
     assert!(!edge.shown().contains("someone"));
     edge.press("1回だけ許して送る");
     edge.see("先に、リポジトリの公開の区分を決める");
@@ -747,6 +755,33 @@ fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
     closed(&mut edge);
     assert_eq!(house.arrivals("次の依頼"), 0);
 
+    // 新しく書いて送るときも、残った入力が先に送られると示す。初めの焦点は「やめる」で、書いた文は残る
+    edge.fill("入力", "もう一つの依頼");
+    edge.press("送る");
+    asked(&mut edge);
+    edge.see("残っている入力1件も、先にこの会話で送られます");
+    edge.wait("[...document.querySelectorAll('dialog .op-quote')].map((one) => one.textContent).join() === '次の依頼,もう一つの依頼'");
+    edge.wait("document.activeElement.textContent === 'やめる'");
+    edge.press("やめる");
+    closed(&mut edge);
+    edge.wait("document.querySelector('.compose textarea').value === 'もう一つの依頼'");
+    assert_eq!(
+        house.one("SELECT count(*) FROM turn_inputs WHERE body = 'もう一つの依頼'"),
+        "0"
+    );
+    // 続きの会話に送る方を選んでも、書いた文は、この会話の入力欄に残る
+    edge.press("送る");
+    asked(&mut edge);
+    edge.press("続きの会話に送る…");
+    edge.see("残った入力を、続きの会話に送りますか");
+    edge.press("やめる");
+    closed(&mut edge);
+    // 別の会話に移って戻っても、書きかけは残る
+    edge.press("続きの会話を開く");
+    edge.wait("document.querySelector('.compose textarea')?.value === ''");
+    edge.press("一番");
+    edge.wait("document.querySelector('.compose textarea')?.value === 'もう一つの依頼'");
+
     // 前の会話の方が厳しくなっていれば、続きの会話を同じだけ厳しくしてから送る
     let strict = json!({ "all": "allow", "except": { "codex": "deny", "agy": "deny" } });
     let seen = json!({ "all": "allow", "except": { "codex": "deny" } });
@@ -1092,5 +1127,45 @@ fn acz_27_guard_settings_are_loosened_only_after_a_look() {
     edge.press("今すぐ控えを取る");
     edge.miss("まだない");
     edge.see("最後に作れた時刻");
+    assert_clean(&house, &edge);
+}
+
+/// 落としたファイルは、上げて札になり、送ると、画像が画面に出る。上げないものは、わけを出す
+#[test]
+fn a_file_is_attached_sent_and_shown() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let script = kind
+        .begin(Script::new().with(launch(1)))
+        .with(text("見ました"))
+        .then("complete");
+    let mut house = House::with(kind, &script, "");
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    enter(&house, &mut edge);
+    edge.press("会話");
+    edge.press("題のない会話");
+    edge.see("ファイルを添える");
+    // 1点の画像と、空のファイルを、入力欄に落とす
+    edge.eval(
+        "(() => { const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+           const files = new DataTransfer();
+           files.items.add(new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], 'pic.png'));
+           files.items.add(new File([], 'empty.txt'));
+           document.querySelector('footer.compose').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: files })); })()",
+    );
+    edge.see("empty.txtは添えなかった：空のファイルは添えられない");
+    edge.see("pic.png");
+    edge.miss("上げている");
+    say(&mut edge, "この画像");
+    edge.see("見ました");
+    edge.wait("document.querySelectorAll('.chips li').length === 0");
+    // 鍵を付けて取った中身が、画面の決まりに止められずに、絵になる
+    edge.wait(
+        "[...document.querySelectorAll('.attached img')].some((one) => one.complete && one.naturalWidth > 0)",
+    );
+    house.settle();
     assert_clean(&house, &edge);
 }

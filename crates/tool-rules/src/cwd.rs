@@ -103,6 +103,14 @@ impl Cwds {
         }
     }
 
+    /// 人に示す形。分かっている現在地と、ほかの場所もあり得るか。
+    pub fn shown(&self) -> (Vec<&std::path::Path>, bool) {
+        let unknown = self.replaced_cd || self.paths.is_empty() || self.unknown();
+        let mut places: Vec<_> = self.known().collect();
+        places.dedup();
+        (places, unknown)
+    }
+
     /// 不明な経路も含めて保持している候補数。
     pub fn candidate_count(&self) -> usize {
         self.paths.len()

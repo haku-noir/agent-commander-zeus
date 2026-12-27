@@ -7,6 +7,7 @@ import { Detail } from "./Detail.tsx";
 import { useView } from "./live.ts";
 import { joined, same } from "./merge.ts";
 import { Fold, Mark, useAct } from "./parts.tsx";
+import { Attached } from "./Attached.tsx";
 import type { Event, Input, Talk, Turn } from "./types.ts";
 import { ABOUT_A_LETTER, clock, inputWords, json, nameOf, toolWords, turnWords, whyWords } from "./words.ts";
 
@@ -66,6 +67,7 @@ function Said({ talk, input }: { talk: string; input: Input }) {
     <div className={input.kind === "user" ? "mine" : "added"}>
       <p className="who">{who}</p>
       <pre>{input.body}</pre>
+      {!!input.attachments?.length && <Attached files={input.attachments} />}
     </div>
   );
 }

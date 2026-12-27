@@ -48,10 +48,12 @@ dependencies = [
 name = "acz-guard"
 version = "0.1.0"
 dependencies = [
+ "acz-rules",
  "acz-workspace-git",
  "proptest",
  "regex",
  "repo-guard",
+ "serde",
  "tempfile",
 ]
 

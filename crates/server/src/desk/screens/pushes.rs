@@ -25,6 +25,7 @@ pub(super) fn router() -> Router<Hub> {
         .route(&push("deny"), post(deny))
         .route(&push("seen"), post(seen))
         .route(&push("check"), post(check))
+        .route(&push("diff"), get(diff))
         .route("/api/v1/push-grants", get(grants))
         .route("/api/v1/push-grants/{grant}/renew", post(renew))
         .route("/api/v1/push-grants/{grant}/revoke", post(revoke))
@@ -121,6 +122,31 @@ async fn allow(
             }
         }
         Ok(Json(Told::new(row, again)))
+    };
+    blocking(work).await?
+}
+
+#[derive(Serialize)]
+struct Difference {
+    #[serde(flatten)]
+    shown: acz_guard::Shown,
+    /// 送り先に尋ねられず、送り先にあるコミットも混じり得る。
+    partial: bool,
+}
+
+/// 許す前に見る差分。見つけたもののある行は伏せる。表示のたびにコミットから作り、どこにも残さない。
+async fn diff(screen: Screen, Path(approval): Path<String>) -> Result<Json<Difference>, Refused> {
+    let broker = broker(&screen).await?;
+    let work = move || {
+        let (_, row) = push(&screen, &approval)?;
+        if row.state != "waiting" {
+            return Err(Refused::blocked(DECIDED));
+        }
+        let remote = row.push.map(|push| push.remote).unwrap_or_default();
+        let made = broker.diff(&remote, &row.subject);
+        let (shown, partial) =
+            made.map_err(|why| Refused::blocked(format!("差分を出せない。{why}")))?;
+        Ok(Json(Difference { shown, partial }))
     };
     blocking(work).await?
 }

@@ -26,7 +26,8 @@ export interface TurnDetail {
   usage: { provider: string; model: string | null; input: number | null; cached: number | null; output: number | null }[];
 }
 
-export interface Input { id: string; kind: string; body: string | null; from_thread: string | null; steer: string | null; withdrawn: boolean; at: string; answers_ask?: boolean; attachments?: { name: string }[] }
+export interface Input { id: string; kind: string; body: string | null; from_thread: string | null; steer: string | null; withdrawn: boolean; at: string; answers_ask?: boolean; attachments?: Attachment[] }
+export interface Attachment { id: string; name: string; media_type: string; bytes: number }
 
 export interface Turn {
   number: number; state: string; why: string | null; preparing: boolean; undone: boolean; end_note: string | null;
@@ -48,6 +49,7 @@ export interface Approval {
   subject: {
     tool?: string; act?: unknown; outside?: unknown; reasons?: string[]; raw?: unknown; refs?: Ref[]; first_host?: boolean; by_hook?: boolean;
     question?: string; choices?: string[];
+    from?: { places: string[]; unknown: boolean };
   };
   push: {
     repository: string; remote: string; commits: string[] | null; findings: Finding[] | null;
