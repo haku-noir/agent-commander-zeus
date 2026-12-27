@@ -11,16 +11,17 @@ const WHY: Record<string, string> = {
 };
 
 export function PassNames({ server }: { server: Server }) {
-  const [asked, setAsked] = useState<{ name: string; why: string } | null>(null);
+  /** `seen` は、窓を開いたときに見ていた名前 */
+  const [asked, setAsked] = useState<{ name: string; why: string; seen: string[] } | null>(null);
   const { busy, act, said } = useOp();
-  const pass = (pass_names: string[]) => change("PATCH", "/api/v1/settings", { pass_names });
+  const pass = (seen: string[], pass_names: string[]) => change("PATCH", "/api/v1/settings", { pass_names, seen: { pass_names: seen } });
   return (
     <>
       <h2>渡してよい鍵</h2>
       <p>エージェントには、決めた環境変数だけを渡します。足した名前は、鍵でも渡します。</p>
       {server.pass_names.map((name) => (
         <p key={name} role="group" aria-label={name}>
-          {name}（足して渡している） <button disabled={busy} onClick={() => act(() => pass(server.pass_names.filter((one) => one !== name)))}>渡すのをやめる</button>
+          {name}（足して渡している） <button disabled={busy} onClick={() => act(() => pass(server.pass_names, server.pass_names.filter((one) => one !== name)))}>渡すのをやめる</button>
         </p>
       ))}
       {said}
@@ -28,12 +29,12 @@ export function PassNames({ server }: { server: Server }) {
         <summary>エージェントに渡していない環境変数　{server.withheld.length}件</summary>
         {server.withheld.map(({ name, why }) => (
           <p className="muted" key={name} role="group" aria-label={name}>
-            {name}（{WHY[why] ?? why}） {why !== "ours" && why !== "unreadable" && <button onClick={() => setAsked({ name, why })}>渡す…</button>}
+            {name}（{WHY[why] ?? why}） {why !== "ours" && why !== "unreadable" && <button onClick={() => setAsked({ name, why, seen: server.pass_names })}>渡す…</button>}
           </p>
         ))}
       </details>
       {asked && (
-        <Confirm title="環境変数を渡す" ok="この名前を渡す" onClose={() => setAsked(null)} onOk={() => pass([...server.pass_names, asked.name])}>
+        <Confirm title="環境変数を渡す" ok="この名前を渡す" onClose={() => setAsked(null)} onOk={() => pass(asked.seen, [...asked.seen, asked.name])}>
           <p>エージェントが「{asked.name}」の値を読めるようになります。値は、プロバイダへ送られることがあります。次に会話を開くときから効きます。</p>
           {asked.why !== "not_listed" && <p className="bad">{WHY[asked.why]}ので、渡していなかったものです。</p>}
         </Confirm>

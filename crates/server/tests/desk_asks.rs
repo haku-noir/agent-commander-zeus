@@ -64,7 +64,9 @@ fn acz_50_an_answer_arrives_once_with_the_next_input() {
         let script = kind.begin(script).with(notify).then("complete");
         let house = House::new(kind, &idle(kind, script));
         let _live = house.start();
-        let mode = json!({ "operation": new_operation(), "approval_mode": "full_access" });
+        let seen = json!({ "approval_mode": "default" });
+        let mode =
+            json!({ "operation": new_operation(), "approval_mode": "full_access", "seen": seen });
         assert_eq!(house.change("PATCH", "/api/v1/settings", &mode).status, 200);
         house.say("始めて");
         house.until(STATES, "completed");

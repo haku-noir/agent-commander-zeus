@@ -17,11 +17,14 @@ const MODES = ["request_review", "default", "auto", "turbo", "full_access"];
 export function Settings() {
   const { server } = useView();
   const { busy, act, said } = useAct();
-  /** 確認が減る向きは、窓で確かめる */
-  const [asked, setAsked] = useState("");
+  /** 確認が減る向きは、窓で確かめる。`from` は、開いたときに見ていた値 */
+  const [asked, setAsked] = useState<{ from: string; to: string } | null>(null);
   if (!server) return <p className="empty">取得できていません。</p>;
   const save = (body: object) => act(() => change("PATCH", "/api/v1/settings", body));
-  const pick = (mode: string) => (MODES.indexOf(mode) > MODES.indexOf(server.approval_mode) ? setAsked(mode) : void save({ approval_mode: mode }));
+  const modeChange = (from: string, to: string) => ({ approval_mode: to, seen: { approval_mode: from } });
+  const pick = (mode: string) => (MODES.indexOf(mode) > MODES.indexOf(server.approval_mode)
+    ? setAsked({ from: server.approval_mode, to: mode })
+    : void save(modeChange(server.approval_mode, mode)));
   return (
     <section className="page">
       <p>承認モード：<Pick label="承認モード" value={server.approval_mode} from={MODES} words={modeWords} onPick={pick} /></p>
@@ -29,8 +32,9 @@ export function Settings() {
       {said}
       {server.started !== "normal" && <p className="warn">{server.started === "restored" ? "控えから戻した" : "続けて落ちた"}ので、全部の会話を、確かめるまで止めています。会話ごとに外してください。</p>}
       {asked && (
-        <Confirm title="承認モードを緩める" ok="このモードにする" onClose={() => setAsked("")} onOk={() => change("PATCH", "/api/v1/settings", { approval_mode: asked })}>
-          <p>「{modeWords(server.approval_mode)}」から「{modeWords(asked)}」にします。</p>
+        <Confirm title="承認モードを緩める" ok="このモードにする" onClose={() => setAsked(null)}
+          onOk={() => change("PATCH", "/api/v1/settings", modeChange(asked.from, asked.to))}>
+          <p>「{modeWords(asked.from)}」から「{modeWords(asked.to)}」にします。</p>
           <p className="bad">全部の会話で、尋ねる操作が減ります。次の道具の呼び出しから効きます。</p>
         </Confirm>
       )}

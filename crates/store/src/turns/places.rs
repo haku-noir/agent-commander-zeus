@@ -192,12 +192,16 @@ pub struct LinkSeats {
 }
 
 impl Writer {
-    /// 設定を変える。遅れて届いた送り直しで、後の変更を元に戻さないよう、操作IDで一度だけ行う
+    /// 設定を変える。遅れて届いた送り直しで、後の変更を元に戻さないよう、操作IDで一度だけ行う。
+    ///
+    /// `as_seen` には、今の承認モード（保存してある名前）と、渡す名前を渡す。`false` なら、何も変えずに
+    /// [`ChangeError::Stale`]。ほかの画面で厳しくした分を、知らずに緩めないため
     pub fn change_settings(
         &mut self,
         operation: &Operation<'_>,
         change: &SettingChange,
-    ) -> Result<Applied, TurnError> {
+        as_seen: impl FnOnce(Option<&str>, &[String]) -> bool,
+    ) -> Result<Applied, ChangeError> {
         let all = [
             (
                 APPROVAL_MODE,
@@ -210,12 +214,18 @@ impl Writer {
             ),
         ];
         self.apply(operation, |tx| {
+            let mode = super::screen::setting(tx.conn(), APPROVAL_MODE)?;
+            let mode = mode.map(|value| serde_json::from_str::<String>(&value));
+            let mode = mode.transpose().map_err(StoreError::from)?;
+            if !as_seen(mode.as_deref(), &pass_names(tx.conn())?) {
+                return Err(ChangeError::Stale);
+            }
             for (key, value) in all {
                 if let Some(value) = value {
                     write_setting(tx, key, &value)?;
                 }
             }
-            Ok(vec![])
+            Ok::<_, ChangeError>(vec![])
         })
     }
 

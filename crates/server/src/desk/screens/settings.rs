@@ -119,6 +119,16 @@ struct Ask {
     auto_resume: Option<bool>,
     /// 足すのではなく、置き換える。次に会話を開くときから効く。
     pass_names: Option<Vec<String>>,
+    /// 見ていた値。`approval_mode` と `pass_names` を変えるときは、その項目が要る
+    #[serde(default)]
+    seen: Seen,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    approval_mode: Option<String>,
+    pass_names: Option<Vec<String>>,
 }
 
 async fn change(screen: Screen, Body(ask): Body<Ask>) -> Result<Json<Done>, Refused> {
@@ -129,8 +139,18 @@ async fn change(screen: Screen, Body(ask): Body<Ask>) -> Result<Json<Done>, Refu
         return Err(Refused::invalid("その承認モードはない"));
     }
     let names = ask.pass_names.map(variable_names).transpose()?;
+    let mut seen = ask.seen;
+    if ask.approval_mode.is_some() && seen.approval_mode.is_none()
+        || names.is_some() && seen.pass_names.is_none()
+    {
+        let say = "承認モードと渡す名前を変えるときは、見ていた値を `seen` に付ける";
+        return Err(Refused::invalid(say));
+    }
+    if let Some(names) = &mut seen.pass_names {
+        names.sort();
+    }
     let input = json!({ "approval_mode": ask.approval_mode, "auto_resume": ask.auto_resume,
-                        "pass_names": names });
+                        "pass_names": names, "seen": seen });
     let change = SettingChange {
         approval_mode: ask.approval_mode,
         auto_resume: ask.auto_resume,
@@ -144,8 +164,18 @@ async fn change(screen: Screen, Body(ask): Body<Ask>) -> Result<Json<Done>, Refu
             caller: &caller,
             input: &input,
         };
-        let save =
-            |runner: &Runner| runner.save(|writer| writer.change_settings(&operation, &change));
+        // 変えない項目に付いた、見ていた値は、比べない
+        let mode_seen = seen
+            .approval_mode
+            .filter(|_| change.approval_mode.is_some());
+        let names_seen = seen.pass_names.filter(|_| change.pass_names.is_some());
+        let as_seen = |mode: Option<&str>, names: &[String]| {
+            let mode = ApprovalMode::in_use(mode).as_str();
+            mode_seen.is_none_or(|seen| seen == mode) && names_seen.is_none_or(|seen| seen == names)
+        };
+        let save = |runner: &Runner| {
+            runner.save(|writer| writer.change_settings(&operation, &change, as_seen))
+        };
         let done = settled(screen.desk.talks.ask(save))?;
         screen.desk.changes.tell(Change::Settings);
         Ok(Json(done.into()))
