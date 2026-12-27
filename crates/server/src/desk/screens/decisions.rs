@@ -4,6 +4,9 @@
 //! 入れ替えない。見た後に変わっていれば、相手が `conflict` で断り、利用者が決め直す。見たときの相手の位置（`position`）も
 //! 受け取り、その後に相手が控えから戻っていれば、送らない。
 
+mod kinds;
+
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use acz_store::{AgainError, DecideError, DecisionRow, NewDecision, Operation, Ulid};
@@ -20,6 +23,8 @@ use crate::desk::decisions::Watch;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::outside::{Pointed, Reach, pointed};
 use crate::desk::peers::Product;
+use crate::desk::work::is_of;
+use kinds::{KINDS, Type, checked, right};
 
 /// 結果を待つ時間。過ぎたら、待ちとして返し、裏で送り直す
 const WAIT: Duration = Duration::from_secs(10);
@@ -29,6 +34,7 @@ const LOOK: Duration = Duration::from_millis(30);
 pub(super) fn router() -> Router<Hub> {
     Router::new()
         .route("/api/v1/decisions", post(decide).get(list))
+        .route("/api/v1/decisions/try", post(rehearse))
         .route("/api/v1/decisions/{op}/resend", post(resend))
         .route("/api/v1/decisions/{op}/drop", post(give_up))
 }
@@ -48,160 +54,19 @@ pub(super) fn shown(desk: &Desk, row: DecisionRow) -> Row {
     Row { row, trouble }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Type {
-    Text,
-    Yes,
-    /// 選択肢の番号
-    No,
-    /// 参照か番号の並び
-    Texts,
-}
-
-/// 画面から送れる操作。
-struct Kind {
-    what: &'static str,
-    product: Product,
-    command: &'static str,
-    /// 対象の種類。空なら、その製品のどれでも
-    of: &'static [&'static str],
-    needs: &'static [(&'static str, Type)],
-    may: &'static [(&'static str, Type)],
-}
-
-use Type::{No, Text, Texts, Yes};
-
-const KINDS: &[Kind] = &[
-    Kind {
-        what: "question.answer",
-        product: Product::Wmh,
-        command: "question answer",
-        of: &["question"],
-        needs: &[("kind", Text), ("text", Text)],
-        may: &[("evidence", Texts)],
-    },
-    Kind {
-        what: "question.conclude",
-        product: Product::Wmh,
-        command: "question conclude",
-        of: &["question"],
-        needs: &[],
-        may: &[
-            ("choice", No),
-            ("text", Text),
-            ("scope", Text),
-            ("evidence", Texts),
-            ("for_old_target", Yes),
-        ],
-    },
-    Kind {
-        what: "question.defer",
-        product: Product::Wmh,
-        command: "question defer",
-        of: &["question"],
-        needs: &[("condition", Text)],
-        may: &[("reason", Text)],
-    },
-    Kind {
-        what: "task.accept",
-        product: Product::Wmh,
-        command: "task accept",
-        of: &["task"],
-        needs: &[("report", Text)],
-        may: &[("meets_current", Yes), ("note", Text)],
-    },
-    Kind {
-        what: "task.return",
-        product: Product::Wmh,
-        command: "task return",
-        of: &["task"],
-        needs: &[("reason", Text)],
-        may: &[],
-    },
-    Kind {
-        what: "goal.achieve",
-        product: Product::Wmh,
-        command: "goal achieve",
-        of: &["goal"],
-        needs: &[],
-        may: &[("note", Text)],
-    },
-    Kind {
-        what: "proposal.accept",
-        product: Product::Kbp,
-        command: "proposal accept",
-        of: &["proposal"],
-        needs: &[],
-        may: &[("note", Text)],
-    },
-    Kind {
-        what: "proposal.return",
-        product: Product::Kbp,
-        command: "proposal return",
-        of: &["proposal"],
-        needs: &[("reason", Text)],
-        may: &[],
-    },
-    Kind {
-        what: "proposal.reject",
-        product: Product::Kbp,
-        command: "proposal reject",
-        of: &["proposal"],
-        needs: &[("reason", Text)],
-        may: &[],
-    },
-];
-
-fn right(kind: Type, value: &Value) -> bool {
-    match kind {
-        Text => value.as_str().is_some_and(|text| !text.trim().is_empty()),
-        Yes => value.is_boolean(),
-        No => value.as_u64().is_some_and(|no| no > 0),
-        Texts => value
-            .as_array()
-            .is_some_and(|all| all.iter().all(|one| right(Text, one))),
-    }
-}
-
-/// 渡す中身を確かめる。知らない項目は、黙って落とさずに断る
-fn checked(kind: &Kind, input: &Map<String, Value>) -> Result<(), Refused> {
-    let known = || kind.needs.iter().chain(kind.may);
-    for (name, value) in input {
-        let fits = known().any(|(one, of)| one == name && right(*of, value));
-        if !fits {
-            return Err(Refused::invalid(format!(
-                "`input` の `{name}` は、`{}` では使えないか、書き方が違う",
-                kind.what
-            )));
-        }
-    }
-    let missing = kind
-        .needs
-        .iter()
-        .find(|(name, _)| !input.contains_key(*name));
-    if let Some((name, _)) = missing {
-        return Err(Refused::invalid(format!("`input` に `{name}` が要る")));
-    }
-    if kind.what == "question.conclude"
-        && !["choice", "text"]
-            .iter()
-            .any(|one| input.contains_key(*one))
-    {
-        return Err(Refused::invalid("`input` に `choice` か `text` が要る"));
-    }
-    Ok(())
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ask {
     operation: String,
     what: String,
-    r#ref: String,
+    /// 新しく作るときは、書かない
+    r#ref: Option<String>,
     /// 画面が見ていた更新番号（`rev`）
     expect: Option<i64>,
     /// 対象と一緒に受け取った、相手の位置。`null` も、そのまま返す
     position: Value,
+    /// 公開範囲を緩めるときだけ。`try` で見た、変わるものの参照
+    seen: Option<BTreeSet<String>>,
     #[serde(default)]
     input: Map<String, Value>,
 }
@@ -220,7 +85,7 @@ fn review(ask: &Ask) -> Option<Result<Value, Refused>> {
         let record = number(record, "記録")?.to_string();
         let mut item = json!({ "record": record, "action": action });
         match ask.input.get("reason") {
-            Some(reason) if right(Text, reason) => item["reason"] = reason.clone(),
+            Some(reason) if right(Type::Text, reason) => item["reason"] = reason.clone(),
             None if !needs_reason => {}
             _ => return Err(Refused::invalid("`input` に `reason` が要る")),
         }
@@ -234,12 +99,38 @@ fn review(ask: &Ask) -> Option<Result<Value, Refused>> {
     Some(make())
 }
 
-/// 送る操作の名前と、中身。
-fn read(ask: &Ask, one: &Pointed) -> Result<(&'static str, Value), Refused> {
-    if let Some(input) = review(ask) {
-        return Ok(("review", input?));
-    }
+/// 送る判断。
+struct Read {
+    one: Pointed,
+    command: &'static str,
+    input: Value,
+}
+
+/// 送る操作の名前と、対象と、中身。
+fn read(ask: &Ask) -> Result<Read, Refused> {
     let kind = KINDS.iter().find(|kind| kind.what == ask.what);
+    if let Some(kind) = kind.filter(|kind| kind.is_new) {
+        // まだない対象には、参照も更新番号もない
+        if ask.r#ref.is_some() || ask.expect.is_some() {
+            let say = "新しく作るときは、`ref` と `expect` を書かない";
+            return Err(Refused::invalid(say));
+        }
+        checked(kind, &ask.input)?;
+        return Ok(Read {
+            one: Pointed::unmade(kind.product, kind.of[0]),
+            command: kind.command,
+            input: Value::Object(ask.input.clone()),
+        });
+    }
+    let one = ask.r#ref.as_deref();
+    let one = pointed(one.ok_or_else(|| Refused::invalid("`ref` が要る"))?)?;
+    if let Some(input) = review(ask) {
+        return Ok(Read {
+            one,
+            command: "review",
+            input: input?,
+        });
+    }
     let kind = kind.ok_or_else(|| Refused::invalid("その判断は、ここからは送れない"))?;
     if kind.product != one.product || !kind.of.contains(&one.kind.as_str()) {
         return Err(Refused::invalid("その対象には、この判断はできない"));
@@ -251,7 +142,62 @@ fn read(ask: &Ask, one: &Pointed) -> Result<(&'static str, Value), Refused> {
         return Err(Refused::invalid("`expect` に、見ていた更新番号が要る"));
     }
     checked(kind, &ask.input)?;
-    Ok((kind.command, Value::Object(ask.input.clone())))
+    Ok(Read {
+        one,
+        command: kind.command,
+        input: Value::Object(ask.input.clone()),
+    })
+}
+
+/// 見せたとおりのことが起きるか。更新番号だけでは分からないものを、送る前に確かめる
+fn as_shown(desk: &Desk, ask: &Ask, read: &Read) -> Result<(), Refused> {
+    let unread = |why| Refused::unavailable_because(why);
+    match ask.what.as_str() {
+        "visibility" => {
+            let expect = ask.expect.unwrap_or_default();
+            let shown = desk.preview(&read.one, "visibility", expect, &read.input)?;
+            let shown = match shown {
+                Reach::Read(shown) => shown,
+                Reach::Unavailable(why) => return Err(unread(why)),
+                Reach::Unlinked => return Ok(()),
+            };
+            // 断られるなら、送って、断られたことを残す
+            if shown.refused.is_some() || !shown.loosens {
+                return Ok(());
+            }
+            let now: BTreeSet<&str> = shown
+                .items
+                .iter()
+                .filter_map(|one| one["ref"].as_str())
+                .collect();
+            let Some(seen) = &ask.seen else {
+                let say = "公開範囲が緩む。何が送れるようになるかを見て、承知してから行う";
+                return Err(Refused::needs(&["seen"], say).with(json!({ "items": shown.items })));
+            };
+            match now.iter().all(|one| seen.contains(*one)) {
+                true => Ok(()),
+                false => Err(Refused::conflict(
+                    "見た後に、一緒に緩むものが増えた。もう一度見て決める",
+                )),
+            }
+        }
+        "grant.revoke" => {
+            let all = match desk.grants(None)? {
+                Reach::Read(all) => all,
+                Reach::Unavailable(why) => return Err(unread(why)),
+                Reach::Unlinked => return Ok(()),
+            };
+            let mine = all.iter().find(|one| one["id"] == read.input["grant"]);
+            match mine {
+                Some(mine) if is_of(mine, &read.one.text) => Ok(()),
+                Some(_) => Err(Refused::invalid("その権利は、この対象のものではない")),
+                None => Err(Refused::conflict(
+                    "その権利は、もう取り消されている。読み直して決める",
+                )),
+            }
+        }
+        _ => Ok(()),
+    }
 }
 
 /// 画面が対象を読んだときの、相手の位置。`null` を受けるのは、製品が変化を扱えない版のときだけ
@@ -307,32 +253,75 @@ fn unsettled(desk: &Desk, op: Ulid) -> Result<Refused, Refused> {
     Ok(Refused::blocked(say).with(json!({ "pending": first })))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rehearse {
+    what: String,
+    r#ref: String,
+    expect: i64,
+    input: Map<String, Value>,
+}
+
+/// 送る前に、何が変わり、何が緩むかを見る。何も保存しない
+async fn rehearse(screen: Screen, Body(ask): Body<Rehearse>) -> Result<Json<Value>, Refused> {
+    if !["visibility", "grant.give"].contains(&ask.what.as_str()) {
+        let say = "先に見られるのは、`visibility` と `grant.give` だけ";
+        return Err(Refused::invalid(say));
+    }
+    let whole = Ask {
+        operation: String::new(),
+        what: ask.what,
+        r#ref: Some(ask.r#ref),
+        expect: Some(ask.expect),
+        position: Value::Null,
+        seen: None,
+        input: ask.input,
+    };
+    let decision = read(&whole)?;
+    let work = move || {
+        let desk = &*screen.desk;
+        let (one, command) = (&decision.one, decision.command);
+        let look = || desk.preview(one, command, ask.expect, &decision.input);
+        let (shown, position) = desk.read_at(one.product, look)?;
+        let mut told = shown.map(|shown| json!(shown)).told("changes");
+        told["position"] = position.into();
+        Ok(Json(told))
+    };
+    blocking(work).await?
+}
+
 async fn decide(screen: Screen, Body(ask): Body<Ask>) -> Result<Json<Row>, Refused> {
     let id = number(&ask.operation, "操作")?;
-    let one = pointed(&ask.r#ref)?;
-    let (command, input) = read(&ask, &one)?;
+    let decision = read(&ask)?;
     let caller = screen.caller();
     let work = move || {
         let desk = &*screen.desk;
+        let one = &decision.one;
         if !desk.is_connected(one.product.name()) {
             let say = format!("{}につないでいない", one.product.shown());
             return Err(Refused::blocked(say));
         }
-        let whole = json!({ "what": ask.what, "ref": ask.r#ref, "expect": ask.expect, "position": ask.position, "input": ask.input });
+        let whole = json!({ "what": ask.what, "ref": ask.r#ref, "expect": ask.expect, "position": ask.position, "seen": ask.seen, "input": ask.input });
         let operation = Operation {
             id,
             name: "decide",
             caller: &caller,
             input: &whole,
         };
-        let position = seen_at(desk, one.product, &ask.position)?;
+        // 送り直しなら、もう確かめてある。済んだ後の様子は、見せたときと違う
+        let is_new = desk.read(|reader| reader.decision(id))?.is_none();
+        let mut position = ask.position.as_str().map(str::to_owned);
+        if is_new {
+            position = seen_at(desk, one.product, &ask.position)?;
+            as_shown(desk, &ask, &decision)?;
+        }
         let new = NewDecision {
             product: one.product.name(),
-            command,
+            command: decision.command,
             what: &ask.what,
-            reference: &ask.r#ref,
+            reference: &one.text,
             expect: ask.expect,
-            input: &input,
+            input: &decision.input,
             position: position.as_deref(),
         };
         let watch = desk.decisions.watch(id);

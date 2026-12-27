@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::Desk;
 use super::changes::thread;
 use super::http::Refused;
-use super::peers::{Call, Failed, Product, Reply};
+use super::peers::{Call, Failed, Product, Reply, is_for_now};
 
 /// 読む相手
 pub(super) const HUMAN: &str = "human";
@@ -107,6 +107,18 @@ const KINDS: [(Product, &[&str]); 2] = [
     (Product::Kbp, &["proposal", "knowledge", "entry"]),
 ];
 
+impl Pointed {
+    /// これから作るもの。番号は、作った後に決まる
+    pub fn unmade(product: Product, kind: &str) -> Self {
+        Self {
+            product,
+            kind: kind.into(),
+            text: format!("{}:{kind}", product.name()),
+            has_version: false,
+        }
+    }
+}
+
 /// `wmh:task/<ID>` か `kbp:proposal/<ID>@<版>`。箇所と、ほかの製品の参照は受けない。製品に渡す前に、形を確かめる
 pub(super) fn pointed(text: &str) -> Result<Pointed, Refused> {
     let read = || {
@@ -137,7 +149,44 @@ pub(super) fn pointed(text: &str) -> Result<Pointed, Refused> {
 
 impl Desk {
     /// 利用者として読む。対象がないと断られたら `Read(None)`
-    fn as_human(&self, product: Product, words: &[&str]) -> Result<Reach<Option<Reply>>, Refused> {
+    pub(super) fn as_human(
+        &self,
+        product: Product,
+        words: &[&str],
+    ) -> Result<Reach<Option<Reply>>, Refused> {
+        let read = self.call_as_human(product, words, None)?;
+        Ok(read.then(|read| match read {
+            Ok(reply) => Reach::Read(Some(reply)),
+            Err(Failed::Refused { code, .. }) if matches!(&*code, "not_found" | "lost") => {
+                Reach::Read(None)
+            }
+            Err(failed) => Reach::Unavailable(failed.why().into()),
+        }))
+    }
+
+    /// 変える操作を、`--dry-run` で呼ぶ。断られたら `Read(Err)` に、その記号とわけ
+    pub(super) fn rehearsed(
+        &self,
+        product: Product,
+        words: &[&str],
+        input: &Value,
+    ) -> Result<Reach<Result<Reply, Value>>, Refused> {
+        let read = self.call_as_human(product, words, Some(input))?;
+        Ok(read.then(|read| match read {
+            Ok(reply) => Reach::Read(Ok(reply)),
+            Err(Failed::Refused { code, message }) if !is_for_now(&code) => {
+                Reach::Read(Err(json!({ "code": code, "message": message })))
+            }
+            Err(failed) => Reach::Unavailable(failed.why().into()),
+        }))
+    }
+
+    fn call_as_human(
+        &self,
+        product: Product,
+        words: &[&str],
+        input: Option<&Value>,
+    ) -> Result<Reach<Result<Reply, Failed>>, Refused> {
         let Some(peers) = self.here.peers.as_ref() else {
             return Ok(Reach::Unlinked);
         };
@@ -153,16 +202,10 @@ impl Desk {
             by: Some(&user),
             reader: Some(HUMAN),
             op: None,
-            input: None,
+            input,
             until: Instant::now() + LONG,
         };
-        Ok(match peers.call(product, call) {
-            Ok(reply) => Reach::Read(Some(reply)),
-            Err(Failed::Refused { code, .. }) if matches!(&*code, "not_found" | "lost") => {
-                Reach::Read(None)
-            }
-            Err(failed) => Reach::Unavailable(failed.why().into()),
-        })
+        Ok(Reach::Read(peers.call(product, call)))
     }
 
     /// 「あなたの番」。`items` は、製品の形のまま
@@ -281,12 +324,7 @@ impl Desk {
         let (mut found, mut after): (Vec<Value>, Option<String>) = (vec![], None);
         for page in 0.. {
             let odd = || Reach::Unavailable("WMHの履歴を読めない".into());
-            let mut words = vec![
-                "history",
-                reference.as_str(),
-                "--limit",
-                one.product.page(),
-            ];
+            let mut words = vec!["history", reference.as_str(), "--limit", one.product.page()];
             words.extend(after.iter().flat_map(|after| ["--after", after]));
             let reply = match self.as_human(one.product, &words)? {
                 Reach::Read(Some(reply)) if page < PAGES => reply,

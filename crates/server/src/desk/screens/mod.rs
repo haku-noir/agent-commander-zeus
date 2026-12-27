@@ -36,6 +36,7 @@ mod switch;
 mod threads;
 mod usage;
 mod values;
+mod work;
 
 pub(super) use places::git_place;
 pub(super) use threads::title_of;
@@ -93,6 +94,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(threads::router())
         .merge(usage::router())
         .merge(values::router())
+        .merge(work::router())
         .merge(actors::router())
         .merge(switch::router())
         .merge(notes::router())

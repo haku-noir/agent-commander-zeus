@@ -198,8 +198,9 @@ impl Calls {
     fn send(&self, op: Ulid, one: &ToDecide) -> Result<Decided, String> {
         let expect = one.expect.map(|expect| expect.to_string());
         let mut words: Vec<&str> = one.command.split(' ').collect();
-        // `review` は、対象ではなく、記録の番号で指す
-        if one.command != "review" {
+        // この二つは、記録か権利の番号で指す。これから作るものは、まだ番号がない
+        let by_number = ["review", "grant revoke"].contains(&one.command.as_str());
+        if !by_number && one.reference.contains('/') {
             words.push(&one.reference);
         }
         words.extend(expect.iter().flat_map(|expect| ["--expect", expect]));
