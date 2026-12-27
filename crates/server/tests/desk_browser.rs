@@ -1783,13 +1783,20 @@ fn acz_46_a_word_is_erased_on_the_screen_and_is_left_nowhere() {
             { "kind": "original", "place": DOC, "at": null },
             { "kind": "backup_copy", "place": "架空の保存場所", "at": null },
         ]);
-        let remaining = if pending { json!(["使用中の控え"]) } else { json!([]) };
-        outside::data(json!({ "found": found.into_iter().collect::<Vec<_>>(), "erased": false,
-            "pending": pending, "backups_erased": 0, "outside": outside, "remaining": remaining }))
+        let remaining = if pending {
+            json!(["使用中の控え"])
+        } else {
+            json!([])
+        };
+        outside::data(
+            json!({ "found": found.into_iter().collect::<Vec<_>>(), "erased": false,
+            "pending": pending, "backups_erased": 0, "outside": outside, "remaining": remaining }),
+        )
     };
     let none = json!({ "redact --dry-run": told(None, false) });
     let unread = json!({ "redact --dry-run": outside::refuse("busy") });
-    let kbp = json!({ "redact --dry-run": told(Some(ENTRY), false), "redact": told(Some(ENTRY), true) });
+    let kbp =
+        json!({ "redact --dry-run": told(Some(ENTRY), false), "redact": told(Some(ENTRY), true) });
     let kind = Kind::Claude;
     let script = kind
         .begin(Script::new())
@@ -1862,8 +1869,12 @@ fn acz_46_a_word_is_erased_on_the_screen_and_is_left_nowhere() {
     let mut dry = vec![told(Some(DOC), false); asked_wmh + 3];
     dry.push(told(None, false));
     let mut erased = told(Some(DOC), false);
-    erased["wait_ms"] = json!(3000);
-    outside::set(&house, &json!({ "redact --dry-run": dry, "redact": erased }), &kbp);
+    erased["wait_ms"] = json!(6000);
+    outside::set(
+        &house,
+        &json!({ "redact --dry-run": dry, "redact": erased }),
+        &kbp,
+    );
     edge.fill("消す文字列", WORD);
     edge.press("探す");
     edge.see("WMH：1件");
@@ -1874,6 +1885,13 @@ fn acz_46_a_word_is_erased_on_the_screen_and_is_left_nowhere() {
     edge.see("WMH：消しています");
     // 消し始めた後にも、どこにもない
     gone(&mut edge, WORD);
+    edge.press("閉じる");
+    closed(&mut edge);
+    // 進みを見ている窓は、終わっても、入力の形に戻らない
+    edge.press("様子を見る");
+    edge.see("消しています。");
+    edge.see("済んでいない製品があります");
+    edge.miss("消す文字列");
     edge.press("閉じる");
     closed(&mut edge);
     edge.see("終わっていない消去");

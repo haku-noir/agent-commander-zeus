@@ -1,6 +1,6 @@
 // 秘密を消す窓と、設定の画面の一覧（docs/DETAIL.md 11章「秘密を消す」「3製品から消す」、12章）。
 // 消す文字列は、この窓の状態にだけ持つ。どこにも残さず、窓を閉じるか、消し始めたら捨てる。
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { Refused, ask, newOperation, settle } from "./api.ts";
 import { isAccepted } from "./erasing.ts";
@@ -134,10 +134,17 @@ function Wipe({ of, onClose }: { of: string | null; onClose: () => void }) {
   const op = started?.op ?? of;
   const row = list.found?.erasures.find((one) => one.op === op) ?? started ?? undefined;
   const following = started !== null || (row !== undefined && (row.now !== null || row.products.every((side) => side.state === "done")));
+  const forget = () => (setSeen(null), setTicked({}), setCounts({}), setPicked([]), setRefused([]));
+  // 進みを見始めたら、入力の形には戻らない。返事を聞けないまま始まっていても、入れた値は捨てる
+  useEffect(() => {
+    if (!following || !row) return;
+    setStarted(row);
+    setWord("");
+    forget();
+  }, [following]);
   if (following && row) return <Following erasure={row} onClose={onClose} />;
 
   const before = of ? row?.products : undefined;
-  const forget = () => (setSeen(null), setTicked({}), setCounts({}), setPicked([]), setRefused([]));
   const look = () => act(async () => {
     forget();
     const found = await ask<Looked>("POST", "/api/v1/erasures/look", of ? { word, of } : { word });

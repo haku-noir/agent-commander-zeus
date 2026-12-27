@@ -77,7 +77,10 @@ impl Reader {
     }
 
     /// 添付の保存した名前と、置いた会話。消すかを選ぶ利用者に示す
-    pub fn attachment_place(&self, id: &str) -> Result<Option<(String, Option<String>)>, TurnError> {
+    pub fn attachment_place(
+        &self,
+        id: &str,
+    ) -> Result<Option<(String, Option<String>)>, TurnError> {
         let sql = "SELECT name, thread_id FROM attachments WHERE id = ?1";
         let found = self
             .conn
