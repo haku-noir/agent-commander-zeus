@@ -98,6 +98,8 @@ pub(crate) const ERASABLE: &[(&str, &str, &str)] = &[
     ("changes", "source", "wmh:doc/1#sec=秘密"),
     ("erasures", "reason", "秘密"),
     ("erasures", "outside", "[{\"x\":\"秘密\"}]"),
+    ("erasures_elsewhere", "reason", "秘密"),
+    ("erasures_elsewhere", "result", "{\"x\":\"秘密\"}"),
     ("browsers", "name", "秘密"),
     ("usage_records", "model", "秘密"),
     ("notifications", "body", "秘密"),
@@ -138,6 +140,7 @@ const NO_SECRET: &[(&str, &[&str])] = &[
             "delivered.op_id",
             "changes.op_id",
             "erasures.op_id",
+            "erasures_elsewhere.op_id",
             "value_moves.op_id",
         ],
     ),
@@ -239,7 +242,8 @@ pub(super) fn filled() -> Db {
          INSERT INTO value_moves VALUES ('#a', 0, NULL, NULL, NULL);
          INSERT INTO browsers VALUES ('#br', '机', zeroblob(32), '@1', '@1');
          INSERT INTO delivered VALUES ('op', 'wmh:question/1', '#a', 'ruling', '@1');
-         INSERT INTO erasures VALUES ('#er', '[\"events:1\"]', 'x', 'wmh:actor/1', '@1', NULL, NULL, '[]')",
+         INSERT INTO erasures VALUES ('#er', '[\"events:1\"]', 'x', 'wmh:actor/1', '@1', NULL, NULL, '[]');
+         INSERT INTO erasures_elsewhere VALUES ('#er', 'wmh', 'done', 1, 'x', '{}', '@1', '@1')",
     );
     db
 }
@@ -417,6 +421,7 @@ fn records_do_not_change_while_the_gate_is_shut() {
         ("outbox", "actor"),
         ("changes", "source"),
         ("erasures", "reason"),
+        ("erasures_elsewhere", "reason"),
     ] {
         let value = match (table, column) {
             ("requests", _) => "NULL",
@@ -451,6 +456,9 @@ fn the_gate_opens_only_the_words() {
         "UPDATE changes SET first_turn = NULL",
         "UPDATE erasures SET places = '[\"x\"]'",
         "UPDATE erasures SET finished_at = '@9', result = '{}'; UPDATE erasures SET result = NULL",
+        "UPDATE erasures_elsewhere SET shown = 2",
+        "UPDATE erasures_elsewhere SET state = 'waiting'",
+        "DELETE FROM erasures_elsewhere",
         "DELETE FROM requests",
         "DELETE FROM erasures",
         "DELETE FROM changes",

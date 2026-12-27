@@ -290,6 +290,13 @@ pub(crate) const EXPORTED: &[Kind] = &[
         "op_id places reason actor at finished_at result outside",
         "op_id",
     ),
+    kind(
+        "erasures_elsewhere",
+        "erasure_elsewhere",
+        Belongs::Nowhere(None),
+        "op_id product state shown reason result at updated_at",
+        "op_id, product",
+    ),
 ];
 
 /// 書き出さない列と、その訳。`(訳, 表, 列)`

@@ -62,7 +62,9 @@ impl Field {
             ("outbox" | "changes", _) => Self::Outside,
             ("notifications", _) => Self::Notice,
             ("profiles" | "profile_versions" | "shared_instructions", _) => Self::Instructions,
-            ("turns", "end_note") | (_, "end_reason") | ("erasures", "reason") => Self::Reason,
+            ("turns", "end_note")
+            | (_, "end_reason")
+            | ("erasures" | "erasures_elsewhere", "reason") => Self::Reason,
             _ => Self::Setting,
         }
     }

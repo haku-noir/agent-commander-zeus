@@ -207,6 +207,11 @@ const LEFT: &[(&str, &str, &str)] = &[
         "op_id places reason actor at finished_at result outside",
     ),
     (
+        "3製品から消した様子。戻すときに、今のDBから引き継ぐ",
+        "erasures_elsewhere",
+        "op_id product state shown reason result at updated_at",
+    ),
+    (
         "外したこと（行を消したこと）を拾う",
         "browsers",
         "id name key_digest added_at last_used_at",
