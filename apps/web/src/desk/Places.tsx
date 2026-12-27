@@ -1,30 +1,37 @@
-// 作業場所、公開の区分、pushの方針、凍結。
+// 作業場所（登録、worktree、差分、衝突、片付け、初めの登録）、公開の区分、pushの方針、凍結。
 import { useState } from "react";
 
 import { change, settle } from "./api.ts";
+import { Import } from "./Import.tsx";
+import { addedRefs, policyLoosens } from "./importing.ts";
 import { reread, useView } from "./live.ts";
 import { Confirm } from "./opsParts.tsx";
 import { Pick, useAct } from "./parts.tsx";
-import type { Repository, Unreached } from "./types.ts";
+import { Register } from "./Register.tsx";
+import type { Place, Repository, Unreached } from "./types.ts";
 import { audienceWords, nameOf, policyWords, time, workStepWords, workWords } from "./words.ts";
+import { Conflicts, WorkspaceDiff } from "./WorkspaceDiff.tsx";
 
 export function Places() {
-  const { places, repositories } = useView();
-  const [to, setTo] = useState({ path: "", name: "" });
-  const { busy, act, said } = useAct();
-  const add = () => act(async () => (await change("POST", "/api/v1/workspaces", { path: to.path.trim(), name: to.name }), setTo({ path: "", name: "" })));
+  const { places, repositories, talks } = useView();
+  /** 最後に作ったworktreeの、場所と知らせ */
+  const [made, setMade] = useState<Made | null>(null);
+  const row = (place: Place) => <PlaceRow key={place.id} place={place} onMade={setMade} />;
   return (
     <section className="page">
-      <form className="card" onSubmit={(e) => (e.preventDefault(), void add())}>
-        <input aria-label="フォルダの場所" placeholder="フォルダの、絶対の場所" value={to.path} onChange={(e) => setTo({ ...to, path: e.target.value })} />
-        <input aria-label="名前" placeholder="名前（なければフォルダの名前）" value={to.name} onChange={(e) => setTo({ ...to, name: e.target.value })} />
-        <button disabled={busy || !to.path.trim()}>作業場所を登録する</button>
-        {said}
-      </form>
-      {places.filter((one) => !one.repository).map((one) => <div className="card" key={one.id}><b>{one.name}</b><p className="muted">{one.path}</p></div>)}
+      <Register />
+      <Import />
+      {made && (
+        <div className="card" role="status">
+          <p>worktreeを作りました：{made.path}（ブランチ {made.branch}）</p>
+          {made.warnings.map((one) => <p className="warn" key={one.code}>{one.message}</p>)}
+        </div>
+      )}
+      <Conflicts places={places} talks={talks} />
+      {places.filter((one) => !one.repository).map((one) => <div className="card" key={one.id}>{row(one)}</div>)}
       {repositories.map((one) => (
         <div className="card" key={one.id} role="group" aria-label="リポジトリ">
-          {places.filter((place) => place.repository === one.id).map((place) => <div key={place.id}><b>{place.name}</b><p className="muted">{place.path}</p></div>)}
+          {places.filter((place) => place.repository === one.id).map(row)}
           <p className="muted">リポジトリ {one.id.slice(0, 10)}</p>
           <Audience repository={one} />
           <Policy key={one.push_policy} repository={one} />
@@ -32,6 +39,49 @@ export function Places() {
         </div>
       ))}
     </section>
+  );
+}
+
+interface Made { path: string; branch: string; warnings: { code: string; message: string }[] }
+
+function PlaceRow({ place, onMade }: { place: Place; onMade: (made: Made) => void }) {
+  const { talks, listed } = useView();
+  const [open, setOpen] = useState(false);
+  const [asked, setAsked] = useState<"worktree" | "archive" | null>(null);
+  const [name, setName] = useState("");
+  const users = talks.filter((one) => one.workspace === place.id && !one.archived_at);
+  const make = async () => {
+    onMade(await change<Made>("POST", `/api/v1/workspaces/${place.id}/worktrees`, { name: name.trim() }));
+    setName("");
+    await reread.places();
+  };
+  return (
+    <div role="group" aria-label={`作業場所 ${place.name}`}>
+      <b>{place.name}</b>{place.kind === "worktree" && <span className="muted">　worktree</span>}
+      <p className="muted">{place.path}</p>
+      <p>
+        <button aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "差分を閉じる" : "差分を見る"}</button>
+        {place.repository && !place.frozen && <button onClick={() => setAsked("worktree")}>worktreeを作る…</button>}
+        <button onClick={() => setAsked("archive")}>片付ける…</button>
+      </p>
+      {open && <WorkspaceDiff workspace={place.id} />}
+      {asked === "worktree" && (
+        <Confirm title="worktreeを作る" ok="作る" onClose={() => setAsked(null)} onOk={make}>
+          <p>「{place.name}」のリポジトリから、worktreeと新しいブランチを作り、作業場所に加えます。</p>
+          <input aria-label="worktreeの名前" placeholder="名前（英数字と - _ .）" value={name} onChange={(e) => setName(e.target.value)} />
+          <p className="muted">最後のコミットから始まります。保存していない変更は入りません。置く場所は、元のリポジトリの隣の「フォルダの名前-worktrees」です（acz.toml の [worktrees] で替えられます）。</p>
+        </Confirm>
+      )}
+      {asked === "archive" && (
+        <Confirm title="作業場所を片付ける" ok="片付ける" onClose={() => setAsked(null)}
+          onOk={() => change("POST", `/api/v1/workspaces/${place.id}/archive`, {}).then(reread.places)}>
+          <p>「{place.name}」を、この一覧と、新しい会話の作業場所の選びから外します。</p>
+          {!listed && <p className="warn">使っている会話は、取得できていません。</p>}
+          {users.length > 0 && <p>使っている会話 {users.length}件：{users.map(nameOf).join("、")}。そのまま続けられますが、分けることはできなくなります。</p>}
+          <p>フォルダとブランチは消しません。同じ場所を登録し直すと、戻ります。</p>
+        </Confirm>
+      )}
+    </div>
   );
 }
 
@@ -69,9 +119,6 @@ export function Audience({ repository }: { repository: Repository }) {
   );
 }
 
-/** 大きいほど厳しい。決めていなければ、確認すれば可と同じ */
-const STRICT: Record<string, number> = { confirm: 1, listed: 2, deny: 3 };
-
 function Policy({ repository }: { repository: Repository }) {
   const { server } = useView();
   const [to, setTo] = useState(repository.push_policy ?? "confirm");
@@ -79,9 +126,8 @@ function Policy({ repository }: { repository: Repository }) {
   const [asked, setAsked] = useState<{ was: Repository; to: object } | null>(null);
   const { busy, act, said } = useAct();
   const push_refs = to === "listed" ? refs.split(/\s+/).filter(Boolean) : undefined;
-  const now = repository.push_policy ?? "confirm";
-  const added = now === "listed" ? (push_refs ?? []).filter((one) => !repository.push_refs?.includes(one)) : [];
-  const loosens = STRICT[to] < STRICT[now] || added.length > 0;
+  const added = addedRefs(repository, to, push_refs);
+  const loosens = policyLoosens(repository, to, push_refs);
   const press = () => loosens
     ? setAsked({ was: repository, to: { push_policy: to, push_refs } })
     : void act(() => decide(server!.generation, repository, { push_policy: to, push_refs }));

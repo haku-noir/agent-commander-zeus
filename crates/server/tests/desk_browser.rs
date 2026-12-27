@@ -1436,3 +1436,130 @@ fn a_file_is_attached_sent_and_shown() {
     house.settle();
     assert_clean(&house, &edge);
 }
+
+/// 作業場所：フォルダから選んで登録、worktreeを作る、差分、片付ける、一覧のファイルからの初めの登録
+#[test]
+fn acz_56_workspaces_are_managed_on_the_screen() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let script = kind.begin(Script::new().with(launch(1)));
+    let mut house = House::with(kind, &script.with(text("返答")).then("complete"), "");
+    house.web = Some(web);
+    git(&house.at("home"), &["clone", "-q", "../work", "copy"]);
+    std::fs::create_dir(house.at("home/plain")).unwrap();
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("作業場所");
+
+    let press_in = |edge: &mut Edge, group: &str, button: &str| {
+        let group = format!("document.querySelector('[role=group][aria-label=\"{group}\"]')");
+        click(
+            edge,
+            &format!(
+                "[...({group}?.querySelectorAll('button') ?? [])].find(one => one.textContent === '{button}')"
+            ),
+        );
+    };
+
+    // フォルダの名前だけの一覧から選ぶ
+    edge.press("フォルダから選ぶ…");
+    edge.press("home");
+    edge.press("copy");
+    edge.press("このフォルダにする");
+    closed(&mut edge);
+    edge.press("作業場所を登録する");
+    edge.see("公開の区分：決まっていない");
+
+    // 今のコミットとの違い
+    std::fs::write(house.at("work/a.txt"), "一つ目\n二つ目\n").unwrap();
+    press_in(&mut edge, "作業場所 仕事", "差分を見る");
+    edge.see("a.txt　変更");
+    click(
+        &mut edge,
+        "[...document.querySelectorAll('summary')].find(one => one.textContent.startsWith('a.txt'))",
+    );
+    edge.see("+二つ目");
+
+    // worktreeを作って、片付ける。フォルダは残る
+    press_in(&mut edge, "作業場所 copy", "worktreeを作る…");
+    asked(&mut edge);
+    edge.fill("worktreeの名前", "ui-1");
+    edge.press("作る");
+    closed(&mut edge);
+    edge.see("worktreeを作りました");
+    let tree = house.at("home/copy-worktrees/ui-1");
+    assert!(tree.join("a.txt").is_file());
+    press_in(&mut edge, "作業場所 仕事", "片付ける…");
+    edge.see("使っている会話 1件");
+    edge.press("やめる");
+    closed(&mut edge);
+    press_in(&mut edge, "作業場所 ui-1", "片付ける…");
+    edge.see("フォルダとブランチは消しません");
+    asked(&mut edge);
+    edge.press("片付ける");
+    closed(&mut edge);
+    edge.wait("!document.querySelector('[role=group][aria-label=\"作業場所 ui-1\"]')");
+    assert!(tree.join("a.txt").is_file());
+
+    // 一覧のファイル。知らない項目があれば、読み込まない
+    click(
+        &mut edge,
+        "[...document.querySelectorAll('summary')].find(one => one.textContent.startsWith('一覧のファイル'))",
+    );
+    let give = |edge: &mut Edge, list: serde_json::Value| {
+        let script = format!(
+            "(() => {{ const input = document.querySelector('[aria-label=一覧のファイル]');
+                const given = new DataTransfer(); given.items.add(new File([{}], 'list.json'));
+                input.files = given.files; input.dispatchEvent(new Event('change', {{ bubbles: true }})); return true; }})()",
+            json!(list.to_string())
+        );
+        edge.wait(&script);
+    };
+    give(
+        &mut edge,
+        json!({ "repositories": [{ "path": "a", "audiance": "private" }] }),
+    );
+    edge.see("読み込まない：1件目に、知らない項目がある：audiance");
+
+    let at = |name: &str| house.at(name).to_string_lossy().replace('\\', "/");
+    give(
+        &mut edge,
+        json!({ "repositories": [
+            { "path": at("home/copy"), "audience": "private", "push_policy": "listed", "push_refs": ["refs/heads/main"] },
+            { "path": "relative" },
+            { "path": at("home/plain"), "name": "素のフォルダ" },
+        ] }),
+    );
+    edge.see("緩める：公開の区分が「決まっていない」から「非公開」になる");
+    edge.see("登録しない：作業場所は、絶対の場所で書く");
+    let count = house.one("SELECT count(*) FROM workspaces");
+    edge.press("確かめて登録する（2件）");
+    edge.see("登録してあるリポジトリを緩めるもの 1件");
+    asked(&mut edge);
+    assert_eq!(
+        house.one("SELECT count(*) FROM workspaces"),
+        count,
+        "確かめる前"
+    );
+    edge.press("登録する");
+    closed(&mut edge);
+    edge.see("登録しました。済んだもの 2件");
+    let listed = house.get("/api/v1/workspaces");
+    let names: Vec<_> = listed["workspaces"].as_array().unwrap().iter().collect();
+    assert!(
+        names.iter().any(|one| one["name"] == "素のフォルダ"),
+        "{names:?}"
+    );
+    let copy = names.iter().find(|one| one["name"] == "copy").unwrap();
+    assert_eq!(
+        (&copy["audience"], &copy["push_policy"]),
+        (&json!("private"), &json!("listed")),
+        "{copy}"
+    );
+    edge.width(390);
+    edge.see("一覧のファイルから");
+    assert_clean(&house, &edge);
+}
