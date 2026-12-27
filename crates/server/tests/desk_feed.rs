@@ -1065,12 +1065,14 @@ fn nothing_is_read_while_nobody_waits() {
     world.until(POSITION, "kbp試験:1");
     // 値のための位置は、別に取る
     world.until(READ, "kbp試験:11");
+    // 送った操作を確かめ終えた位置も
+    world.until(CHECKED, "試験:1");
     let before = world.called("kbp", "changes");
     // 終わったTurnを尋ね終えるまで、係は何度も回っている
     world.ended(0);
     feeds.wake();
     world.until("SELECT kbp_links FROM turns", "seen");
-    assert_eq!((before, world.called("kbp", "changes")), (2, 2));
+    assert_eq!((before, world.called("kbp", "changes")), (3, 3));
     world.waits(0, P);
     feeds.wake();
     let end = Instant::now() + LIMIT;
@@ -1116,6 +1118,155 @@ fn acz_30_a_lost_ruling_is_told_even_if_nobody_waits() {
         assert_eq!(world.arrived(), ["1", "0", "0"]);
         assert_eq!(world.one(POSITION), "kbp試験:1 wmh新:7");
     }
+}
+
+const RECORD: &str = "00000000000000000000000091";
+const SENT: &str = "SELECT group_concat(state, ' ') FROM (SELECT * FROM outbox ORDER BY op_id)";
+const CHECKED: &str = "SELECT position FROM feed_positions WHERE purpose = 'sent'";
+
+impl World {
+    /// 行われたと分かっている操作
+    fn made(&self, number: u128, product: &str, what: &str, target: &str, input: &Value) {
+        let input =
+            json!({ "what": what, "ref": target, "expect": 3, "input": input, "position": "g:0" });
+        self.sql(&format!(
+            "INSERT INTO outbox (op_id, product, command, input, actor, state, result, created_at, finished_at)
+             VALUES ('{}', '{product}', 'x', '{input}', '{USER}', 'done', '{{\"items\":[]}}', 'x', 'x')",
+            op(number)
+        ));
+    }
+}
+
+/// 相手が控えから戻ったら、行われたと分かっていた操作が残っているかを確かめる。消えていれば示すだけで、送らない。一つでも取れ
+/// なければ、何も残さずに、初めからやり直す
+#[test]
+fn acz_29_what_was_sent_is_checked_after_a_restore() {
+    let answered = |all: &[u128]| {
+        let all = all
+            .iter()
+            .map(|op| event("answer", *op, Value::Null, Value::Null, Value::Null));
+        history(&all.collect::<Vec<_>>())
+    };
+    let inbox = data(json!({ "items": [{ "kind": "proxy_review", "record": RECORD }] }));
+    let mut says = restored(&[(Q, answered(&[1]))]);
+    says[format!("history {Q2}")] = refuse("busy");
+    says[format!("history {R}")] = refuse("not_found");
+    says["inbox"] = inbox.clone();
+    says["show"] = data(json!({ "items": [{ "ref": ME, "status": "not_found" }] }));
+    let world = World::new(&says, &json!({}));
+    let review = |record: &str| json!({ "items": [{ "record": record, "action": "confirm" }] });
+    let none = json!({});
+    for (number, what, target, input) in [
+        (1, "question.answer", Q, &none),
+        (2, "question.answer", Q, &none),
+        (3, "question.answer", Q2, &none),
+        (4, "task.accept", R, &none),
+        (5, "review.confirm", Q, &review(RECORD)),
+        (
+            6,
+            "review.confirm",
+            Q,
+            &review("00000000000000000000000092"),
+        ),
+    ] {
+        world.made(number, "wmh", what, target, input);
+    }
+    let mut feed = world.feed(Product::Wmh);
+    // 初めは、位置を取るだけ
+    assert_eq!(
+        (feed.sent(), world.one(CHECKED)),
+        (Round::Done, "新:7".into())
+    );
+    assert_eq!(world.called("wmh", "history"), 0);
+    world.sql("UPDATE feed_positions SET position = 'g:0' WHERE purpose = 'sent'");
+    for round in 0..2 {
+        if round == 1 {
+            // 履歴は続きまで取れたが、番の一覧に、省かれたものがある
+            says[format!("history {Q2}")] = history(&[]);
+            says[format!("history {Q2}")]["more"] =
+                json!({ "limited": 1, "withheld": 0, "next": "続き" });
+            says["history --after 続き"] = answered(&[3]);
+            says["inbox"]["more"] = json!({ "limited": 1, "withheld": 0, "next": null });
+            world.wmh(&says);
+        }
+        assert_eq!(
+            (feed.sent(), world.one(CHECKED)),
+            (Round::Again, "g:0".into())
+        );
+        assert_eq!(world.one(SENT), ["done"; 6].join(" "));
+        assert_eq!(world.one(NOTICES), "");
+    }
+    says["inbox"] = inbox;
+    world.wmh(&says);
+    for _ in 0..2 {
+        assert_eq!(
+            (feed.sent(), world.one(CHECKED)),
+            (Round::Done, "新:7".into())
+        );
+        assert_eq!(world.one(SENT), "done missing done missing missing done");
+    }
+    let told = "SELECT group_concat(kind || ifnull(body ->> 'count', body ->> 'actor'), ' ') FROM (SELECT * FROM notifications ORDER BY kind)";
+    assert_eq!(world.one(told), format!("actor_lost{ME} decisions_lost3"));
+    assert_eq!(
+        world.called("wmh", "question answer") + world.called("wmh", "review"),
+        0
+    );
+}
+
+/// 変更案の判断は、`decisions` で確かめる。取り消しは `withdrawn` にある
+#[test]
+fn acz_29_what_was_sent_to_kbp_is_checked_in_its_decisions() {
+    let shown = |decisions: Value| data(json!({ "ref": P, "decisions": decisions }));
+    let mut says = restored(&[]);
+    says[format!("proposal show {P}@1")] =
+        shown(json!([{ "op": op(1), "withdrawn": { "op": op(2) } }]));
+    let world = World::new(&json!({}), &says);
+    for number in [1, 2, 3] {
+        world.made(
+            number,
+            "kbp",
+            "proposal.accept",
+            &format!("{P}@1"),
+            &json!({}),
+        );
+    }
+    world.sql("INSERT INTO feed_positions VALUES ('kbp', 'sent', 'g:0', 'x', NULL)");
+    assert_eq!(world.feed(Product::Kbp).sent(), Round::Done);
+    assert_eq!(world.one(SENT), "done done missing");
+}
+
+/// 動いている間につないだ製品でも、すぐに位置を取る。取らないと、次に戻ったときに、消えたことに気付けない。
+/// 動いている間に戻ったときも、始め直しを待たずに確かめる
+#[test]
+fn a_product_linked_while_running_is_watched_from_then_on() {
+    let world = World::new(&json!({}), &json!({}));
+    world.peers.link(Product::Wmh, false);
+    let read = || Ok(Reader::open(&world.root).unwrap());
+    let rhythm = Rhythm {
+        viewing: Duration::from_millis(20),
+        waiting: Duration::from_millis(20),
+    };
+    let (_feeds, waking) = Feeds::new();
+    let (peers, talks) = (&world.peers, &world.talks);
+    waking
+        .start(Some(peers), talks, &world.reopener, rhythm, read)
+        .unwrap();
+    world.until(
+        "SELECT group_concat(product) FROM feed_positions WHERE purpose = 'sent'",
+        "kbp",
+    );
+    world.peers.link(Product::Wmh, true);
+    world.until(
+        "SELECT count(*) FROM feed_positions WHERE purpose = 'sent'",
+        "2",
+    );
+    world.made(1, "wmh", "question.answer", Q2, &json!({}));
+    let mut says = restored(&[(Q, history(&[])), (Q2, history(&[]))]);
+    says["changes --after 試験:1"] = refuse("resync");
+    says["show"] = data(json!({ "items": [{ "ref": ME, "status": "ok" }] }));
+    world.wmh(&says);
+    world.waits(0, Q);
+    world.until(SENT, "missing");
 }
 
 // ── 値の読み直し ──

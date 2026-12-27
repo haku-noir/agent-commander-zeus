@@ -105,8 +105,9 @@ pub struct DecisionRow {
     pub finished_at: Option<String>,
 }
 
-const ROW: &str =
-    "op_id, product, input ->> '$.what', input ->> '$.ref', state, result ->> '$.code',
+/// 行われた後に消えたものは、終わったときの結果を持ったままなので、記号がない
+const ROW: &str = "op_id, product, input ->> '$.what', input ->> '$.ref', state,
+    iif(state = 'missing', ifnull(result ->> '$.code', 'lost'), result ->> '$.code'),
     result ->> '$.message', result -> '$.items', created_at, finished_at";
 
 fn row(row: &Row<'_>) -> rusqlite::Result<DecisionRow> {
@@ -126,15 +127,14 @@ fn row(row: &Row<'_>) -> rusqlite::Result<DecisionRow> {
 }
 
 /// この対象への、結果の分からない判断。版が違っても、同じ対象とみなす
-fn unsettled(conn: &Connection, new: &NewDecision<'_>) -> Result<Option<Ulid>, TurnError> {
+fn unsettled(conn: &Connection, product: &str, reference: &str) -> Result<Option<Ulid>, TurnError> {
     let sql = format!(
         "SELECT op_id, input ->> '$.ref' FROM outbox WHERE product = ?1 AND state = 'pending' AND {MINE}
          ORDER BY created_at, op_id"
     );
-    let all: Vec<(String, Option<String>)> = rows(conn, &sql, [new.product], |row| {
-        Ok((row.get(0)?, row.get(1)?))
-    })?;
-    let own = Object::of(new.reference).base;
+    let all: Vec<(String, Option<String>)> =
+        rows(conn, &sql, [product], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let own = Object::of(reference).base;
     let same = |(_, one): &(String, Option<String>)| {
         one.as_ref().is_none_or(|one| Object::of(one).base == own)
     };
@@ -151,7 +151,7 @@ pub(super) fn insert(
     new: &NewDecision<'_>,
 ) -> Result<(), DecideError> {
     let by = acting(tx.conn(), new.product)?.ok_or(DecideError::NoUser)?;
-    if let Some(op) = unsettled(tx.conn(), new)? {
+    if let Some(op) = unsettled(tx.conn(), new.product, new.reference)? {
         return Err(DecideError::Unsettled(op));
     }
     let input = json!({ "what": new.what, "ref": new.reference, "expect": new.expect, "input": new.input,
@@ -226,25 +226,177 @@ impl Writer {
     }
 }
 
+/// 消えた操作を、送り直すか、送らないと決められない
+#[derive(Debug, thiserror::Error)]
+pub enum AgainError {
+    #[error("送り直せるのは、相手が控えから戻って、消えたか分からなくなった判断だけ")]
+    NotMissing,
+    #[error("見ていた後に、内容が変わっている。今の様子を見て、決め直す")]
+    Changed,
+    #[error(transparent)]
+    Decide(#[from] DecideError),
+}
+
+impl From<StoreError> for AgainError {
+    fn from(why: StoreError) -> Self {
+        Self::Decide(why.into())
+    }
+}
+
+impl From<TurnError> for AgainError {
+    fn from(why: TurnError) -> Self {
+        Self::Decide(why.into())
+    }
+}
+
+/// `missing` の判断の、製品、対象、下したときに見ていた更新番号
+fn missing(conn: &Connection, op: Ulid) -> Result<(String, String, Option<i64>), AgainError> {
+    let sql = format!(
+        "SELECT product, input ->> '$.ref', input ->> '$.expect' FROM outbox
+         WHERE op_id = ?1 AND state = 'missing' AND {MINE}"
+    );
+    let found = conn.query_row(&sql, [op.to_string()], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    });
+    let found = found.optional().map_err(StoreError::from)?;
+    found.ok_or(AgainError::NotMissing)
+}
+
+impl Writer {
+    /// 消えた判断を、同じ操作IDと同じ中身で、また待ちにする。`expect` は、利用者が今見た更新番号。下したときと違えば、同じ判断を
+    /// 当ててよいか分からないので断る。`position` は、今の、相手の変化の位置
+    pub fn decide_again(
+        &mut self,
+        operation: &Operation<'_>,
+        op: Ulid,
+        expect: Option<i64>,
+        position: Option<&str>,
+    ) -> Result<Applied, AgainError> {
+        self.apply(operation, |tx| {
+            let (product, reference, seen) = missing(tx.conn(), op)?;
+            if seen != expect {
+                return Err(AgainError::Changed);
+            }
+            if let Some(first) = unsettled(tx.conn(), &product, &reference)? {
+                return Err(DecideError::Unsettled(first).into());
+            }
+            let position = json!({ "position": position }).to_string();
+            let sql = "UPDATE outbox SET state = 'pending', result = ?2, finished_at = NULL WHERE op_id = ?1";
+            let row = params![op.to_string(), position];
+            tx.conn().execute(sql, row).map_err(StoreError::from)?;
+            Ok(vec![])
+        })
+    }
+
+    /// 消えた判断を、もう送らないと決める。中身は、記録として残す
+    pub fn drop_decision(
+        &mut self,
+        operation: &Operation<'_>,
+        op: Ulid,
+    ) -> Result<Applied, AgainError> {
+        self.apply(operation, |tx| {
+            missing(tx.conn(), op)?;
+            let sql = "UPDATE outbox SET state = 'abandoned', result = '{\"ended\":\"dropped\"}', finished_at = ?2
+                       WHERE op_id = ?1";
+            let row = params![op.to_string(), tx.now()];
+            tx.conn().execute(sql, row).map_err(StoreError::from)?;
+            Ok(vec![])
+        })
+    }
+}
+
+/// 行われたと分かっている操作
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub op: Ulid,
+    pub reference: String,
+    /// 代理の記録を確かめたものなら、その記録の番号
+    pub record: Option<String>,
+}
+
+impl Reader {
+    /// `product` で行われた操作。相手が控えから戻ったときに、残っているかを確かめる
+    pub fn sent_decisions(&self, product: &str) -> Result<Vec<Sent>, TurnError> {
+        let sql = format!(
+            "SELECT op_id, input ->> '$.ref', input ->> '$.input.items[0].record' FROM outbox
+             WHERE product = ?1 AND state = 'done' AND {MINE} AND input ->> '$.ref' NOTNULL ORDER BY op_id"
+        );
+        type Read = (String, String, Option<String>);
+        let all: Vec<Read> = rows(&self.conn, &sql, [product], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        let read = |(op, reference, record): Read| {
+            let op = Ulid::from_number(number(&op)?);
+            Ok(Sent {
+                op,
+                reference,
+                record,
+            })
+        };
+        all.into_iter().map(read).collect()
+    }
+
+    /// 送った操作が残っているかを、確かめ終えた位置。まだ取っていなければ `None`
+    pub fn sent_position(&self, product: &str) -> Result<Option<String>, TurnError> {
+        let sql = "SELECT position FROM feed_positions WHERE product = ?1 AND purpose = 'sent'";
+        let mut find = self.conn.prepare_cached(sql)?;
+        Ok(find.query_row([product], |row| row.get(0)).optional()?)
+    }
+}
+
+impl Writer {
+    /// 送った操作を確かめ終えた。`lost` は、相手から消えていたもの。印と、位置と、知らせを、一度に残す
+    pub fn sent_checked(
+        &mut self,
+        product: &str,
+        position: &str,
+        lost: &[Ulid],
+        notices: &[Notice],
+    ) -> Result<(), TurnError> {
+        self.change(|tx| {
+            // 結果は残す。行われたことがある、という記録なので
+            let sql = "UPDATE outbox SET state = 'missing' WHERE op_id = ?1 AND state = 'done'";
+            for op in lost {
+                tx.conn().execute(sql, [op.to_string()])?;
+            }
+            let sql = "INSERT INTO feed_positions (product, purpose, position, updated_at) VALUES (?1, 'sent', ?2, ?3)
+                       ON CONFLICT DO UPDATE SET position = excluded.position, updated_at = excluded.updated_at";
+            let now = tx.now();
+            tx.conn().execute(sql, params![product, position, now])?;
+            for notice in notices {
+                with::notify(tx, notice)?;
+            }
+            Ok(())
+        })
+    }
+}
+
 impl Reader {
     /// `product` への、結果の分からない判断。下した順
     pub fn to_decide(&self, product: &str) -> Result<Vec<ToDecide>, TurnError> {
         let sql = format!(
-            "SELECT op_id, command, input, actor FROM outbox
+            "SELECT op_id, command, input, actor, result ->> '$.position' FROM outbox
              WHERE product = ?1 AND state = 'pending' AND {MINE} ORDER BY created_at, op_id"
         );
-        type Read = (String, String, String, String);
+        type Read = (String, String, String, String, Option<String>);
         let all: Vec<Read> = rows(&self.conn, &sql, [product], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })?;
-        let read = |(op, command, input, by): Read| {
+        let read = |(op, command, input, by, again): Read| {
             let mut input: Value = serde_json::from_str(&input).map_err(StoreError::from)?;
             Ok(ToDecide {
                 op: Ulid::from_number(number(&op)?),
                 command,
                 reference: input["ref"].as_str().unwrap_or_default().into(),
                 expect: input["expect"].as_i64(),
-                position: input["position"].as_str().map(Into::into),
+                // 送り直すものは、送り直すと決めた時の位置
+                position: again.or_else(|| input["position"].as_str().map(Into::into)),
                 input: input["input"].take(),
                 by,
             })

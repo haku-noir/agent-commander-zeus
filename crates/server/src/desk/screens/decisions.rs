@@ -5,8 +5,9 @@
 
 use std::time::{Duration, Instant};
 
-use acz_store::{DecideError, DecisionRow, NewDecision, Operation, Ulid};
+use acz_store::{AgainError, DecideError, DecisionRow, NewDecision, Operation, Ulid};
 use axum::Router;
+use axum::extract::Path;
 use axum::routing::post;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -14,6 +15,7 @@ use serde_json::{Map, Value, json};
 use super::{limit, number};
 use crate::desk::Desk;
 use crate::desk::changes::Change;
+use crate::desk::decisions::Watch;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::outside::{Pointed, pointed};
 use crate::desk::peers::Product;
@@ -24,7 +26,10 @@ const WAIT: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_millis(30);
 
 pub(super) fn router() -> Router<Hub> {
-    Router::new().route("/api/v1/decisions", post(decide).get(list))
+    Router::new()
+        .route("/api/v1/decisions", post(decide).get(list))
+        .route("/api/v1/decisions/{op}/resend", post(resend))
+        .route("/api/v1/decisions/{op}/drop", post(give_up))
 }
 
 /// 送った判断と、まだ分からないわけ。
@@ -246,6 +251,36 @@ fn read(ask: &Ask, one: &Pointed) -> Result<(&'static str, Value), Refused> {
     Ok((kind.command, Value::Object(ask.input.clone())))
 }
 
+/// 送る係を起こし、結果を待つ。保存した後に呼ぶ
+fn settled(
+    desk: &Desk,
+    product: Product,
+    id: Ulid,
+    watch: Watch<'_>,
+) -> Result<Json<Row>, Refused> {
+    desk.changes.tell(Change::Decisions);
+    desk.decisions.wake(product);
+    let read = || {
+        let row = desk.read(|reader| reader.decision(id))?;
+        row.ok_or_else(Refused::internal)
+    };
+    let end = Instant::now() + WAIT;
+    while read()?.state == "pending" && Instant::now() < end {
+        std::thread::sleep(LOOK);
+    }
+    // 待つのをやめてから読む。間に届いた答えは、ここで読めるか、知らせになる
+    drop(watch);
+    Ok(Json(shown(desk, read()?)))
+}
+
+fn unsettled(desk: &Desk, op: Ulid) -> Result<Refused, Refused> {
+    // 先のものを示す。結果しだいで、次の判断の意味が変わる
+    let first = desk.read(|reader| reader.decision(op))?;
+    let first = first.map(|row| shown(desk, row));
+    let say = "この対象への、前の判断の結果が、まだ分からない";
+    Ok(Refused::blocked(say).with(json!({ "pending": first })))
+}
+
 async fn decide(screen: Screen, Body(ask): Body<Ask>) -> Result<Json<Row>, Refused> {
     let id = number(&ask.operation, "操作")?;
     let one = pointed(&ask.r#ref)?;
@@ -286,25 +321,99 @@ async fn decide(screen: Screen, Body(ask): Body<Ask>) -> Result<Json<Row>, Refus
             })
         })?;
         if let Err(op) = saved {
-            // 先のものを示す。結果しだいで、次の判断の意味が変わる
-            let first = desk.read(|reader| reader.decision(op))?;
-            let first = first.map(|row| shown(desk, row));
-            let say = "この対象への、前の判断の結果が、まだ分からない";
-            return Err(Refused::blocked(say).with(json!({ "pending": first })));
+            return Err(unsettled(desk, op)?);
         }
-        desk.changes.tell(Change::Decisions);
-        desk.decisions.wake(one.product);
-        let read = || {
-            let row = desk.read(|reader| reader.decision(id))?;
-            row.ok_or_else(Refused::internal)
+        settled(desk, one.product, id, watch)
+    };
+    blocking(work).await?
+}
+
+// ── 相手が控えから戻って、消えた判断 ──
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Again {
+    operation: String,
+    /// 今、画面が見ている更新番号。更新番号を渡さない判断では、書かない
+    expect: Option<i64>,
+}
+
+fn again(desk: &Desk, why: AgainError) -> Refused {
+    match why {
+        AgainError::Changed => Refused::conflict(why.to_string()),
+        AgainError::NotMissing => Refused::blocked(why.to_string()),
+        AgainError::Decide(DecideError::Unsettled(op)) => {
+            unsettled(desk, op).unwrap_or_else(|why| why)
+        }
+        AgainError::Decide(DecideError::Turn(why)) => why.into(),
+        AgainError::Decide(why) => Refused::blocked(why.to_string()),
+    }
+}
+
+/// 同じ操作IDで送り直す。今の様子を見た利用者だけが決める。自動では送り直さない
+async fn resend(
+    screen: Screen,
+    Path(op): Path<String>,
+    Body(ask): Body<Again>,
+) -> Result<Json<Row>, Refused> {
+    let (op, id) = (number(&op, "操作")?, number(&ask.operation, "操作")?);
+    let caller = screen.caller();
+    let work = move || {
+        let desk = &*screen.desk;
+        let row = desk.read(|reader| reader.decision(op))?;
+        let row = row.ok_or_else(|| Refused::not_found("その判断はない"))?;
+        let product = Product::named(&row.product).ok_or_else(Refused::internal)?;
+        if !desk.is_connected(product.name()) {
+            let say = format!("{}につないでいない", product.shown());
+            return Err(Refused::blocked(say));
+        }
+        let input = json!({ "resend": op.to_string(), "expect": ask.expect });
+        let operation = Operation {
+            id,
+            name: "decide_again",
+            caller: &caller,
+            input: &input,
         };
-        let end = Instant::now() + WAIT;
-        while read()?.state == "pending" && Instant::now() < end {
-            std::thread::sleep(LOOK);
-        }
-        // 待つのをやめてから読む。間に届いた答えは、ここで読めるか、知らせになる
-        drop(watch);
-        Ok(Json(shown(desk, read()?)))
+        let position = desk.position_now(product)?;
+        let watch = desk.decisions.watch(op);
+        desk.save(|writer| {
+            let saved = writer.decide_again(&operation, op, ask.expect, position.as_deref());
+            Ok::<_, Refused>(saved)
+        })?
+        .map_err(|why| again(desk, why))?;
+        settled(desk, product, op, watch)
+    };
+    blocking(work).await?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GiveUp {
+    operation: String,
+}
+
+/// もう送らないと決める。
+async fn give_up(
+    screen: Screen,
+    Path(op): Path<String>,
+    Body(ask): Body<GiveUp>,
+) -> Result<Json<Row>, Refused> {
+    let (op, id) = (number(&op, "操作")?, number(&ask.operation, "操作")?);
+    let caller = screen.caller();
+    let work = move || {
+        let desk = &*screen.desk;
+        let input = json!({ "drop": op.to_string() });
+        let operation = Operation {
+            id,
+            name: "drop_decision",
+            caller: &caller,
+            input: &input,
+        };
+        desk.save(|writer| Ok::<_, Refused>(writer.drop_decision(&operation, op)))?
+            .map_err(|why| again(desk, why))?;
+        desk.changes.tell(Change::Decisions);
+        let row = desk.read(|reader| reader.decision(op))?;
+        Ok(Json(shown(desk, row.ok_or_else(Refused::internal)?)))
     };
     blocking(work).await?
 }

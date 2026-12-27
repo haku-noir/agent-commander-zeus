@@ -916,7 +916,7 @@ fn the_persons_turn_is_read_whole_from_the_real_products() {
 fn acz_29_decisions_from_the_screen_are_made_once_in_the_real_products() {
     let real = Real::new();
     let admin = real.init_wmh();
-    let _live = real.house.start();
+    let live = real.house.start();
     real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
     let actor = |name: &str, kind: &str| {
         let new = json!({ "name": name, "kind": kind });
@@ -958,6 +958,11 @@ fn acz_29_decisions_from_the_screen_are_made_once_in_the_real_products() {
         (&json!("done"), "resolved"),
         "{done}"
     );
+    let backup = |product: &str| {
+        let made = real.run(product, &["backup", "create", "--as", &admin], Value::Null);
+        made["backup"]["id"].clone()
+    };
+    let backups = ["wmh", "kbp"].map(|one| (one, backup(one)));
     // 返事を保存する前に落ちたのと同じ様子にする。次の判断で係が起き、同じ操作IDで送り直す
     let op = done["op"].as_str().unwrap();
     real.house.sql(&format!(
@@ -1055,6 +1060,31 @@ fn acz_29_decisions_from_the_screen_are_made_once_in_the_real_products() {
     let all = real.actors();
     let ended = all.iter().find(|one| one["ref"] == agent.as_str());
     assert_eq!(ended.unwrap()["state"], json!("retired"), "{all:?}");
+
+    // 両方を、一つ目の確定の直後の控えに戻す。残っている一つ目はそのままで、後の三つが消えたと分かる。自動では送り直さず、選べば
+    // 同じ操作IDで行われる
+    live.kill();
+    for (product, number) in backups {
+        let restore = ["backup", "restore", "--as", &admin];
+        real.run(product, &restore, json!({ "backup": number }));
+    }
+    real.house.sql("UPDATE meta SET crashed_at = NULL");
+    let _live = real.house.start();
+    let lost = "SELECT group_concat(what, ' ') FROM (SELECT input ->> '$.what' AS what FROM outbox WHERE state = 'missing' ORDER BY 1)";
+    real.house
+        .until(lost, "actor.retire proposal.accept task.accept");
+    assert_eq!(real.house.one(&again), "done");
+    let retired = || {
+        let all = real.actors();
+        let one = all.iter().find(|one| one["ref"] == agent.as_str());
+        one.unwrap()["state"] == "retired"
+    };
+    assert!(!retired());
+    let op = real
+        .house
+        .one("SELECT op_id FROM outbox WHERE command = 'actor edit'");
+    let sent = real.post(&format!("/api/v1/decisions/{op}/resend"), json!({}));
+    assert!(sent["state"] == "done" && retired(), "{sent}");
 }
 
 /// 本物のKBPの変化を読み、画面で差し戻した変更案の判断が、待っている会話に一度だけ届く

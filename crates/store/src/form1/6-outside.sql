@@ -1,8 +1,9 @@
 -- WMHとKBPとのやり取りと、ほかの製品に知らせる変化（docs/DETAIL.md 11章）。
 
 -- 画面での操作。送る前に保存し、結果が分かるまで同じ操作IDで送り直す（ACZ-29）。
--- missing は、相手を控えから戻して、履歴から無くなったもの。abandoned は、結果が分からないまま、会話と一緒に
--- 中身を消したもの。もう送らない。待ちのものは、空の中身にできない
+-- missing は、相手を控えから戻して、結果が分からなくなったか、履歴から無くなったもの。利用者が選べば、送り直せる。
+-- 送り直すと、result に、その時の相手の位置だけを置く。abandoned は、結果が分からないまま、会話と一緒に中身を消した
+-- ものと、利用者が送らないと決めたもの。もう送らない。待ちのものは、空の中身にできない
 CREATE TABLE outbox (
     op_id       TEXT NOT NULL PRIMARY KEY CHECK (length(op_id) = 26),
     product     TEXT NOT NULL CHECK (product IN ('wmh', 'kbp')),
@@ -47,10 +48,10 @@ CREATE TRIGGER outbox_no_delete BEFORE DELETE ON outbox
 BEGIN SELECT RAISE(ABORT, 'ACZ-29: 送る操作は消せない'); END;
 
 -- changes の、どこまで読んだか。入力にする読み方（inputs）と、Turnの準備で公開範囲と消去だけを
--- 読む読み方（visibility）で、位置を別に持つ
+-- 読む読み方（visibility）と、送った操作が相手に残っているかを確かめ終えた所（sent）で、位置を別に持つ
 CREATE TABLE feed_positions (
     product    TEXT NOT NULL CHECK (product IN ('wmh', 'kbp')),
-    purpose    TEXT NOT NULL CHECK (purpose IN ('inputs', 'visibility')),
+    purpose    TEXT NOT NULL CHECK (purpose IN ('inputs', 'visibility', 'sent')),
     -- visibility では、まだ取っていないか、changes を扱えない製品なら NULL
     position   TEXT CHECK (position IS NOT NULL OR purpose = 'visibility'),
     updated_at TEXT NOT NULL,

@@ -406,6 +406,135 @@ fn acz_22_a_new_session_leaves_out_what_became_unsendable() {
     assert!(!got.contains("秘密を引いた返答"), "{got}");
 }
 
+const LATE: &str = "SELECT ifnull(group_concat((body ->> 'product') || ' ' || (body ->> 'checked_at') || ' ' || ifnull(body ->> 'count', '不明'), ','), '')
+    FROM (SELECT * FROM notifications WHERE kind = 'values_late' ORDER BY id)";
+const READ: &str =
+    "SELECT updated_at FROM feed_positions WHERE purpose = 'visibility' AND product = 'wmh'";
+
+/// 製品ごとの、変化の答えと、開き直しの答え
+fn moved(house: &House, name: &str, changes: Value, resolve: Value) {
+    let says = json!({ "changes --after 試験:1": changes, "changes": position("試験:1", &json!([])), "resolve": resolve });
+    script(&house.at("conf"), name, &says);
+}
+
+/// 文書を持つのは、前の会話だけ。変化が届かないか、届いても開き直せないまま始めたTurnは、最後に読み終えた時刻を、利用者と
+/// エージェントに伝える。読み終えるまで知らせは1件で、だれも待っていなくても続けて読む
+#[test]
+fn acz_22_values_read_too_late_are_told_once_and_read_later() {
+    let opens: &[(Kind, &[&str])] = &[
+        (Kind::Claude, &["一番の返答", "引いた返答"]),
+        (
+            Kind::Claude,
+            &["三の返答", "四の返答", "五の返答", "六の返答"],
+        ),
+    ];
+    let house = house(&answers(
+        &[&["wmh", "show", DOC], &["kbp", "open", KNOWN]],
+        opens,
+    ));
+    let rest = std::fs::read_to_string(house.at("conf/rest.toml")).unwrap();
+    let quick = "[intervals]\nchanges_waiting_seconds = 0.2\n";
+    std::fs::write(
+        house.at("conf/rest.toml"),
+        rest.replace("[intervals]\n", quick),
+    )
+    .unwrap();
+    set(&house, &now(&[item(DOC, open()), item(KNOWN, open())]));
+    let _live = house.start();
+    for (turns, words) in [(1, "一番の依頼"), (2, "二番の依頼")] {
+        house.say(words);
+        done(&house, turns);
+    }
+    let new = json!({ "operation": new_operation(), "workspace": house.one("SELECT workspace_id FROM threads"), "provider": "claude" });
+    let told = house.change("POST", "/api/v1/threads", &new);
+    assert_eq!(told.status, 200, "{told:?}");
+    let talk = house.one("SELECT max(id) FROM threads");
+    // エージェントに渡した文のうち、確かめ直せていないという行
+    let say = |turns: usize, words: &str| {
+        let before = arrived(&house).len();
+        let body = json!({ "operation": new_operation(), "text": words });
+        let told = house.change("POST", &format!("/api/v1/threads/{talk}/inputs"), &body);
+        assert_eq!(told.status, 200, "{told:?}");
+        done(&house, turns);
+        let got = arrived(&house).split_off(before);
+        assert!(got.contains(words) && !got.contains(DOC), "{got}");
+        let lines = got
+            .split("\\n")
+            .filter(|line| line.contains("確かめ直せていない"));
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let visibility = |reference: &str| {
+        position(
+            "新:2",
+            &json!([{ "ref": reference, "type": "visibility", "op": null, "source": null, "actor": USER, "at": "x" }]),
+        )
+    };
+    let resolved = |reference: &str, ai| data(json!({ "items": [item(reference, ai)] }));
+
+    // WMHは、変化は届くが、開き直せない。KBPは、間に合って厳しくなるので、準備をやり直す
+    moved(&house, "wmh", visibility(DOC), refuse("busy"));
+    moved(
+        &house,
+        "kbp",
+        visibility(KNOWN),
+        resolved(KNOWN, no("codex")),
+    );
+    let since = house.one(READ);
+    let line = format!("WMHの公開範囲の変化を、{since} の後、確かめ直せていない。");
+    assert_eq!(say(3, "三番の依頼"), [line.as_str()]);
+    assert_eq!(house.one(LATE), format!("wmh {since} 1"));
+    // 今度は、変化も届かない。まだ同じ遅れなので、知らせは増えない
+    moved(&house, "wmh", refuse("busy"), refuse("busy"));
+    assert_eq!(say(4, "四番の依頼"), [line.as_str()]);
+    assert_eq!(house.one(LATE), format!("wmh {since} 1"));
+
+    // だれも待っていなくても、読める時になれば、読み終えて、厳しくなる
+    moved(&house, "wmh", visibility(DOC), resolved(DOC, no("codex")));
+    house.until(
+        &format!("SELECT count(*) > 0 FROM given_items WHERE ref = '{DOC}' AND enforced_ai LIKE '%codex%'"),
+        "1",
+    );
+    house.until(&format!("SELECT ({READ}) > '{since}'"), "1");
+    script(
+        &house.at("conf"),
+        "wmh",
+        &json!({ "resolve": resolved(DOC, no("codex")), "changes": position("新:2", &json!([])) }),
+    );
+    assert_eq!(say(5, "五番の依頼"), [""; 0]);
+    // また遅れたら、新しく知らせる
+    script(
+        &house.at("conf"),
+        "wmh",
+        &json!({ "changes": refuse("busy") }),
+    );
+    let again = house.one(READ);
+    assert_eq!(say(6, "六番の依頼").len(), 1);
+    assert_eq!(house.one(LATE), format!("wmh {since} 1,wmh {again} 不明"));
+}
+
+/// 答えない製品を待つのは、設定の上限まで。そのまま送り、知らせる
+#[test]
+fn a_product_that_never_answers_is_told_and_does_not_stop_the_turn() {
+    let house = house(&answers(&[], &[(Kind::Claude, &["一番の返答"])]));
+    let rest = std::fs::read_to_string(house.at("conf/rest.toml")).unwrap();
+    let short = rest.replace("prepare_wait_seconds = 30", "prepare_wait_seconds = 0.5");
+    std::fs::write(house.at("conf/rest.toml"), short).unwrap();
+    script(
+        &house.at("conf"),
+        "wmh",
+        &json!({ "changes": { "hang": true } }),
+    );
+    let _live = house.start();
+    house.say("一番の依頼");
+    done(&house, 1);
+    assert!(sent(
+        &house,
+        "WMHの公開範囲の変化を、まだ一度も、確かめ直せていない。"
+    ));
+    let told = "SELECT count(*) FROM notifications WHERE kind = 'values_late' AND body ->> 'product' = 'wmh'";
+    assert_eq!(house.one(told), "1");
+}
+
 const HELD: &str = "SELECT ifnull(group_concat(reason), '') FROM thread_holds";
 
 /// 控えから戻した後の様子にする

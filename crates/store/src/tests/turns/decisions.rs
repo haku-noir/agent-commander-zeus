@@ -1,7 +1,7 @@
 //! 利用者の判断を送る操作（docs/DETAIL.md 11章「画面からの操作」）。
 
 use super::*;
-use crate::{DecideError, Decided, NewDecision, Operation};
+use crate::{AgainError, DecideError, Decided, NewDecision, Operation};
 use serde_json::Value;
 
 const Q: &str = "wmh:question/00000000000000000000000001";
@@ -93,4 +93,77 @@ fn acz_29_one_unsettled_decision_for_one_object() {
         ("conflict pending refused missing".into(), "2".into())
     );
     decide(&mut writer, 7, Q).unwrap();
+}
+
+/// 相手から消えた判断は、終わったときの結果を残したまま `missing` にする。送り直すのも、送らないと決めるのも、利用者だけ。見ている
+/// 更新番号が、下したときと違えば、送り直さない
+#[test]
+fn acz_29_a_lost_decision_is_sent_again_only_when_chosen() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    place.raw(r#"INSERT INTO settings VALUES ('user_actor', '"wmh:actor/00000000000000000000000001"', 'x')"#);
+    let other = "wmh:question/00000000000000000000000002";
+    let done = Decided::Done(json!([{ "ref": Q, "rev": 4 }]));
+    for (number, reference) in [(1, Q), (2, other), (3, other)] {
+        decide(&mut writer, number, reference).unwrap();
+        writer.decided(op(number), &done, false).unwrap();
+    }
+    let reader = Reader::open(&place.root).unwrap();
+    let sent: Vec<Ulid> = reader
+        .sent_decisions("wmh")
+        .unwrap()
+        .iter()
+        .map(|one| one.op)
+        .collect();
+    assert_eq!(sent, [op(1), op(2), op(3)]);
+    assert_eq!(reader.sent_position("wmh").unwrap(), None);
+    writer
+        .sent_checked("wmh", "g:9", &[op(1), op(3)], &[])
+        .unwrap();
+    assert_eq!(reader.sent_position("wmh").unwrap().as_deref(), Some("g:9"));
+    assert_eq!(place.one(ROWS), "missing done missing");
+    let row = reader.decision(op(1)).unwrap().unwrap();
+    assert_eq!(
+        (row.code.as_deref(), row.items),
+        (Some("lost"), Some(json!([{ "ref": Q, "rev": 4 }])))
+    );
+    assert!(
+        reader.to_decide("wmh").unwrap().is_empty(),
+        "自動では送らない"
+    );
+
+    let input = json!({});
+    let asked = |number| Operation {
+        id: op(number),
+        name: "again",
+        caller: "利用者",
+        input: &input,
+    };
+    let changed = writer.decide_again(&asked(90), op(1), Some(4), Some("g:9"));
+    assert!(matches!(changed, Err(AgainError::Changed)), "{changed:?}");
+    let not = writer.decide_again(&asked(91), op(2), Some(3), None);
+    assert!(matches!(not, Err(AgainError::NotMissing)), "{not:?}");
+    // 消えた後に、同じ対象へ別の判断を下していて、結果が分からない
+    decide(&mut writer, 4, Q).unwrap();
+    writer.sent_checked("wmh", "g:9", &[op(4)], &[]).unwrap();
+    assert_eq!(place.one(ROWS), "missing done missing pending");
+    let first = writer.decide_again(&asked(92), op(1), Some(3), None);
+    assert!(matches!(first, Err(AgainError::Decide(DecideError::Unsettled(one))) if one == op(4)));
+    writer.decided(op(4), &done, false).unwrap();
+    for _ in 0..2 {
+        writer
+            .decide_again(&asked(93), op(1), Some(3), Some("g:9"))
+            .unwrap();
+    }
+    let waiting = reader.to_decide("wmh").unwrap();
+    assert_eq!(
+        (waiting[0].op, waiting[0].position.as_deref()),
+        (op(1), Some("g:9")),
+        "今の位置に替わる"
+    );
+    assert_eq!(waiting[0].input, json!({ "choice": 1 }));
+    writer.drop_decision(&asked(94), op(3)).unwrap();
+    assert_eq!(place.one(ROWS), "pending done abandoned done");
+    let again = writer.decide_again(&asked(95), op(3), Some(3), None);
+    assert!(matches!(again, Err(AgainError::NotMissing)));
 }

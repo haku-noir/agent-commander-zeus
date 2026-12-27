@@ -49,8 +49,8 @@ export const noticeWords = closed({
   round_trip: "往復が上限に達した", cycle: "依頼が、輪になって待っている", restored: "控えから戻した",
   provider_switched: "利用上限で、プロバイダを替えた", provider_not_switched: "利用上限の後、プロバイダを替えなかった",
   actor_refused: "担当の登録を断られた", actor_free: "担当を登録できた",
-  task_unchecked: "WMHのTaskを確かめ直せない", ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "待っている答えは、会話に届かない", decision_not_made: "下した判断が、行われなかった", erased_unchecked: "消した会話を元にした記録を、調べられなかった", erased_files_left: "消した会話の一時ファイルが、まだ残っている", ruling_hidden: "WMHかKBPで決まったことがあるが、会話には届けられない", ruling_vanished: "会話に届けた判断が、記録に残っていない", awaited_lost: "会話が待っていたものが、なくなっている", outside_lost: "前に開けた資料や知識が、失われた可能性がある",
-  restored_unread: "控えから戻した後の確かめが終わるまで、会話を止めている", restored_unsure: "控えから戻した後に、確かめ直せないものがあるので、この会話を止めている", values_unconfirmed: "控えから戻した後に、確かめ直せない値がある",
+  task_unchecked: "WMHのTaskを確かめ直せない", ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "待っている答えは、会話に届かない", decision_not_made: "下した判断が、行われなかった", erased_unchecked: "消した会話を元にした記録を、調べられなかった", erased_files_left: "消した会話の一時ファイルが、まだ残っている", decisions_lost: "送った判断が、相手の記録から消えた", actor_lost: "会話の担当が、WMHから消えた", ruling_hidden: "WMHかKBPで決まったことがあるが、会話には届けられない", ruling_vanished: "会話に届けた判断が、記録に残っていない", awaited_lost: "会話が待っていたものが、なくなっている", outside_lost: "前に開けた資料や知識が、失われた可能性がある",
+  restored_unread: "控えから戻した後の確かめが終わるまで、会話を止めている", restored_unsure: "控えから戻した後に、確かめ直せないものがあるので、この会話を止めている", values_unconfirmed: "控えから戻した後に、確かめ直せない値がある", values_late: "公開範囲の変化を、送る前に確かめ直せなかった",
   source_redacted: "渡したものが、WMHかKBPで消された", source_lost: "渡したものの実体が失われた",
   backup_failed: "今日の控えを作れなかった", backup_unusable: "使えない控えがある（自動では消さない）", backup_broken: "壊れて移したDBが残っている（自動では消さない）",
 }, "お知らせ（この画面が知らない種類）");
@@ -87,6 +87,10 @@ export function noticeText(kind: string, body: unknown): string | null {
       return `${text("title") ? `「${text("title")}」` : "題は取得できない"}${text("ref") ? `（${text("ref")}）` : ""}`;
     case "awaited_hidden":
       return "会話が答えを待っているものは、どのプロバイダにも送れない。答えが出ても、会話には届かない。";
+    case "decisions_lost":
+      return `${PRODUCT(text("product"))}を控えから戻したため、${of.count ?? ""}件が残っていない。今の様子を見て、送り直すか、送らないかを決める。`;
+    case "actor_lost":
+      return `${text("actor") ?? ""}。WMHを控えから戻したため、残っていない。登録し直しても別の担当になるので、担当を替えて続ける。`;
     case "erased_files_left":
       return "使用中で、消せなかった。1時間ごとと、始めたときに、また消す。";
     case "erased_unchecked": {
@@ -125,6 +129,8 @@ export function noticeText(kind: string, body: unknown): string | null {
       return `${PRODUCT(text("product"))}の${of.count ?? ""}件を、今は確かめられない：${Array.isArray(of.refs) ? of.refs.join("、") : ""}。この会話の元に入っている。確かめられると、自動で続ける。`;
     case "values_unconfirmed":
       return `${PRODUCT(text("product"))}の${of.count ?? ""}件は、なくなっているか扱えない。${text("oldest") ? `${time(text("oldest")!)}から後の、` : ""}控えの前に確かめた値を使う。`;
+    case "values_late":
+      return `${PRODUCT(text("product"))}${typeof of.count === "number" ? `の${of.count}件` : ""}。${text("checked_at") ? `最後に読み終えたのは${time(text("checked_at")!)}。` : "まだ一度も読み終えていない。"}その時の値で送った。送れなくなったものが、渡ったかもしれない。続けて読んでいる。`;
     case "source_redacted":
       return `${text("ref") ?? ""}。渡したか開いた応答が${of.count ?? ""}件ある。題と、届けた知らせの文は消した。発言の中の写しは、秘密の消去で消す。`;
     case "source_lost":

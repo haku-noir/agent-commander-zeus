@@ -38,6 +38,8 @@ pub struct Reopener {
     pub(super) unable: Arc<Mutex<BTreeMap<&'static str, Option<Mark>>>>,
     /// 相手が控えから戻ったと、値を読んで気付いた。決まったことも読み直すまで真
     pub(super) restored: Arc<[AtomicBool; 2]>,
+    /// 変化を読むか、変わった対象を開き直すのが、時間までに終わらなかった。読む係が、終わるまで続ける
+    pub(super) behind: Arc<[AtomicBool; 2]>,
 }
 
 /// 開き直した結果。
