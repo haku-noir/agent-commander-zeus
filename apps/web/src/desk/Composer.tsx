@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { change } from "./api.ts";
 import { AddFiles, Chips, useAttach } from "./Attach.tsx";
 import { answered } from "./merge.ts";
+import { staying } from "./ops.ts";
+import { openOp } from "./opsParts.tsx";
 import { atDesk, useAct } from "./parts.tsx";
 import type { Input, Talk, Turn } from "./types.ts";
 import { stoppable } from "./state.ts";
@@ -46,8 +48,12 @@ export function Waiting({ talk, turns }: { talk: Talk; turns: Turn[] }) {
   );
 }
 
+/** 書きかけの文。札と同じで、会話ごとに覚え、切り替えても消さない */
+const drafts = new Map<string, string>();
+
 export function Write({ talk, turns }: { talk: Talk; turns: Turn[] }) {
-  const [text, setText] = useState("");
+  const [text, show] = useState(() => drafts.get(talk.id) ?? "");
+  const setText = (next: string) => (drafts.set(talk.id, next), show(next));
   const { busy, act, said } = useAct();
   const box = useRef<HTMLTextAreaElement>(null);
   const files = useAttach(talk.id);
@@ -58,17 +64,27 @@ export function Write({ talk, turns }: { talk: Talk; turns: Turn[] }) {
   useEffect(() => void back(), []);
   const at = `/api/v1/threads/${talk.id}`;
   const answering = talk.sent !== null || turns.some((one) => one.state === "sent");
-  const send = (now: boolean) => {
+  const post = (now: boolean) => {
     back();
     return act(async () => {
       const ids = files.ids;
-      const done = await change<{ steer: string | null; why: string | null }>("POST", `${at}/inputs`, { text, now, ...(ids.length && { attachment_ids: ids }) });
+      // 送っている間に戻ってきても、送った文は出さない。送れなかったら、書きかけに戻す
+      drafts.delete(talk.id);
+      const done = await change<{ steer: string | null; why: string | null }>("POST", `${at}/inputs`, { text, now, ...(ids.length && { attachment_ids: ids }) })
+        .catch((error: Error) => {
+          if (!drafts.get(talk.id)) drafts.set(talk.id, text);
+          throw error;
+        });
       setText("");
       files.sent(ids);
       if (done.steer === "waiting") return `差し込まず、次の応答で読む：${done.why}`;
       if (done.steer === "unsure") return "差し込んだが、渡ったか分からない";
     });
   };
+  // 続きのある会話では、残った入力も一緒に送られるので、先に示す
+  const send = (now: boolean) => (talk.continued_by && staying(turns).length
+    ? openOp({ thread: talk.id, what: "send", now, text, files: files.chips.map((chip) => chip.file.name), go: () => void post(now) })
+    : void post(now));
   if (talk.archived_at) return <p className="empty">保管した会話です。</p>;
   const ready = !busy && files.ready && (!!text.trim() || attached);
   return (
@@ -77,7 +93,7 @@ export function Write({ talk, turns }: { talk: Talk; turns: Turn[] }) {
       onDragLeave={(e) => e.currentTarget.contains(e.relatedTarget as Node) || setDropping(false)}
       onDrop={(e) => (e.preventDefault(), setDropping(false), files.add([...e.dataTransfer.files]))}>
       <textarea ref={box} aria-label="入力" placeholder="入力（Ctrl+Enterで送る）" rows={3} value={text} readOnly={busy} onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && e.ctrlKey && ready && void send(false)}
+        onKeyDown={(e) => e.key === "Enter" && e.ctrlKey && ready && send(false)}
         onPaste={(e) => e.clipboardData.files.length > 0 && (e.preventDefault(), files.add([...e.clipboardData.files]))} />
       <Chips files={files} />
       <div className="act">

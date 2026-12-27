@@ -740,6 +740,33 @@ fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
     closed(&mut edge);
     assert_eq!(house.arrivals("次の依頼"), 0);
 
+    // 新しく書いて送るときも、残った入力が先に送られると示す。初めの焦点は「やめる」で、書いた文は残る
+    edge.fill("入力", "もう一つの依頼");
+    edge.press("送る");
+    asked(&mut edge);
+    edge.see("残っている入力1件も、先にこの会話で送られます");
+    edge.wait("[...document.querySelectorAll('dialog .op-quote')].map((one) => one.textContent).join() === '次の依頼,もう一つの依頼'");
+    edge.wait("document.activeElement.textContent === 'やめる'");
+    edge.press("やめる");
+    closed(&mut edge);
+    edge.wait("document.querySelector('.compose textarea').value === 'もう一つの依頼'");
+    assert_eq!(
+        house.one("SELECT count(*) FROM turn_inputs WHERE body = 'もう一つの依頼'"),
+        "0"
+    );
+    // 続きの会話に送る方を選んでも、書いた文は、この会話の入力欄に残る
+    edge.press("送る");
+    asked(&mut edge);
+    edge.press("続きの会話に送る…");
+    edge.see("残った入力を、続きの会話に送りますか");
+    edge.press("やめる");
+    closed(&mut edge);
+    // 別の会話に移って戻っても、書きかけは残る
+    edge.press("続きの会話を開く");
+    edge.wait("document.querySelector('.compose textarea')?.value === ''");
+    edge.press("一番");
+    edge.wait("document.querySelector('.compose textarea')?.value === 'もう一つの依頼'");
+
     // 前の会話の方が厳しくなっていれば、続きの会話を同じだけ厳しくしてから送る
     let strict = json!({ "all": "allow", "except": { "codex": "deny", "agy": "deny" } });
     let body = json!({ "operation": new_operation(), "ai": strict });
