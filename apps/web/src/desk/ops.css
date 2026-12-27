@@ -1,0 +1,13 @@
+/* 会話を変える操作の、窓と入口。色は、ほかの画面と同じ値だけを使う */
+.op-body { max-height: 60dvh; overflow: auto; }
+.op-part { margin-top: 10px; }
+.op-part h3 { margin: 0; font-size: 12.5px; color: var(--muted); }
+.op-quote { display: block; max-height: 8em; overflow: auto; white-space: pre-wrap; color: var(--muted); font-size: 12.5px; }
+.turn-ops { margin: 6px 0 0; }
+.detail dialog { font-size: 14px; }
+.ops { display: flex; flex-direction: column; align-items: flex-start; margin-top: 8px; }
+.archived > summary { padding: 10px 12px 2px; color: var(--muted); font-size: 12.5px; font-weight: 700; cursor: pointer; }
+/* 右の欄から開く窓に、欄の並びと見出しの形を持ち込まない */
+.side dialog h2 { display: block; font-size: 15px; margin: 0 0 8px; }
+.side dialog h3 { display: block; margin: 0; }
+.side dialog li { padding: 0; border: 0; white-space: normal; }

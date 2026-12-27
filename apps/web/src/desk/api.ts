@@ -5,9 +5,12 @@ const KEY = "acz.key";
 /** 断られた。何も変わっていない。 */
 export class Refused extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  /** 先に要るものの名前 */
+  readonly needs: string[];
+  constructor(code: string, message: string, needs: string[] = []) {
     super(message);
     this.code = code;
+    this.needs = needs;
   }
 }
 
@@ -21,7 +24,7 @@ export async function ask<T>(method: string, path: string, body?: object): Promi
   const headers: Record<string, string> = body ? { "Content-Type": "application/json" } : {};
   if (key) headers.Authorization = `Bearer ${key}`;
   let answer: Response;
-  let said: { error?: string; message?: string };
+  let said: { error?: string; message?: string; needs?: string[] };
   try {
     const signal = AbortSignal.timeout(90_000);
     answer = await fetch(path, { method, headers, signal, cache: "no-store", redirect: "error", body: body && JSON.stringify(body) });
@@ -33,7 +36,7 @@ export async function ask<T>(method: string, path: string, body?: object): Promi
   // ほかのタブが新しい鍵を置いていれば、それは残す
   if (answer.status === 401 && key && localStorage.getItem(KEY) === key) localStorage.removeItem(KEY);
   if (answer.status >= 500) throw new Silent(said.message ?? "サーバーの中で誤りが起きた");
-  throw new Refused(said.error ?? "", said.message ?? `断られた（${said.error}）`);
+  throw new Refused(said.error ?? "", said.message ?? `断られた（${said.error}）`, said.needs);
 }
 
 /** リンクの符号を取り出し、すぐアドレス欄と履歴から消す。 */

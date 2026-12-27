@@ -17,8 +17,10 @@ use super::actors::{self, ActorRefusal, ActorWish, Choosing};
 use super::agents::{self, started};
 use super::names::{id, number};
 use super::places::{ChangeError, NewThread, item, make_thread};
+use super::profiles::ProfileContent;
 use super::read::rows;
 use super::{Answer, Ask, Fresh, Standing, TurnError, handover, notes, profiles, save_step, with};
+use crate::ai::AiValue;
 use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Item, Operation, StoreError, Ulid, reapply};
 
@@ -321,11 +323,24 @@ fn open(tx: &mut WriteTx<'_>, ask: &Succeeding<'_>) -> Result<(ThreadId, Vec<Ite
         model: ask.model.clone().or(before.model.filter(|_| same)),
         effort: ask.effort.clone().or(before.effort.filter(|_| same)),
     };
+    // 利用者が前の会話に付けた「送ってよい先」を写す（9章）
+    let sql = "SELECT ai FROM threads WHERE id = ?1";
+    let own: AiValue = tx
+        .conn()
+        .query_row(sql, [id(ask.from.0)], |row| row.get(0))?;
     match ask.by {
-        Chooser::User => make_thread(tx, &new, None, |_, _| Ok(())),
+        Chooser::User => make_thread(tx, &new, None, &own, |_, _| Ok(())),
         Chooser::Agent(me) => {
             let to = agents::starting(tx.conn(), me, &new.workspace)?;
-            make_thread(tx, &new, Some(me), |conn, role| to.may(conn, role))
+            let check = |conn: &Connection, role: &ProfileContent| to.may(conn, role);
+            let made = make_thread(tx, &new, Some(me), &own, check);
+            // 起動した側には、送れないものがあるとは言わない
+            made.map_err(|why| match why {
+                ChangeError::Denied => {
+                    ChangeError::Blocked("そのプロバイダでは、この会話の続きを始められない")
+                }
+                why => why,
+            })
         }
     }
 }

@@ -84,7 +84,36 @@ impl Reader {
     }
 }
 
+/// 読んだ後、確定させずに終える
+enum Look {
+    Seen(TurnNo, u64),
+    Failed(ChangeError),
+}
+
+impl From<StoreError> for Look {
+    fn from(error: StoreError) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 impl Writer {
+    /// 分岐する前に見る。何も変えない。行えないなら、行うときと同じわけで断る。返すのは、分岐点と、写すTurnの数
+    pub fn preview_fork(
+        &mut self,
+        who: ThreadId,
+        at: Option<TurnNo>,
+    ) -> Result<(TurnNo, u64), ChangeError> {
+        let done = self.change(|tx| -> Result<(), Look> {
+            let (at, copied) = check(tx, &id(who.0), at).map_err(Look::Failed)?;
+            Err(Look::Seen(at, copied.len() as u64))
+        });
+        match done {
+            Err(Look::Seen(at, turns)) => Ok((at, turns)),
+            Err(Look::Failed(why)) => Err(why),
+            Ok(()) => unreachable!("下読みは、いつも確定させずに終える"),
+        }
+    }
+
     /// 会話を分岐する。利用者だけの操作。`at` を省くと、最後に応答したTurnから分ける。元の担当、待ちの入力、許しは
     /// 写さない
     pub fn fork(

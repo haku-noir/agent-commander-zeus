@@ -10,6 +10,7 @@ import { answered } from "./merge.ts";
 import { ActorDialog } from "./NewTalk.tsx";
 import { useAct } from "./parts.tsx";
 import { Permit } from "./Permits.tsx";
+import { Continued } from "./TalkOps.tsx";
 import { TurnView } from "./Turn.tsx";
 import type { Talk } from "./types.ts";
 import { cliWords, nameOf, providerName } from "./words.ts";
@@ -43,6 +44,7 @@ export function TalkView({ id, onSide }: { id: string; onSide: () => void }) {
         </p>
         <Settings talk={talk} />
       </header>
+      <Continued talk={talk} turns={turns} />
       <Holds talk={talk} turns={turns} choose={setDialog} />
       <div className="log" onScroll={({ currentTarget: log }) => (near.current = log.scrollHeight - log.scrollTop - log.clientHeight < 80)}>
         {(older.events || older.turns) && <button disabled={busy} onClick={() => act(readOlder)}>前を読む</button>}

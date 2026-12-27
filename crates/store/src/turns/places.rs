@@ -353,7 +353,7 @@ impl Writer {
         choosing: &Choosing,
     ) -> Result<Applied, ChangeError> {
         self.apply(operation, |tx| {
-            let (who, items) = make_thread(tx, new, None, |_, _| Ok(()))?;
+            let (who, items) = make_thread(tx, new, None, &AiValue::open(), |_, _| Ok(()))?;
             actors::choose(tx, who, BindScene::UserCreates, Chooser::User, choosing)?;
             Ok(items)
         })
@@ -472,11 +472,13 @@ impl Writer {
     }
 }
 
-/// 会話の行を作る。`by` は、起動した会話。`check` は、使うProfileを見て、作ってよいかを決める
+/// 会話の行を作る。`by` は、起動した会話。`ai` は、初めの「送ってよい先」で、そこに送れないプロバイダでは作らない。
+/// `check` は、使うProfileを見て、作ってよいかを決める
 pub(super) fn make_thread(
     tx: &mut WriteTx<'_>,
     new: &NewThread,
     by: Option<ThreadId>,
+    ai: &AiValue,
     check: impl FnOnce(&Connection, &ProfileContent) -> Result<(), ChangeError>,
 ) -> Result<(ThreadId, Vec<Item>), ChangeError> {
     let sql = "SELECT 1 FROM workspaces WHERE id = ?1 AND archived_at IS NULL";
@@ -498,6 +500,9 @@ pub(super) fn make_thread(
     check(tx.conn(), &profile.content)?;
     let provider = new.provider.clone().or(profile.content.run.provider);
     let provider = provider.ok_or(ChangeError::NoProvider)?;
+    if !ai.allows(&provider) {
+        return Err(ChangeError::Denied);
+    }
     let sql = "SELECT 1 FROM workspaces AS w JOIN repositories AS r ON r.id = w.repository_id
                WHERE w.id = ?1 AND r.frozen_at IS NOT NULL";
     if tx
@@ -520,7 +525,7 @@ pub(super) fn make_thread(
             provider,
             new.model,
             new.effort,
-            AiValue::open(),
+            ai,
             at,
             by.map(|by| id(by.0))
         ],
