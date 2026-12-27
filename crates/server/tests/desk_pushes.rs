@@ -948,8 +948,9 @@ fn the_diff_to_confirm_hides_what_was_found_and_is_kept_nowhere() {
     let words = json!([{ "kind": "personal", "word": "架空 太郎" }]);
     yard.adjust("scan-words", json!({ "words": words }));
     let work = yard.at("work");
-    let commit = |message: &str| {
-        git(&work, &["add", "-A"]);
+    // 偽のCLIが、作業フォルダに記録を書き続けるので、足すファイルは名指しする
+    let commit = |files: &[&str], message: &str| {
+        git(&work, &[&["add"], files].concat());
         git(&work, &["commit", "-q", "-m", message]);
     };
     let key = ["ghp_", &"a1".repeat(18)].concat();
@@ -957,15 +958,15 @@ fn the_diff_to_confirm_hides_what_was_found_and_is_kept_nowhere() {
     std::fs::write(work.join("c.txt"), added).unwrap();
     std::fs::write(work.join("架空太郎.txt"), "x\n").unwrap();
     std::fs::write(work.join("d.bin"), b"ab\0cd").unwrap();
-    commit("c\n\n架空 太郎のこと");
+    commit(&["c.txt", "架空太郎.txt", "d.bin"], "c\n\n架空 太郎のこと");
     // 前からある、見つかる行を消す
     std::fs::write(work.join("b.txt"), "kept\n").unwrap();
-    commit("d");
+    commit(&["b.txt"], "d");
     yard.say("一番");
     let id = yard.asked("a");
     // 確認の後に枝が進んでも、見えるものは変わらない
     std::fs::write(work.join("later.txt"), "sentinel-later\n").unwrap();
-    commit("later");
+    commit(&["later.txt"], "later");
 
     let asked = yard.get(&format!("/api/v1/approvals/{id}"));
     let tip = asked["subject"]["refs"][0]["after"].as_str().unwrap();
