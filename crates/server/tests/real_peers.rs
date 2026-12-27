@@ -854,6 +854,38 @@ fn the_persons_turn_is_read_whole_from_the_real_products() {
         (&json!("まだの問い"), &json!(1)),
         "{shown}"
     );
+    // 会話を発端にした記録。送れない制限のあるものも数え、番号から後だけも引ける
+    let own = format!("acz:thread/{}", real.house.one("SELECT id FROM threads"));
+    let from = |turn: u32| format!("{own}#turn={turn}");
+    for turn in [2, 5] {
+        let new = json!({ "kind": "decide", "to": admin, "title": "発端のある問い", "text": "どちら",
+            "options": [{ "label": "甲" }, { "label": "乙" }], "ai": serde_json::from_str::<Value>(NO_CODEX).unwrap() });
+        let ask = [
+            "question",
+            "ask",
+            "--as",
+            &agent,
+            "--source",
+            &from(turn),
+            "--for",
+            "ai:claude",
+        ];
+        real.made("wmh", &ask, new);
+    }
+    let note = json!({ "body": "架空の気づき" });
+    real.made(
+        "kbp",
+        &["capture", "--as", &agent, "--source", &from(5)],
+        note,
+    );
+    let path = real.house.thread("wrote");
+    let count = |path: &str| {
+        let all = real.house.get(path)["products"].clone();
+        (all[0]["count"].clone(), all[1]["count"].clone())
+    };
+    assert_eq!(count(&path), (json!(2), json!(1)));
+    assert_eq!(count(&format!("{path}?from=3")), (json!(1), json!(1)));
+    assert_eq!(count(&format!("{path}?from=6")), (json!(0), json!(0)));
     let none = real
         .house
         .get("/api/v1/outside?ref=kbp:proposal/00000000000000000000000071");

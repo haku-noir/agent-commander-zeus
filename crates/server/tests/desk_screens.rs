@@ -288,6 +288,7 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("GET", "/api/v1/inbox".into()),
         ("GET", "/api/v1/outside".into()),
         ("GET", "/api/v1/outside/said".into()),
+        ("GET", one("wrote")),
         ("GET", "/api/v1/decisions".into()),
         ("POST", "/api/v1/decisions".into()),
         ("POST", "/api/v1/resume".into()),
