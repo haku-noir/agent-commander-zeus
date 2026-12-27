@@ -1651,6 +1651,8 @@ fn acz_9_what_stays_is_shown_before_a_talk_is_rewound_archived_or_erased() {
     let first = row(71, "並べ方", 0);
     let mut house = outside::house_with(&script, &wmh(std::slice::from_ref(&first)), &busy);
     house.web = Some(web);
+    // 裏の取り込みも `links` を呼ぶと、下の「何回目に失敗するか」がずれる。自動処理の担当を外して、呼ばせない
+    house.sql("DELETE FROM settings WHERE key = 'automation_actor'");
     let _live = house.start();
     let _yard = Yard(&house);
     let mut edge = Edge::open();
