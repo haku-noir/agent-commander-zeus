@@ -306,6 +306,36 @@ fn a_talk_runs_as_its_profile_says() {
     });
 }
 
+/// 渡す鍵の名前は、設定で足しても、続いている会話に、次の応答から渡る（画面とREADMEにそう出す）
+#[test]
+fn acz_27_a_passed_name_reaches_a_running_talk_from_the_next_response() {
+    each(|kind| {
+        let house = House::new(kind, &answers(kind, 1));
+        let _live = house.start();
+        talk(&house, "一番", 1);
+        let given = || -> Vec<bool> {
+            let starts = house.records.of("start");
+            let names = starts.iter().map(|start| start["env_names"].to_string());
+            names
+                .map(|names| names.contains("SOME_SECRET_TOKEN"))
+                .collect()
+        };
+        let before = given().len();
+        house.set_script(&answers(kind, 1));
+        let body = json!({ "pass_names": ["SOME_SECRET_TOKEN"], "seen": { "pass_names": [] } });
+        done(&house, "PATCH", "/api/v1/settings", body);
+        talk(&house, "二番", 2);
+        // 変える前に開いたCLIには渡らず、次の応答のために開き直したCLIに渡る
+        let all = given();
+        let (old, new) = all.split_at(before);
+        assert!(
+            !old.contains(&true) && !new.is_empty() && !new.contains(&false),
+            "{all:?}"
+        );
+        house.check();
+    });
+}
+
 #[test]
 fn profiles_are_checked_and_edited_from_the_screen() {
     let kind = Kind::Claude;
