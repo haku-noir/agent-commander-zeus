@@ -38,6 +38,8 @@ pub struct Content {
     pub value: Checked,
     /// 利用者の発言が答える、`acz ask` の問い
     pub ask: Option<Ulid>,
+    /// 前の会話から移す入力（7章）。添付は、その入力が指していたものを指せる
+    pub moved_from: Option<Ulid>,
 }
 
 /// 参照の値。どちらもなければ、確かめたことがない。使う値を決めるのは規則で、ここでは写さない

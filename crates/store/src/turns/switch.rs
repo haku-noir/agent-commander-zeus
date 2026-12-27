@@ -34,7 +34,7 @@ const FILES: usize = 100;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SwitchSource {
     pub turn: u64,
-    /// 渡したものか開いたものの題。届いたものなら、書いた会話の題
+    /// 渡したものか開いたものの題。なければ参照。届いたものなら、書いた会話の題
     pub title: String,
     /// 渡したものでなく、エージェントが道具で開いたもの
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -383,7 +383,7 @@ fn last(conn: &Connection, me: &str) -> Result<(i64, i64), TurnError> {
 }
 
 /// 送れないTurnで読んだもののうち、`to` に送れないもの。届いた依頼と返信は、書いた会話の題と種類で示し、
-/// 渡したものは、題のあるものを示す
+/// 渡したものと開いたものは、題か、なければ参照で示す
 fn sources(
     conn: &Connection,
     all: &Computed,
@@ -422,8 +422,8 @@ fn sources(
             kind: Some(kind),
         }
     });
-    let sql = "SELECT turn, title, enforced_ai, how = 'opened' FROM given_items
-               WHERE thread_id = ?1 AND how <> 'omitted' AND title IS NOT NULL
+    let sql = "SELECT turn, coalesce(title, ref), enforced_ai, how = 'opened' FROM given_items
+               WHERE thread_id = ?1 AND how <> 'omitted' AND coalesce(title, ref) IS NOT NULL
                AND enforced_ai IS NOT NULL ORDER BY turn, position";
     let found = rows(conn, sql, [me], |row| {
         Ok((

@@ -16,6 +16,7 @@ mod asks;
 pub mod changes;
 pub mod daily;
 mod data;
+mod decisions;
 pub mod env;
 pub mod feed;
 pub mod first;
@@ -30,11 +31,13 @@ pub mod notes;
 mod now;
 pub mod open;
 mod others;
+mod outside;
 pub mod peers;
 mod places;
 pub mod pushes;
 mod redact;
 pub mod reopen;
+mod repeat;
 pub mod reread;
 mod rewind;
 pub mod rules;
@@ -70,6 +73,7 @@ use acz_workspace_git::UserConfig;
 use actors::{Actors, Registrar};
 use changes::Changes;
 use daily::Daily;
+use decisions::Decisions;
 use feed::{Feeds, Rhythm};
 use gate::RuleGate;
 use keys::Keys;
@@ -185,6 +189,9 @@ pub struct Desk {
     pub keys: Keys,
     pub talks: Talks,
     pub actors: Actors,
+    decisions: Decisions,
+    /// 「あなたの番」を、最後に読めたとき
+    last_turns: outside::Last,
     pub feeds: Feeds,
     pub reopener: Reopener,
     pub pushes: Pushes,
@@ -262,6 +269,7 @@ impl Desk {
         reopener.attach(talks.users());
         // つないでいなければ、待っている登録もない。動いている間につなぐこともある
         let actors = Actors::start(here.registrar.clone(), talks.clone(), read()?)?;
+        let decisions = Decisions::start(here.peers.as_ref(), &talks, read)?;
         let rhythm = Rhythm {
             viewing: settings.intervals.changes_viewing,
             waiting: settings.intervals.changes_waiting,
@@ -283,6 +291,8 @@ impl Desk {
             keys,
             talks,
             actors,
+            decisions,
+            last_turns: outside::Last::default(),
             feeds,
             reopener,
             pushes,

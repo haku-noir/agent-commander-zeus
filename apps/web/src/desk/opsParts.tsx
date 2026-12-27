@@ -1,10 +1,33 @@
 // 会話を変える操作の窓で、共に使う部品。行う前に読み、行う。
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import { Silent, ask } from "./api.ts";
 import { checkKey } from "./live.ts";
 import { Dialog } from "./parts.tsx";
 import "./ops.css";
+
+/** 開いている操作の窓。欄や応答が描き直されても、幅が変わっても残るように、画面の枠の側で持つ */
+export type Asked = { thread: string } & (
+  | { what: "continue" | "replace" | "archive" | "close" }
+  /** `made` は、担当を移した直後。`next` は、移した先（知らせが届く前にも分かるように渡す） */
+  | { what: "carry" | "made"; next?: string }
+  | { what: "rewind" | "fork"; turn: number }
+  | { what: "resume"; reason: string; peer: string | null }
+);
+
+let asked: Asked | null = null;
+const watching = new Set<() => void>();
+export const openOp = (next: Asked | null) => {
+  asked = next;
+  watching.forEach((tell) => tell());
+};
+export const useAsked = () => useSyncExternalStore(
+  (tell) => {
+    watching.add(tell);
+    return () => void watching.delete(tell);
+  },
+  () => asked,
+);
 
 /** 行う前に見るもの。`reload` で読み直す。 */
 export function useLook<T>(path: string) {
@@ -39,15 +62,15 @@ export function useOp() {
 }
 
 /** 中身が長くても、下の2つのボタンは残る。初めは中身の先頭が見え、焦点は「やめる」。 */
-export function OpDialog({ title, onClose, children, said, ok, more }: {
-  title: string; onClose: () => void; children: ReactNode; said?: ReactNode; ok?: ReactNode; more?: ReactNode;
+export function OpDialog({ title, onClose, children, said, ok, more, cancel = "やめる" }: {
+  title: string; onClose: () => void; children: ReactNode; said?: ReactNode; ok?: ReactNode; more?: ReactNode; cancel?: string;
 }) {
   return (
     <Dialog title={title} onClose={onClose}>
       <div className="op-body">{children}</div>
       {said}
       <div className="foot">
-        <button data-first onClick={onClose}>やめる</button>
+        <button data-first onClick={onClose}>{cancel}</button>
         {more}
         {ok}
       </div>

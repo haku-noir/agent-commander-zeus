@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { deniedFor, leftWords, ranges, staying } from "./ops.ts";
+import { deniedFor, leftWords, ranges, staying, tighten } from "./ops.ts";
 import type { Input, Turn } from "./types.ts";
 
 test("番号は、続くものをまとめる", () => {
@@ -32,4 +32,18 @@ test("前の会話に残るのは、まだ送っていない利用者の入力�
     turn("waiting", [input("残る", "user"), input("依頼", "request"), input("取り下げた", "user", { withdrawn: true }), input("答え", "user", { answers_ask: true })]),
   ];
   assert.deepEqual(staying(turns).map((one) => one.id), ["残る"]);
+});
+
+test("続きの会話が緩いときだけ、両方を満たす値を作る", () => {
+  const open = { all: "allow" } as const;
+  const noCodex = { all: "allow", except: { codex: "deny" } } as const;
+  assert.equal(tighten(open, open), null);
+  assert.equal(tighten(noCodex, open), null);
+  assert.equal(tighten(noCodex, noCodex), null);
+  assert.deepEqual(tighten(open, noCodex), noCodex);
+  assert.deepEqual(tighten(noCodex, { all: "allow", except: { agy: "deny" } }), { all: "allow", except: { codex: "deny", agy: "deny" } });
+  // 一括で送らないと決めた値は、名前を挙げた先だけに送れる
+  const onlyClaude = { all: "deny", except: { claude: "allow" } } as const;
+  assert.deepEqual(tighten(open, onlyClaude), onlyClaude);
+  assert.deepEqual(tighten(noCodex, onlyClaude), { all: "deny", except: { claude: "allow" } });
 });

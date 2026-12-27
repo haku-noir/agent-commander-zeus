@@ -348,6 +348,18 @@ fn what_stays_behind_is_told_before_anything_stops() {
     let free = house.get("/api/v1/actors");
     assert_eq!(free["actors"][0]["ref"], json!(LEAD));
     assert_eq!(house.arrivals("まだ読まれない"), 0);
+
+    // 残った入力は、利用者が続きの会話へ送れる。同じ操作IDでは、一度だけ
+    let left = house.one(&format!(
+        "SELECT id FROM turn_inputs WHERE thread_id = '{old}' AND kind = 'user' AND withdrawn_at IS NULL"
+    ));
+    let ask = json!({ "operation": new_operation(), "inputs": [left] });
+    let carry = || house.change("POST", &format!("/api/v1/threads/{old}/carry"), &ask);
+    let told = carry();
+    assert_eq!(told.status, 200, "{told:?}");
+    house.until(&states(&new), "completed");
+    assert_eq!(carry().body["again"], json!(true));
+    assert_eq!(house.arrivals("まだ読まれない"), 1);
     stage.end(&house);
 
     let stage = begin(&house, &Wmh::default(), &[]);

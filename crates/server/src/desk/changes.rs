@@ -55,6 +55,8 @@ pub enum Change {
     },
     /// 許可か確認が増えたか、決まった。まとめての許しも。
     Approvals,
+    /// WMHとKBPへ送る判断が増えたか、結果が分かった。
+    Decisions,
     Repositories,
     /// 長くかかる仕事が始まったか、進んだか、終わった。
     Works,

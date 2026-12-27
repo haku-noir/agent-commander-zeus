@@ -7,6 +7,7 @@ import { Notices } from "./Notices.tsx";
 import { Pick, useAct, useWide } from "./parts.tsx";
 import { Places } from "./Places.tsx";
 import { Side } from "./Side.tsx";
+import { TalkDialogs } from "./TalkOps.tsx";
 import { TalkList, useStatus } from "./TalkList.tsx";
 import { TalkView } from "./TalkView.tsx";
 import { Yours } from "./Yours.tsx";
@@ -65,6 +66,7 @@ export function App() {
           {page === "settings" && <Settings />}
         </main>
       )}
+      {page === "talks" && talk && server && <TalkDialogs key={`${server.generation} ${talk.id}`} talk={talk} />}
     </>
   );
 }

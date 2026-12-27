@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod live;
+pub mod outside;
 pub mod wmh;
 
 use std::path::{Path, PathBuf};

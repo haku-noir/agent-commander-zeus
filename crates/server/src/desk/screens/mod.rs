@@ -6,13 +6,16 @@ mod actors;
 mod archive;
 mod attachments;
 mod backups;
+mod carry;
 mod checks;
+mod decisions;
 mod diffs;
 mod folders;
 mod fork;
 mod given;
 mod notes;
 mod notices;
+mod outside;
 mod permits;
 mod places;
 mod products;
@@ -54,11 +57,14 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(archive::router())
         .merge(attachments::router())
         .merge(backups::router())
+        .merge(carry::router())
         .merge(diffs::router())
         .merge(folders::router())
         .merge(fork::router())
         .merge(settings::router())
         .merge(notices::router())
+        .merge(outside::router())
+        .merge(decisions::router())
         .merge(places::router())
         .merge(products::router())
         .merge(profiles::router())

@@ -1,6 +1,6 @@
 //! 会話を巻き戻す口。先に、もう一度届くもの、取り下げるもの、戻らないものを見せる。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use acz_rules::TurnNo;
 use acz_store::{Moved, Operation, RewindPreview, RewindSeen};
@@ -36,6 +36,9 @@ struct One {
     kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     peer: Option<String>,
+    /// 本文の初め。入力に本文があるときだけ
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -89,8 +92,12 @@ struct Shown {
     kept: Kept,
 }
 
-fn listed(moved: Vec<Moved>) -> Vec<One> {
+/// 本文の初めを見せる文字の数
+const HEAD: u32 = 200;
+
+fn listed(moved: Vec<Moved>, heads: &HashMap<String, String>) -> Vec<One> {
     let one = |one: Moved| One {
+        text: heads.get(&one.id).cloned(),
         id: one.id,
         kind: one.kind,
         peer: one.peer,
@@ -98,7 +105,12 @@ fn listed(moved: Vec<Moved>) -> Vec<One> {
     moved.into_iter().map(one).collect()
 }
 
-fn shown(found: RewindPreview, products: Vec<&'static str>, background: Option<String>) -> Shown {
+fn shown(
+    found: RewindPreview,
+    heads: &HashMap<String, String>,
+    products: Vec<&'static str>,
+    background: Option<String>,
+) -> Shown {
     let note = |(version, items)| Note { version, items };
     let pushes = found.pushes.into_iter().map(|one| Push {
         id: one.id,
@@ -114,9 +126,9 @@ fn shown(found: RewindPreview, products: Vec<&'static str>, background: Option<S
             again: found.seen.again,
             withdrawn: found.seen.withdrawn,
         },
-        again: listed(found.again),
-        withdrawn: listed(found.withdrawn),
-        called_off: listed(found.called_off),
+        again: listed(found.again, heads),
+        withdrawn: listed(found.withdrawn, heads),
+        called_off: listed(found.called_off, heads),
         approvals: found.approvals.into_iter().collect(),
         replies_waiting: found.replies_waiting,
         note: note(found.note),
@@ -156,7 +168,11 @@ async fn show(
         let links = screen.desk.talks.ask(acz_runner::Runner::links);
         let kept = links.and_then(|links| links.get(&who).and_then(|link| link.kept()));
         let products = products.collect();
-        Ok::<_, Refused>(Json(shown(found, products, background_words(kept))))
+        let moved = found.again.iter().chain(&found.withdrawn);
+        let ids: Vec<String> = moved.map(|one| one.id.clone()).collect();
+        let heads = screen.desk.read(|reader| reader.input_heads(&ids, HEAD))?;
+        let background = background_words(kept);
+        Ok::<_, Refused>(Json(shown(found, &heads, products, background)))
     };
     blocking(work).await?
 }

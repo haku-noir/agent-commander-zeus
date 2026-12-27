@@ -4,6 +4,8 @@
 //! 書く。`<操作> <参照>`、`<操作> <参照> <読む相手>` と書けば、その参照と相手のときだけの答えになる。`<操作> --after <位置>` なら、
 //! その位置から読むときだけの答え。
 //!
+//! `kbp` は、`--limit` が50を超える呼び出しを、台本によらず断る。
+//!
 //! 書いていない `version`、`actor add`、`changes`、`links` は、約束どおりに
 //! 答える。後の二つは、何もないと答える。
 //!
@@ -131,7 +133,13 @@ pub fn run(name: &str) {
     let script = std::fs::read(config.join(format!("fake-{name}.json"))).unwrap_or_default();
     let script: Value = serde_json::from_slice(&script).unwrap_or(Value::Null);
     let key = named(&script, &operation, &argv);
+    let limit = argv.iter().position(|word| word == "--limit");
+    let limit = limit.and_then(|at| argv.get(at + 1)?.parse::<u32>().ok());
     let say = match &script[&key] {
+        // 本物と同じに、上限を超える件数は断る
+        _ if name == "kbp" && limit.is_some_and(|limit| limit > 50) => {
+            json!({ "error": ["invalid_input", "`--limit` は50まで"] })
+        }
         Value::Array(all) => all[count.min(all.len() - 1)].clone(),
         Value::Null => usual(name, &operation, &argv),
         one => one.clone(),
