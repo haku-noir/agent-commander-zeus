@@ -1,6 +1,8 @@
 /* pushの前に見る差分。色だけで伝えず、行の初めの印を残す。 */
 .diff > .inside { max-height: 60vh; border-left: 3px solid var(--line); padding-left: 8px; }
 .diff section { margin-top: 10px; }
+/* 許可の欄の、書く中身。長ければ、この中で送る */
+.written { max-height: 50vh; overflow: auto; }
 pre.lines { font: 12.5px/1.45 Consolas, Menlo, monospace; direction: ltr; unicode-bidi: bidi-override; tab-size: 4; max-height: none; }
 pre.lines > span { display: block; white-space: pre-wrap; }
 pre.lines > span[data-mark="+"] { background: var(--you-bg); }

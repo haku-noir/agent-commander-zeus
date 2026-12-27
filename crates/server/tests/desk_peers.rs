@@ -281,12 +281,11 @@ fn list(automation: bool) -> Value {
         second.push(actor(AUTOMATION, "ACZの自動処理", "automation", "active"));
     }
     let more = json!({ "limited": 2, "withheld": 0, "next": "p2" });
-    let pages = [
-        json!({ "data": { "items": first }, "more": more }),
-        json!({ "data": { "items": second } }),
-    ];
-    // 一覧を読むたびに、二回呼ぶ
-    json!({ "actor list": (0..10).flat_map(|_| pages.clone()).collect::<Vec<_>>() })
+    // 一覧は、二つに分けて返す
+    json!({
+        "actor list": { "data": { "items": first }, "more": more },
+        "actor list --after p2": { "data": { "items": second } },
+    })
 }
 
 /// 偽の `wmh` と `kbp` を設定に書いた、本物のサーバー。

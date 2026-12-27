@@ -61,8 +61,8 @@ pub use backup::{
     backups, backups_apart, broken_dbs,
 };
 pub use config::{
-    ConfigError, DataRoot, Deadlines, Given, Intervals, Located, Origin, OsPlaces, Places, Process,
-    Programs, Push, Remote, Settings, Worktrees, locate, settings,
+    ConfigError, DataRoot, Deadlines, Given, Held, Intervals, Located, Origin, OsPlaces, Places,
+    Process, Programs, Push, Remote, Settings, Worktrees, claim_cosmos, holds, locate, settings,
 };
 pub use db::{Reader, WriteTx, Writer, data_form};
 pub use error::StoreError;

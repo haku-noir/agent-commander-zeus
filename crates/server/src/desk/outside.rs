@@ -144,7 +144,7 @@ impl Desk {
         if !peers.connected().is_linked(product.name()) {
             return Ok(Reach::Unlinked);
         }
-        let Some(user) = self.read_apart(|reader| reader.user_actor())? else {
+        let Some(user) = self.read_apart(|reader| reader.acting_user(product.name()))? else {
             let why = "利用者の担当を、まだ結んでいない";
             return Ok(Reach::Unavailable(why.into()));
         };

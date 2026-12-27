@@ -1,6 +1,7 @@
-//! WMHとKBPをつなぐ口（12章「初めの設定」の2と4）。見つかったか、版が合うかを見て、利用者の担当を結ぶ。
+//! WMHとKBPの口（12章「初めの設定」の2から4）。見つかったか、版が合うか、データがあるかを見て、なければ作り、
+//! 利用者の担当を結ぶ。
 //!
-//! データを作ること（`init`）は、まだここにない。
+//! どこまで済んだかは、記録せず、相手の今の様子から決める。途中でやめても、同じ順で呼べば、続きから行える。
 
 use std::time::{Duration, Instant};
 
@@ -11,16 +12,18 @@ use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Done, number};
+use super::{Done, number, short};
 use crate::desk::Desk;
 use crate::desk::actors::Answer;
 use crate::desk::changes::Change;
 use crate::desk::http::{Body, Hub, Json, Refused, Screen, blocking};
-use crate::desk::peers::{Call, Failed, Peers, Product, Version};
+use crate::desk::peers::{Call, Failed, Peers, Product, Reply, Version};
 use crate::desk::talks::settled;
 
 /// ACZ自身の、自動処理の担当の名前。
 const AUTOMATION: &str = "ACZの自動処理";
+/// KBPの、自動処理の担当の名前。
+const KBP_AUTOMATION: &str = "KBPの自動処理";
 /// 一回の呼び出しの上限より、短くはしない。上限そのものは、呼ぶ部品が持つ。
 const LONG: Duration = Duration::from_secs(3600);
 /// 一覧を読む回数の上限。
@@ -30,6 +33,7 @@ pub(super) fn router() -> Router<Hub> {
     Router::new()
         .route("/api/v1/products", get(products))
         .route("/api/v1/products/wmh/people", get(people))
+        .route("/api/v1/products/{product}/init", post(init))
         .route("/api/v1/products/{product}/link", post(link))
         .route("/api/v1/products/{product}/unlink", post(unlink))
 }
@@ -41,6 +45,8 @@ struct Products {
     user_actor: Option<String>,
     /// ACZ自身の、自動処理の担当
     automation_actor: Option<String>,
+    /// KBPだけで使うときの、利用者の名前
+    kbp_user: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -57,6 +63,8 @@ struct Row {
     version: Option<String>,
     /// 使えないわけ
     why: Option<String>,
+    /// `ready`、`missing`（`init` が要る）、`unknown`（使えないか、確かめられない）
+    data: &'static str,
 }
 
 /// 担当の一行。
@@ -70,6 +78,9 @@ struct Actor {
     state: Option<String>,
     #[serde(skip_serializing)]
     actor_kind: Option<String>,
+    /// KBPの名前の担当が、つながっているWMHの担当
+    #[serde(skip_serializing)]
+    linked_to: Option<String>,
 }
 
 impl Actor {
@@ -86,8 +97,33 @@ fn peers(desk: &Desk) -> Result<&Peers, Refused> {
     desk.here.peers.as_ref().ok_or_else(Refused::internal)
 }
 
+/// 名乗らずに読む。
+fn read(peers: &Peers, product: Product, words: &[&str]) -> Result<Reply, Failed> {
+    let call = Call {
+        words,
+        by: None,
+        reader: None,
+        op: None,
+        input: None,
+        until: Instant::now() + LONG,
+    };
+    peers.call(product, call)
+}
+
+fn data_state(peers: &Peers, product: Product) -> &'static str {
+    match read(peers, product, &["actor", "list"]) {
+        Ok(_) => "ready",
+        Err(Failed::NoData(_)) => "missing",
+        Err(_) => "unknown",
+    }
+}
+
 fn row(desk: &Desk, peers: &Peers, product: Product) -> Row {
     let state = peers.state(product);
+    let data = match state.version {
+        Version::Fits(_) => data_state(peers, product),
+        _ => "unknown",
+    };
     let (name, version, why) = match state.version {
         Version::Fits(version) => ("fits", Some(version), None),
         Version::Other(why) => ("other", None, Some(why)),
@@ -103,6 +139,7 @@ fn row(desk: &Desk, peers: &Peers, product: Product) -> Row {
         state: name,
         version,
         why,
+        data,
     }
 }
 
@@ -114,6 +151,7 @@ async fn products(screen: Screen) -> Result<Json<Products>, Refused> {
             desk.read(|reader| reader.automation_actor())?,
             desk.read_apart(|reader| reader.user_actor())?,
         );
+        let kbp_user = desk.read(|reader| reader.kbp_user())?;
         // 応答のない一つが、もう一つを待たせない
         let products = std::thread::scope(|all| {
             let rows = Product::ALL.map(|one| all.spawn(move || row(desk, peers, one)));
@@ -123,38 +161,31 @@ async fn products(screen: Screen) -> Result<Json<Products>, Refused> {
             products: products.into_iter().collect::<Result<_, _>>()?,
             user_actor,
             automation_actor,
+            kbp_user,
         }))
     };
     blocking(work).await?
 }
 
-/// WMHの担当の全部。
-fn actors(peers: &Peers) -> Result<Vec<Actor>, Failed> {
+/// 製品の担当の全部。
+fn actors(peers: &Peers, product: Product) -> Result<Vec<Actor>, Failed> {
     let (mut all, mut after) = (vec![], None::<String>);
     for _ in 0..PAGES {
         let words = ["actor", "list", "--after", after.as_deref().unwrap_or("")];
         let words = &words[..if after.is_some() { 4 } else { 2 }];
         // 名乗る人がまだいないので、相手を示さずに読む。担当の名前に、送れないものはない
-        let reply = peers.call(
-            Product::Wmh,
-            Call {
-                words,
-                by: None,
-                reader: None,
-                op: None,
-                input: None,
-                until: Instant::now() + LONG,
-            },
-        )?;
+        let reply = read(peers, product, words)?;
+        let odd = || Failed::Unknown(format!("{}の担当の一覧を読めない", product.shown()));
         let page = serde_json::from_value::<Vec<Actor>>(reply.data["items"].clone());
-        let page = page.map_err(|_| Failed::Unknown("WMHの担当の一覧を読めない".into()))?;
+        let page = page.map_err(|_| odd())?;
         all.extend(page);
         match reply.more["next"].as_str() {
             Some(next) if Some(next) != after.as_deref() => after = Some(next.into()),
             _ => return Ok(all),
         }
     }
-    Err(Failed::Unknown("WMHの担当の一覧が終わらない".into()))
+    let say = format!("{}の担当の一覧が終わらない", product.shown());
+    Err(Failed::Unknown(say))
 }
 
 #[derive(Serialize)]
@@ -165,7 +196,8 @@ struct People {
 /// 利用者として結べる人。
 async fn people(screen: Screen) -> Result<Json<People>, Refused> {
     let work = move || {
-        let all = actors(peers(&screen.desk)?).map_err(|why| Refused::by_peer(&why))?;
+        let all = actors(peers(&screen.desk)?, Product::Wmh);
+        let all = all.map_err(|why| Refused::by_peer(&why))?;
         let people = all.into_iter().filter(|one| one.is_active("person"));
         Ok(Json(People {
             people: people.collect(),
@@ -176,33 +208,45 @@ async fn people(screen: Screen) -> Result<Json<People>, Refused> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Link {
+struct Init {
     operation: String,
-    /// WMHでは必ず要る。
+    /// KBPで、WMHの担当を最初の管理者にする
     user_actor: Option<String>,
+    /// 利用者の名前。WMHと、WMHを使わないKBPで要る
+    user_name: Option<String>,
 }
 
-/// 利用者の担当と、ACZ自身の自動処理の担当を決める。後の方がなければ、`op` で作る。返事が届かずに送り直しても、二人に
-/// ならない
-fn seats(desk: &Desk, peers: &Peers, user: &str, op: Ulid) -> Result<String, Refused> {
-    let all = actors(peers).map_err(|why| Refused::by_peer(&why))?;
+#[derive(Serialize)]
+struct Begun {
+    /// 最初の管理者。前からデータがあって、何も作らなければ `null`
+    admin: Option<String>,
+}
+
+/// `user` がWMHの活動中の人であることを確かめ、`name` の自動処理の担当を返す。`known` があれば、その担当を使う。
+/// なければ `op` で作る。返事が届かずに送り直しても、二人にならない
+fn automation(
+    peers: &Peers,
+    user: &str,
+    (name, known): (&str, Option<&str>),
+    op: Ulid,
+) -> Result<String, Refused> {
+    let all = actors(peers, Product::Wmh).map_err(|why| Refused::by_peer(&why))?;
     let mut mine = all.iter().filter(|one| one.reference == user);
     if !mine.any(|one| one.is_active("person")) {
         let say = "その担当は、WMHにいないか、活動中の人ではない";
         return Err(Refused::invalid(say));
     }
-    let known = desk.read(|reader| reader.automation_actor())?;
     let ours = |one: &&Actor| {
         one.is_active("automation")
-            && match &known {
-                Some(known) => one.reference == *known,
-                None => one.name.as_deref() == Some(AUTOMATION),
+            && match known {
+                Some(known) => one.reference == known,
+                None => one.name.as_deref() == Some(name),
             }
     };
     if let Some(ours) = all.iter().find(ours) {
         return Ok(ours.reference.clone());
     }
-    let input = json!({ "name": AUTOMATION, "kind": "automation" });
+    let input = json!({ "name": name, "kind": "automation" });
     match peers.add_actor_before_linking(user, op, &input) {
         Answer::Made(actor) => Ok(actor),
         Answer::Refused { code, message } => {
@@ -210,6 +254,155 @@ fn seats(desk: &Desk, peers: &Peers, user: &str, op: Ulid) -> Result<String, Ref
         }
         Answer::Unknown(why) => Err(Refused::unavailable_because(why)),
     }
+}
+
+/// データがなければ作る。あれば、何もしない。
+async fn init(
+    screen: Screen,
+    Path(name): Path<String>,
+    Body(ask): Body<Init>,
+) -> Result<Json<Begun>, Refused> {
+    let (product, op) = (product(&name)?, number(&ask.operation, "操作")?);
+    let user_name = short(ask.user_name.as_deref(), "利用者の名前")?;
+    match (product, &ask.user_actor, &user_name) {
+        (Product::Wmh, None, Some(_)) => {}
+        (Product::Kbp, Some(_), None) | (Product::Kbp, None, Some(_)) => {}
+        (Product::Wmh, ..) => {
+            return Err(Refused::needs(&["user_name"], "利用者の名前を書く"));
+        }
+        (Product::Kbp, ..) => {
+            let say = "`user_actor` か `user_name` の、どちらか一つを渡す";
+            return Err(Refused::invalid(say));
+        }
+    }
+    let work = move || {
+        let peers = peers(&screen.desk)?;
+        if data_state(peers, product) == "ready" {
+            return Ok(Json(Begun { admin: None }));
+        }
+        let automatic;
+        let words: Vec<&str> = match (&ask.user_actor, &user_name) {
+            (Some(user), _) => {
+                automatic = automation(peers, user, (KBP_AUTOMATION, None), op)?;
+                vec!["init", "--admin", user, "--automation", &automatic]
+            }
+            (None, name) => vec!["init", "--admin-name", name.as_deref().unwrap_or_default()],
+        };
+        let call = Call {
+            words: &words,
+            by: None,
+            reader: None,
+            op: Some(op),
+            input: None,
+            until: Instant::now() + LONG,
+        };
+        let admin = match peers.call_long(product, call) {
+            Ok(reply) => reply.data["admin"].as_str().map(str::to_owned),
+            // ほかから先に作られていれば、それを使う
+            Err(_) if data_state(peers, product) == "ready" => None,
+            Err(why) => return Err(Refused::by_peer(&why)),
+        };
+        screen.desk.changes.tell(Change::Settings);
+        Ok(Json(Begun { admin }))
+    };
+    blocking(work).await?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Link {
+    operation: String,
+    /// WMHでは必ず要る。
+    user_actor: Option<String>,
+    /// KBPで、利用者の名前。WMHの担当を結んでいないときと、KBPだけで使っていた名前を、担当につなぐときに使う
+    user_name: Option<String>,
+}
+
+/// KBPをつなぐ前に、利用者の名乗りを決める。返すのは、覚える名前の変え方。
+///
+/// WMHの担当がなければ、KBPの名前の担当を名乗る。担当ができた後は、その名前を担当につなぎ（`kbp actor link`）、
+/// 名前は忘れる
+fn kbp_seat(
+    desk: &Desk,
+    peers: &Peers,
+    given: Option<String>,
+    op: Ulid,
+) -> Result<Option<Option<String>>, Refused> {
+    let user = desk.read_apart(|reader| reader.user_actor())?;
+    let kept = desk.read(|reader| reader.kbp_user())?;
+    let listed = actors(peers, Product::Kbp);
+    // KBPだけで作った領域には、WMHの担当がいない
+    let alone = |all: &[Actor]| !all.iter().any(|one| one.reference.starts_with("wmh:"));
+    let named = |all: &[Actor], name: &str| {
+        let reference = format!("name:{name}");
+        all.iter().find(|one| one.reference == reference).cloned()
+    };
+    let nobody = || Refused::invalid("その名前の担当は、KBPにいない");
+    let ask_name = || {
+        let say = "KBPで使っている、利用者の名前を書く";
+        Refused::needs(&["user_name"], say)
+    };
+    let Some(user) = user else {
+        let all = listed.map_err(|why| Refused::by_peer(&why))?;
+        if !alone(&all) {
+            let say = "KBPは、WMHの担当で作られている。先にWMHをつなぐ";
+            return Err(Refused::needs(&["wmh"], say));
+        }
+        let name = given.or(kept).ok_or_else(ask_name)?;
+        named(&all, &name).ok_or_else(nobody)?;
+        return Ok(Some(Some(name)));
+    };
+    let Some(name) = kept.or(given) else {
+        // 一覧を読めなければ、データがあるかだけを確かめる
+        match listed {
+            Ok(all) if alone(&all) => return Err(ask_name()),
+            Ok(_) => {}
+            Err(_) => {
+                let found = read(peers, Product::Kbp, &["kinds"]);
+                found.map_err(|why| Refused::by_peer(&why))?;
+            }
+        }
+        return Ok(None);
+    };
+    let all = listed.map_err(|why| Refused::by_peer(&why))?;
+    match named(&all, &name) {
+        Some(one) if one.linked_to.as_ref() == Some(&user) => {}
+        Some(one) if one.linked_to.is_some() => {
+            let say = "その名前は、KBPで別の担当につながっている";
+            return Err(Refused::blocked(say));
+        }
+        Some(_) => connect(peers, &user, &name, op)?,
+        None if alone(&all) => return Err(nobody()),
+        // WMHの担当で作った領域では、名前は使わない
+        None => {}
+    }
+    Ok(Some(None))
+}
+
+/// KBPの名前の担当を、WMHの担当につなぐ。KBPの自動処理の担当も渡す
+fn connect(peers: &Peers, user: &str, name: &str, op: Ulid) -> Result<(), Refused> {
+    let automatic = automation(peers, user, (KBP_AUTOMATION, None), op)?;
+    let by = format!("name:{name}");
+    let words = [
+        "actor",
+        "link",
+        "--name",
+        name,
+        "--actor",
+        user,
+        "--automation",
+        &automatic,
+    ];
+    let call = Call {
+        words: &words,
+        by: Some(&by),
+        reader: None,
+        op: Some(op),
+        input: None,
+        until: Instant::now() + LONG,
+    };
+    let linked = peers.call(Product::Kbp, call);
+    linked.map(drop).map_err(|why| Refused::by_peer(&why))
 }
 
 async fn link(
@@ -222,29 +415,25 @@ async fn link(
         let say = "`user_actor` は、WMHをつなぐときに渡す";
         return Err(Refused::needs(&["user_actor"], say));
     }
+    let user_name = short(ask.user_name.as_deref(), "利用者の名前")?;
+    if user_name.is_some() && product != Product::Kbp {
+        return Err(Refused::invalid("`user_name` は、KBPをつなぐときに渡す"));
+    }
     let work = move || {
         let desk = &screen.desk;
         let peers = peers(desk)?;
-        let input = json!({ "link": name, "user_actor": ask.user_actor });
+        let input = json!({ "link": name, "user_actor": ask.user_actor, "user_name": user_name });
         let mut change = LinkSeats {
             user: ask.user_actor.clone(),
-            automation: None,
+            ..LinkSeats::default()
         };
         match &ask.user_actor {
-            Some(user) => change.automation = Some(seats(desk, peers, user, op)?),
-            // データがあるかを確かめる
-            None => {
-                let call = Call {
-                    words: &["kinds"],
-                    by: None,
-                    reader: None,
-                    op: None,
-                    input: None,
-                    until: Instant::now() + LONG,
-                };
-                let found = peers.call(product, call);
-                found.map_err(|why| Refused::by_peer(&why))?;
+            Some(user) => {
+                let known = desk.read(|reader| reader.automation_actor())?;
+                let ours = (AUTOMATION, known.as_deref());
+                change.automation = Some(automation(peers, user, ours, op)?);
             }
+            None => change.kbp_user = kbp_seat(desk, peers, user_name, op)?,
         }
         save(&screen, op, &input, &change, product, true)
     };

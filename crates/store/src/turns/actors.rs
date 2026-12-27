@@ -37,6 +37,8 @@ pub(super) const RETIRE: &str = "actor edit";
 pub(super) const USER: &str = "user_actor";
 pub(super) const AUTOMATION: &str = "automation_actor";
 pub(super) const LINKED: &str = "linked_products";
+/// KBPだけで使うときの、利用者の名前。WMHの担当（`user_actor`）の約束の形ではないので、分けて持つ
+pub(super) const KBP_USER: &str = "kbp_user";
 /// 担当の名前の、約束の上限（文字）
 pub const ACTOR_NAME: usize = 120;
 /// 断られたわけの文を残す長さ（文字）
@@ -297,6 +299,24 @@ pub(super) fn current(conn: &Connection, who: &str) -> Result<Option<String>, Tu
 
 pub(super) fn user_actor(conn: &Connection) -> Result<Option<String>, TurnError> {
     actor_setting(conn, USER)
+}
+
+/// `product` を利用者として呼ぶときの名乗り。WMHの担当がなければ、KBPだけは、名前で名乗る
+pub(super) fn acting(conn: &Connection, product: &str) -> Result<Option<String>, TurnError> {
+    if let Some(user) = user_actor(conn)? {
+        return Ok(Some(user));
+    }
+    if product != "kbp" {
+        return Ok(None);
+    }
+    Ok(kbp_name(conn)?.map(|name| format!("name:{name}")))
+}
+
+/// 秘密を消した後は、値がない
+fn kbp_name(conn: &Connection) -> Result<Option<String>, TurnError> {
+    let value = screen::setting(conn, KBP_USER)?;
+    let value = value.and_then(|value| serde_json::from_str::<Option<String>>(&value).ok());
+    Ok(value.flatten())
 }
 
 pub(crate) fn linked(conn: &Connection) -> Result<Vec<String>, TurnError> {
@@ -651,6 +671,16 @@ impl Reader {
     /// 利用者がつないだ製品の名前（`wmh`、`kbp`）
     pub fn linked_products(&self) -> Result<Vec<String>, TurnError> {
         linked(&self.conn)
+    }
+
+    /// KBPだけで使うときの、利用者の名前
+    pub fn kbp_user(&self) -> Result<Option<String>, TurnError> {
+        kbp_name(&self.conn)
+    }
+
+    /// `product`（`wmh`、`kbp`）を利用者として呼ぶときの名乗り
+    pub fn acting_user(&self, product: &str) -> Result<Option<String>, TurnError> {
+        acting(&self.conn, product)
     }
 
     /// 変化を読むときなどに名乗る、ACZ自身の、自動処理の担当

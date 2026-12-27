@@ -136,7 +136,10 @@ pub(crate) fn post<T: DeserializeOwned>(
     limit: Duration,
 ) -> Result<T, Unanswered> {
     let port = settings(&places.config.at)?.port;
-    let key = std::fs::read_to_string(places.data.at.sky().join("local.key"));
+    // データがまだない間は、サーバーは、設定のフォルダに鍵を置く（12章「初めの設定」）。ふつうに始めると消すので、
+    // あれば、そちらが今の鍵
+    let key = std::fs::read_to_string(places.config.at.join("setup.key"))
+        .or_else(|_| std::fs::read_to_string(places.data.at.sky().join("local.key")));
     let key = key.map_err(|_| Unanswered::NotRunning)?;
     // 鍵を、別の所へ回させない
     let agent = ureq::AgentBuilder::new().redirects(0).build();

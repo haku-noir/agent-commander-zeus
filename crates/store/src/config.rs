@@ -119,13 +119,17 @@ pub enum ConfigError {
     Unreadable(&'static str, std::io::Error),
     #[error("{0} の内容が正しくない: {1}")]
     Invalid(&'static str, toml::de::Error),
+    #[error("{0} を書けない: {1}")]
+    Unwritable(&'static str, std::io::Error),
+    #[error("cosmos.toml は、別の場所を指している: {}", .0.display())]
+    OtherPlace(PathBuf),
 }
 
 impl ConfigError {
     /// 製品間の約束の、断る記号
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Unreadable(..) => "unavailable",
+            Self::Unreadable(..) | Self::Unwritable(..) => "unavailable",
             _ => "invalid_input",
         }
     }
@@ -184,6 +188,74 @@ fn cosmos_root(config: &Path) -> Result<Option<PathBuf>, ConfigError> {
     let cosmos: Cosmos =
         toml::from_str(&text).map_err(|error| ConfigError::Invalid(COSMOS, error))?;
     Ok(Some(cosmos.data_root))
+}
+
+/// `cosmos.toml` がなければ、データの根元を書いて作る。今あるファイルは、変えない（ほかの製品も使う）。
+///
+/// 書き終えてから、一回の操作（ハードリンク）で名前を付ける。書きかけは、誰からも見えない
+pub fn claim_cosmos(config: &Path, root: &DataRoot) -> Result<(), ConfigError> {
+    let unwritable = |error| ConfigError::Unwritable(COSMOS, error);
+    if cosmos_root(config)?.is_none() {
+        let Some(path) = root.path().to_str() else {
+            let why = std::io::Error::other("場所の名前を、文字にできない");
+            return Err(unwritable(why));
+        };
+        let text = format!("data_root = {}\n", toml::Value::String(path.into()));
+        std::fs::create_dir_all(config).map_err(unwritable)?;
+        let unfinished = config.join(format!("{COSMOS}.{}.new", std::process::id()));
+        std::fs::write(&unfinished, text).map_err(unwritable)?;
+        let made = std::fs::hard_link(&unfinished, config.join(COSMOS));
+        let _ = std::fs::remove_file(&unfinished);
+        match made {
+            // 同時に、ほかの製品が作った。下で、その場所と照らす
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => {
+                return Err(unwritable(error));
+            }
+            _ => {}
+        }
+    }
+    match cosmos_root(config)? {
+        Some(written) if written == root.path() => Ok(()),
+        Some(written) => Err(ConfigError::OtherPlace(written)),
+        None => Err(ConfigError::Unreadable(COSMOS, ErrorKind::NotFound.into())),
+    }
+}
+
+/// データの根元にあるもの
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// DBがある（開けるかは、見ていない）
+    Database,
+    /// まだ何もない
+    Nothing,
+    /// DBはないが、DBがあったときのものが残っている。新しく作ると、控えや添付の番号が食い違う
+    Remains,
+}
+
+/// データの根元を、何も作らずに見る
+pub fn holds(root: &DataRoot) -> std::io::Result<Held> {
+    let db = root.db();
+    let beside = |suffix: &str| {
+        let mut name = db.clone().into_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    for file in [db.clone(), beside("-wal"), beside("-journal")] {
+        if file.try_exists()? {
+            return Ok(Held::Database);
+        }
+    }
+    let filled = |folder: PathBuf| match std::fs::read_dir(folder) {
+        Ok(mut all) => Ok(all.next().is_some()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    };
+    for folder in [root.backup(), root.attachments(), root.results()] {
+        if filled(folder)? {
+            return Ok(Held::Remains);
+        }
+    }
+    Ok(Held::Nothing)
 }
 
 /// ファイルの中身。なければ `None`。先頭のBOMは除く

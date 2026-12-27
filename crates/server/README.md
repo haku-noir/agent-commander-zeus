@@ -31,7 +31,7 @@
 
 | 口 | 鍵 | すること |
 |---|---|---|
-| `POST /terminal/v1/links` | `sky/local.key` | 60秒の間に一度だけ使えるリンクを作る。`acz open` が呼ぶ |
+| `POST /terminal/v1/links` | `sky/local.key`（準備の状態では、設定のフォルダの `setup.key`） | 60秒の間に一度だけ使えるリンクを作る。`acz open` が呼ぶ |
 | `POST /terminal/v1/redact` | `sky/local.key` | 秘密を消す。`acz redact` が呼ぶ。終わるまで返らない。本文に消す文字列が入るので、読めない本文のわけを返さない |
 | `POST /terminal/v1/data` | `sky/local.key` | 控えを作る、確かめる、書き出す。`acz backup` と `acz export` が、サーバーが鍵を持っているときに呼ぶ。終わるまで返らないが、写す間も会話は続けられる |
 | `POST /api/v1/browsers` | なし | リンクの符号（`code`）と名前（`name`）を渡し、ブラウザの鍵を受け取る |
@@ -54,6 +54,7 @@
 | `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す。ネットワークの場所は、開かずに断る |
 | `GET /api/v1/workspaces/{作業場所}/diff` | | 今のコミットと作業フォルダの違い（`files`）。`path`（作業ツリーの根から）、`code`（`git status --porcelain` の2文字）、`patch`、`binary`（バイナリか、4 MBを超える）、`cut`（差分が途中まで。1件64 KB、全部で1 MB）。Gitの知らないファイルは、大きさ（`size`）まで。一覧は1,000件までで、超えれば全体の `cut`。Gitの中にないか、読めなければ `blocked` |
 | `GET /api/v1/conflicts` | | 同じリポジトリの別々のworktreeで、保存していない変更が重なるファイル（`conflicts` の `path` と `threads`）。保管していない会話の作業場所を読む。読めなかった作業場所は `unread` |
+| `GET /api/v1/setup` | | 初めの設定の様子。データがあれば `ready`（`true`）と `path`。準備の状態では `ready` は `false` で、`path` のほかに、`from`（`argument`、`environment`、`cosmos_file`、`os`）と `fixed`（画面で変えられない） |
 | `GET /api/v1/folders` | `path` | 作業場所を選ぶためのフォルダの一覧（`folders` の `name`、`path`、`link`、`choosable`、`why`）。ファイルは出さない。`path` を書かなければ、ホームとドライブ。`why` は `products`（3製品のデータと設定の場所）、`network`（開かない）、`unreadable`、`name`（点か空白で終わる名前）。1,000件を超えれば `cut`。見ている場所そのものの `path`、`parent`、`choosable`、`why` も返す |
 | `GET /api/v1/threads` | | 会話の一覧。最後に入力のあった順。`answered_at` は、送った応答が最後に終わった時刻。`continued_by` は、担当を続けるか替えた先の会話 |
 | `POST /api/v1/threads` | `workspace`、`profile`、`provider`、`title`、`model`、`effort`、`actor`、`actor_name` | 会話を作る。`actor` は下の「担当」。`profile` を書かなければ、使えるもののうち、いちばん古いもの。`provider` を書かなければ、Profileの値。作った後は、Profileを直しても、プロバイダは替わらない |
@@ -116,7 +117,7 @@
 | `POST /api/v1/approvals/{許可}/push/allow` | `hours`、`every_thread` | pushを許す。`hours`（1、4、8）を書くと、続くpushもまとめて許す。送るのは裏で、結果は `push.send_state` に出る。`operation` は要らず、同じ許し方の送り直しは受ける |
 | `POST …/push/deny` | `text` | pushを断る。`operation` は要らない |
 | `POST …/push/seen` | `findings`（並びの番号。0から） | 見つけたものに、確かめた印を付ける。外すことはない |
-| `GET …/push/diff` | | 許す前に見る差分。調べた番号から表示のたびに作り、見つけたもののある行、名前、コミットの文を伏せる。返すのは、`total`（送るコミットの数）、`commits`（`id`、`message`、`files`）、`tags`、`more_files`、`partial`。行は `mark`（`+`、`-`、空白、`@`）、`text`、`hidden`。二進、大きいもの、会話の記録などは、行の代わりに `note`。どこにも保存しない。答えを待っていない確認には返さない |
+| `GET …/push/diff` | | 許す前に見る差分。調べた番号から表示のたびに作り、見つけたもののある行、名前、コミットの文を伏せる。返すのは、`total`（送るコミットの数）、`commits`（`id`、`message`、`files`）、`tags`、`more_files`、`partial`。`message` と `tags` の一つは、行（`lines`）と、上限で出さなかった行の数（`omitted`）。行は `mark`（`+`、`-`、空白、`@`）、`text`、`hidden`。二進、大きいもの、会話の記録などは、行の代わりに `note`。どこにも保存しない。答えを待っていない確認には返さない |
 | `POST …/push/check` | | `send_state` が `unknown` のpushを、もう一度確かめる。送らない。仕事を返す |
 | `GET /api/v1/push-grants` | `ended`、`limit` | 効いているまとめての許しと、それで送ったもの。`ended` なら、終わったものも |
 | `POST /api/v1/push-grants/{許し}/renew` | `hours`、`every_thread` | 時間を選び直すか、どの会話にも広げる。新しい許しに替わる |
@@ -125,9 +126,10 @@
 | `PATCH /api/v1/repositories/{リポジトリ}` | `audience`、`push_policy`、`push_refs`、`generation`、`seen` | 書いたものだけを変える。`push_refs` は、方針が `listed` のときに要る。`seen` は見ていた `audience`、`push_policy`、`push_refs`（決めていないものは書かない）で、必ず付ける。今と違うか、DBの世代が違えば `conflict` |
 | `POST …/look`、`…/check` | | 凍結の前の調べ、付いているかの確かめ。何も変えないので、`operation` は要らない。仕事を返す |
 | `POST …/freeze`、`…/thaw` | | 凍結、解除。始めたら返す。`again` と `work`（仕事）が付く |
-| `GET /api/v1/products` | | WMHとKBPの様子。`linked`（つないだ）、`usable`（使える）、`program`（場所）、`state`（`fits`、`other`（版が合わない）、`unknown`（見つからないか、確かめられない））、`version`、`why`。結んだ担当（`user_actor`、`automation_actor`）も返す |
+| `GET /api/v1/products` | | WMHとKBPの様子。`linked`（つないだ）、`usable`（使える）、`program`（場所）、`state`（`fits`、`other`（版が合わない）、`unknown`（見つからないか、確かめられない））、`version`、`why`、`data`（`ready`、`missing`（`init` が要る）、`unknown`）。結んだ担当（`user_actor`、`automation_actor`）と、KBPだけのときの利用者の名前（`kbp_user`）も返す |
+| `POST /api/v1/products/{製品}/init` | `user_name`（WMHと、WMHを使わないKBP）か、`user_actor`（WMHの人を管理者にするKBP） | データがなければ作る。`admin`（作った最初の管理者。前からあれば `null`）を返す。`user_actor` のときは、WMHに「KBPの自動処理」の担当がなければ作って渡す |
 | `GET /api/v1/products/wmh/people` | | 利用者として結べる、WMHの活動中の人 |
-| `POST /api/v1/products/{製品}/link` | `user_actor`（WMHだけ。必ず要る） | つなぐ。`製品` は `wmh` か `kbp`。ACZの自動処理の担当がなければ作る。版が合わなければ `unsupported`、データがまだない、返事がないときは `unavailable`、相手が断ったら `blocked`（`detail.code` に相手の記号） |
+| `POST /api/v1/products/{製品}/link` | `user_actor`（WMHだけ。必ず要る）、`user_name`（KBPだけ） | つなぐ。`製品` は `wmh` か `kbp`。ACZの自動処理の担当がなければ作る。WMHの担当を結んでいなければ、KBPは利用者の名前が要り（`needs` は `user_name`）、WMHの担当で作られたKBPは、先にWMHをつなぐ（`needs` は `wmh`）。覚えた名前があって担当を結んだ後は、`kbp actor link` でつないで、名前を忘れる。版が合わなければ `unsupported`、データがまだない、返事がないときは `unavailable`、相手が断ったら `blocked`（`detail.code` に相手の記号） |
 | `POST /api/v1/products/{製品}/unlink` | | 外す。結んだ担当は残る |
 | `GET /api/v1/inbox` | `product` | 「あなたの番」のうち、WMHとKBPの分（`products`。書かなければ両方）。`product`、`state`、`why`、`items`（製品の `inbox` の形のまま）、`last`（取得できないとき、最後に読めた `items` と時刻の `at`。なければ `null`）、`sending`（まだ結果の分からない判断。下の `decisions` の行）。製品ごとに呼べば、遅い方を待たない |
 | `GET /api/v1/outside` | `ref`、`record` | WMHかKBPの対象を、利用者として開く。`state`、`why`、`item`（製品の `show` か `proposal show` の形のまま。なければ `null`）。`record`（「あなたの番」の代理の記録の番号）を書くと、`item` の代わりに `record`（記録した人の `by`、`decided_by`、`source`、`at`、`reason`）。`source` は、発端を一つに決められなければ `null` |
@@ -156,6 +158,12 @@
 - **現在地を断るとき**は `detail` に、直す所を入れる。秘密らしい文字列なら `places`（`id` か `nth`（渡した並びの何番目か。0から）、`about` の中か、`line`）。上限を超えたら `shrink`（縮められる項目と `bytes`。大きい順）。文は、どの返事にも出さない。
 - 応答の `added` は、ACZが入力に添えて渡した文。利用者が書いたものは `inputs` だけにある。`inputs` の `attachments` は、添えたファイルの `id`、`name`、`media_type`、`bytes`。会話を開くときに指示欄へ入れたものは、出さない。
 - 画面の口を足すときは、`screens/` に置く。鍵の確かめと入口の検査が、まとめて掛かる。`tests/desk_screens.rs` の `routes` にも足す。
+
+### 準備の状態
+
+データがまだない間は、画面のファイル、`POST /terminal/v1/links`、`POST /api/v1/browsers`、`GET /api/v1/setup`、`GET /api/v1/folders`、`POST /api/v1/setup/data` だけに答える。Tailscaleの口は開かない。ほかの `/api/` は、鍵がなければ 401、あれば 409 `setup_needed`。
+
+`POST /api/v1/setup/data` は、`path`（書かなければ今の場所）にデータを作り、`path` を返す。同じ口の番号のまま、ふつうの状態に移る。同期するフォルダに見える所は、`needs` に `accept_synced` を入れて 409 で断るので、`accept_synced: true` を付けて送り直す。相対の場所、`..` のある場所、ネットワークの場所、Gitのリポジトリの中は 400。指定されている場所（`fixed`）とは別の `path` も 400。控えや添付が残っていてDBだけがない所は 409。
 
 ### WMHとKBPの分
 

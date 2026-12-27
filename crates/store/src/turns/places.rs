@@ -184,13 +184,15 @@ pub struct SettingChange {
     pub pass_names: Option<Vec<String>>,
 }
 
-/// 製品をつなぐときに結ぶ、WMHの担当。書いたものだけを変える
+/// 製品をつなぐときに結ぶ、担当。書いたものだけを変える
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinkSeats {
     /// 利用者。`wmh:actor/<ID>`
     pub user: Option<String>,
     /// ACZ自身の、自動処理の担当
     pub automation: Option<String>,
+    /// KBPだけで使うときの、利用者の名前。`Some(None)` なら消す
+    pub kbp_user: Option<Option<String>>,
 }
 
 impl Writer {
@@ -252,6 +254,15 @@ impl Writer {
                 if let Some(actor) = actor {
                     write_setting(tx, key, &json!(actor))?;
                 }
+            }
+            match &seats.kbp_user {
+                Some(Some(name)) => write_setting(tx, actors::KBP_USER, &json!(name))?,
+                Some(None) => {
+                    let sql = "DELETE FROM settings WHERE key = ?1";
+                    let gone = tx.conn().execute(sql, [actors::KBP_USER]);
+                    gone.map_err(StoreError::from)?;
+                }
+                None => {}
             }
             Ok(vec![])
         })
