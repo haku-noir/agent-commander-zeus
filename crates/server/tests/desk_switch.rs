@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use acz_fake_provider::harness::Script;
 use acz_rules::TurnNo;
-use acz_store::{GivenItem, How, Records, SystemSource, Ulid, Writer};
+use acz_store::{GivenItem, How, Records, SystemSource, Ulid, Writer, stage_attachment};
 use serde_json::{Value, json};
 
 use common::live::*;
@@ -852,4 +852,53 @@ fn acz_24_an_allowed_talk_may_read_itself_again_and_go_on() {
             scope.spawn(|| talk(calls));
         }
     });
+}
+
+/// 引き継ぎには、渡せるTurnの添付の名前と場所だけを書く。中身は送り直さない
+#[test]
+fn only_the_files_of_the_turns_handed_over_are_named() {
+    let (from, to) = (Kind::Claude, Kind::Codex);
+    let script = answers(&[(from, &["一番の返答", "秘密の返答"]), (to, &["三番の返答"])]);
+    let house = House::new(from, &script);
+    let mut writer = Writer::open(&house.root, SystemSource).unwrap();
+    let [kept, secret] = ["given.txt", "secret.txt"].map(|name| {
+        let body = format!("{name} の中身");
+        let staged = stage_attachment(&house.root, body.as_bytes()).unwrap();
+        let op = new_operation().parse().unwrap();
+        let added = writer.add_attachment(op, "test", house.who, name, &staged.unwrap());
+        added.unwrap().id.to_string()
+    });
+    drop(writer);
+    let say = |words: &str, file: &str| {
+        let body = json!({ "operation": new_operation(), "text": words,
+                           "attachment_ids": [file] });
+        let told = house.change("POST", &house.thread("inputs"), &body);
+        assert_eq!(told.status, 200, "{told:?}");
+    };
+    let live = house.start();
+    say("一番の依頼", &kept);
+    done(&house, 1);
+    say("秘密の依頼", &secret);
+    done(&house, 2);
+    live.kill();
+    read_secret(&house, 2, to);
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    let _live = house.start();
+
+    let seen = check(&house, to);
+    let told = switch(&house, to, &seen, "cut", &new_operation());
+    assert_eq!(told.status, 200, "{told:?}");
+    house.say("三番の依頼");
+    done(&house, 3);
+    let input = input_with(&house, "三番の依頼");
+    assert!(
+        input.contains("利用者が添えたファイル")
+            && input.contains("[添付ファイル: given.txt (text/plain) パス: "),
+        "{input}"
+    );
+    assert!(!input.contains("given.txt の中身"), "{input}");
+    assert!(
+        !input.contains("secret.txt") && !input.contains(&secret),
+        "{input}"
+    );
 }

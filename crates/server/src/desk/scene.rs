@@ -230,7 +230,9 @@ impl TalkScene {
         let held = session.map(|session| session.id);
         let before =
             self.read(|reader| reader.before_sending(who, turn.turn, &provider, again, held));
-        let before = before.map_err(PrepareError::Materials)?;
+        let mut before = before.map_err(PrepareError::Materials)?;
+        let named = self.read(|reader| handover::name_files(reader, &self.here.data, &mut before));
+        named.map_err(PrepareError::Materials)?;
         if !before.unsendable.is_empty() || before.denied {
             let what = match before.unsendable.is_empty() {
                 true => "この会話を",
@@ -429,6 +431,9 @@ impl TalkScene {
         };
         let (text, mut given) = handover::text(before, around).map_err(PrepareError::TooLarge)?;
         input.text = text;
+        let files =
+            self.read(|reader| handover::attachments(reader, &self.here.data, &turn.inputs));
+        input.attachments = files.map_err(PrepareError::Materials)?;
         match changed {
             Some(changed) => given.extend(rules::given(changed, true)),
             None => given.extend(rules::given(rules, false)),

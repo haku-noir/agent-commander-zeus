@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use acz_os_platform::sync_dir;
 use acz_rules::ThreadId;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
 use crate::backup::{Files, broken_dbs};
@@ -268,7 +268,23 @@ pub struct Attachment {
     pub path: PathBuf,
 }
 
+/// どれも、この会話に上げた添付か。同じ番号が二つあれば、偽
+pub(crate) fn all_of(conn: &Connection, who: ThreadId, files: &[Ulid]) -> Result<bool, StoreError> {
+    let sql = "SELECT count(*) FROM attachments
+               WHERE thread_id = ?1 AND id IN (SELECT value FROM json_each(?2))";
+    let named: Vec<String> = files.iter().map(ToString::to_string).collect();
+    let thread = Ulid::from_number(who.0).to_string();
+    let params = params![thread, serde_json::json!(named).to_string()];
+    let found: i64 = conn.query_row(sql, params, |row| row.get(0))?;
+    Ok(usize::try_from(found) == Ok(files.len()))
+}
+
 impl Reader {
+    /// どれも、この会話に上げた添付か
+    pub fn has_attachments(&self, who: ThreadId, files: &[Ulid]) -> Result<bool, StoreError> {
+        all_of(&self.conn, who, files)
+    }
+
     /// 行と中身のファイルが、両方あるもの
     pub fn attachment(&self, root: &DataRoot, id: Ulid) -> Result<Option<Attachment>, StoreError> {
         let id = id.to_string();

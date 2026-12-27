@@ -480,6 +480,20 @@ const WRITE_LAST_ARG: &[&str] = &[
     "install",
 ];
 
+/// 渡した元のファイルを、消すか、書き換えられる形で残すコマンド。
+const KEEPS_SOURCE_WRITABLE: &[&str] = &[
+    "move",
+    "move-item",
+    "mi",
+    "ren",
+    "rename",
+    "rename-item",
+    "ln",
+    "mklink",
+    "new-item",
+    "ni",
+];
+
 /// ファイルを書き換えられる .NET の型（小文字。`System.` は付いていてもよい）。
 const DOTNET_WRITE_TYPES: &[&str] = &[
     "io.file",
@@ -2064,6 +2078,16 @@ impl<R: PathResolver> Scope<'_, R> {
             self.check_write_targets(args, false, cmd_style, hits);
         } else if WRITE_LAST_ARG.contains(&program) {
             self.check_write_targets(args, true, cmd_style, hits);
+        }
+
+        if KEEPS_SOURCE_WRITABLE.contains(&program) {
+            // 移す元は消え、別の名前を付けた先から書くと、元も変わる。
+            for target in path_args(&texts, cmd_style) {
+                let located = self.cwd.locate(self.locator, target, false);
+                if located.iter().any(|located| located.read_only) {
+                    hits.push(data_denied(target));
+                }
+            }
         }
 
         let mut scripts = Vec::new();

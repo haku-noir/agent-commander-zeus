@@ -29,7 +29,7 @@ pub(crate) fn path_hits(located: &Located, op: FileOp, raw: &str) -> Vec<RuleHit
                 .as_ref()
                 .and_then(|path| path.file_name())
                 .is_some_and(|name| Located::db_name(&name.to_string_lossy())));
-    if located.in_data {
+    if located.in_data || (modifies && located.read_only) {
         hits.push(data_denied(raw));
     } else if db && located.location != Location::Inside {
         hits.push(ask(
