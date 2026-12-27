@@ -6,6 +6,7 @@ import { CloseDialog } from "./Dialogs.tsx";
 import { useView } from "./live.ts";
 import { NotePanel } from "./Note.tsx";
 import { Mark } from "./parts.tsx";
+import { TalkOps } from "./TalkOps.tsx";
 import type { SwitchView, Talk } from "./types.ts";
 import { cliWords, providerName, sourceWords, time, unconfirmedWords } from "./words.ts";
 
@@ -21,7 +22,8 @@ export function Side({ talk, onBack }: { talk: Talk; onBack: () => void }) {
       <h2>CLI</h2>
       <p>{cliWords(talk.link)}{talk.link?.kept && <button onClick={() => setClosing(true)}>閉じる…</button>}</p>
       <h2>担当と仕事</h2>
-      <p className="muted">{!server ? "取得できていない" : !server.connected.wmh ? "WMHにつないでいない" : talk.actor ? `担当：${talk.actor.name}` : "担当なし"}</p>
+      <p className="muted">{!server ? "取得できていない" : !server.connected.wmh ? "WMHにつないでいない" : talk.actor ? `担当：${talk.actor.name ?? "名前は取得できない"}` : "担当なし"}</p>
+      <TalkOps key={talk.id} talk={talk} />
       {closing && <CloseDialog talk={talk} onClose={() => setClosing(false)} />}
     </aside>
   );

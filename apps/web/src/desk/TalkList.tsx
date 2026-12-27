@@ -5,6 +5,7 @@ import { go, pick, useView } from "./live.ts";
 import { Mark } from "./parts.tsx";
 import { arrange, status } from "./state.ts";
 import { NewTalk } from "./NewTalk.tsx";
+import { Archived } from "./TalkOps.tsx";
 import type { Talk } from "./types.ts";
 import { clock, nameOf, providerName } from "./words.ts";
 
@@ -59,6 +60,7 @@ export function TalkList() {
           </ul>
         </section>
       ))}
+      <Archived narrow={narrow} />
     </aside>
   );
 }

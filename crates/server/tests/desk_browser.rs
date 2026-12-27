@@ -561,3 +561,162 @@ fn turns_that_cannot_be_sent_are_opened_and_picked() {
     );
     assert_clean(&house, &edge);
 }
+
+/// 窓が開き、初めの焦点が「やめる」にある
+#[track_caller]
+fn asked(edge: &mut Edge) {
+    edge.wait(
+        "document.querySelector('dialog[open]') && document.activeElement.textContent === 'やめる'",
+    );
+}
+
+#[track_caller]
+fn closed(edge: &mut Edge) {
+    edge.wait("!document.querySelector('dialog[open]')");
+}
+
+/// ACZ-10：巻き戻し、分岐、保管は、行う前に起きることを見せる。やめれば何も変わらない
+#[test]
+fn acz_10_a_talk_is_rewound_forked_and_archived_on_the_screen() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let turn = |script, reply| kind.begin(script).with(text(reply)).then("complete");
+    let script = turn(turn(Script::new().with(launch(1)), "一つ目"), "二つ目");
+    let mut house = House::with(kind, &script, "");
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("題のない会話");
+    for (words, reply) in [("一番", "一つ目"), ("二番", "二つ目")] {
+        say(&mut edge, words);
+        edge.see(reply);
+        house.settle();
+    }
+    let undone = "SELECT group_concat(undone, ' ') FROM (SELECT undone FROM turns ORDER BY number)";
+
+    edge.press("1番をくわしく");
+    edge.press("この番より後を巻き戻す…");
+    asked(&mut edge);
+    edge.see("2番（1件）の応答を取り消します");
+    edge.see("戻らないもの");
+    edge.see("取り下げるもの");
+    edge.see("もう一度届くもの");
+    edge.key("Escape", false);
+    closed(&mut edge);
+    assert_eq!(house.one(undone), "0 0");
+    edge.press("この番より後を巻き戻す…");
+    edge.press("1件を取り消して、会話を止める");
+    closed(&mut edge);
+    edge.see("止まっている：停止した");
+    assert_eq!(house.one(undone), "0 1");
+
+    edge.press("この番まで分ける…");
+    asked(&mut edge);
+    edge.see("1番までの応答（1件）を写して");
+    edge.see("作業フォルダ「仕事」は分かれません");
+    assert_eq!(house.one("SELECT count(*) FROM threads"), "1");
+    edge.press("分けて開く");
+    closed(&mut edge);
+    house.until("SELECT count(*) FROM threads", "2");
+    edge.wait("document.querySelectorAll('.turn').length === 1");
+
+    edge.press("この会話を保管する…");
+    asked(&mut edge);
+    edge.see("戻す操作はありません");
+    edge.press("やめる");
+    closed(&mut edge);
+    let archived = "SELECT count(*) FROM threads WHERE archived_at IS NOT NULL";
+    assert_eq!(house.one(archived), "0");
+    edge.press("この会話を保管する…");
+    edge.press("保管する");
+    closed(&mut edge);
+    edge.see("保管した会話　1件");
+    edge.see("保管した会話です。戻す操作はありません。");
+    assert_eq!(house.one(archived), "1");
+    // 保管した会話は、閉じた並びから開いて読める
+    click(
+        &mut edge,
+        "document.querySelector('.list section button.row')",
+    );
+    edge.miss("保管した会話です。");
+    click(&mut edge, "document.querySelector('.archived > summary')");
+    click(&mut edge, "document.querySelector('.archived button.row')");
+    edge.see("保管した会話です。");
+    edge.see("一つ目");
+    assert_clean(&house, &edge);
+}
+
+/// ACZ-23：担当を替える前に、残る入力を見せる。移した後は、残った入力と続きの会話が分かる
+#[test]
+fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let held = kind
+        .begin(Script::new().with(launch(1)))
+        .with(text("途中"))
+        .then("hold");
+    let house = house(
+        &kind
+            .begin(held.with(launch(2)))
+            .with(text("続き"))
+            .then("complete"),
+    );
+    let wmh = Wmh::default();
+    let _stage = begin_with_web(&house, &wmh, &["wmh"], Web::read(&web).unwrap());
+    let mut edge = Edge::open();
+    edge.width(1280);
+    let at = format!("http://127.0.0.1:{}/", house.port());
+    edge.go(&at);
+    edge.see("端末で acz open を実行すると");
+    edge.eval(&format!(
+        "localStorage.setItem('acz.key', {})",
+        json!(house.key)
+    ));
+    edge.go(&format!("{at}?"));
+    edge.see("つながっている");
+    edge.press("題のない会話");
+    say(&mut edge, "一番");
+    edge.see("途中");
+    edge.fill("入力", "次の依頼");
+    edge.press("次に送る");
+    house.until("SELECT count(*) FROM turns WHERE state = 'waiting'", "1");
+
+    // 応答中は、保管を押せない
+    edge.press("この会話を保管する…");
+    edge.see("応答中は保管できません");
+    edge.wait("document.querySelector('dialog button.danger').disabled");
+    edge.press("やめる");
+    closed(&mut edge);
+    // 送れないプロバイダは、選ぶ所に出さない
+    let thread = house.one("SELECT id FROM threads");
+    let body = json!({ "operation": new_operation(), "ai": { "all": "allow", "except": { "codex": "deny" } } });
+    let told = house.change("PUT", &format!("/api/v1/threads/{thread}/value"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+
+    edge.press("担当を替える…");
+    asked(&mut edge);
+    edge.see("別の担当の新しい会話が続けます");
+    edge.see("Codexは、この会話を送れない設定なので、選べません");
+    edge.wait("JSON.stringify([...document.querySelector('dialog select[aria-label=\"プロバイダ\"]').options].map((one) => one.value)) === '[\"claude\",\"agy\"]'");
+    edge.wait("document.querySelector('dialog .op-quote')?.textContent === '次の依頼'");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one("SELECT count(*) FROM threads"), "1");
+    edge.press("担当を替える…");
+    edge.fill("担当の名前", "後の担当");
+    edge.press("止めて、担当を替える");
+    edge.see("続きの会話を作りました");
+    edge.see("入力が1件残っています");
+    edge.wait("document.querySelector('dialog .op-quote')?.textContent === '次の依頼'");
+    house.until("SELECT count(*) FROM threads", "2");
+    edge.press("前の会話に戻る");
+    closed(&mut edge);
+    edge.see("この会話の続きは");
+    edge.see("残った入力 1件は、続きの会話には届きません");
+    edge.press("続きの会話を開く");
+    edge.miss("この会話の続きは");
+    assert_eq!(house.arrivals("次の依頼"), 0);
+}

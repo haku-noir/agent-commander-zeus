@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ask } from "./api.ts";
 import { type Line, size, sorted } from "./given.ts";
 import { useView } from "./live.ts";
+import { TurnOps } from "./TurnOps.tsx";
 import type { Talk, Turn, TurnDetail } from "./types.ts";
 import { nameOf, providerName, time } from "./words.ts";
 
@@ -57,6 +58,7 @@ export function Detail({ talk, turn, raw, onRaw }: { talk: Talk; turn: Turn; raw
         </>
       )}
       <label><input type="checkbox" checked={raw} onChange={(e) => onRaw(e.target.checked)} />返事を原文で見る</label>
+      <TurnOps thread={talk.id} turn={turn} />
     </div>
   );
 }

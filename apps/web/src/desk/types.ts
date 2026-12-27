@@ -8,7 +8,9 @@ export interface Talk {
   rev: number; created_at: string; archived_at: string | null; last_at: string | null; answered_at: string | null;
   sent: number | null; waiting: number; unknown: number; approvals: number; holds: Hold[]; link: Link | null;
   /** WMHにつないでいなければ、欄ごとない。 */
-  actor?: { ref: string; name: string } | null;
+  actor?: { ref: string; name: string | null } | null;
+  /** 担当を続けるか替えた先の会話 */
+  continued_by?: string | null;
   registering?: { name: string; state: string; code: string | null; message: string | null; trouble: string | null } | null;
 }
 
@@ -24,7 +26,7 @@ export interface TurnDetail {
   usage: { provider: string; model: string | null; input: number | null; cached: number | null; output: number | null }[];
 }
 
-export interface Input { id: string; kind: string; body: string | null; from_thread: string | null; steer: string | null; withdrawn: boolean; at: string }
+export interface Input { id: string; kind: string; body: string | null; from_thread: string | null; steer: string | null; withdrawn: boolean; at: string; answers_ask?: boolean }
 
 export interface Turn {
   number: number; state: string; why: string | null; preparing: boolean; undone: boolean; end_note: string | null;

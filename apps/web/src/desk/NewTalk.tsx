@@ -7,12 +7,12 @@ import { Dialog, Pick, useAct } from "./parts.tsx";
 import type { Actor, Done, Talk } from "./types.ts";
 import { providerName } from "./words.ts";
 
-interface Seat { actor: string; name: string }
+export interface Seat { actor: string; name: string }
 
 /** 窓で選んだ担当を、頼む形にする。 */
-const seated = ({ actor, name }: Seat) => ({ actor, ...(actor === "new" && name.trim() ? { actor_name: name } : {}) });
+export const seated = ({ actor, name }: Seat) => ({ actor, ...(actor === "new" && name.trim() ? { actor_name: name } : {}) });
 
-function ActorFields({ profile, seat, onSeat, without }: { profile: string | undefined; seat: Seat; onSeat: (seat: Seat) => void; without: boolean }) {
+export function ActorFields({ profile, seat, onSeat, without }: { profile: string | undefined; seat: Seat; onSeat: (seat: Seat) => void; without: boolean }) {
   const [found, setFound] = useState<{ actors: Actor[]; name: string | null }>({ actors: [], name: null });
   const [failed, setFailed] = useState("");
   useEffect(() => {

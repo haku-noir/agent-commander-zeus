@@ -55,7 +55,7 @@
 | `GET /api/v1/workspaces/{作業場所}/diff` | | 今のコミットと作業フォルダの違い（`files`）。`path`（作業ツリーの根から）、`code`（`git status --porcelain` の2文字）、`patch`、`binary`（バイナリか、4 MBを超える）、`cut`（差分が途中まで。1件64 KB、全部で1 MB）。Gitの知らないファイルは、大きさ（`size`）まで。一覧は1,000件までで、超えれば全体の `cut`。Gitの中にないか、読めなければ `blocked` |
 | `GET /api/v1/conflicts` | | 同じリポジトリの別々のworktreeで、保存していない変更が重なるファイル（`conflicts` の `path` と `threads`）。保管していない会話の作業場所を読む。読めなかった作業場所は `unread` |
 | `GET /api/v1/folders` | `path` | 作業場所を選ぶためのフォルダの一覧（`folders` の `name`、`path`、`link`、`choosable`、`why`）。ファイルは出さない。`path` を書かなければ、ホームとドライブ。`why` は `products`（3製品のデータと設定の場所）、`network`（開かない）、`unreadable`、`name`（点か空白で終わる名前）。1,000件を超えれば `cut`。見ている場所そのものの `path`、`parent`、`choosable`、`why` も返す |
-| `GET /api/v1/threads` | | 会話の一覧。最後に入力のあった順。`answered_at` は、送った応答が最後に終わった時刻 |
+| `GET /api/v1/threads` | | 会話の一覧。最後に入力のあった順。`answered_at` は、送った応答が最後に終わった時刻。`continued_by` は、担当を続けるか替えた先の会話 |
 | `POST /api/v1/threads` | `workspace`、`profile`、`provider`、`title`、`model`、`effort`、`actor`、`actor_name` | 会話を作る。`actor` は下の「担当」。`profile` を書かなければ、使えるもののうち、いちばん古いもの。`provider` を書かなければ、Profileの値。作った後は、Profileを直しても、プロバイダは替わらない |
 | `GET /api/v1/threads/{会話}` | | 会話の行と、CLIの様子（`link`） |
 | `PATCH /api/v1/threads/{会話}` | `title`、`rev`、`generation`、`provider`、`model`、`effort` | 書いたものだけを変える。`title` には、見ていた会話の `rev` と、`state` の `generation` が要る。どちらかが今と違えば `conflict`（秘密を消すと `rev` が上がり、控えから戻すと世代が替わるので、消した文を書き戻さない）。`model` と `effort` は、この会話だけの値。`null` は、Profileの値（なければ、プロバイダの初めの値）に戻す |
@@ -83,6 +83,7 @@
 | `POST …/archive` | `letters`（番号の並び）、`inputs`、`unrecorded` | 保管する。渡すのは、見る口が返したもの。見た後に増えていれば `conflict`。応答中は `blocked`。依頼と質問の取り下げや知らせ、入力の取り下げは、同じ保存で行う。開いているCLIは閉じる。戻す操作はない |
 | `GET …/rewind` | `to`（応答の番号） | 巻き戻す前に見るもの。何も変えない。行う口に渡す `seen`、もう一度届くもの（`again`。元の順）、取り下げる待ちの入力（`withdrawn`）と、相手がまだ読んでいないもの（`called_off`）、取り下げる許可と問いの数（`approvals`）、取り消す応答で頼んだことへの返事のうち待ちに残る数（`replies_waiting`）、現在地の版と項目の数の今（`note`）と後（`note_after`）、答え待ちの数（`awaited`）、止まる裏の処理（`background`）、戻らないもの（`kept`。変わったファイル `files`、つないでいる製品 `products`、送ったpush `pushes`、起動した会話 `started`、ほかの会話が受け取ったもの `received`）。応答中や不明があれば `blocked` |
 | `POST …/rewind` | `to`、`seen` | 指定した応答より後を取り消す。会話を止め、CLIが終わるのを待ってから、一度に保存する。25秒ほど返らないことがある。間に合わなければ `unavailable`（会話は止まったまま。同じ操作IDで続きから行う）。見た後に変わっていれば `conflict` |
+| `GET …/fork` | `at` | 分岐する前に見るもの。何も変えない。分岐点（`at`）、写す応答の数（`turns`）、作業場所（`workspace`）、写さないものの数（`left`）、つないでいる製品（`products`）。行えないときは、行うときと同じわけで `blocked`。行う口は、見た後に変わっていても断らず、行った時の数を返す |
 | `POST …/fork` | `at`（応答の番号。省くと最後の応答）、`actor`（`new`、`none`。省くと、WMHにつないでいれば `new`）、`actor_name` | 指定した応答までを写した、新しい会話を作る。元の会話は何も変えない。返すのは、新しい会話（`thread`）、元と同じ作業場所（`workspace`。作業フォルダは分かれない）、写さなかったものの元の会話の数（`left`：待ちの入力のあるTurn `waiting`、まだ返していない依頼と質問 `to_answer`、返事を待つもの `awaiting`、答え待ちの問いと許可 `approvals`、許し `clearances`、この会話だけのpushの許し `grants`、担当 `actor`、WMHとKBPの答え待ち `awaited`）、つないでいる製品（`products`）。応答中、届いたか分からないTurnがあるとき、そのTurnから分岐できないときは `blocked` |
 | `GET /api/v1/resume` | | 受領の後に中断して、ほかに止めている理由のない会話（`threads` の `thread`、`turn`、中断したわけの `why`、時刻の `at`）。利用者が止めたもの、利用上限、届いたか分からないもの、別の会話が続きをしているものは入らない |
 | `POST /api/v1/resume` | `threads`（会話の番号の並び。500件まで） | 渡した会話のうち、今も上の対象のものだけに、続きの入力を一度の保存で入れる。会話ごとに、再開したか（`resumed`）を返す。変わった対象の `items` は返さない |
@@ -234,11 +235,12 @@
 | `App.tsx` | 画面の枠（上の帯、あなたの番、知らせ、設定） |
 | `TalkList.tsx`、`TalkView.tsx`、`Turn.tsx`、`Detail.tsx` | 会話の一覧と、開いた会話、応答の「くわしく」 |
 | `Side.tsx`、`Note.tsx` | 右の欄（現在地、この会話を送れる先、CLI、担当） |
+| `TurnOps.tsx`、`TalkOps.tsx`、`opsParts.tsx`、`ops.css` | 会話を変える操作（巻き戻し、分岐、続ける、担当を替える、保管）の窓、続きの会話の知らせ、保管した会話の並び |
 | `Holds.tsx`、`Composer.tsx` | 止めている理由と次にできること、待っている入力と入力欄 |
 | `Dialogs.tsx`、`Blocked.tsx`、`NewTalk.tsx` | CLIを閉じる前とプロバイダの切替の窓（送れない番号を選ぶ所）、会話を作る窓と担当を選び直す窓 |
 | `Permits.tsx`、`Places.tsx` | 許可とpush、作業場所と凍結 |
 | `words.ts` | 記号を、画面の言葉にする |
-| `state.ts`、`given.ts`、`switching.ts` | 会話の様子（言葉、あなたの番、読んでいない返事、一覧の組分け、止めている理由の次の手）、渡したものの言葉、切替で番号を選ぶ決まり。画面の部品から離してあり、単独で試験する |
+| `state.ts`、`given.ts`、`switching.ts`、`ops.ts` | 会話の様子（言葉、あなたの番、読んでいない返事、一覧の組分け、止めている理由の次の手）、渡したものの言葉、切替で番号を選ぶ決まり、会話を変える操作の数え方。画面の部品から離してあり、単独で試験する |
 
 利用者、エージェント、リポジトリから来た文は、Reactの文字として出す。エージェントの返事は、`src/markdown.ts` でMarkdownの形にする（HTMLは解釈せず、画像は読み込まない）。
 
