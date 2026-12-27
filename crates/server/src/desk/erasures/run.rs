@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use acz_cli::redact::{self as cli, Word};
 use acz_store::{
     Everywhere, Notice, Reader, SideState, Source, SystemSource, TurnError, Ulid, Wish,
+    pending_erasures,
 };
 use serde_json::{Value, json};
 
@@ -116,6 +117,7 @@ fn why(state: SideState, why: &str) -> End {
     End(state, json!({ "why": why }))
 }
 
+const NOT_THE_SAME: &str = "前に止まった消去と、同じ文字列かを確かめられないので、ACZでは何も消していない。続けるなら、文字列をもう一度見て、新しい消去として始める";
 const GROWN: &str = "見せた時と、ある所か件数が違うので、まだ消していない。もう一度見て決める";
 
 impl Desk {
@@ -454,23 +456,40 @@ impl Job {
             ));
         }
         self.note(desk, ACZ, SideState::Unknown, None)?;
-        let wish = Wish {
-            op: self.op,
-            secrets: self.word.secrets().map_err(Refused::invalid)?,
-            reason: Some(self.reason.clone()),
-            by: desk.read_apart(|reader| reader.user_actor())?,
-            continues: None,
-            accept_unreachable: self.accept_unreachable,
-            shown: Some(now.count),
-            attachments: self.attachments.clone(),
+        let by = desk.read_apart(|reader| reader.user_actor())?;
+        let erase = |continues| -> Result<cli::Reply, Refused> {
+            let wish = Wish {
+                op: self.op,
+                secrets: self.word.secrets().map_err(Refused::invalid)?,
+                reason: Some(self.reason.clone()),
+                by: by.clone(),
+                continues,
+                accept_unreachable: self.accept_unreachable,
+                shown: Some(now.count),
+                attachments: self.attachments.clone(),
+            };
+            let reply = desk.talks.ask(|runner| {
+                let stopped = false;
+                let mut eraser = ByRunner { runner, stopped };
+                let reply = cli::erase_own(wish, &mut eraser);
+                (!eraser.stopped).then_some(reply)
+            });
+            reply.flatten().ok_or_else(Refused::unavailable)
         };
-        let reply = desk.talks.ask(|runner| {
-            let stopped = false;
-            let mut eraser = ByRunner { runner, stopped };
-            let reply = cli::erase_own(wish, &mut eraser);
-            (!eraser.stopped).then_some(reply)
-        });
-        Ok(match reply.flatten().ok_or_else(Refused::unavailable)? {
+        // 途中で止まったままの消去
+        let stopped = pending_erasures(&desk.here.data).map_err(TurnError::from)?;
+        let stopped = stopped.into_iter().filter(|one| one.waits_for.is_empty());
+        let stopped: Vec<Ulid> = stopped.filter_map(|one| one.op?.parse().ok()).collect();
+        let is_stopped = stopped.contains(&self.op);
+        // ほかの消去が止まっていれば、その続きとして終える。文字列が違うと断られたら、別の消去として行う
+        let other = stopped.into_iter().find(|_| !is_stopped);
+        let reply = match erase(other)? {
+            cli::Reply::Refused { code, .. } if other.is_some() && code == "blocked" => {
+                erase(None)?
+            }
+            reply => reply,
+        };
+        Ok(match reply {
             cli::Reply::Done { data, warnings } => {
                 let linked = |name: &str| desk.is_connected(name);
                 let told = told(&data, &json!(warnings), &secrets, &linked);
@@ -486,10 +505,12 @@ impl Job {
                 match code.as_str() {
                     "blocked" if look_first => End(SideState::Changed, json!({ "why": GROWN })),
                     "busy" | "unavailable" => why(self.not_called(ACZ), &say),
-                    "op_mismatch" if self.was_unknown(ACZ) => {
+                    "op_mismatch" if self.was_unknown(ACZ) && !is_stopped => {
                         End(SideState::Done, json!({ "why": say, "again": now.count }))
                     }
                     "internal" => why(SideState::Unknown, &say),
+                    // 端末の指定を勧める文なので、画面での続け方に替える
+                    "op_mismatch" => why(SideState::Refused, NOT_THE_SAME),
                     _ => why(SideState::Refused, &say),
                 }
             }

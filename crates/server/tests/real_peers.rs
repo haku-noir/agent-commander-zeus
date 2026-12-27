@@ -154,6 +154,13 @@ impl Real {
         all["items"].as_array().unwrap().clone()
     }
 
+    /// 画面が対象を見たときの、相手の位置
+    fn position(&self, reference: &str) -> Value {
+        let told = self.house.get(&format!("/api/v1/outside?ref={reference}"));
+        assert!(told["position"].is_string(), "{told}");
+        told["position"].clone()
+    }
+
     #[track_caller]
     fn post(&self, path: &str, mut body: Value) -> Value {
         body["operation"] = json!(new_operation());
@@ -854,9 +861,12 @@ fn the_persons_turn_is_read_whole_from_the_real_products() {
             .starts_with(&open)
     );
     let record = kind("proxy_review")["record"].as_str().unwrap();
+    // 行の参照を、そのまま渡す。版が付いている
+    let seen = kind("proxy_review")["ref"].as_str().unwrap();
+    assert!(seen.starts_with(&ended) && seen.contains('@'), "{seen}");
     let told = real
         .house
-        .get(&format!("/api/v1/outside?ref={ended}&record={record}"));
+        .get(&format!("/api/v1/outside?ref={seen}&record={record}"));
     assert_eq!(
         (&told["record"]["source"], &told["record"]["by"]),
         (&json!(source), &json!(agent)),
@@ -957,7 +967,8 @@ fn acz_29_decisions_from_the_screen_are_made_once_in_the_real_products() {
         shown["items"][0]["state"].as_str().unwrap().to_owned()
     };
     let decide = |what: &str, reference: &str, expect: Value, input: Value| {
-        let body = json!({ "what": what, "ref": reference, "expect": expect, "input": input });
+        let position = real.position(reference);
+        let body = json!({ "what": what, "ref": reference, "expect": expect, "position": position, "input": input });
         real.post("/api/v1/decisions", body)
     };
     let (first, second, third) = (ask("一つ目"), ask("二つ目"), ask("三つ目"));
@@ -1097,7 +1108,10 @@ fn acz_29_decisions_from_the_screen_are_made_once_in_the_real_products() {
     let op = real
         .house
         .one("SELECT op_id FROM outbox WHERE command = 'actor edit'");
-    let sent = real.post(&format!("/api/v1/decisions/{op}/resend"), json!({}));
+    let sent = real.post(
+        &format!("/api/v1/decisions/{op}/resend"),
+        json!({ "position": real.position(&agent) }),
+    );
     assert!(sent["state"] == "done" && retired(), "{sent}");
 }
 
@@ -1143,7 +1157,7 @@ fn a_ruling_in_the_real_kbp_reaches_the_waiting_talk() {
         "INSERT INTO thread_holds (thread_id, reason, at) SELECT id, 'stopped', 'x' FROM threads;
          INSERT INTO awaited (id, thread_id, target_ref, asked_at) SELECT printf('%026d', 1), id, '{target}', 'x' FROM threads"
     ));
-    let body = json!({ "what": "proposal.return", "ref": proposal, "expect": 1, "input": { "reason": "例が足りない" } });
+    let body = json!({ "what": "proposal.return", "ref": proposal, "expect": 1, "position": real.position(&proposal), "input": { "reason": "例が足りない" } });
     assert_eq!(real.post("/api/v1/decisions", body)["state"], json!("done"));
     let arrived = "SELECT count(*) || max(body LIKE '%差し戻された%例が足りない%') FROM turn_inputs WHERE kind = 'kbp'";
     house.until(arrived, "11");
@@ -1363,4 +1377,156 @@ fn acz_46_a_word_is_erased_from_the_real_products() {
     let seen = look(None);
     let all = seen["products"].as_array().unwrap();
     assert!(all.iter().all(|one| one["count"] == json!(0)), "{seen}");
+}
+
+/// 本物のWMHで、画面から起票し、直し、任せ、取り消し、公開範囲を緩め、止まった実行を「不明」にする
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn the_work_of_the_real_wmh_is_made_and_delegated_from_the_screen() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let _live = real.house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let agent = json!({ "name": "担当", "kind": "agent" });
+    let agent = real.made("wmh", &["actor", "add", "--as", &admin], agent);
+    let list = |query: &str| {
+        let told = real.house.get(&format!("/api/v1/outside/list?{query}"));
+        assert_eq!(told["state"], json!("read"), "{told}");
+        told
+    };
+    let make = |what: &str, input: Value| {
+        let position = list("kind=goal")["position"].clone();
+        let done = real.post(
+            "/api/v1/decisions",
+            json!({ "what": what, "position": position, "input": input }),
+        );
+        assert_eq!(done["state"], json!("done"), "{done}");
+        let made = done["items"][0]["ref"].as_str().unwrap();
+        made.split('@').next().unwrap().to_owned()
+    };
+    // 見た更新番号で、送る
+    let act = |what: &str, target: &str, input: Value, seen: Value| {
+        let shown = real.house.get(&format!("/api/v1/outside?ref={target}"));
+        let done = real.post(
+            "/api/v1/decisions",
+            json!({ "what": what, "ref": target, "expect": shown["item"]["rev"],
+            "position": shown["position"], "input": input, "seen": seen }),
+        );
+        assert_eq!(done["state"], json!("done"), "{what} {done}");
+    };
+    let none = Value::Null;
+    let goal = make(
+        "goal.add",
+        json!({ "title": "架空の目標", "summary": "要点", "assignee": agent, "criteria": [{ "text": "条件" }] }),
+    );
+    let task = make(
+        "task.add",
+        json!({ "title": "架空の作業", "purpose": "目的", "conditions": ["条件"], "goals": [goal],
+        "requester": admin, "assignee": agent, "ready": true }),
+    );
+    let question = make(
+        "question.ask",
+        json!({ "kind": "decide", "to": admin, "title": "架空の問い", "text": "どちら", "options": [{ "label": "甲" }, { "label": "乙" }], "links": [task] }),
+    );
+    act("goal.edit", &goal, json!({ "summary": "" }), none.clone());
+    act("goal.start", &goal, json!({}), none.clone());
+    act(
+        "task.edit",
+        &task,
+        json!({ "title": "直した作業" }),
+        none.clone(),
+    );
+    act(
+        "question.edit",
+        &question,
+        json!({ "recommended": 2 }),
+        none.clone(),
+    );
+    let found = list(&format!("kind=task&goal={goal}&depth=direct&state=ready"));
+    assert_eq!(
+        found["page"]["items"][0]["title"],
+        json!("直した作業"),
+        "{found}"
+    );
+
+    // 任せる、見る、取り消す
+    let give = json!({ "right": "accept", "to": agent });
+    act("grant.give", &task, give.clone(), none.clone());
+    let grants = || {
+        real.house
+            .get(&format!("/api/v1/outside/grants?target={task}"))["grants"]
+            .clone()
+    };
+    let given = grants();
+    assert_eq!(
+        (given[0]["right"].clone(), given.as_array().unwrap().len()),
+        (json!("accept"), 1),
+        "{given}"
+    );
+    act(
+        "grant.revoke",
+        &task,
+        json!({ "grant": given[0]["id"], "reason": "わけ" }),
+        none.clone(),
+    );
+    assert_eq!(grants(), json!([]));
+
+    // 厳しくするのはすぐ。緩めるのは、何が緩むかを見てから
+    let closed = json!({ "ai": { "all": "allow", "except": { "codex": "deny" } } });
+    act("visibility", &goal, closed, none.clone());
+    let open = json!({ "ai": { "all": "allow", "except": {} }, "linked": true });
+    let rev = real.house.get(&format!("/api/v1/outside?ref={goal}"))["item"]["rev"].clone();
+    let look = |rev: &Value| {
+        let ask = json!({ "what": "visibility", "ref": goal, "expect": rev, "input": open });
+        let told = real.house.change("POST", "/api/v1/decisions/try", &ask);
+        told.body["changes"].clone()
+    };
+    assert_eq!(look(&json!(99))["refused"]["code"], json!("conflict"));
+    let shown = look(&rev);
+    let items = shown["items"].as_array().unwrap();
+    assert!(
+        items.len() >= 2 && items.iter().all(|one| one["opens"] == json!(["codex"])),
+        "{shown}"
+    );
+    let seen: Vec<_> = items.iter().map(|one| one["ref"].clone()).collect();
+    act("visibility", &goal, open.clone(), json!(seen));
+    assert_eq!(
+        real.house.get(&format!("/api/v1/outside?ref={task}"))["item"]["ai"]["except"],
+        json!({})
+    );
+
+    // 担当が止まって、実行中のまま残った
+    let own = ["--as", &agent, "--for", "ai:claude"];
+    real.run(
+        "wmh",
+        &[&["task", "take", &task], &own[..]].concat(),
+        Value::Null,
+    );
+    let start = [&["run", "start", &task], &own[..]].concat();
+    real.run("wmh", &start, Value::Null);
+    let runs = list("kind=run&state=running");
+    let run = runs["page"]["items"][0]["ref"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{runs}"))
+        .to_owned();
+    act(
+        "run.settle",
+        &run,
+        json!({ "to": "unknown", "reason": "会話が止まった" }),
+        none,
+    );
+    assert_eq!(list("kind=run&state=running")["page"]["items"], json!([]));
+    // どの操作も、対象の履歴に、操作IDで残る。相手が控えから戻った後に、消えたかを確かめられる
+    let ops = real.house.one("SELECT group_concat(op_id || ' ' || CASE WHEN input ->> '$.ref' LIKE '%/%' THEN input ->> '$.ref' ELSE result ->> '$.items[0].ref' END) FROM outbox");
+    for one in ops.split(',') {
+        let (op, target) = one.split_once(' ').unwrap();
+        let target = target.split('@').next().unwrap();
+        let person = ["--as", &admin, "--for", "human", "--limit", "200"];
+        let past = real.run(
+            "wmh",
+            &[&["history", target], &person[..]].concat(),
+            Value::Null,
+        );
+        assert!(past.to_string().contains(op), "{one} {past}");
+    }
 }

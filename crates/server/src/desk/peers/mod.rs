@@ -134,11 +134,14 @@ impl Failed {
         match self {
             Self::NotCalled(_) | Self::Unknown(_) | Self::NoData(_) => true,
             Self::OtherVersion(_) => false,
-            Self::Refused { code, .. } => {
-                matches!(code.as_str(), "busy" | "unavailable" | "internal")
-            }
+            Self::Refused { code, .. } => is_for_now(code),
         }
     }
+}
+
+/// 後から呼べば、通ることのある記号
+pub fn is_for_now(code: &str) -> bool {
+    matches!(code, "busy" | "unavailable" | "internal")
 }
 
 /// 版を確かめた結果。

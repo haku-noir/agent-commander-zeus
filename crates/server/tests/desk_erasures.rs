@@ -7,6 +7,7 @@ use std::path::Path;
 use acz_fake_provider::binary;
 use acz_fake_provider::harness::Script;
 use acz_fake_provider::peer::{calls, script};
+use acz_store::{BackupReason, SystemSource, Writer};
 use serde_json::{Value, json};
 
 use common::live::*;
@@ -527,4 +528,65 @@ fn acz_46_each_failure_is_told_and_the_rest_goes_on() {
     assert_eq!(seen["needs_count"], json!(true), "{seen}");
     assert_eq!(house.change("POST", ALL, &short(&seen)).status, 200);
     ends(&house, ["changed", "done", "done"]);
+}
+
+/// ACZの消去が途中で止まった。違う文字列では「済んだ」と言わず、画面での続け方を示す。同じ文字列で新しく始めれば、止まった
+/// 分も終わる
+#[test]
+fn acz_46_a_stopped_erasure_is_never_taken_for_a_finished_one() {
+    let fine = json!({ "redact --dry-run": told(&[], json!([])), "redact": erased(&[]) });
+    // 落とすより先に終わることもあるので、止まるまで、作り直す
+    for _ in 0..10 {
+        let (house, live) = talked(&fine, &fine);
+        live.kill();
+        house.sql("UPDATE meta SET crashed_at = NULL");
+        let mut writer = Writer::open(&house.root, SystemSource).unwrap();
+        for _ in 0..8 {
+            writer
+                .start_backup(None, BackupReason::Daily)
+                .unwrap()
+                .finish()
+                .unwrap();
+        }
+        drop(writer);
+        let live = house.start();
+        let op = new_operation();
+        assert_eq!(
+            house.change("POST", ALL, &ask(&op, &look(&house))).status,
+            200
+        );
+        let mark = house.root.sky().join("erasing.json");
+        while !mark.exists() && house.one(SIDES) != "wmh:done kbp:done acz:done" {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        live.kill();
+        if !mark.exists() || house.one(SIDES) != "wmh:done kbp:done acz:unknown" {
+            continue;
+        }
+        house.sql("UPDATE meta SET crashed_at = NULL");
+        let _live = house.start();
+        let other = |path: &str, body: Value| {
+            let told = house.change("POST", path, &body);
+            assert_eq!(told.status, 200, "{told:?}");
+            told.body
+        };
+        let word = "一番";
+        let seen = other(LOOK, json!({ "word": word, "of": op }));
+        other(
+            &format!("{ALL}/{op}/resume"),
+            json!({ "word": word, "seen": seen["seen"] }),
+        );
+        let one = ends(&house, ["done", "done", "refused"]);
+        let why = one["products"][2]["result"]["why"].as_str().unwrap();
+        assert!(why.contains("新しい消去") && !why.contains("--"), "{one}");
+        other(ALL, ask(&new_operation(), &look(&house)));
+        house.until(
+            "SELECT count(*) FROM erasures_elsewhere WHERE state = 'done'",
+            "5",
+        );
+        assert!(!mark.exists());
+        assert_nowhere(house.root.path());
+        return;
+    }
+    panic!("一度も、途中で止まらない");
 }
