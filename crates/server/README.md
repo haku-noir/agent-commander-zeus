@@ -279,6 +279,7 @@
 | `link` | `thread`、`link` | CLIの様子は、欄のとおり |
 | `text` | `thread`、`turn`、`text` | 書いている途中の文章の続き。`{"watch": "<会話>"}` を送った画面にだけ届く。保存した記録が原本 |
 | `decisions` | | 送った判断と、「あなたの番」 |
+| `outside` | | 「あなたの番」のWMHとKBPの分。どちらかの変化を読んだとき |
 | `approvals`、`notices`、`workspaces`、`repositories`、`works`、`erasures`、`settings`、`profiles`、`browsers` | | それぞれの一覧。`profiles` には、共通の指示も入る。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある。`settings` は、設定と、pushの検査の設定（許すアドレス、ホスト、探す語）。`browsers` は、覚えたブラウザと、番号の様子 |
 
 - サーバーを止めるときと、始め直すときは、番号1012で閉じる。札を取り直して、つなぎ直す。

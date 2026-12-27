@@ -3,7 +3,9 @@ import { useEffect, useState } from "react";
 
 import { ask, change } from "./api.ts";
 import type { Choose } from "./Holds.tsx";
+import { nothingOutside } from "./inbox.ts";
 import { go, pick, useView } from "./live.ts";
+import { Outside } from "./Outside.tsx";
 import { useAct } from "./parts.tsx";
 import { EndedPushes, Grants, Permit } from "./Permits.tsx";
 import { Lingering, useSteady } from "./steady.tsx";
@@ -29,7 +31,7 @@ function open(talk: string, dialog?: Choose) {
 }
 
 export function Yours() {
-  const { talks, approvals, server } = useView();
+  const { talks, approvals, server, inbox } = useView();
   const box = useSteady();
   const resume = useResumable();
   // 指している間は、済んだ行を消さない
@@ -40,7 +42,7 @@ export function Yours() {
   const approval = (one: Approval) => (
     <Permit permit={approvals.find((now) => now.id === one.id) ?? one} head={<Head talk={one.thread} at={one.created_at} />} />
   );
-  const empty = !resume.cut.length && !Object.values(asked).some((list) => list.length) && !Object.values(told).some((list) => list.length);
+  const empty = !!server && nothingOutside(inbox, server.connected) && !resume.cut.length && !Object.values(asked).some((list) => list.length) && !Object.values(told).some((list) => list.length);
   return (
     <div ref={box} onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)}>
       <section className="page">
@@ -48,6 +50,7 @@ export function Yours() {
         {empty && <p className="empty">今、決めることはありません。</p>}
         <Lingering title="実行の許可" held={held} of={rows(asked.permits)}>{approval}</Lingering>
         <Lingering title="エージェントからの問い" held={held} of={rows(asked.asks)}>{approval}</Lingering>
+        <Outside held={held} />
         <Lingering title="pushの確認" held={held} of={rows(asked.pushes)}>{approval}</Lingering>
         <Lingering title="届いたか分からないもの" held={held} of={told.unknown.map((talk) => ({ key: talk.id, item: talk }))}>
           {(talk, gone) => (gone ? <Done talk={talk.id} /> : <Unsure talk={talks.find((one) => one.id === talk.id) ?? talk} />)}
@@ -59,8 +62,6 @@ export function Yours() {
           {(one, gone) => (gone ? <Done talk={one.talk.id} /> : <Stop talk={one.talk} hold={one.hold} />)}
         </Lingering>
         <Resume {...resume} />
-        {server?.connected.wmh && <><h2>WMHの判断</h2><p className="muted">この画面には、まだ出ない。</p></>}
-        {server?.connected.kbp && <><h2>KBPの提案</h2><p className="muted">この画面には、まだ出ない。</p></>}
         <EndedPushes />
       </section>
     </div>
