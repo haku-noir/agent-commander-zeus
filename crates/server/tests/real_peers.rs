@@ -773,3 +773,93 @@ fn what_an_agent_reads_with_the_real_products_tightens_its_turn() {
         assert_eq!(std::fs::read_dir(place).unwrap().count(), 0, "{name}");
     }
 }
+
+/// 本物の「あなたの番」を利用者として読む。Codexに送れない問いも省かれず、代理の記録から、発端のTurnにたどり着く
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn the_persons_turn_is_read_whole_from_the_real_products() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let _live = real.house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let actor = |name: &str, kind: &str| {
+        let new = json!({ "name": name, "kind": kind });
+        real.made("wmh", &["actor", "add", "--as", &admin], new)
+    };
+    let (agent, index) = (actor("担当", "agent"), actor("索引", "automation"));
+    let data = real.house.root.path().to_string_lossy().into_owned();
+    let people = json!({ "admin": admin, "automation": index });
+    real.run("kbp", &["init", "--data", &data], people);
+    real.post("/api/v1/products/kbp/link", json!({}));
+    let ask = |title: &str| {
+        let new = json!({ "kind": "decide", "to": admin, "title": title, "text": "どちらにするか",
+            "options": [{ "label": "甲" }, { "label": "乙" }], "ai": serde_json::from_str::<Value>(NO_CODEX).unwrap() });
+        let made = real.made(
+            "wmh",
+            &["question", "ask", "--as", &agent, "--for", "ai:claude"],
+            new,
+        );
+        made.split('@').next().unwrap().to_owned()
+    };
+    let (open, ended) = (ask("まだの問い"), ask("代わりに決めた問い"));
+    let source = "acz:thread/00000000000000000000000021#turn=3";
+    let proxy = [
+        "--decided-by",
+        &admin,
+        "--source",
+        source,
+        "--as",
+        &agent,
+        "--for",
+        "ai:claude",
+    ];
+    let conclude = ["question", "conclude", &ended, "--expect", "1"];
+    real.run(
+        "wmh",
+        &[&conclude[..], &proxy].concat(),
+        json!({ "choice": 1 }),
+    );
+    let all = real.house.get("/api/v1/inbox")["products"].clone();
+    assert_eq!(
+        (&all[0]["state"], &all[1]["state"]),
+        (&json!("read"), &json!("read")),
+        "{all}"
+    );
+    assert_eq!(all[1]["items"], json!([]));
+    let items = all[0]["items"].as_array().unwrap();
+    let kind = |kind: &str| {
+        items
+            .iter()
+            .find(|one| one["kind"] == kind)
+            .unwrap_or_else(|| panic!("{all}"))
+    };
+    assert!(
+        kind("question_decide")["ref"]
+            .as_str()
+            .unwrap()
+            .starts_with(&open)
+    );
+    let record = kind("proxy_review")["record"].as_str().unwrap();
+    let told = real
+        .house
+        .get(&format!("/api/v1/outside?ref={ended}&record={record}"));
+    assert_eq!(
+        (&told["record"]["source"], &told["record"]["by"]),
+        (&json!(source), &json!(agent)),
+        "{told}"
+    );
+    let shown = real.house.get(&format!("/api/v1/outside?ref={open}"));
+    assert_eq!(
+        (&shown["item"]["title"], &shown["item"]["rev"]),
+        (&json!("まだの問い"), &json!(1)),
+        "{shown}"
+    );
+    let none = real
+        .house
+        .get("/api/v1/outside?ref=kbp:proposal/00000000000000000000000071");
+    assert_eq!(
+        (&none["state"], &none["item"]),
+        (&json!("read"), &Value::Null),
+        "{none}"
+    );
+}

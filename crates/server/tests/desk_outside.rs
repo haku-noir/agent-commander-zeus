@@ -1,0 +1,191 @@
+//! WMHとKBPの「あなたの番」と、その対象を見る口（11章、12章）。本物のサーバーと、偽の `wmh`、`kbp` で動かす。
+
+mod common;
+
+use acz_fake_provider::peer::calls;
+use serde_json::{Value, json};
+
+use common::live::*;
+use common::outside::*;
+use common::wmh::{LEAD, USER};
+
+const Q: &str = "wmh:question/00000000000000000000000071";
+const P: &str = "kbp:proposal/00000000000000000000000074";
+const RECORD: &str = "00000000000000000000000075";
+const INBOX: &str = "/api/v1/inbox";
+
+/// 「取得できない」と「ない」を分ける。片方が使えなくても、もう片方は見える
+#[test]
+fn what_cannot_be_read_is_never_shown_as_nothing() {
+    let turn = json!({ "kind": "question_decide", "ref": format!("{Q}@1"), "title": "架空の問い", "rev": 1 });
+    let good = data(json!({ "items": [turn] }));
+    let cut =
+        json!({ "data": { "items": [] }, "more": { "limited": 2, "withheld": 0, "next": null } });
+    let house = house(&json!({ "inbox": good }), &json!({}));
+    let _live = house.start();
+    let person = ["inbox", "--as", USER, "--for", "human"];
+    for (say, state, items) in [
+        (data(json!({ "items": [] })), "read", json!([])),
+        (refuse("busy"), "unavailable", Value::Null),
+        (refuse("withheld"), "unavailable", Value::Null),
+        (json!({ "raw": "壊れた答え" }), "unavailable", Value::Null),
+        (data(json!({})), "unavailable", Value::Null),
+        (cut, "unavailable", Value::Null),
+    ] {
+        set(&house, &json!({ "inbox": good }), &json!({ "inbox": say }));
+        let all = house.get(INBOX)["products"].clone();
+        assert_eq!(
+            (&all[0]["product"], &all[0]["state"], &all[0]["items"]),
+            (&json!("wmh"), &json!("read"), &json!([turn]))
+        );
+        assert_eq!(
+            (&all[1]["state"], &all[1]["items"]),
+            (&json!(state), &items),
+            "{say}"
+        );
+        assert_eq!(all[1]["why"].is_null(), state == "read", "{say}");
+        // 取得できなければ、最後に読めたものと時刻を示す。読めていれば、付けない
+        let last = &all[1]["last"];
+        assert_eq!(last["items"].is_null(), state == "read", "{say}");
+        assert_eq!(last["at"].is_string(), state != "read", "{say}");
+    }
+    assert_eq!(sent(&house, "kbp", "inbox")[0].0[..5], person);
+    // 対象を開くときも同じ
+    let open = |wmh: &Value| {
+        set(&house, wmh, &json!({}));
+        let told = house.get(&format!("/api/v1/outside?ref={Q}"));
+        (told["state"].clone(), told["item"].clone())
+    };
+    let item = json!({ "ref": Q, "status": "ok", "title": "架空の問い" });
+    let shows = |item: &Value| json!({ "show": data(json!({ "items": [item] })) });
+    assert_eq!(open(&shows(&item)), (json!("read"), item));
+    assert_eq!(
+        open(&shows(&json!({ "ref": Q, "status": "not_found" }))),
+        (json!("read"), Value::Null)
+    );
+    assert_eq!(
+        open(&json!({ "show": refuse("not_found") })),
+        (json!("read"), Value::Null)
+    );
+    for wmh in [
+        shows(&json!({ "ref": Q, "status": "unavailable" })),
+        json!({ "show": refuse("unavailable") }),
+    ] {
+        assert_eq!(open(&wmh), (json!("unavailable"), Value::Null));
+    }
+    let body = json!({ "operation": new_operation() });
+    assert_eq!(
+        house
+            .change("POST", "/api/v1/products/kbp/unlink", &body)
+            .status,
+        200
+    );
+    let all = house.get(&format!("{INBOX}?product=kbp"))["products"].clone();
+    assert_eq!(
+        (&all[0]["state"], &all[0]["items"]),
+        (&json!("unlinked"), &Value::Null)
+    );
+    assert_eq!(all[0]["last"], Value::Null, "外せば忘れる");
+}
+
+/// 代理の記録の発端。WMHの履歴には記録の番号がないので、「あなたの番」の行と突き合わせる。一つに決められなければ、言わない
+#[test]
+fn the_source_of_a_proxy_record_is_found() {
+    let source = "acz:thread/00000000000000000000000021#turn=3";
+    let event = |at: &str, actor: &str, proxy: Value, source: &str| {
+        json!({ "type": "state", "op": RECORD, "at": at, "actor": actor,
+        "decided_by": USER, "proxy": proxy, "source": source, "reason": "わけ" })
+    };
+    let mine = event("t2", LEAD, json!("unreviewed"), source);
+    let others = [
+        event("t1", LEAD, json!("unreviewed"), "acz:thread/x#turn=1"),
+        event("t2", USER, json!("unreviewed"), "acz:thread/x#turn=2"),
+        event("t2", LEAD, Value::Null, "acz:thread/x#turn=4"),
+    ];
+    let inbox = data(
+        json!({ "items": [{ "kind": "proxy_review", "ref": format!("{Q}@1"), "record": RECORD, "since": "t2", "from": LEAD }] }),
+    );
+    let past = |more: &[Value]| {
+        let events = [&others[..], more].concat();
+        json!({ "inbox": inbox, "history": data(json!({ "events": events })) })
+    };
+    let kbp = json!({ "proposal show": data(json!({ "ref": format!("{P}@1"), "decisions": [
+        { "record": RECORD, "op": Q, "recorded_by": LEAD, "decided_by": USER, "source": source, "at": "t3", "reason": null }] })) });
+    let house = house(&past(std::slice::from_ref(&mine)), &kbp);
+    let _live = house.start();
+    let find = |reference: &str, record: &str| {
+        house.get(&format!("/api/v1/outside?ref={reference}&record={record}"))
+    };
+    let told = find(Q, RECORD);
+    assert_eq!(
+        told["record"],
+        json!({ "by": LEAD, "decided_by": USER, "source": source, "at": "t2", "reason": "わけ" }),
+        "{told}"
+    );
+    let told = find(&format!("{P}@1"), RECORD);
+    assert_eq!(
+        (&told["record"]["source"], &told["record"]["by"]),
+        (&json!(source), &json!(LEAD)),
+        "{told}"
+    );
+    // もうない記録
+    let gone = find(Q, "00000000000000000000000076");
+    assert_eq!(
+        (&gone["state"], &gone["record"]),
+        (&json!("read"), &Value::Null)
+    );
+    let twice = event("t2", LEAD, json!("unreviewed"), "acz:thread/x#turn=9");
+    set(&house, &past(&[mine, twice]), &json!({}));
+    let told = find(Q, RECORD);
+    assert_eq!(
+        (&told["state"], &told["record"]["source"]),
+        (&json!("read"), &Value::Null),
+        "{told}"
+    );
+}
+
+/// 形の違う参照は、製品を呼ばずに断る
+#[test]
+fn only_known_references_reach_a_product() {
+    let house = house(&json!({}), &json!({}));
+    let _live = house.start();
+    let bearer = bearer(&house);
+    let get = |path: &str| {
+        house
+            .call("GET", &[("Authorization", &bearer)], path, None)
+            .unwrap()
+    };
+    for bad in [
+        "acz:thread/00000000000000000000000021",
+        "wmh:backup/00000000000000000000000071",
+        "wmh:question/71",
+        "git:r@c:a",
+        "wmh:question/00000000000000000000000071@0",
+        "wmh:question/00000000000000000000000071%23sec=a",
+        "--help",
+        "kbp:question/00000000000000000000000071",
+    ] {
+        let told = get(&format!("/api/v1/outside?ref={bad}"));
+        assert_eq!(
+            (told.status, &told.body["error"]),
+            (400, &json!("invalid_input")),
+            "{bad}"
+        );
+    }
+    for source in [
+        "acz:thread/00000000000000000000000021",
+        "acz:thread/00000000000000000000000021%23turn=1-2",
+        "wmh:question/00000000000000000000000071%23turn=1",
+    ] {
+        assert_eq!(
+            get(&format!("/api/v1/outside/said?source={source}")).status,
+            400,
+            "{source}"
+        );
+    }
+    let all = ["wmh", "kbp"].map(|name| calls(&house.at("conf"), name));
+    let other = all.iter().flatten().filter(|call| {
+        !["version", "changes", "links"].contains(&call["operation"].as_str().unwrap())
+    });
+    assert_eq!(other.count(), 0);
+}

@@ -120,6 +120,7 @@ pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, 
 pub use turns::{GivenRow, TurnDetail, UsedRow, WholeTurn};
 pub use turns::{GuardedPlace, Object, Opens, Rereading};
 pub use turns::{Moved, RewindPreview, RewindRehearsal, RewindSeen, SentPush};
+pub use turns::{Statement, Words};
 pub use turns::{SwitchChoice, SwitchSource, SwitchView, Switching, Unconfirmed};
 pub use turns::{Total, Totals};
 pub use values::{OutsideOrigin, Reread};

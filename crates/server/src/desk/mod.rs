@@ -30,6 +30,7 @@ pub mod notes;
 mod now;
 pub mod open;
 mod others;
+mod outside;
 pub mod peers;
 mod places;
 pub mod pushes;
@@ -185,6 +186,8 @@ pub struct Desk {
     pub keys: Keys,
     pub talks: Talks,
     pub actors: Actors,
+    /// 「あなたの番」を、最後に読めたとき
+    last_turns: outside::Last,
     pub feeds: Feeds,
     pub reopener: Reopener,
     pub pushes: Pushes,
@@ -283,6 +286,7 @@ impl Desk {
             keys,
             talks,
             actors,
+            last_turns: outside::Last::default(),
             feeds,
             reopener,
             pushes,

@@ -13,6 +13,7 @@ mod fork;
 mod given;
 mod notes;
 mod notices;
+mod outside;
 mod permits;
 mod places;
 mod products;
@@ -59,6 +60,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(fork::router())
         .merge(settings::router())
         .merge(notices::router())
+        .merge(outside::router())
         .merge(places::router())
         .merge(products::router())
         .merge(profiles::router())

@@ -38,6 +38,7 @@ mod rewind;
 mod running;
 mod same;
 mod screens;
+mod statement;
 mod status;
 mod succeed;
 mod switch;

@@ -34,6 +34,7 @@ mod rewind_preview;
 mod save;
 mod screen;
 mod session;
+mod statement;
 mod succeed;
 mod switch;
 mod time;
@@ -124,6 +125,7 @@ pub use screen::{
     TurnRow, WorkspaceRow,
 };
 pub use session::Session;
+pub use statement::{Statement, Words};
 pub use succeed::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
 pub use switch::{SwitchChoice, SwitchSource, SwitchView, Switching, Unconfirmed};
 pub use usage::{Total, Totals};
