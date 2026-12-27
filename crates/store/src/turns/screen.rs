@@ -2,7 +2,7 @@
 //!
 //! IDと時刻は、DBに書いたままの文字で返す。会話の値（送ってよいか）は、まだ返さない。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use acz_rules::{ThreadId, Turn, TurnNo};
@@ -431,6 +431,24 @@ pub(super) fn event_rows(
 }
 
 impl Reader {
+    /// 挙げた番号のうち、本文のある入力の、本文の初めの `most` 文字。依頼、質問、返信、連絡は、送った側の本文
+    pub fn input_heads(
+        &self,
+        ids: &[String],
+        most: u32,
+    ) -> Result<HashMap<String, String>, TurnError> {
+        let sql = "SELECT i.id, substr(coalesce(i.body, m.body), 1, ?2) FROM turn_inputs AS i
+                   LEFT JOIN messages AS m ON m.id = i.message_id
+                       AND i.kind IN ('request', 'question', 'reply', 'notice')
+                   WHERE coalesce(i.body, m.body) IS NOT NULL
+                       AND i.id IN (SELECT value FROM json_each(?1))";
+        let named = serde_json::json!(ids).to_string();
+        let found: Vec<(String, String)> = rows(&self.conn, sql, params![named, most], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(found.into_iter().collect())
+    }
+
     /// `archived` が偽なら、使っているものだけ
     pub fn workspaces(&self, archived: bool) -> Result<Vec<WorkspaceRow>, TurnError> {
         let sql = "SELECT w.id, w.name, w.kind, w.path, r.id, r.audience, r.push_policy,

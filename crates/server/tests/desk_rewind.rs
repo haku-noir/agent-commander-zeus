@@ -224,6 +224,9 @@ fn a_request_read_in_an_undone_turn_arrives_once_more() {
         let seen = preview(&house, 1);
         let again = &seen["again"];
         assert_eq!(again.as_array().unwrap().len(), 1, "{seen}");
+        // 画面に出す、本文の初め
+        let text = again[0]["text"].as_str().unwrap_or_default();
+        assert!(text.contains("架空の依頼"), "{seen}");
         assert_eq!(
             (&again[0]["kind"], &again[0]["peer"]),
             (&json!("request"), &json!(peer))

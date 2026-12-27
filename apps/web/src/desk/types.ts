@@ -26,7 +26,7 @@ export interface TurnDetail {
   usage: { provider: string; model: string | null; input: number | null; cached: number | null; output: number | null }[];
 }
 
-export interface Input { id: string; kind: string; body: string | null; from_thread: string | null; steer: string | null; withdrawn: boolean; at: string; answers_ask?: boolean }
+export interface Input { id: string; kind: string; body: string | null; from_thread: string | null; steer: string | null; withdrawn: boolean; at: string; answers_ask?: boolean; attachments?: { name: string }[] }
 
 export interface Turn {
   number: number; state: string; why: string | null; preparing: boolean; undone: boolean; end_note: string | null;

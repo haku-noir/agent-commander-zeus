@@ -8,7 +8,7 @@ use super::*;
 use crate::tests::backup::take;
 use crate::{ChangeError, MOST_ATTACHMENT, stage_attachment};
 
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0";
+pub(super) const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0";
 const OLD: &str = "2000-01-01T00:00:00.000Z";
 
 fn folder(place: &Place) -> PathBuf {
@@ -25,7 +25,7 @@ fn files(place: &Place) -> Vec<String> {
     names
 }
 
-fn add(
+pub(super) fn add(
     place: &Place,
     writer: &mut Writer,
     op: u128,

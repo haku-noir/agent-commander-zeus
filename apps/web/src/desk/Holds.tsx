@@ -1,6 +1,8 @@
 // 止めている理由と、届いたか分からないもの。次にできることを、同じ帯に出す。
 import { change } from "./api.ts";
 import { go, useView } from "./live.ts";
+import { staying } from "./ops.ts";
+import { openOp } from "./opsParts.tsx";
 import { Mark, useAct } from "./parts.tsx";
 import { type Action, banner } from "./state.ts";
 import type { Talk, Turn } from "./types.ts";
@@ -17,7 +19,12 @@ export function Holds({ talk, turns, choose }: { talk: Talk; turns: Turn[]; choo
   const told = notices.find((one) => one.thread === talk.id && one.kind === "confirm_send")?.body;
   const unsure = unsureOf(turns);
   const does = (action: Action) => {
-    if (action.do === "release") return void act(() => change("POST", `${at}/release`, { reason: action.reason, peer: action.peer }));
+    if (action.do === "release") {
+      const { reason, peer } = action;
+      // 続きのある会話を再開すると、残った入力がこの会話で送られる。先に示す
+      if (talk.continued_by && staying(turns).length) return openOp({ thread: talk.id, what: "resume", reason, peer });
+      return void act(() => change("POST", `${at}/release`, { reason, peer }));
+    }
     if (action.do === "workspaces") return go("places");
     choose(action.do === "actor" ? "actor" : { to: action.to });
   };
