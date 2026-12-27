@@ -12,7 +12,7 @@ use acz_provider_traits::link::{
     Ask as Question, AskId, EnvVars, Item, Permission, Shell, ToolAct,
 };
 use acz_rules::{Act, Op, Source, ThreadId, TurnSet};
-use acz_runner::{Gate, Heard, OpenAs, Ruling};
+use acz_runner::{Gate, Heard, OpenAs, Ruling, Starts};
 use acz_server::desk::Here;
 use acz_server::desk::gate::RuleGate;
 use acz_store::{
@@ -312,7 +312,7 @@ impl Desk {
         }
     }
 
-    fn judged(&self, call_id: &str, act: &ToolAct, raw: Value) -> (Ruling, Opens) {
+    fn judged(&self, call_id: &str, act: &ToolAct, raw: Value) -> (Ruling, Opens, Option<Starts>) {
         let ask = Question {
             id: AskId("q".into()),
             of: None,
@@ -323,6 +323,11 @@ impl Desk {
             raw,
         };
         self.gate.judge(self.who, &ask)
+    }
+
+    /// 尋ねるときに画面へ出す、コマンドが始まる場所。
+    pub fn starts(&self, act: &ToolAct) -> Option<Starts> {
+        self.judged("c", act, json!({})).2
     }
 
     pub fn rule_as(&self, call_id: &str, act: &ToolAct) -> Told {

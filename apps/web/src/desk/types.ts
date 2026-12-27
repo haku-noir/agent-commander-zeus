@@ -48,6 +48,7 @@ export interface Approval {
   subject: {
     tool?: string; act?: unknown; outside?: unknown; reasons?: string[]; raw?: unknown; refs?: Ref[]; first_host?: boolean; by_hook?: boolean;
     question?: string; choices?: string[];
+    from?: { places: string[]; unknown: boolean };
   };
   push: {
     repository: string; remote: string; commits: string[] | null; findings: Finding[] | null;

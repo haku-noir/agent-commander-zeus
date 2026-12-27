@@ -649,8 +649,10 @@ fn a_permission_that_gives_more_than_it_shows_is_unknown() {
         let request = json!({ "id": id, "method": "item/fileChange/requestApproval", "params": {
             "threadId": "main", "turnId": "t1", "itemId": "f1", "grantRoot": root } });
         let out = talk.hear(&[request]);
+        // 書く中身は求めにないので、項目の変更を足して渡す
         assert!(matches!(out.signals.as_slice(),
-            [Signal::Ask(ask)] if (ask.act != ToolAct::Unknown) == known));
+            [Signal::Ask(ask)] if (ask.act != ToolAct::Unknown) == known
+                && ask.raw["changes"][0]["path"].is_string() == known));
     }
 }
 

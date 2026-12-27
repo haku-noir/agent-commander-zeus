@@ -38,10 +38,7 @@ export function Yours() {
   const told = talkGroups(talks);
   const rows = (list: Approval[]) => list.map((one) => ({ key: one.id, item: one }));
   const approval = (one: Approval) => (
-    <>
-      <Head talk={one.thread} at={one.created_at} />
-      <Permit permit={approvals.find((now) => now.id === one.id) ?? one} />
-    </>
+    <Permit permit={approvals.find((now) => now.id === one.id) ?? one} head={<Head talk={one.thread} at={one.created_at} />} />
   );
   const empty = !resume.cut.length && !Object.values(asked).some((list) => list.length) && !Object.values(told).some((list) => list.length);
   return (

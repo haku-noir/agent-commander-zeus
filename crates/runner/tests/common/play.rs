@@ -333,8 +333,12 @@ impl acz_runner::Gate for Guarding {
         &self,
         who: ThreadId,
         ask: &acz_provider_traits::link::Ask,
-    ) -> (acz_runner::Ruling, acz_store::Opens) {
-        (self.rule(who, ask), guarded_place())
+    ) -> (
+        acz_runner::Ruling,
+        acz_store::Opens,
+        Option<acz_runner::Starts>,
+    ) {
+        (self.rule(who, ask), guarded_place(), None)
     }
 
     fn unasked(

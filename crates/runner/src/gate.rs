@@ -21,6 +21,14 @@ pub enum Ruling {
     },
 }
 
+/// コマンドが始まる場所。会話の今の作業場所から始まると分かっていれば、作らない。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Starts {
+    pub places: Vec<String>,
+    /// `places` のほかからも、始まり得る。
+    pub unknown: bool,
+}
+
 /// 判断に要る、許可の問い合わせのほかの出来事。
 #[derive(Debug, Clone, Copy)]
 pub enum Heard<'a> {
@@ -39,9 +47,10 @@ pub enum Heard<'a> {
 pub trait Gate: Send + Sync {
     fn rule(&self, who: ThreadId, ask: &Ask) -> Ruling;
 
-    /// [`Gate::rule`] と、許したときに中を読む、送らない場所。許すと答える前に残す。
-    fn judge(&self, who: ThreadId, ask: &Ask) -> (Ruling, Opens) {
-        (self.rule(who, ask), Opens::default())
+    /// [`Gate::rule`] と、許したときに中を読む、送らない場所（許すと答える前に残す）、コマンドが始まる場所（尋ねる
+    /// ときに、画面に出す）。
+    fn judge(&self, who: ThreadId, ask: &Ask) -> (Ruling, Opens, Option<Starts>) {
+        (self.rule(who, ask), Opens::default(), None)
     }
 
     /// 問い合わせなしで動いた道具が読んだかもしれない、送らない場所。

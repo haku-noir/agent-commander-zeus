@@ -18,7 +18,7 @@ use crate::db::End;
 use crate::linked::Running;
 use crate::quota;
 use crate::records::{said, veil};
-use crate::{Heard, News, Ruling};
+use crate::{Heard, News, Ruling, Starts};
 
 /// 上限の解除の時刻に足す余裕（ミリ秒）。時計のずれで、解ける前に送らないため。
 pub(crate) const LIMIT_MARGIN: i64 = 30_000;
@@ -453,7 +453,7 @@ impl Owner {
         if !ask.call_id.is_empty() {
             self.calls.insert(ask.call_id.clone(), Call::Asked);
         }
-        let (ruling, opens) = self.shared.gate.judge(self.who, &ask);
+        let (ruling, opens, starts) = self.shared.gate.judge(self.who, &ask);
         let verdict = match ruling {
             Ruling::AskPerson { kind, reasons } => {
                 if self.pending.is_for_another(turn) {
@@ -462,7 +462,7 @@ impl Owner {
                 let new = NewApproval {
                     turn,
                     kind,
-                    subject: self.subject(&ask, &reasons),
+                    subject: self.subject(&ask, &reasons, starts),
                 };
                 self.take_in(false)?;
                 // ためた出力（この道具の呼び出し）と、同じ確定で保存する
@@ -519,8 +519,8 @@ impl Owner {
     }
 
     /// 画面に出す、尋ねる内容。
-    fn subject(&self, ask: &Ask, reasons: &[String]) -> Value {
-        let subject = json!({
+    fn subject(&self, ask: &Ask, reasons: &[String], starts: Option<Starts>) -> Value {
+        let mut subject = json!({
             "call_id": ask.call_id,
             "tool": ask.tool,
             "act": act(&ask.act),
@@ -528,6 +528,9 @@ impl Owner {
             "reasons": reasons,
             "raw": ask.raw,
         });
+        if let Some(starts) = starts {
+            subject["from"] = json!({ "places": starts.places, "unknown": starts.unknown });
+        }
         veil(&self.env, &subject)
     }
 

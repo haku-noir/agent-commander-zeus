@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { bundles } from "./notices.ts";
-import { clip, lines, steps, visible } from "./permit.ts";
+import { clip, lines, startsAt, steps, visible } from "./permit.ts";
 import type { Approval, Talk, Turn } from "./types.ts";
 import { approvalGroups, linger, talkGroups, unsure } from "./yours.ts";
 
@@ -61,6 +61,10 @@ test("何をするかを文にする。言い切れないものは、そう分�
     ["コマンドを実行", "ls", true], ["MCPの道具を", "s の t", false], ["Webを検索す", null, false], ["何をするかを読", null, false],
   ]);
   assert.equal(steps(null)[0].sure, false);
+  // 書く中身は文にできないので、元の中身を開く
+  const [write] = steps({ do: "write", path: "a" });
+  assert.match(write.words, /書く中身は、下の元の中身/);
+  assert.equal(write.sure, false);
   assert.equal(steps({ do: "many", acts: [] })[0].sure, false);
 });
 
@@ -71,8 +75,18 @@ test("見えない文字と、続く空白と、改行は、印にする", () =>
   assert.equal(lines("a\nb"), "a⏎\nb");
 });
 
+test("作業場所のほかで始まるコマンドは、場所を言う。分からないものは、分からないと言う", () => {
+  assert.equal(startsAt(undefined), null);
+  assert.equal(startsAt({ places: ["/x"], unknown: false }), "動かす場所：/x");
+  assert.equal(startsAt({ places: ["/x", "/y\u202e"], unknown: false }), "動かす場所：/x または /y⟨U+202E⟩");
+  assert.equal(startsAt({ places: [], unknown: true }), "動かす場所は分からない");
+  assert.equal(startsAt({ places: ["/x"], unknown: true }), "動かす場所は分からない（分かっている候補：/x）");
+});
+
 test("長いものと行の多いものは、省いた数を返す", () => {
   assert.deepEqual(clip("abc"), { head: "abc", omitted: 0 });
+  assert.equal(clip("x".repeat(601)).omitted, 1);
+  assert.equal(clip("x\n".repeat(13)).head.split("\n").length, 12);
   assert.deepEqual(clip("𠮷".repeat(5), 3), { head: "𠮷𠮷𠮷", omitted: 2 });
   assert.deepEqual(clip("a\nb\nc", 100, 2), { head: "a\nb", omitted: 2 });
 });
