@@ -58,7 +58,7 @@ function Card({ product, done, children }: { product: Product; done: () => Promi
       {state === "absent" && (
         <>
           <p className="warn">{product.why ?? `${name}を使えない`}</p>
-          <p className="muted">入れてある場所が違うときは、`acz.toml` の `[programs]` の `{product.name}` に実行ファイルの場所を書いて、ACZを始め直してください。使わないなら、このままで構いません。</p>
+          <p className="muted">入れてある場所が違うときは、<code>acz.toml</code> の <code>[programs]</code> の <code>{product.name}</code> に実行ファイルの場所を書いて、ACZを始め直してください。使わないなら、このままで構いません。</p>
         </>
       )}
       {state === "unclear" && <p className="warn">データの様子を確かめられない。少し待って、開き直してください。</p>}
