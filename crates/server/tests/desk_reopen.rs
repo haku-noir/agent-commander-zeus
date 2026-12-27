@@ -259,6 +259,27 @@ fn acz_22_what_cannot_be_reopened_is_shown_with_its_last_check() {
     assert_eq!(switch(&house, &seen, "go", &[]).status, 200);
 }
 
+/// 会話を開くたびの表示は、製品に尋ねず、覚えている値で答える。いつ確かめた値かを示す
+#[test]
+fn the_remembered_values_answer_without_asking_the_products() {
+    let (house, _live) = quoted(&[]);
+    assert_eq!(check(&house, "")["remembered"], Value::Null);
+    let at = "SELECT min(source_checked_at) FROM given_items WHERE ref IN ('{a}', '{b}')";
+    let at = house.one(&at.replace("{a}", DOC).replace("{b}", KNOWN));
+    set(&house, &now(&[item(DOC, no("codex")), item(KNOWN, open())]));
+    let seen = check(&house, "&remembered=true");
+    assert_eq!(
+        seen["blocked"],
+        json!([]),
+        "尋ねていれば、厳しくなっている {seen}"
+    );
+    assert_eq!(seen["remembered"], json!({ "count": 2, "oldest": at }));
+    // 尋ねて厳しくなった値は、覚えている値になる
+    assert_eq!(check(&house, "")["blocked"], json!([2]));
+    let seen = check(&house, "&remembered=true");
+    assert_eq!(seen["blocked"], json!([2]), "{seen}");
+}
+
 /// 許して替えた後に、別の資料が送れなくなったら、次のTurnの前に止まる
 #[test]
 fn acz_22_another_paper_closing_after_a_permission_stops_the_talk() {
@@ -638,7 +659,12 @@ fn acz_30_a_crash_while_rereading_a_restored_product_loses_and_repeats_nothing()
         let live = house.start();
         house.until(INPUTS, "新:7");
         live.kill();
-        assert_eq!(house.one(ARRIVED), "01 02 03");
+        // 混んで取れない対象があれば、ほかを先に届ける。順を約束するのは、同じ問いの中だけ
+        let (arrived, of) = (house.one(ARRIVED), |one: &str| one != "03");
+        let mut all: Vec<&str> = arrived.split(' ').collect();
+        let first: Vec<&str> = all.iter().copied().filter(|one| of(one)).collect();
+        all.sort_unstable();
+        assert_eq!((first, all), (vec!["01", "02"], vec!["01", "02", "03"]));
     }
 }
 
@@ -689,7 +715,11 @@ fn acz_30_when_both_are_restored_every_ruling_arrives_once() {
         let live = house.start();
         house.until(INPUTS, "新:3");
         live.kill();
-        assert_eq!(house.one(ARRIVED), "01 03 消えた 02");
+        let arrived = house.one(ARRIVED);
+        let mut all: Vec<&str> = arrived.split(' ').collect();
+        assert_eq!(all[0], "01", "控えの前に届いていた");
+        all.sort_unstable();
+        assert_eq!(all, ["01", "02", "03", "消えた"]);
         let told = "SELECT count(*) FROM notifications WHERE kind = 'ruling_vanished'";
         assert_eq!(house.one(told), "1");
         house.sql("UPDATE meta SET crashed_at = NULL; UPDATE feed_positions SET position = '旧:5' WHERE purpose = 'inputs'");

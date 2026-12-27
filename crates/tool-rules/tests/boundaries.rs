@@ -423,6 +423,7 @@ fn the_threads_own_folders_inside_guarded_data_stay_usable() {
         format!("cat {shown}/given.txt"),
         format!("rg word {shown}/given.txt"),
         format!("cp {shown}/given.txt {mine}/copy.txt"),
+        format!("cp -L {shown}/given.txt {mine}/copy.txt"),
         format!("python read.py {shown}/given.txt"),
         "git status".into(),
     ] {
@@ -453,6 +454,9 @@ fn the_threads_own_folders_inside_guarded_data_stay_usable() {
         format!("sed -i s/a/b/ {shown}/given.txt"),
         format!("truncate -s 0 {shown}/given.txt"),
         format!("ln {shown}/given.txt {mine}/hard.txt"),
+        format!("cp -l {shown}/given.txt {mine}/hard.txt"),
+        format!("cp -al {shown}/given.txt {mine}/hard.txt"),
+        format!("cp --link {shown}/given.txt {mine}/hard.txt"),
         format!("ren {shown}/given.txt taken.txt"),
         format!("Move-Item {shown}/given.txt {mine}/taken.txt"),
         format!("New-Item -ItemType HardLink -Path {mine}/hard.txt -Value {shown}/given.txt"),

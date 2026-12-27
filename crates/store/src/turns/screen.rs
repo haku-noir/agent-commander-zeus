@@ -2,7 +2,7 @@
 //!
 //! IDと時刻は、DBに書いたままの文字で返す。会話の値（送ってよいか）は、まだ返さない。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use acz_rules::{ThreadId, Turn, TurnNo};
@@ -107,6 +107,8 @@ pub struct ThreadRow {
     /// 答えを待っている許可
     pub approvals: u64,
     pub holds: Vec<HoldRow>,
+    /// 担当を続けるか替えた先の会話
+    pub continued_by: Option<String>,
 }
 
 /// 止めている理由
@@ -156,6 +158,8 @@ pub struct InputRow {
     pub withdrawn: bool,
     pub at: String,
     pub attachments: Vec<InputFile>,
+    /// `acz ask` の問いへの答え。担当を続けるときは、続きの会話へ移る
+    pub answers_ask: bool,
 }
 
 /// 入力に添えたファイル。中身は、添付を読む口で取る
@@ -324,7 +328,8 @@ fn threads(conn: &Connection, one: Option<&str>) -> Result<Vec<ThreadRow>, TurnE
              t.created_at, t.archived_at, u.last, u.sent, ifnull(u.waiting, 0),
              ifnull(u.unknown, 0) + (SELECT count(*) FROM turn_inputs
                  WHERE thread_id = t.id AND steer_state = 'unknown'),
-             (SELECT count(*) FROM approvals WHERE thread_id = t.id AND state = 'waiting'), u.answered
+             (SELECT count(*) FROM approvals WHERE thread_id = t.id AND state = 'waiting'), u.answered,
+             t.continued_by
          FROM threads AS t LEFT JOIN (
              SELECT thread_id, max(created_at) AS last, max(iif(state = 'sent', number, NULL)) AS sent,
                  sum(state = 'waiting') AS waiting, sum(state = 'unknown') AS unknown,
@@ -351,6 +356,7 @@ fn threads(conn: &Connection, one: Option<&str>) -> Result<Vec<ThreadRow>, TurnE
             unknown: count(row, 13)?,
             approvals: count(row, 14)?,
             holds: vec![],
+            continued_by: row.get(16)?,
         })
     })?;
     for thread in &mut found {
@@ -425,6 +431,24 @@ pub(super) fn event_rows(
 }
 
 impl Reader {
+    /// 挙げた番号のうち、本文のある入力の、本文の初めの `most` 文字。依頼、質問、返信、連絡は、送った側の本文
+    pub fn input_heads(
+        &self,
+        ids: &[String],
+        most: u32,
+    ) -> Result<HashMap<String, String>, TurnError> {
+        let sql = "SELECT i.id, substr(coalesce(i.body, m.body), 1, ?2) FROM turn_inputs AS i
+                   LEFT JOIN messages AS m ON m.id = i.message_id
+                       AND i.kind IN ('request', 'question', 'reply', 'notice')
+                   WHERE coalesce(i.body, m.body) IS NOT NULL
+                       AND i.id IN (SELECT value FROM json_each(?1))";
+        let named = serde_json::json!(ids).to_string();
+        let found: Vec<(String, String)> = rows(&self.conn, sql, params![named, most], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(found.into_iter().collect())
+    }
+
     /// `archived` が偽なら、使っているものだけ
     pub fn workspaces(&self, archived: bool) -> Result<Vec<WorkspaceRow>, TurnError> {
         let sql = "SELECT w.id, w.name, w.kind, w.path, r.id, r.audience, r.push_policy,
@@ -531,7 +555,8 @@ impl Reader {
                        i.resent_from, i.withdrawn_at IS NOT NULL, i.created_at,
                        (SELECT json_group_array(json_object('id', f.id, 'name', f.name,
                                     'media_type', f.media_type, 'bytes', f.bytes))
-                        FROM json_each(i.attachments) AS a JOIN attachments AS f ON f.id = a.value)
+                        FROM json_each(i.attachments) AS a JOIN attachments AS f ON f.id = a.value),
+                       i.kind = 'user' AND i.approval_id IS NOT NULL
                    FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
                    WHERE i.thread_id = ?1 AND i.turn = ?2 ORDER BY i.id";
         for turn in &mut found {
@@ -543,6 +568,7 @@ impl Reader {
                 })?;
                 Ok(InputRow {
                     attachments: files,
+                    answers_ask: row.get(9)?,
                     id: row.get(0)?,
                     kind: row.get(1)?,
                     body: row.get(2)?,

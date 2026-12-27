@@ -1,20 +1,21 @@
 //! 会話を分岐する口（T16）。利用者が画面から行う。エージェントの口はない。元の会話は、何も変えない。
+//! 先に、写さないものを見せる。
 
-use acz_rules::TurnNo;
+use acz_rules::{ThreadId, TurnNo};
 use acz_store::{ForkLeft, Operation, SystemSource};
 use axum::Router;
 use axum::extract::Path;
-use axum::routing::post;
+use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::threads::{row, talk};
 use super::{Done, number};
 use crate::desk::actors::wish;
-use crate::desk::http::{Body, Hub, Json, Refused, Screen, blocking};
+use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 
 pub(super) fn router() -> Router<Hub> {
-    Router::new().route("/api/v1/threads/{thread}/fork", post(fork))
+    Router::new().route("/api/v1/threads/{thread}/fork", get(show).post(fork))
 }
 
 #[derive(Deserialize)]
@@ -27,6 +28,56 @@ struct Ask {
     actor: Option<String>,
     /// 新しい担当の名前。書かなければ、Profileの名前に番号を付ける
     actor_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct At {
+    at: Option<u64>,
+}
+
+/// 行う前に見るもの
+#[derive(Serialize)]
+struct Shown {
+    /// 分岐点の応答
+    at: u64,
+    /// 写す応答の数
+    turns: u64,
+    workspace: String,
+    left: ForkLeft,
+    products: Vec<&'static str>,
+}
+
+async fn show(
+    screen: Screen,
+    Path(thread): Path<String>,
+    Params(At { at }): Params<At>,
+) -> Result<Json<Shown>, Refused> {
+    let who = talk(&thread)?;
+    let work = move || {
+        let workspace = row(&screen, who)?.workspace;
+        let at = at.map(TurnNo);
+        let (at, turns) = screen.desk.save(|writer| writer.preview_fork(who, at))?;
+        Ok::<_, Refused>(Json(Shown {
+            at: at.0,
+            turns,
+            workspace,
+            left: left(&screen, who)?,
+            products: connected(&screen),
+        }))
+    };
+    blocking(work).await?
+}
+
+fn left(screen: &Screen, who: ThreadId) -> Result<ForkLeft, Refused> {
+    let now = SystemSource.now();
+    Ok(screen.desk.read(|reader| reader.fork_left(who, &now))?)
+}
+
+fn connected(screen: &Screen) -> Vec<&'static str> {
+    let products = ["wmh", "kbp"].into_iter();
+    let products = products.filter(|name| screen.desk.is_connected(name));
+    products.collect()
 }
 
 #[derive(Serialize)]
@@ -73,16 +124,12 @@ async fn fork(
         let (new, thread) = made.ok_or_else(Refused::internal)?;
         screen.desk.chosen(new);
         let workspace = row(&screen, new)?.workspace;
-        let now = SystemSource.now();
-        let left = screen.desk.read(|reader| reader.fork_left(who, &now))?;
-        let products = ["wmh", "kbp"].into_iter();
-        let products = products.filter(|name| screen.desk.is_connected(name));
         Ok::<_, Refused>(Json(Forked {
             done,
             thread,
             workspace,
-            left,
-            products: products.collect(),
+            left: left(&screen, who)?,
+            products: connected(&screen),
         }))
     };
     blocking(work).await?

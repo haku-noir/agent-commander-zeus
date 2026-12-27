@@ -48,18 +48,18 @@ impl Product {
         Self::ALL.into_iter().find(|one| one.name() == name)
     }
 
-    /// 一覧と変化を、一度に返させる件数。それぞれの約束の上限で、超えると断られる
-    pub(super) fn page(self) -> &'static str {
-        match self {
-            Self::Wmh => "200",
-            Self::Kbp => "50",
-        }
-    }
-
     pub fn shown(self) -> &'static str {
         match self {
             Self::Wmh => "WMH",
             Self::Kbp => "KBP",
+        }
+    }
+
+    /// 一覧を読むときに、一回で頼む件数（`--limit`）。相手が受ける上限を超えると、断られる
+    pub fn page(self) -> &'static str {
+        match self {
+            Self::Wmh => "200",
+            Self::Kbp => "50",
         }
     }
 }

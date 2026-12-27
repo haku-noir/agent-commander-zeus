@@ -823,3 +823,59 @@ fn acz_24_an_answer_is_traced_to_the_turn_that_asked() {
     let value = format!("SELECT ai FROM turns WHERE thread_id = '{}'", ids(new));
     assert!(place.one(&value).contains("codex"), "{}", place.one(&value));
 }
+
+/// 続きをする会話は、利用者が前の会話に付けた「送ってよい先」で始まる。そこに送れないプロバイダでは、前の会話を止める
+/// 前に断る。起動した側には、わけを言わない（ACZ-23）
+#[test]
+fn acz_23_the_talk_that_goes_on_keeps_where_the_former_one_may_be_sent() {
+    let place = half_done();
+    let mut writer = place.open().unwrap();
+    let value: AiValue = NO_CODEX.parse().unwrap();
+    writer.set_thread_value(&asked(800), A, &value).unwrap();
+    let to_codex = Succeeding {
+        provider: Some("codex".into()),
+        ..ask(true, None)
+    };
+    let got = writer.rehearse_succession(&asked(900), &to_codex);
+    assert!(matches!(got, Err(ChangeError::Denied)), "{got:?}");
+    let got = writer.succeed(&asked(900), &to_codex);
+    assert!(matches!(got, Err(ChangeError::Denied)), "{got:?}");
+    assert_eq!(place.count("threads"), 3);
+
+    let new = go(&mut writer, 901, &ask(true, None)).unwrap();
+    let ai = |who| {
+        let sql = format!("SELECT ai FROM threads WHERE id = '{}'", ids(who));
+        place.one(&sql).parse::<AiValue>().unwrap()
+    };
+    assert_eq!(ai(new), value);
+    // 後から前の会話を厳しくしても、続きの会話の値は変えない
+    let closed: AiValue = r#"{"all":"deny"}"#.parse().unwrap();
+    writer.set_thread_value(&asked(801), A, &closed).unwrap();
+    assert_eq!(ai(new), value);
+
+    // 起動した会話の続きを、起動した側が頼むときも同じ
+    let kid = "INSERT INTO threads (id, workspace_id, profile_id, provider, started_by, ai, created_at)
+        SELECT printf('%026d', 5), workspace_id, profile_id, provider, printf('%026d', 1), ai, 'x'
+        FROM threads WHERE id = printf('%026d', 2);
+        INSERT INTO thread_actors (thread_id, actor, attached_at) VALUES (printf('%026d', 5), 'wmh:actor/0000000000000000000000000K', 'x');
+        INSERT INTO thread_holds (thread_id, reason, at) VALUES (printf('%026d', 5), 'stopped', 'x')";
+    place.raw(kid);
+    writer
+        .set_thread_value(&asked(802), ThreadId(5), &value)
+        .unwrap();
+    answering(&mut writer, new);
+    let of_kid = Succeeding {
+        from: ThreadId(5),
+        by: Chooser::Agent(new),
+        request: Some(("続きを頼む", false)),
+        ..ask(true, None)
+    };
+    let refused = Succeeding {
+        provider: Some("codex".into()),
+        ..of_kid.clone()
+    };
+    let got = go(&mut writer, 902, &refused).unwrap_err();
+    assert_eq!(got, "そのプロバイダでは、この会話の続きを始められない");
+    let next = go(&mut writer, 903, &of_kid).unwrap();
+    assert_eq!(ai(next), value);
+}

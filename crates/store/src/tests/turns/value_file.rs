@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::stop::cut_at;
@@ -319,9 +320,14 @@ fn acz_40_no_line_is_lost_while_the_file_is_made_anew() {
                     let mut told = vec![];
                     for at in 0..EACH {
                         let name = format!("wmh:report/{who}-{at}");
-                        // ファイルのない一瞬は、返さないので、残らなくてよい
-                        let Ok(mut file) = File::options().append(true).open(path) else {
-                            continue;
+                        // 作り直しの間の、開けない一瞬は、開けるまでやり直す
+                        let limit = Instant::now() + Duration::from_secs(120);
+                        let mut file = loop {
+                            match File::options().append(true).open(path) {
+                                Ok(file) => break file,
+                                Err(error) => assert!(Instant::now() < limit, "{error}"),
+                            }
+                            std::thread::yield_now();
                         };
                         let text = line(&name, NO_CODEX);
                         assert_eq!(file.write(text.as_bytes()).unwrap(), text.len());
@@ -342,7 +348,7 @@ fn acz_40_no_line_is_lost_while_the_file_is_made_anew() {
             .collect()
     });
     end(&mut writer, A, token);
-    assert!(told.len() > EACH, "{}", told.len());
+    assert_eq!(told.len(), 4 * EACH);
     for name in told {
         let found = format!("SELECT count(*) FROM given_items WHERE ref = '{name}'");
         assert_eq!(place.one(&found), "1", "{name}");

@@ -494,6 +494,16 @@ const KEEPS_SOURCE_WRITABLE: &[&str] = &[
     "ni",
 ];
 
+/// `cp` が、写さずに別の名前を付けるか（`-l`、`-al`、`--link`）。長い指定は、PowerShellの引数の名前と取り違えない。
+fn hard_links(args: &[&str]) -> bool {
+    args.iter().any(|arg| match arg.strip_prefix("--") {
+        Some(long) => long.len() > 1 && "link".starts_with(long),
+        None => arg.strip_prefix('-').is_some_and(|short| {
+            short.len() <= 4 && short.contains('l') && short.chars().all(char::is_alphabetic)
+        }),
+    })
+}
+
 /// ファイルを書き換えられる .NET の型（小文字。`System.` は付いていてもよい）。
 const DOTNET_WRITE_TYPES: &[&str] = &[
     "io.file",
@@ -2080,7 +2090,7 @@ impl<R: PathResolver> Scope<'_, R> {
             self.check_write_targets(args, true, cmd_style, hits);
         }
 
-        if KEEPS_SOURCE_WRITABLE.contains(&program) {
+        if KEEPS_SOURCE_WRITABLE.contains(&program) || (program == "cp" && hard_links(&texts)) {
             // 移す元は消え、別の名前を付けた先から書くと、元も変わる。
             for target in path_args(&texts, cmd_style) {
                 let located = self.cwd.locate(self.locator, target, false);

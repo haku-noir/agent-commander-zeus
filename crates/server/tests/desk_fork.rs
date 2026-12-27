@@ -92,6 +92,16 @@ fn a_fork_starts_from_the_talk_up_to_the_fork_point() {
         house.until(STATES, "sent");
         let told = fork(Value::Null, &new_operation());
         assert_eq!(told.body["error"], "blocked", "{told:?}");
+        // 行えないときは、見る口も、同じわけで断る
+        let key = format!("Bearer {}", house.key);
+        let looked = house.call(
+            "GET",
+            &[("Authorization", &key)],
+            &house.thread("fork"),
+            None,
+        );
+        let looked = looked.unwrap();
+        assert_eq!(looked.body, told.body);
         house.go("0.go");
         until(&house, &me, "completed");
         // 利用者が現在地に足す
@@ -106,6 +116,11 @@ fn a_fork_starts_from_the_talk_up_to_the_fork_point() {
 
         let before = source_rows(&house, &me);
         let opened = launches(&house);
+        // 行う前に見る。何も変えない
+        let shown = house.get(&format!("{}?at=1", house.thread("fork")));
+        assert_eq!((&shown["at"], &shown["turns"]), (&json!(1), &json!(1)));
+        assert_eq!(source_rows(&house, &me), before);
+        assert_eq!(house.one("SELECT count(*) FROM threads"), "1");
         let operation = new_operation();
         let told = fork(json!(1), &operation);
         assert_eq!(told.status, 200, "{kind:?} {told:?}");
@@ -118,6 +133,8 @@ fn a_fork_starts_from_the_talk_up_to_the_fork_point() {
         let none = json!({ "waiting": 0, "to_answer": 0, "awaiting": 0, "approvals": 0,
                            "clearances": 0, "grants": 0, "awaited": 0 });
         assert_eq!(told.body["left"], none, "{told:?}");
+        assert_eq!(shown["left"], none);
+        assert_eq!(shown["workspace"], told.body["workspace"]);
         assert_eq!(told.body["products"], json!([]));
         // 送り直しは、同じ会話を返す
         let again = fork(json!(1), &operation);

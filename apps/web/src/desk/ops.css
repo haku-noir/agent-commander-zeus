@@ -1,0 +1,10 @@
+/* 会話を変える操作の、窓と入口。色は、ほかの画面と同じ値だけを使う */
+.op-body { max-height: 60dvh; overflow: auto; }
+.op-part { margin-top: 10px; }
+.op-part h3 { margin: 0; font-size: 12.5px; color: var(--muted); }
+.op-quote { display: block; max-height: 8em; overflow: auto; white-space: pre-wrap; color: var(--muted); font-size: 12.5px; }
+.turn-ops { margin: 6px 0 0; }
+.ops { display: flex; flex-direction: column; align-items: flex-start; margin-top: 8px; }
+.archived > summary { padding: 10px 12px 2px; color: var(--muted); font-size: 12.5px; font-weight: 700; cursor: pointer; }
+dialog ul.op-pick { list-style: none; padding: 0; }
+.op-pick label { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }

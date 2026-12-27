@@ -561,3 +561,254 @@ fn turns_that_cannot_be_sent_are_opened_and_picked() {
     );
     assert_clean(&house, &edge);
 }
+
+/// 窓が開き、初めの焦点が「やめる」にある
+#[track_caller]
+fn asked(edge: &mut Edge) {
+    edge.wait(
+        "document.querySelector('dialog[open]') && document.activeElement.textContent === 'やめる'",
+    );
+}
+
+#[track_caller]
+fn closed(edge: &mut Edge) {
+    edge.wait("!document.querySelector('dialog[open]')");
+}
+
+/// ACZ-10：巻き戻し、分岐、保管は、行う前に起きることを見せる。やめれば何も変わらない
+#[test]
+fn acz_10_a_talk_is_rewound_forked_and_archived_on_the_screen() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let turn = |script, reply| kind.begin(script).with(text(reply)).then("complete");
+    let script = turn(turn(Script::new().with(launch(1)), "一つ目"), "二つ目");
+    let mut house = House::with(kind, &script, "");
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("題のない会話");
+    for (words, reply) in [("一番", "一つ目"), ("二番", "二つ目")] {
+        say(&mut edge, words);
+        edge.see(reply);
+        house.settle();
+    }
+    let undone = "SELECT group_concat(undone, ' ') FROM (SELECT undone FROM turns ORDER BY number)";
+
+    edge.press("1番をくわしく");
+    edge.press("この番より後を巻き戻す…");
+    asked(&mut edge);
+    edge.see("2番（1件）の応答を取り消します");
+    edge.see("戻らないもの");
+    edge.see("取り下げるもの");
+    edge.see("もう一度届くもの");
+    edge.key("Escape", false);
+    closed(&mut edge);
+    assert_eq!(house.one(undone), "0 0");
+    edge.press("この番より後を巻き戻す…");
+    edge.press("1件を取り消して、会話を止める");
+    closed(&mut edge);
+    edge.see("止まっている：停止した");
+    assert_eq!(house.one(undone), "0 1");
+
+    edge.press("この番まで分ける…");
+    asked(&mut edge);
+    edge.see("1番までの応答（1件）を写して");
+    edge.see("作業フォルダ「仕事」は分かれません");
+    assert_eq!(house.one("SELECT count(*) FROM threads"), "1");
+    edge.press("分けて開く");
+    closed(&mut edge);
+    house.until("SELECT count(*) FROM threads", "2");
+    edge.wait("document.querySelectorAll('.turn').length === 1");
+
+    edge.press("この会話を保管する…");
+    asked(&mut edge);
+    edge.see("戻す操作はありません");
+    // 幅が変わって右の欄が消えても、窓は残る
+    edge.width(390);
+    edge.wait("!document.querySelector('.side')?.checkVisibility()");
+    edge.wait("document.querySelector('dialog[open]')?.checkVisibility()");
+    edge.width(1280);
+    edge.press("やめる");
+    closed(&mut edge);
+    let archived = "SELECT count(*) FROM threads WHERE archived_at IS NOT NULL";
+    assert_eq!(house.one(archived), "0");
+    edge.press("この会話を保管する…");
+    edge.press("保管する");
+    closed(&mut edge);
+    edge.see("保管した会話　1件");
+    edge.see("保管した会話です。戻す操作はありません。");
+    assert_eq!(house.one(archived), "1");
+    // 保管した会話は、閉じた並びから開いて読める
+    click(
+        &mut edge,
+        "document.querySelector('.list section button.row')",
+    );
+    edge.miss("保管した会話です。");
+    click(&mut edge, "document.querySelector('.archived > summary')");
+    click(&mut edge, "document.querySelector('.archived button.row')");
+    edge.see("保管した会話です。");
+    edge.see("一つ目");
+    assert_clean(&house, &edge);
+}
+
+/// ACZ-23：担当を替える前に、残る入力を見せる。移した後は、残った入力と続きの会話が分かる
+#[test]
+fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let held = kind
+        .begin(Script::new().with(launch(1)))
+        .with(text("途中"))
+        .then("hold");
+    let house = house(
+        &kind
+            .begin(held.with(launch(2)))
+            .with(text("続き"))
+            .then("complete"),
+    );
+    let wmh = Wmh::default();
+    let _stage = begin_with_web(&house, &wmh, &["wmh"], Web::read(&web).unwrap());
+    let mut edge = Edge::open();
+    edge.width(1280);
+    let at = format!("http://127.0.0.1:{}/", house.port());
+    edge.go(&at);
+    edge.see("端末で acz open を実行すると");
+    edge.eval(&format!(
+        "localStorage.setItem('acz.key', {})",
+        json!(house.key)
+    ));
+    edge.go(&format!("{at}?"));
+    edge.see("つながっている");
+    edge.press("題のない会話");
+    say(&mut edge, "一番");
+    edge.see("途中");
+    edge.fill("入力", "次の依頼");
+    edge.press("次に送る");
+    house.until("SELECT count(*) FROM turns WHERE state = 'waiting'", "1");
+
+    // 応答中は、保管を押せない
+    edge.press("この会話を保管する…");
+    edge.see("応答中は保管できません");
+    edge.wait("document.querySelector('dialog button.danger').disabled");
+    edge.press("やめる");
+    closed(&mut edge);
+    // 送れないプロバイダは、選ぶ所に出さない
+    let thread = house.one("SELECT id FROM threads");
+    let body = json!({ "operation": new_operation(), "ai": { "all": "allow", "except": { "codex": "deny" } } });
+    let told = house.change("PUT", &format!("/api/v1/threads/{thread}/value"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+
+    edge.press("担当を替える…");
+    asked(&mut edge);
+    edge.see("別の担当が、新しい会話で続けます");
+    edge.see("Codexは、この会話を送れない設定なので、選べません");
+    edge.wait("JSON.stringify([...document.querySelector('dialog select[aria-label=\"プロバイダ\"]').options].map((one) => one.value)) === '[\"claude\",\"agy\"]'");
+    edge.wait("document.querySelector('dialog .op-quote')?.textContent === '次の依頼'");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one("SELECT count(*) FROM threads"), "1");
+    edge.press("担当を替える…");
+    edge.fill("担当の名前", "後の担当");
+    edge.press("止めて、担当を替える");
+    // 移した直後に、残った入力を送るかを聞く。初めの焦点は、送らない方
+    edge.see("続きの会話を作りました");
+    edge.see("まだ送っていない入力が1件残っています");
+    edge.wait("document.querySelector('dialog .op-quote')?.textContent === '次の依頼'");
+    edge.wait("document.activeElement.textContent === '前の会話に残す'");
+    house.until("SELECT count(*) FROM threads", "2");
+    edge.press("前の会話に残す");
+    closed(&mut edge);
+    edge.see("この会話の続きは");
+    edge.see("残った入力 1件は、まだ続きの会話に送っていません");
+
+    // 前の会話で再開すると、残った入力はこの会話で送られる。先に示す
+    edge.press("再開する");
+    asked(&mut edge);
+    edge.see("残った利用者の入力1件が、この会話（担当なし）で送られます");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.arrivals("次の依頼"), 0);
+
+    // 前の会話の方が厳しくなっていれば、続きの会話を同じだけ厳しくしてから送る
+    let strict = json!({ "all": "allow", "except": { "codex": "deny", "agy": "deny" } });
+    let body = json!({ "operation": new_operation(), "ai": strict });
+    let told = house.change("PUT", &format!("/api/v1/threads/{thread}/value"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    edge.press("残った入力 1件を、続きの会話に送る…");
+    asked(&mut edge);
+    edge.see("このままでは送れません");
+    edge.wait("document.querySelector('dialog button.main').disabled");
+    edge.press("続きの会話も同じだけ厳しくする");
+    edge.miss("このままでは送れません");
+    edge.press("1件を送る");
+    closed(&mut edge);
+    edge.miss("この会話の続きは");
+    edge.see("続き");
+    house.until("SELECT count(*) FROM turns WHERE state = 'waiting'", "0");
+    assert_eq!(house.arrivals("次の依頼"), 1);
+}
+
+/// 許可の欄は、長いコマンドと見えない文字を隠さず、出てすぐと、押しっぱなしのEnterでは通さない。答えた欄は、結果を少し残す
+#[test]
+fn a_permission_says_what_it_does_and_is_not_passed_by_accident() {
+    const ALLOW: &str = "[...document.querySelectorAll('.permit button')].find((one) => one.textContent === '許す')";
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let long = format!(
+        "npm publish \u{202e}--tag {} ; rm -r secret",
+        "x".repeat(2000)
+    );
+    let script = kind
+        .begin(Script::new().with(launch(1)))
+        .with(json!({ "do": "ask", "command": long }))
+        .with(json!({ "do": "ask", "command": "npm publish --second" }))
+        .with(text("終わり"))
+        .then("complete");
+    let mut house = House::with(kind, &script, "");
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    enter(&house, &mut edge);
+    edge.press("会話");
+    edge.press("題のない会話");
+    // 二つ目の欄が出た瞬間に、「許す」が押せるかを控える
+    edge.eval(
+        "new MutationObserver(() => { const card = [...document.querySelectorAll('.permit')].find((one) => one.innerText.includes('--second'));
+           const found = card && [...card.querySelectorAll('button')].find((one) => one.textContent === '許す');
+           if (found && window.first === undefined) window.first = found.disabled; })
+         .observe(document.body, { subtree: true, childList: true })",
+    );
+    say(&mut edge, "一番");
+    edge.press("あなたの番");
+    edge.see("コマンドを実行する");
+    edge.see("⟨U+202E⟩");
+    edge.see("文字を省いた");
+    edge.see("全部を出すまで、許せない。");
+    assert!(!edge.shown().contains("rm -r secret"));
+    // 出てすぐの間ではなく、「断る」が押せるようになっても、「許す」は押せない
+    edge.wait("[...document.querySelectorAll('.permit button')].some((one) => one.textContent === '断る' && !one.disabled)");
+    assert_eq!(edge.eval(&format!("{ALLOW}.disabled")), json!(true));
+    edge.press("全部を出す");
+    edge.see("rm -r secret");
+    edge.wait(&format!("!{ALLOW}.disabled"));
+    let held = format!(
+        "(() => {{ const down = new KeyboardEvent('keydown', {{ key: 'Enter', repeat: true, bubbles: true, cancelable: true }});
+           {ALLOW}.dispatchEvent(down); return down.defaultPrevented; }})()"
+    );
+    assert_eq!(edge.eval(&held), json!(true));
+    edge.press("許す");
+    edge.see("許した");
+    edge.see("npm publish --second");
+    assert_eq!(edge.eval("window.first"), json!(true));
+    // 答えた欄は、しばらくして消える
+    edge.miss("rm -r secret");
+    edge.press("許す");
+    edge.see("今、決めることはありません。");
+    edge.press("会話");
+    edge.see("終わり");
+    assert_clean(&house, &edge);
+}

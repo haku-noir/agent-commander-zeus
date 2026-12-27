@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::values::Computed;
-use crate::{Again, ChangeError, How, NewSession, Operation, SwitchChoice, Switching};
+use crate::{
+    Again, ChangeError, How, NewSession, Operation, SwitchChoice, SwitchSource, Switching,
+};
 
 fn operation_at(number: u128) -> Operation<'static> {
     static INPUT: serde_json::Value = serde_json::Value::Null;
@@ -299,6 +301,10 @@ fn acz_24_a_new_denial_makes_the_earlier_check_stale() {
     complete(&mut writer, A, token);
 
     let shown = found(&place, "codex", &[1]);
+    // 道具で開いたものには題がないので、参照で示す
+    let sources = found(&place, "codex", &[]).view.sources;
+    let mine = |one: &SwitchSource| one.opened && (one.turn, &*one.title) == (1, "wmh:task/1");
+    assert!(sources.iter().any(mine), "{sources:?}");
     place.raw(&format!(
         "UPDATE given_items SET enforced_ai = '{}' WHERE thread_id = '{}'",
         denies("codex"),
