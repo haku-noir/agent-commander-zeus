@@ -2,11 +2,13 @@
 import { useEffect, useRef, useState } from "react";
 
 import { change } from "./api.ts";
+import { AddFiles, Chips, useAttach } from "./Attach.tsx";
 import { answered } from "./merge.ts";
 import { atDesk, useAct } from "./parts.tsx";
 import type { Input, Talk, Turn } from "./types.ts";
 import { stoppable } from "./state.ts";
 import { ABOUT_A_LETTER, inputWords } from "./words.ts";
+import { visible } from "./permit.ts";
 
 /** 待っている入力の一つ。知らせの本文は、前に届いた依頼のものなので、本文としては出さない。 */
 function words({ kind, body }: Input): string {
@@ -31,7 +33,7 @@ export function Waiting({ talk, turns }: { talk: Talk; turns: Turn[] }) {
           <li key={input.id}>
             <b>{n + 1}</b>
             <details>
-              <summary>{turn.preparing && "準備中　"}{words(input)}</summary>
+              <summary>{turn.preparing && "準備中　"}{words(input)}{!!input.attachments?.length && `　添付${input.attachments.length}件：${input.attachments.map((one) => visible(one.name)).join("、")}`}</summary>
               <pre>{words(input)}</pre>
             </details>
             <button className="link" disabled={busy} onClick={post(input, "withdraw")}>取り下げる</button>
@@ -48,6 +50,9 @@ export function Write({ talk, turns }: { talk: Talk; turns: Turn[] }) {
   const [text, setText] = useState("");
   const { busy, act, said } = useAct();
   const box = useRef<HTMLTextAreaElement>(null);
+  const files = useAttach(talk.id);
+  const attached = files.chips.length > 0;
+  const [dropping, setDropping] = useState(false);
   // 一覧で会話を選んだら、そのまま書ける。ボタンを押した後も、欄に戻る
   const back = () => atDesk() && box.current?.focus();
   useEffect(() => void back(), []);
@@ -56,21 +61,30 @@ export function Write({ talk, turns }: { talk: Talk; turns: Turn[] }) {
   const send = (now: boolean) => {
     back();
     return act(async () => {
-      const done = await change<{ steer: string | null; why: string | null }>("POST", `${at}/inputs`, { text, now });
+      const ids = files.ids;
+      const done = await change<{ steer: string | null; why: string | null }>("POST", `${at}/inputs`, { text, now, ...(ids.length && { attachment_ids: ids }) });
       setText("");
+      files.sent(ids);
       if (done.steer === "waiting") return `差し込まず、次の応答で読む：${done.why}`;
       if (done.steer === "unsure") return "差し込んだが、渡ったか分からない";
     });
   };
-  if (talk.archived_at) return <p className="empty">片付けた会話です。</p>;
-  const ready = !busy && !!text.trim();
+  if (talk.archived_at) return <p className="empty">保管した会話です。</p>;
+  const ready = !busy && files.ready && (!!text.trim() || attached);
   return (
-    <footer className="compose">
+    <footer className={dropping ? "compose dropping" : "compose"}
+      onDragOver={(e) => e.dataTransfer.types.includes("Files") && (e.preventDefault(), setDropping(true))}
+      onDragLeave={(e) => e.currentTarget.contains(e.relatedTarget as Node) || setDropping(false)}
+      onDrop={(e) => (e.preventDefault(), setDropping(false), files.add([...e.dataTransfer.files]))}>
       <textarea ref={box} aria-label="入力" placeholder="入力（Ctrl+Enterで送る）" rows={3} value={text} readOnly={busy} onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && e.ctrlKey && ready && void send(false)} />
+        onKeyDown={(e) => e.key === "Enter" && e.ctrlKey && ready && void send(false)}
+        onPaste={(e) => e.clipboardData.files.length > 0 && (e.preventDefault(), files.add([...e.clipboardData.files]))} />
+      <Chips files={files} />
       <div className="act">
         <button className="main" disabled={!ready} onClick={() => send(false)}>{answering ? "次に送る" : "送る"}</button>
-        {answering && <button disabled={!ready} onClick={() => send(true)}>今の応答に差し込む</button>}
+        {answering && <button disabled={!ready || attached} onClick={() => send(true)}>今の応答に差し込む</button>}
+        <AddFiles files={files} />
+        {answering && attached && <span className="muted">添付があるので、差し込めない。次の応答で読む</span>}
         {talk.holds.some((hold) => hold.reason !== "stopped") && <span className="muted">止まっている理由が解けるまで待つ</span>}
         {stoppable(talk, turns) && <button className={answering ? "end danger" : "end"} disabled={busy} onClick={() => (back(), act(() => change("POST", `${at}/stop`, {})))}>停止</button>}
       </div>

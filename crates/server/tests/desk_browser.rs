@@ -38,6 +38,8 @@ fn assert_clean(house: &House, edge: &Edge) {
     let own = [
         format!("\"http://127.0.0.1:{}/", house.port()),
         format!("\"ws://127.0.0.1:{}/", house.port()),
+        // 鍵を付けて取った添付を、この画面の中で示す
+        format!("\"blob:http://127.0.0.1:{}/", house.port()),
     ];
     let out = edge
         .called
@@ -786,5 +788,45 @@ fn a_permission_says_what_it_does_and_is_not_passed_by_accident() {
     edge.see("今、決めることはありません。");
     edge.press("会話");
     edge.see("終わり");
+    assert_clean(&house, &edge);
+}
+
+/// 落としたファイルは、上げて札になり、送ると、画像が画面に出る。上げないものは、わけを出す
+#[test]
+fn a_file_is_attached_sent_and_shown() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let script = kind
+        .begin(Script::new().with(launch(1)))
+        .with(text("見ました"))
+        .then("complete");
+    let mut house = House::with(kind, &script, "");
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    enter(&house, &mut edge);
+    edge.press("会話");
+    edge.press("題のない会話");
+    edge.see("ファイルを添える");
+    // 1点の画像と、空のファイルを、入力欄に落とす
+    edge.eval(
+        "(() => { const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+           const files = new DataTransfer();
+           files.items.add(new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], 'pic.png'));
+           files.items.add(new File([], 'empty.txt'));
+           document.querySelector('footer.compose').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: files })); })()",
+    );
+    edge.see("empty.txtは添えなかった：空のファイルは添えられない");
+    edge.see("pic.png");
+    edge.miss("上げている");
+    say(&mut edge, "この画像");
+    edge.see("見ました");
+    edge.wait("document.querySelectorAll('.chips li').length === 0");
+    // 鍵を付けて取った中身が、画面の決まりに止められずに、絵になる
+    edge.wait(
+        "[...document.querySelectorAll('.attached img')].some((one) => one.complete && one.naturalWidth > 0)",
+    );
+    house.settle();
     assert_clean(&house, &edge);
 }
