@@ -56,6 +56,10 @@ getrandom = "0.4"
 unicode-normalization = { version = "0.1", default-features = false }
 tempfile = "3"
 
+# 落ちた所の行番号だけを残す。全部のデバッグ情報は、組み立て先を何十GBにもする
+[profile.dev]
+debug = "line-tables-only"
+
 # 試験の時間のほとんどは、SQLite、圧縮、照合値の計算。この部品だけを最適化し、ACZのコードは、すぐに作り直せる
 # ままにする
 [profile.dev.package.libsqlite3-sys]
