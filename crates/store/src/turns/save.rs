@@ -19,7 +19,7 @@ use super::names::{self, id};
 use super::succeed::LINE;
 use super::with::{self, checked};
 use super::{Checked, Mismatch, Notice, Removal, Reply, TurnError, With, port, time};
-use crate::attachments::all_of;
+use crate::attachments::{all_of, pointed_by};
 use crate::db::WriteTx;
 use crate::{Item, StoreError, values};
 
@@ -508,7 +508,12 @@ impl Saver<'_, '_> {
         let (source, at, enforced) = checked(content.map_or(&empty, |c| &c.value))?;
         let attachments = content.map_or(&[][..], |c| &c.attachments);
         // 確かめた後に片付けで消えることがあるので、入力と同じ確定で見る
-        if !attachments.is_empty() && !all_of(self.tx.conn(), who, attachments)? {
+        let moved = content.and_then(|c| c.moved_from);
+        let held = match moved {
+            Some(from) => pointed_by(self.tx.conn(), from, attachments)?,
+            None => all_of(self.tx.conn(), who, attachments)?,
+        };
+        if !attachments.is_empty() && !held {
             return Err(Mismatch::Row("添付が、この会話にない".into()).into());
         }
         let attachments: Vec<_> = attachments.iter().map(ToString::to_string).collect();
@@ -516,9 +521,10 @@ impl Saver<'_, '_> {
             "新しい入力",
             "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, from_thread,
                  message_id, about_turn, approval_id, origin_ref, source_ai, source_checked_at,
-                 enforced_ai, written_turn, written_reads, delivery, token, steer_state, created_at)
+                 enforced_ai, written_turn, written_reads, delivery, token, steer_state, created_at,
+                 moved_from, resent_from)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                 ?19, ?20)",
+                 ?19, ?20, ?21, (SELECT resent_from FROM turn_inputs WHERE id = ?21))",
             params![
                 id(input.id.0),
                 id(who.0),
@@ -540,7 +546,8 @@ impl Saver<'_, '_> {
                 if steer.is_some() { "steer" } else { "with_turn" },
                 steer.map(|token| id(token.0)),
                 steer.map(|_| "saving"),
-                self.now
+                self.now,
+                moved.map(|from| from.to_string())
             ],
         )
     }

@@ -6,6 +6,7 @@ mod actors;
 mod archive;
 mod attachments;
 mod backups;
+mod carry;
 mod checks;
 mod diffs;
 mod folders;
@@ -54,6 +55,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(archive::router())
         .merge(attachments::router())
         .merge(backups::router())
+        .merge(carry::router())
         .merge(diffs::router())
         .merge(folders::router())
         .merge(fork::router())

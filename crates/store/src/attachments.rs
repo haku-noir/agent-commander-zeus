@@ -279,6 +279,20 @@ pub(crate) fn all_of(conn: &Connection, who: ThreadId, files: &[Ulid]) -> Result
     Ok(usize::try_from(found) == Ok(files.len()))
 }
 
+/// どれも、移す元の入力 `from` が指していた添付か
+pub(crate) fn pointed_by(
+    conn: &Connection,
+    from: Ulid,
+    files: &[Ulid],
+) -> Result<bool, StoreError> {
+    let sql = "SELECT count(*) FROM turn_inputs AS i, json_each(i.attachments) AS a
+               WHERE i.id = ?1 AND a.value IN (SELECT value FROM json_each(?2))";
+    let named: Vec<String> = files.iter().map(ToString::to_string).collect();
+    let params = params![from.to_string(), serde_json::json!(named).to_string()];
+    let found: i64 = conn.query_row(sql, params, |row| row.get(0))?;
+    Ok(usize::try_from(found) == Ok(files.len()))
+}
+
 impl Reader {
     /// どれも、この会話に上げた添付か
     pub fn has_attachments(&self, who: ThreadId, files: &[Ulid]) -> Result<bool, StoreError> {
