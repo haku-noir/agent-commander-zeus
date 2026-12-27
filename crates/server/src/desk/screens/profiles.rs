@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Done, number, provider, short, variable_names};
+use super::{Done, number, provider, same_generation, short, variable_names};
 use crate::desk::changes::Change;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::rules::{self, LIMIT, LIMIT_NAME, Now, Opened};
@@ -109,8 +109,9 @@ async fn show(
 struct Written {
     #[serde(skip_serializing)]
     operation: String,
-    /// 直すときに、見ていた更新番号。違えば `conflict`。
+    /// 直すときに、見ていた更新番号とDBの世代。違えば `conflict`。
     rev: Option<i64>,
+    generation: Option<String>,
     name: Option<String>,
     instructions: Option<String>,
     /// KBPにつないだときだけ渡す、指示の続き。
@@ -240,8 +241,10 @@ fn once(
 
 async fn add(screen: Screen, Body(ask): Body<Written>) -> Result<Json<Done>, Refused> {
     let id = number(&ask.operation, "操作")?;
-    if ask.rev.is_some() {
-        return Err(Refused::invalid("作るときは、`rev` を書かない"));
+    if ask.rev.is_some() || ask.generation.is_some() {
+        return Err(Refused::invalid(
+            "作るときは、`rev` と `generation` を書かない",
+        ));
     }
     let input = json!({ "written": ask });
     let asked = ask.checked()?;
@@ -274,12 +277,13 @@ async fn change(
         number(&profile, "Profile")?,
         number(&ask.operation, "操作")?,
     );
-    let rev = ask
-        .rev
-        .ok_or_else(|| Refused::invalid("見ていた `rev` を書く"))?;
+    let needed = || Refused::invalid("見ていた `rev` と `generation` を書く");
+    let rev = ask.rev.ok_or_else(needed)?;
+    let generation = ask.generation.clone().ok_or_else(needed)?;
     let input = json!({ "profile": profile, "written": ask });
     let change = ask.checked()?;
     let work = move || {
+        same_generation(&screen.desk, &generation)?;
         let asked = (id, "profile_change", &input);
         once(&screen, asked, |writer, op| {
             writer.change_profile(op, me, rev, &change)
@@ -339,8 +343,9 @@ struct Instruct {
     operation: String,
     /// 書かなければ、全体の指示。
     workspace: Option<String>,
-    /// 見ていたもの。違えば `conflict`。
+    /// 見ていたものと、DBの世代。違えば `conflict`。
     seen: String,
+    generation: String,
     text: String,
 }
 
@@ -351,6 +356,7 @@ async fn instruct(screen: Screen, Body(ask): Body<Instruct>) -> Result<Json<Done
     let place = place.transpose()?;
     let text = long(&ask.text, "共通の指示")?;
     let work = move || {
+        same_generation(&screen.desk, &ask.generation)?;
         let input = json!({ "workspace": ask.workspace, "seen": ask.seen, "text": text });
         let asked = (id, "instructions", &input);
         once(&screen, asked, |writer, op| {

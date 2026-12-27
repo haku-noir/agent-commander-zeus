@@ -102,6 +102,11 @@ impl Yard {
     fn set(&self, what: Value) {
         let mut body = what;
         body["operation"] = json!(new_operation());
+        body["generation"] = self.get("/api/v1/state")["generation"].clone();
+        let all = self.get("/api/v1/repositories");
+        let now = &all["repositories"][0];
+        body["seen"] = json!({ "audience": now["audience"], "push_policy": now["push_policy"],
+                               "push_refs": now["push_refs"] });
         let told = self.change("PATCH", &self.of(""), &body);
         assert_eq!(told.status, 200, "{told:?}");
     }

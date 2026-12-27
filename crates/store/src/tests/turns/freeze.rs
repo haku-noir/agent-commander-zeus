@@ -161,7 +161,11 @@ fn acz_34_the_audience_and_the_policy_keep_their_rules() {
             id,
             ..operation(&input)
         };
-        let change = RepositoryChange { audience, policy };
+        let change = RepositoryChange {
+            audience,
+            policy,
+            seen: None,
+        };
         writer.change_repository(&operation, "r", &change)
     };
     let listed = PushPolicy::Listed(vec!["refs/heads/a".into()]);

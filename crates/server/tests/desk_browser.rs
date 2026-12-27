@@ -232,6 +232,8 @@ fn a_push_and_a_freeze_are_decided_on_the_screen() {
     assert_eq!(house.arrivals("二番"), 0);
     edge.press("作業場所");
     edge.press("解除する");
+    asked(&mut edge);
+    edge.press("凍結を解除する");
     edge.see("解除：終わった");
     edge.miss("凍結中");
     std::fs::write(house.at("work/c.txt"), "x").unwrap();

@@ -59,3 +59,61 @@ fn acz_27_a_mode_and_passed_names_are_changed_only_from_what_was_seen() {
     assert_eq!(set(json!({ "pass_names": ["A_KEY"], "seen": seen })), 200);
     assert_eq!(now().1, json!(["A_KEY"]));
 }
+
+/// 版と一緒に、DBの世代を見る。リポジトリの区分と方針は、見ていた値も要る
+#[test]
+fn acz_27_a_change_from_an_old_view_is_refused() {
+    let house = House::new(Kind::Claude, &Script::new());
+    let _live = house.start();
+    let call = |method: &str, path: &str, mut body: Value| {
+        body["operation"] = json!(new_operation());
+        house.change(method, path, &body).status
+    };
+    let now = house.get("/api/v1/state")["generation"].clone();
+    // 控えから戻す前の画面
+    let old = json!("00000000000000000000000001");
+
+    let profile = house.get("/api/v1/profiles")["profiles"][0].clone();
+    let mine = format!("/api/v1/profiles/{}", profile["id"].as_str().unwrap());
+    let edit = |generation: &Value| json!({ "rev": profile["rev"], "generation": generation, "instructions": "直した" });
+    assert_eq!(call("PATCH", &mine, edit(&old)), 409);
+    let blind = json!({ "rev": profile["rev"], "instructions": "直した" });
+    assert_eq!(call("PATCH", &mine, blind), 400);
+    assert_eq!(house.get(&mine)["rev"], profile["rev"]);
+    assert_eq!(call("PATCH", &mine, edit(&now)), 200);
+
+    let seen = house.get("/api/v1/instructions")["instructions"][0]["seen"].clone();
+    let put =
+        |generation: &Value| json!({ "seen": seen, "generation": generation, "text": "決まり" });
+    assert_eq!(call("PUT", "/api/v1/instructions", put(&old)), 409);
+    assert_eq!(call("PUT", "/api/v1/instructions", put(&now)), 200);
+
+    let place = json!({ "path": house.at("work") });
+    assert_eq!(call("POST", "/api/v1/workspaces", place), 200);
+    let one = house.get("/api/v1/repositories")["repositories"][0].clone();
+    let at = format!("/api/v1/repositories/{}", one["id"].as_str().unwrap());
+    let shared = || house.get("/api/v1/repositories")["repositories"][0].clone();
+    let set = |audience: &str, seen: Value, generation: &Value| {
+        let body = json!({ "audience": audience, "seen": seen, "generation": generation });
+        call("PATCH", &at, body)
+    };
+    assert_eq!(set("public", json!({}), &old), 409);
+    assert_eq!(set("public", json!({}), &now), 200);
+    let blind = json!({ "audience": "private", "generation": now });
+    assert_eq!(call("PATCH", &at, blind), 400);
+    // ほかの画面で公開にしたのを知らずに、非公開にしない
+    assert_eq!(set("private", json!({}), &now), 409);
+    assert_eq!(shared()["audience"], json!("public"));
+    let deny =
+        json!({ "push_policy": "deny", "seen": { "audience": "public" }, "generation": now });
+    assert_eq!(call("PATCH", &at, deny), 200);
+    let seen = json!({ "audience": "public" });
+    assert_eq!(
+        set("private", seen, &now),
+        409,
+        "方針が変わっていても、断る"
+    );
+    let seen = json!({ "audience": "public", "push_policy": "deny" });
+    assert_eq!(set("private", seen, &now), 200);
+    assert_eq!(shared()["audience"], json!("private"));
+}

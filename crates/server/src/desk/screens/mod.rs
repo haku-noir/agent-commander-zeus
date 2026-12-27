@@ -37,7 +37,7 @@ pub(super) use threads::title_of;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use acz_store::{Applied, Item, Page, Ulid, Warning};
+use acz_store::{Applied, ChangeError, Item, Page, Ulid, Warning};
 use axum::{Router, middleware};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,6 +49,16 @@ use super::PROVIDERS;
 use super::env::is_ours;
 use super::http::{Hub, Refused, Screen, known_screen};
 use super::works::{Kind, Work};
+
+/// 画面が見ていた版の、DBの世代。控えから戻すと替わり、更新番号や版が重なることがある。戻すのはサーバーを止めて
+/// からなので、保存の外で比べてよい
+fn same_generation(desk: &Desk, generation: &str) -> Result<(), Refused> {
+    let seen = number(generation, "世代")?;
+    match desk.read(|reader| Ok(reader.generation()?))? == seen {
+        true => Ok(()),
+        false => Err(ChangeError::Stale.into()),
+    }
+}
 
 /// 一度に返す数。
 const USUAL: usize = 100;

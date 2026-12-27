@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::pushes::broker;
-use super::{Done, number, started};
+use super::{Done, number, same_generation, started};
 use crate::desk::Desk;
 use crate::desk::changes::{Change, thread};
 use crate::desk::http::{Body, Hub, Json, Refused, Screen, blocking};
@@ -65,6 +65,19 @@ struct Ask {
     push_policy: Option<String>,
     /// `listed` のとき、送ってよいブランチとタグ。`refs/heads/main` のように、名前の全体。
     push_refs: Option<Vec<String>>,
+    /// DBの世代
+    generation: String,
+    /// 見ていた区分と方針。違えば `conflict`。知らずに緩めないため
+    seen: Seen,
+}
+
+/// 決めていないものは `null` か、書かない
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    audience: Option<String>,
+    push_policy: Option<String>,
+    push_refs: Option<Vec<String>>,
 }
 
 fn audience(name: &str) -> Result<Audience, Refused> {
@@ -105,12 +118,19 @@ async fn change(
 ) -> Result<Json<Done>, Refused> {
     let id = number(&ask.operation, "操作")?;
     let input = json!({ "repository": repository, "audience": ask.audience,
-                        "push_policy": ask.push_policy, "push_refs": ask.push_refs });
+                        "push_policy": ask.push_policy, "push_refs": ask.push_refs,
+                        "seen": ask.seen });
+    let seen = ask.seen;
     let change = RepositoryChange {
         audience: ask.audience.as_deref().map(audience).transpose()?,
         policy: policy(ask.push_policy.as_deref(), ask.push_refs)?,
+        seen: Some((
+            seen.audience.as_deref().map(audience).transpose()?,
+            policy(seen.push_policy.as_deref(), seen.push_refs)?,
+        )),
     };
     let work = move || {
+        same_generation(&screen.desk, &ask.generation)?;
         let operation = Operation {
             id,
             name: "repository",

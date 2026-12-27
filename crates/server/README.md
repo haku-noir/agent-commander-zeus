@@ -96,10 +96,10 @@
 | `GET /api/v1/profiles` | `archived` | Profileの一覧と、今の中身。作った順 |
 | `GET /api/v1/profiles/{Profile}` | `version` | 中身と、版の並び（`versions`）。`version` を書くと、前の版 |
 | `POST /api/v1/profiles` | 下の欄 | 作る。`name` のほかは省ける |
-| `PATCH /api/v1/profiles/{Profile}` | `rev`、下の欄 | 書いたものだけを直す。`rev` は、見ていた更新番号 |
+| `PATCH /api/v1/profiles/{Profile}` | `rev`、`generation`、下の欄 | 書いたものだけを直す。`rev` は見ていた更新番号、`generation` は `state` のDBの世代。違えば `conflict` |
 | `POST …/archive` | | 片付ける。新しい会話で選べなくなる。使っている会話は、そのまま続く |
 | `GET /api/v1/instructions` | | 共通の指示。先頭が全体、続きが作業場所ごと。`unwritten` は、まだ書いていない所を書くときの `seen` |
-| `PUT /api/v1/instructions` | `workspace`、`seen`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの |
+| `PUT /api/v1/instructions` | `workspace`、`seen`、`generation`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの。`generation` は、DBの世代 |
 | `GET /api/v1/rules` | `profile`、`workspace`、`provider` | 会話を開くときに渡す「守ること」。部分ごとの文と分量（`bytes`）、上限（`limit`）。会話ごとに違う一時フォルダの場所は `<会話ごとの場所>` と出すので、渡すものとは分量が少し違う |
 | `GET /api/v1/path-rules` | | 送らない場所（`rules` の `path`、`ai`、`added_at`） |
 | `GET /api/v1/path-rules/near` | `path` | 場所の周り。登録する形の場所（`path`。初めての場所は、リンクを解く）、今の規則（`rule`）、上に重なる規則（`above`）、作業フォルダがその中にある会話（`inside`）と、作業フォルダが場所を含む会話（`around`）。ない場所と相対の場所は断る。ネットワークの場所は、開かずに断る（`PUT` も同じ） |
@@ -120,7 +120,7 @@
 | `POST /api/v1/push-grants/{許し}/renew` | `hours`、`every_thread` | 時間を選び直すか、どの会話にも広げる。新しい許しに替わる |
 | `POST …/revoke` | | 取り消す。`operation` は要らない |
 | `GET /api/v1/repositories` | | リポジトリの公開の区分、pushの方針、凍結した時刻。作業場所の `repository` と結び付く |
-| `PATCH /api/v1/repositories/{リポジトリ}` | `audience`、`push_policy`、`push_refs` | 書いたものだけを変える。`push_refs` は、方針が `listed` のときに要る |
+| `PATCH /api/v1/repositories/{リポジトリ}` | `audience`、`push_policy`、`push_refs`、`generation`、`seen` | 書いたものだけを変える。`push_refs` は、方針が `listed` のときに要る。`seen` は見ていた `audience`、`push_policy`、`push_refs`（決めていないものは書かない）で、必ず付ける。今と違うか、DBの世代が違えば `conflict` |
 | `POST …/look`、`…/check` | | 凍結の前の調べ、付いているかの確かめ。何も変えないので、`operation` は要らない。仕事を返す |
 | `POST …/freeze`、`…/thaw` | | 凍結、解除。始めたら返す。`again` と `work`（仕事）が付く |
 | `GET /api/v1/products` | | WMHとKBPの様子。`linked`（つないだ）、`usable`（使える）、`program`（場所）、`state`（`fits`、`other`（版が合わない）、`unknown`（見つからないか、確かめられない））、`version`、`why`。結んだ担当（`user_actor`、`automation_actor`）も返す |

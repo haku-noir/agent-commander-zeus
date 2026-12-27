@@ -170,6 +170,8 @@ pub struct ThreadChange {
 pub struct RepositoryChange {
     pub audience: Option<Audience>,
     pub policy: Option<PushPolicy>,
+    /// 画面が見ていた区分と方針。今と違えば、何も変えずに [`ChangeError::Stale`]
+    pub seen: Option<(Option<Audience>, Option<PushPolicy>)>,
 }
 
 /// 画面から変えられる設定。書いたものだけを変える
@@ -271,6 +273,10 @@ impl Writer {
                 .next()
                 .ok_or(ChangeError::NotThere("リポジトリ"))?
                 .rule;
+            let now = (rule.audience, rule.policy.clone());
+            if change.seen.as_ref().is_some_and(|seen| *seen != now) {
+                return Err(ChangeError::Stale);
+            }
             rule.audience = change.audience.or(rule.audience);
             rule.policy = change.policy.clone().or(rule.policy);
             if rule.audience == Some(Audience::Local) {
