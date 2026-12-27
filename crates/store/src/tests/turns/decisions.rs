@@ -69,7 +69,10 @@ fn acz_29_one_unsettled_decision_for_one_object() {
         message: "わけ".into(),
     };
     assert!(writer.decided(op(1), &conflict, true).unwrap());
-    let done = Decided::Done(json!([]));
+    let done = Decided::Done {
+        items: json!([]),
+        warnings: vec![],
+    };
     assert!(!writer.decided(op(1), &done, true).unwrap());
     assert_eq!(
         (place.one(ROWS), place.one(TOLD)),
@@ -103,7 +106,10 @@ fn acz_29_a_lost_decision_is_sent_again_only_when_chosen() {
     let mut writer = place.open().unwrap();
     place.raw(r#"INSERT INTO settings VALUES ('user_actor', '"wmh:actor/00000000000000000000000001"', 'x')"#);
     let other = "wmh:question/00000000000000000000000002";
-    let done = Decided::Done(json!([{ "ref": Q, "rev": 4 }]));
+    let done = Decided::Done {
+        items: json!([{ "ref": Q, "rev": 4 }]),
+        warnings: vec![json!({ "code": "not_restored", "message": "戻さなかった" })],
+    };
     for (number, reference) in [(1, Q), (2, other), (3, other)] {
         decide(&mut writer, number, reference).unwrap();
         writer.decided(op(number), &done, false).unwrap();
@@ -177,7 +183,10 @@ fn acz_29_what_is_made_new_is_not_one_target() {
     for number in [1, 2] {
         decide(&mut writer, number, "wmh:question").unwrap();
     }
-    let done = |items| Decided::Done(items);
+    let done = |items| Decided::Done {
+        items,
+        warnings: vec![],
+    };
     writer
         .decided(op(1), &done(json!([{ "ref": Q, "rev": 1 }])), false)
         .unwrap();

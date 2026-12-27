@@ -44,7 +44,9 @@ fn until(what: &str, mut is: impl FnMut() -> bool) {
 /// 画面が見ていた更新番号と版を、そのまま渡す。利用者の担当、画面の経路、`human` を付ける。送り直しても、一度だけ送る
 #[test]
 fn a_decision_is_sent_once_exactly_as_it_was_seen() {
-    let wmh = json!({ "question conclude": made(Q, "resolved"), "task accept": made(TASK, "done"), "review": made(Q, "open") });
+    let mut reviewed = made(Q, "open");
+    reviewed["warnings"] = json!([{ "code": "not_undone", "message": "今の状態は戻さない", "ref": Q, "next": "link remove", "extra": "出さない" }]);
+    let wmh = json!({ "question conclude": made(Q, "resolved"), "task accept": made(TASK, "done"), "review": reviewed });
     let kbp = json!({ "proposal return": made(P, "returned") });
     let house = house(&wmh, &kbp);
     let _live = house.start();
@@ -117,7 +119,16 @@ fn a_decision_is_sent_once_exactly_as_it_was_seen() {
     // 代理の記録は、記録の番号で指す。対象も更新番号も渡さない
     let op = new_operation();
     let body = json!({ "operation": op, "what": "review.cancel", "ref": Q, "position": "試験:1", "input": { "record": RECORD, "reason": "まだ" } });
-    assert_eq!(decide(&house, &body).body["state"], json!("done"));
+    let row = decide(&house, &body).body;
+    // 相手の注意は、画面が使うものだけを行に残す
+    assert_eq!(
+        (&row["state"], &row["record"], &row["expect"], &row["input"]),
+        (&json!("done"), &json!(RECORD), &Value::Null, &Value::Null)
+    );
+    assert_eq!(
+        row["warnings"],
+        json!([{ "code": "not_undone", "message": "今の状態は戻さない", "ref": Q, "next": "link remove" }])
+    );
     let (words, input) = sent(&house, "wmh", "review").remove(0);
     assert_eq!(words[..3], ["review", "--channel", "screen"]);
     assert_eq!(
@@ -361,6 +372,14 @@ fn acz_29_a_decision_is_not_sent_into_a_restored_product() {
         assert_eq!(house.one(told), "missing");
         let open = house.get(&format!("{DECISIONS}?open=true"));
         assert_eq!(open["decisions"][0]["state"], json!("missing"), "{open}");
+        // 送り直すか決める前に見せる中身と、下したときの番号
+        assert_eq!(
+            (
+                &open["decisions"][0]["expect"],
+                &open["decisions"][0]["input"]
+            ),
+            (&json!(3), &json!({ "choice": 1 })),
+        );
         // 戻った後に決め直したものは、巻き込まない。結果がすぐに分からなければ、送り直す
         let mut next = ask(
             &new_operation(),

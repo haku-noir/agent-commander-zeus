@@ -73,8 +73,11 @@ pub struct ToDecide {
 /// 相手の答え
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decided {
-    /// 変わった対象
-    Done(Value),
+    /// 変わった対象と、相手の注意（戻せなかったものなど）の並び
+    Done {
+        items: Value,
+        warnings: Vec<Value>,
+    },
     /// 見た後に、相手で変わっていた。見直して、決め直す
     Conflict {
         code: String,
@@ -101,6 +104,14 @@ pub struct DecisionRow {
     pub message: Option<String>,
     /// 変わった対象
     pub items: Option<Value>,
+    /// 行われたときの、相手の注意（`code`、`message`、`ref`、`next`）
+    pub warnings: Option<Value>,
+    /// 代理の記録を確かめた判断なら、その記録の番号
+    pub record: Option<String>,
+    /// 判断を下したときの更新番号
+    pub expect: Option<i64>,
+    /// 送る中身。`missing` だけ。送り直す前に、利用者に示す
+    pub input: Option<Value>,
     pub at: String,
     pub finished_at: Option<String>,
 }
@@ -108,10 +119,14 @@ pub struct DecisionRow {
 /// 行われた後に消えたものは、終わったときの結果を持ったままなので、記号がない
 const ROW: &str = "op_id, product, input ->> '$.what', input ->> '$.ref', state,
     iif(state = 'missing', ifnull(result ->> '$.code', 'lost'), result ->> '$.code'),
-    result ->> '$.message', result -> '$.items', created_at, finished_at";
+    result ->> '$.message', result -> '$.items', created_at, finished_at, result -> '$.warnings',
+    input ->> '$.input.items[0].record', input ->> '$.expect', iif(state = 'missing', input -> '$.input', NULL)";
 
 fn row(row: &Row<'_>) -> rusqlite::Result<DecisionRow> {
-    let items: Option<String> = row.get(7)?;
+    let json = |at| {
+        let text: Option<String> = row.get(at)?;
+        Ok::<_, rusqlite::Error>(text.and_then(|text| serde_json::from_str(&text).ok()))
+    };
     Ok(DecisionRow {
         op: row.get(0)?,
         product: row.get(1)?,
@@ -120,7 +135,11 @@ fn row(row: &Row<'_>) -> rusqlite::Result<DecisionRow> {
         state: row.get(4)?,
         code: row.get(5)?,
         message: row.get(6)?,
-        items: items.and_then(|items| serde_json::from_str(&items).ok()),
+        items: json(7)?,
+        warnings: json(10)?,
+        record: row.get(11)?,
+        expect: row.get(12)?,
+        input: json(13)?,
         at: row.get(8)?,
         finished_at: row.get(9)?,
     })
@@ -194,7 +213,13 @@ impl Writer {
         self.change(|tx| {
             let short = |message: &str| message.chars().take(SAID).collect::<String>();
             let (state, result) = match answer {
-                Decided::Done(items) => ("done", json!({ "items": items })),
+                Decided::Done { items, warnings } => {
+                    let mut result = json!({ "items": items });
+                    if !warnings.is_empty() {
+                        result["warnings"] = json!(warnings);
+                    }
+                    ("done", result)
+                }
                 Decided::Conflict { code, message } => {
                     ("conflict", json!({ "code": code, "message": short(message) }))
                 }
