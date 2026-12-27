@@ -81,4 +81,23 @@ fn acz_29_one_unsettled_decision_for_one_object() {
     };
     writer.decided(op(5), &refused, false).unwrap();
     assert_eq!(place.one(TOLD), "1", "画面が見ているときは、知らせない");
+
+    // 相手が控えから戻ったら、待ちの判断をやめ、決め直せるようにする。送っている間だったものの答えは残す
+    decide(&mut writer, 6, Q).unwrap();
+    assert_eq!(writer.decisions_restored("kbp").unwrap(), 0);
+    assert_eq!(writer.decisions_restored("wmh").unwrap(), 2);
+    assert_eq!(
+        (place.one(ROWS), place.one(TOLD)),
+        ("conflict missing refused missing".into(), "3".into())
+    );
+    assert!(
+        Reader::open(&place.root)
+            .unwrap()
+            .to_decide("wmh")
+            .unwrap()
+            .is_empty()
+    );
+    decide(&mut writer, 7, Q).unwrap();
+    assert!(writer.decided(op(6), &done, false).unwrap());
+    assert_eq!(place.one(ROWS), "conflict missing refused done pending");
 }

@@ -587,9 +587,16 @@ fn acz_30_after_a_product_is_restored_only_the_missed_rulings_arrive() {
     world.waits(0, Q);
     world.waits(1, Q2);
     world.told(0, Q, 4);
+    // 結果の分からない判断も、もう送らない
+    world.sql(&format!(
+        r#"INSERT INTO outbox (op_id, product, command, input, actor, state, created_at)
+             VALUES ('{}', 'wmh', 'question answer', '{{"what":"question.answer","ref":"{Q}"}}', '{USER}', 'pending', 'x')"#,
+        op(90)
+    ));
     let mut feed = world.feed(Product::Wmh);
     for _ in 0..2 {
         assert_eq!(feed.read(), Round::Again);
+        assert_eq!(world.one("SELECT state FROM outbox"), "missing");
         assert_eq!(world.arrived(), ["1", "0", "0"]);
         assert_eq!(world.one(POSITION), "wmhg:0");
     }
@@ -604,7 +611,7 @@ fn acz_30_after_a_product_is_restored_only_the_missed_rulings_arrive() {
     assert_eq!(feed.read(), Round::Done);
     assert_eq!(world.arrived(), ["1", "1", "0"]);
     assert_eq!(world.one(OPEN_WAITS), "2");
-    assert_eq!(world.one(NOTICES), "");
+    assert_eq!(world.one(NOTICES), format!("decision_not_made {Q}"));
 }
 
 /// 担当を続けた後に相手が戻っても、前の会話に届けたものは届けず、残りと、消えたことを、続きの会話に届ける

@@ -702,6 +702,7 @@ impl Feed {
         let mut save = FeedSave {
             product: self.product.name().into(),
             seats: listening.seats.clone(),
+            restored: why == Why::Resync,
             ..FeedSave::default()
         };
         let mut subjects = vec![];

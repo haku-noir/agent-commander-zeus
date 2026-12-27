@@ -4,6 +4,8 @@
 //!
 //! 行われたか分からない答え（時間切れ、読めない、版が合わない、後でなら通る）では、待ちのまま、同じ操作IDで送り直す。
 //! 版が合わないときも、前の呼び出しが届いていたかもしれないので、行われなかったとは言わない。
+//!
+//! 送り直す前には、相手が控えから戻っていないかを確かめる。戻っていれば、もう送らずに、利用者に返す。
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,7 +17,9 @@ use serde_json::{Value, json};
 use super::changes::Change;
 use super::outside::HUMAN;
 use super::peers::{Call, Failed, Peers, Product};
+use super::reopen::INDEX;
 use super::repeat::{Errand, Repeater};
+use super::reread::is_refused;
 use super::talks::Talks;
 
 /// 一回の呼び出しの上限より、短くはしない。上限そのものは、呼ぶ部品が持つ。
@@ -57,6 +61,7 @@ impl Decisions {
                 talks: talks.clone(),
                 reader: read()?,
                 watched: made.watched.clone(),
+                tried: HashSet::new(),
             };
             let started = Repeater::start(&format!("acz-decide-{}", product.name()), calls);
             let failed = |error| format!("判断を送る係を始められない: {error}");
@@ -88,6 +93,8 @@ struct Calls {
     talks: Talks,
     reader: Reader,
     watched: Watched,
+    /// 一度は送ったもの
+    tried: HashSet<Ulid>,
 }
 
 /// 変わった対象のうち、画面が使うもの。題と本文は入れない
@@ -98,6 +105,31 @@ fn items(data: &Value) -> Value {
 }
 
 impl Calls {
+    /// 相手が控えから戻ったか。変化を読む係が、まだ気付いていないこともある
+    fn is_restored(&self) -> Result<bool, String> {
+        let failed = |_| "DBを読めない".to_owned();
+        let position = self.reader.feed_position(self.product.name());
+        let Some(position) = position.map_err(failed)? else {
+            return Ok(false);
+        };
+        let by = self.reader.automation_actor().map_err(failed)?;
+        let call = Call {
+            words: &["changes", "--after", &position, "--limit", "1"],
+            by: by.as_deref(),
+            reader: Some(INDEX),
+            op: None,
+            input: None,
+            until: Instant::now() + LONG,
+        };
+        match self.peers.call(self.product, call) {
+            Ok(_) => Ok(false),
+            Err(failed) if is_refused(&failed, "resync") => Ok(true),
+            // 変化を扱えない版では、確かめられない
+            Err(failed) if is_refused(&failed, "unsupported") => Ok(false),
+            Err(failed) => Err(failed.why().into()),
+        }
+    }
+
     fn send(&self, op: Ulid, one: &ToDecide) -> Result<Decided, String> {
         if !self.peers.connected().is_linked(self.product.name()) {
             return Err(format!("{}につないでいない", self.product.shown()));
@@ -140,6 +172,32 @@ impl Errand for Calls {
     }
 
     fn call(&mut self, op: Ulid, one: &ToDecide) -> Option<Result<(), String>> {
+        let watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_first = watched.contains(&op) && !self.tried.contains(&op);
+        drop(watched);
+        // 画面が見て、すぐに送る初めの一回のほかは、間が空いている
+        if !is_first && self.peers.connected().is_linked(self.product.name()) {
+            match self.is_restored() {
+                Ok(false) => {}
+                Ok(true) => {
+                    let product = self.product.name();
+                    let saved = self
+                        .talks
+                        .ask(|runner| runner.save(|writer| writer.decisions_restored(product)));
+                    return match saved {
+                        None | Some(Err(_)) => None,
+                        Some(Ok(Ok(_))) => {
+                            self.talks.changes.tell(Change::Decisions);
+                            self.talks.changes.tell(Change::Notices);
+                            Some(Ok(()))
+                        }
+                        Some(Ok(Err(_))) => Some(Err("答えを保存できない".into())),
+                    };
+                }
+                Err(why) => return Some(Err(why)),
+            }
+        }
+        self.tried.insert(op);
         let answer = match self.send(op, one) {
             Ok(answer) => answer,
             Err(why) => return Some(Err(why)),

@@ -4,6 +4,9 @@
 //! 忘れない。見ていた更新番号も一緒に残し、送り直すときも替えない。相手が先に変わっていれば、相手が断る。
 //!
 //! 結果の分からない判断がある対象には、次の判断を受けない。先の結果しだいで、意味が変わるため。
+//!
+//! 相手が控えから戻ったら、待ちの判断は、もう送らない（[`restored`]）。同じ更新番号が、利用者の見ていない中身を指すことが
+//! あるため。
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
@@ -15,7 +18,7 @@ use super::names::number;
 use super::read::rows;
 use super::reread::Object;
 use super::with::{self, Notice};
-use crate::db::{Reader, Writer};
+use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation, StoreError, Ulid};
 
 /// `outbox` のうち、判断の分。担当の登録は、会話を待たせるので、別に扱う
@@ -136,7 +139,36 @@ fn unsettled(conn: &Connection, new: &NewDecision<'_>) -> Result<Option<Ulid>, T
         .transpose()
 }
 
+/// `product` が控えから戻った。結果の分からない判断を `missing` にし、決め直してもらう。変えた数を返す
+pub(super) fn restored(tx: &mut WriteTx<'_>, product: &str) -> Result<usize, TurnError> {
+    let sql = format!(
+        "UPDATE outbox SET state = 'missing', result = '{{\"code\":\"restored\"}}', finished_at = ?2
+         WHERE product = ?1 AND state = 'pending' AND {MINE}
+         RETURNING op_id, input ->> '$.what', input ->> '$.ref'"
+    );
+    let now = tx.now();
+    type Read = (String, Option<String>, Option<String>);
+    let all: Vec<Read> = rows(tx.conn(), &sql, [product, &now], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    for (op, what, reference) in &all {
+        let notice = Notice {
+            kind: "decision_not_made".into(),
+            thread: None,
+            body: json!({ "what": what, "ref": reference, "product": product, "state": "missing", "code": "restored" }),
+            once: Some(format!("decision_not_made:{op}")),
+        };
+        with::notify(tx, &notice)?;
+    }
+    Ok(all.len())
+}
+
 impl Writer {
+    /// 送る前に、`product` が控えから戻っていたと分かった
+    pub fn decisions_restored(&mut self, product: &str) -> Result<usize, TurnError> {
+        self.change(|tx| restored(tx, product))
+    }
+
     /// 判断を残す。送るのは、呼ぶ側
     pub fn decide(
         &mut self,
@@ -168,7 +200,7 @@ impl Writer {
         })
     }
 
-    /// 相手の答えを残す。もう答えのあるものなら、何もせずに偽。`tell` なら、行われなかったことを利用者に知らせる
+    /// 相手の答えを残す。もう答えのあるものなら、何もせずに偽。送っている間に `missing` になったものには、答えを残す。`tell` なら、行われなかったことを利用者に知らせる
     pub fn decided(&mut self, op: Ulid, answer: &Decided, tell: bool) -> Result<bool, TurnError> {
         self.change(|tx| {
             let short = |message: &str| message.chars().take(SAID).collect::<String>();
@@ -182,7 +214,7 @@ impl Writer {
                 }
             };
             let sql = "UPDATE outbox SET state = ?2, result = ?3, finished_at = ?4
-                       WHERE op_id = ?1 AND state = 'pending'
+                       WHERE op_id = ?1 AND state IN ('pending', 'missing')
                        RETURNING input ->> '$.what', input ->> '$.ref', product";
             let row = params![op.to_string(), state, result.to_string(), tx.now()];
             let found = tx.conn().query_row(sql, row, |row| {

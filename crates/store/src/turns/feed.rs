@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::names::{id, number};
 use super::read::rows;
 use super::with::{self, Checked, Content, Notice, With};
-use super::{Ask, Mismatch, TurnError, actors, port, spellings};
+use super::{Ask, Mismatch, TurnError, actors, decisions, port, spellings};
 use crate::db::{Reader, WriteTx, Writer};
 use crate::{AiValue, StoreError, Ulid};
 
@@ -91,6 +91,8 @@ pub struct FeedSave {
     /// 届ける会話がないので、利用者にだけ示すもの
     pub user_only: Vec<(DeliveredKey, Notice)>,
     pub notices: Vec<Notice>,
+    /// 相手が控えから戻っていた。結果の分からない判断も、もう送らない
+    pub restored: bool,
     /// 読み終えた位置。取り直すものがあれば `None`
     pub position: Option<String>,
 }
@@ -470,6 +472,9 @@ impl Writer {
             }
             for notice in &save.notices {
                 with::notify(tx, notice)?;
+            }
+            if save.restored {
+                decisions::restored(tx, &save.product)?;
             }
             if let Some(position) = &save.position {
                 let sql = "INSERT INTO feed_positions (product, purpose, position, updated_at)

@@ -324,3 +324,54 @@ fn only_the_listed_decisions_reach_a_product() {
     assert_eq!(other.count(), 0);
     assert_eq!(house.one("SELECT count(*) FROM outbox"), "0");
 }
+
+/// 待ちの間に、相手が控えから戻った。同じ更新番号が別の中身を指し得るので、もう送らず、決め直してもらう。始め直した後の、
+/// 初めの一回も同じ
+#[test]
+fn acz_29_a_decision_is_not_sent_into_a_restored_product() {
+    for again in [false, true] {
+        let house = house(&json!({ "question conclude": refuse("busy") }), &json!({}));
+        let live = house.start();
+        house.until(
+            "SELECT count(*) FROM feed_positions WHERE purpose = 'inputs'",
+            "2",
+        );
+        let body = ask(
+            &new_operation(),
+            "question.conclude",
+            Q,
+            3,
+            json!({ "choice": 1 }),
+        );
+        assert_eq!(decide(&house, &body).body["state"], json!("pending"));
+        let _live = match again {
+            false => live,
+            true => {
+                live.kill();
+                house.sql("UPDATE meta SET crashed_at = NULL");
+                house.start()
+            }
+        };
+        let restored = data(json!({ "position": "新:1", "items": [] }));
+        let sent_before = sent(&house, "wmh", "question conclude").len();
+        set(
+            &house,
+            &json!({ "changes --after 試験:1": refuse("resync"), "changes": restored, "question conclude": made(Q, "resolved") }),
+            &json!({}),
+        );
+        house.until("SELECT state FROM outbox", "missing");
+        let late = sent(&house, "wmh", "question conclude").len() - sent_before;
+        assert!(late <= 1, "台本を替える間の一回だけ");
+        assert_eq!(house.one("SELECT group_concat(body ->> 'state') FROM notifications WHERE kind = 'decision_not_made'"), "missing");
+        let open = house.get(&format!("{DECISIONS}?open=true"));
+        assert_eq!(open["decisions"][0]["state"], json!("missing"), "{open}");
+        let next = ask(
+            &new_operation(),
+            "question.conclude",
+            Q,
+            1,
+            json!({ "choice": 2 }),
+        );
+        assert_eq!(decide(&house, &next).body["state"], json!("done"));
+    }
+}

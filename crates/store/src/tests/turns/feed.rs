@@ -212,6 +212,7 @@ fn save(place: &Place) -> FeedSave {
         gone: vec![],
         user_only: vec![(key(3, Recipient::User), notice)],
         notices: vec![],
+        restored: false,
         position: Some("g:9".into()),
     }
 }

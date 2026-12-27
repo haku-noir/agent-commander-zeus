@@ -48,6 +48,7 @@ test("控えから戻した後の知らせは、すべきことと、値がい�
   assert.match(noticeText("restored_unread", { product: "kbp" }) ?? "", /^KBPの値/);
   assert.match(noticeText("restored_unsure", { product: "kbp", count: 1, refs: ["kbp:knowledge/1@1"] }) ?? "", /^KBPの1件.*kbp:knowledge\/1@1/);
   assert.match(noticeText("decision_not_made", { product: "wmh", ref: "wmh:task/1", state: "conflict" }) ?? "", /^wmh:task\/1.*決め直す/);
+  assert.match(noticeText("decision_not_made", { product: "wmh", ref: "wmh:task/1", state: "missing" }) ?? "", /WMHが控えから戻った/);
   assert.match(noticeText("decision_not_made", { product: "kbp", ref: "kbp:proposal/1@1", state: "refused" }) ?? "", /KBPに断られた/);
   assert.match(noticeText("ruling_vanished", { product: "wmh", ref: "wmh:question/1" }) ?? "", /^wmh:question\/1.*WMHを控えから/);
   assert.match(noticeText("outside_lost", { product: "wmh", count: 1, items: [{ ref: "wmh:doc/1@2", title: "架空", at: "2030-01-02T00:00:00Z" }] }) ?? "", /1件.*「架空」wmh:doc\/1@2.*1\/2/);

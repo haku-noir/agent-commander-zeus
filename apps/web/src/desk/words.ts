@@ -88,7 +88,7 @@ export function noticeText(kind: string, body: unknown): string | null {
     case "awaited_hidden":
       return "会話が答えを待っているものは、どのプロバイダにも送れない。答えが出ても、会話には届かない。";
     case "decision_not_made":
-      return `${text("ref") ?? ""}。${text("state") === "conflict" ? "見た後に、内容が変わっていた。見直して、決め直す" : `${PRODUCT(text("product"))}に断られた`}。`;
+      return `${text("ref") ?? ""}。${({ conflict: "見た後に、内容が変わっていた。見直して、決め直す", missing: `結果が分からないまま、${PRODUCT(text("product"))}が控えから戻った。今の様子を見て、まだなら決め直す` } as Record<string, string>)[text("state") ?? ""] ?? `${PRODUCT(text("product"))}に断られた`}。`;
     case "ruling_hidden":
       return `${text("ref") ?? ""}。どのプロバイダにも送れないので、会話には渡さない。中身は、WMHかKBPで見る。送れるようにすると、届く。`;
     case "ruling_vanished":
