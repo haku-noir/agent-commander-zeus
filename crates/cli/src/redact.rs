@@ -17,12 +17,11 @@ use acz_store::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ENV_TOKEN;
 use crate::args::Args;
 use crate::ask::{Warning, knows_space, symbol, tell_op};
 use crate::backup::Missing;
 use crate::reply::{Denied, SPACE, denied, done, no_more};
-use crate::terminal::{Refused, Unanswered, places, post};
+use crate::terminal::{Refused, Unanswered, person_only, places, post};
 
 /// 消すことを頼む口。`sky/local.key` の鍵で呼ぶ。
 pub const REDACT_PATH: &str = "/terminal/v1/redact";
@@ -543,11 +542,7 @@ fn asked(args: &Args<'_>, op: &mut Option<Ulid>) -> Result<Reply, Refused> {
         let say = "領域は `main` だけを扱う";
         return Err(Refused("unsupported", say.into()));
     }
-    let reader = std::env::var_os("ACZ_FOR").filter(|value| !value.is_empty());
-    if std::env::var_os(ENV_TOKEN).is_some() || reader.is_some_and(|reader| reader != "human") {
-        let say = "消せるのは、利用者だけです。画面か、自分の端末から行ってください";
-        return Err(Refused("needs_person", say.into()));
-    }
+    person_only("消せるのは、利用者だけです。画面か、自分の端末から行ってください")?;
     let known = [
         "--match",
         "--as",

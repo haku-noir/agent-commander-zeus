@@ -2,8 +2,10 @@
 //!
 //! どれも、利用者として読む。取得できないときと、全部を読み切れないときを、「ない」と返さない。
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use acz_store::{AiValue, Object};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::http::Refused;
@@ -16,6 +18,27 @@ const PAGES: usize = 100;
 /// `show` に一度に渡せる参照の数。
 const AT_ONCE: usize = 50;
 
+/// 緩むと見せたもの。`try` が返し、画面が、そのまま判断と一緒に返す。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Loosened {
+    /// 緩む対象の参照と、新しく送れるようになる先
+    items: BTreeMap<String, BTreeSet<String>>,
+    /// 参照を示せないものの数
+    hidden: u64,
+}
+
+impl Loosened {
+    /// 見せた分（`seen`）より、多くのものか、多くの相手に開く
+    pub fn exceeds(&self, seen: &Self) -> bool {
+        let more = |(reference, opens): (&String, &BTreeSet<String>)| {
+            let shown = seen.items.get(reference);
+            shown.is_none_or(|shown| !opens.is_subset(shown))
+        };
+        self.hidden > seen.hidden || self.items.iter().any(more)
+    }
+}
+
 /// 送ると、変わるもの。
 #[derive(Debug, Serialize)]
 pub struct Preview {
@@ -27,6 +50,8 @@ pub struct Preview {
     pub hidden: u64,
     /// 何かが緩む
     pub loosens: bool,
+    /// 緩める判断と一緒に、そのまま返してもらうもの
+    pub seen: Loosened,
     /// 任せるとき、この対象について、その相手にもう任せてあるもの
     pub given: Vec<Value>,
 }
@@ -132,6 +157,7 @@ impl Desk {
             items: vec![],
             hidden: 0,
             loosens: false,
+            seen: Loosened::default(),
             given: vec![],
         };
         let reply = match self.rehearsed(one.product, &words, input)? {
@@ -152,6 +178,11 @@ impl Desk {
         };
         shown.hidden = hidden;
         let whole = input["linked"] == true;
+        if command == "visibility" && whole && hidden > 0 {
+            // 示せないものは、緩むかも分からない。緩むとみなす
+            shown.seen.hidden = hidden;
+            shown.loosens = true;
+        }
         for some in refs.chunks(AT_ONCE) {
             let words = [&["show"], some].concat();
             let items = match self.as_human(one.product, &words)? {
@@ -170,7 +201,11 @@ impl Desk {
                     true => opens(&now, input),
                     false => vec![],
                 };
-                shown.loosens |= !opens.is_empty();
+                if !opens.is_empty() {
+                    let to = opens.iter().map(ToString::to_string).collect();
+                    shown.seen.items.insert((*reference).to_owned(), to);
+                    shown.loosens = true;
+                }
                 shown.items.push(json!({
                     "ref": reference, "title": now["title"], "state": now["state"],
                     "ai": now["ai"], "external": now["external"], "opens": opens,

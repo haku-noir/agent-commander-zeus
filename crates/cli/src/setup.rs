@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 use acz_store::{Source as _, SystemSource, Ulid, settings};
 use serde_json::{Value, json};
 
-use crate::ENV_TOKEN;
-use crate::terminal::{Refused, places};
+use crate::terminal::{Refused, person_only, places};
 
 /// 端末の口の初め。`sky/local.key`（データがまだない間は `setup.key`）の鍵で呼ぶ。
 pub const SETUP_PATH: &str = "/terminal/v1/setup";
@@ -80,10 +79,7 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 fn setup(args: &[String], input: &mut dyn BufRead) -> Result<(), Refused> {
-    if std::env::var_os(ENV_TOKEN).is_some() {
-        let say = "初めの設定は、利用者だけ。利用者が、自分の端末で `acz setup` を実行する";
-        return Err(Refused("needs_person", say.into()));
-    }
+    person_only("初めの設定は、利用者だけ。利用者が、自分の端末で `acz setup` を実行する")?;
     let wish = wish(args).ok_or_else(|| Refused("invalid_input", USAGE.into()))?;
     let server = Server {
         data: wish.data.clone(),

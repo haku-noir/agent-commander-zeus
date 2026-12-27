@@ -1,6 +1,6 @@
 //! 利用者が端末で行う操作（docs/DETAIL.md 11章「画面を開く人の確かめ方」）。
 //!
-//! エージェントのプロセス（`ACZ_TOKEN` がある）からは、どれも `needs_person` で断る。
+//! エージェントの環境（`ACZ_TOKEN` があるか、`ACZ_FOR` が `human` のほかの値）からは、どれも `needs_person` で断る。
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -84,11 +84,18 @@ pub fn open(args: &[String]) -> ExitCode {
     }
 }
 
-fn link(args: &[String]) -> Result<(String, bool), Refused> {
-    if std::env::var_os(ENV_TOKEN).is_some() {
-        let say = "画面を開けるのは、利用者だけ。利用者が、自分の端末で `acz open` を実行する";
-        return Err(Refused("needs_person", say.into()));
+/// 利用者だけの操作。会話の鍵があるか、読む相手が人でない環境からは断る。引数の `--for` は見ない。狭める指定で、できることを
+/// 増やさないため
+pub(crate) fn person_only(say: &str) -> Result<(), Refused> {
+    let reader = std::env::var_os("ACZ_FOR").filter(|value| !value.is_empty());
+    match std::env::var_os(ENV_TOKEN).is_some() || reader.is_some_and(|reader| reader != "human") {
+        true => Err(Refused("needs_person", say.into())),
+        false => Ok(()),
     }
+}
+
+fn link(args: &[String]) -> Result<(String, bool), Refused> {
+    person_only("画面を開けるのは、利用者だけ。利用者が、自分の端末で `acz open` を実行する")?;
     let (mut data, mut print) = (None, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {

@@ -233,6 +233,7 @@ fn nothing_is_loosened_before_it_is_shown() {
         json!(false)
     );
 
+    let told_seen = told["changes"]["seen"].clone();
     let mut body = ask("visibility", GOAL, linked);
     let told = decide(&house, &body);
     assert_eq!(
@@ -240,14 +241,57 @@ fn nothing_is_loosened_before_it_is_shown() {
         (&json!("blocked"), &json!(["seen"])),
         "{told:?}"
     );
-    body["seen"] = json!([GOAL]);
-    assert_eq!(decide(&house, &body).body["error"], json!("conflict"));
+    let seen = told_seen;
+    let opened = json!(["codex", "external"]);
+    assert_eq!(
+        seen,
+        json!({ "items": { GOAL: opened, format!("{TASK}@1"): opened }, "hidden": 0 })
+    );
+    // 見せていないものか、見せていない先が一つでも増えれば、断る
+    for less in [
+        json!({ "items": { GOAL: opened }, "hidden": 0 }),
+        json!({ "items": { GOAL: opened, format!("{TASK}@1"): ["codex"] }, "hidden": 0 }),
+    ] {
+        body["seen"] = less;
+        assert_eq!(
+            decide(&house, &body).body["error"],
+            json!("conflict"),
+            "{body}"
+        );
+    }
+    // 参照を示せないものがあれば、指した対象がもう緩くても、緩むとみなす
+    let (mut open_now, input) = (
+        of(GOAL),
+        json!({ "ai": { "all": "allow", "except": {} }, "linked": true }),
+    );
+    open_now["ai"] = json!({ "all": "allow", "except": {} });
+    let some = |hidden: u64| json!({ "data": { "items": [{ "ref": GOAL }] }, "more": { "limited": 0, "withheld": hidden, "next": null } });
+    let mut hiding =
+        json!({ "visibility --dry-run": some(1), "visibility": both, "show": shows(&[open_now]) });
+    set(&house, &hiding, &json!({}));
+    let told = look(&input);
+    assert_eq!(
+        (&told["changes"]["loosens"], &told["changes"]["seen"]),
+        (&json!(true), &json!({ "items": {}, "hidden": 1 })),
+        "{told}"
+    );
+    let mut hidden = ask("visibility", GOAL, input);
+    assert_eq!(decide(&house, &hidden).body["needs"], json!(["seen"]));
+    hidden["seen"] = told["changes"]["seen"].clone();
+    hiding["visibility --dry-run"] = some(2);
+    set(&house, &hiding, &json!({}));
+    assert_eq!(decide(&house, &hidden).body["error"], json!("conflict"));
+    let dry = "--dry-run".to_owned();
     assert!(
         sent(&house, "wmh", "visibility")
             .iter()
-            .all(|(words, _)| words.contains(&"--dry-run".into()))
+            .all(|(words, _)| words.contains(&dry))
     );
-    body["seen"] = json!([GOAL, format!("{TASK}@1")]);
+    hiding["visibility --dry-run"] = some(1);
+    set(&house, &hiding, &json!({}));
+    assert_eq!(decide(&house, &hidden).body["state"], json!("done"));
+    set(&house, &wmh, &json!({}));
+    body["seen"] = seen;
     assert_eq!(decide(&house, &body).body["state"], json!("done"));
     // 済んだ後は、もう緩まない。送り直しは、確かめ直さずに同じ結果を返す
     wmh["visibility --dry-run"] = refuse("busy");
@@ -329,4 +373,22 @@ fn a_right_is_given_and_revoked_as_it_was_seen() {
         &json!({ "what": "task.cancel", "ref": TASK, "expect": 3, "input": { "reason": "x" } }),
     );
     assert_eq!(told.status, 400);
+}
+
+/// 秘密らしい文字列で断られたら、秘密でないときの行い方も示す
+#[test]
+fn a_secret_like_refusal_says_how_to_go_on() {
+    let refused = json!({ "error": ["blocked", "summary に、鍵の形をした文字列がある"], "next": ["task edit --secret-checked"] });
+    let house = house(&json!({ "task edit": refused }), &json!({}));
+    let _live = house.start();
+    let told = decide(
+        &house,
+        &ask("task.edit", TASK, json!({ "summary": "架空" })),
+    )
+    .body;
+    let said = told["message"].as_str().unwrap();
+    assert!(
+        said.contains("端末で `wmh task edit --secret-checked`"),
+        "{told}"
+    );
 }

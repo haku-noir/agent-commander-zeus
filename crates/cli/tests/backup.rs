@@ -308,6 +308,29 @@ fn who_may_ask_and_when() {
             assert_eq!(got.error(), ("needs_person".into(), 1), "{args:?} {env:?}");
         }
     }
+    // 読む相手を狭めても、できることは増えない。人の環境でなければ、引数を見る前に断る
+    let mut narrowed: Vec<Vec<&str>> = all.iter().map(|args| args.to_vec()).collect();
+    narrowed.push(vec!["redact", "--match", "-", "--as", USER]);
+    for args in narrowed {
+        let args = [&args[..], &["--for", "ai", "--json"]].concat();
+        let got = run(&world, &[("ACZ_FOR", "ai:claude")], &args);
+        assert_eq!(got.error(), ("needs_person".into(), 1), "{args:?}");
+    }
+    for args in [&["open", "--print"][..], &["setup"]] {
+        for env in [
+            ("ACZ_TOKEN", "x"),
+            ("ACZ_FOR", "ai:claude"),
+            ("ACZ_FOR", "ai"),
+        ] {
+            let got = run(&world, &[env], args);
+            assert!(
+                got.err.starts_with("needs_person"),
+                "{args:?} {env:?} {}",
+                got.err
+            );
+            assert!(got.out.is_empty(), "{}", got.out);
+        }
+    }
     assert!(!world.path().join("out").exists());
     for args in [all[0], all[1], all[4]] {
         let got = acz(&world, &[args, &["--dry-run"]].concat());
