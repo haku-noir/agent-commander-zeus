@@ -239,3 +239,39 @@ fn a_crash_before_erasing_leaves_the_talk_whole() {
     );
     assert_eq!(house.one(WORDS), "0");
 }
+
+/// 消した会話の一時ファイルも消す。使用中で消せなければ知らせ、始め直したときに消す。ほかの会話の分には触れない
+#[test]
+fn the_temporary_files_of_an_erased_talk_are_removed() {
+    let (house, live) = answered(&wmh(&[]), &kbp(&[]));
+    let who = house.one("SELECT id FROM threads");
+    let place = |kind: &str, who: &str| house.root.sky().join(kind).join(who);
+    let other = place("scratch", "00000000000000000000000099");
+    std::fs::create_dir_all(&other).unwrap();
+    let held = place("scratch", &who).join("使用中");
+    std::fs::create_dir_all(place("scratch", &who).join("深い")).unwrap();
+    std::fs::write(&held, "一時の中身").unwrap();
+    let mut open = std::fs::File::options();
+    open.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 0);
+    let file = open.open(&held).unwrap();
+    let seen = look(&house)["seen"].clone();
+    let told = erase(&house, &new_operation(), &seen, &[]);
+    assert_eq!(told.status, 200, "{told:?}");
+    assert!(!place("run", &who).exists());
+    let left = "SELECT count(*) FROM notifications WHERE kind = 'erased_files_left'";
+    if cfg!(windows) {
+        assert_eq!((house.one(left), held.exists()), ("1".into(), true));
+    }
+    drop(file);
+    live.kill();
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    let _live = house.start();
+    let end = std::time::Instant::now() + LIMIT;
+    while place("scratch", &who).exists() {
+        assert!(std::time::Instant::now() < end, "残っている");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(other.exists());
+}

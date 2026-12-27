@@ -4,6 +4,8 @@
 //! 2. 消す口は、WMHとKBPをもう一度調べる。見た後に増えていれば断る。調べられなければ、承知（`accept`）を求める。
 //! 3. 会話を止め、CLIが終わるのを待ち、持ち主がいない間に、見たとおりかをもう一度確かめて、一つの保存で消す。
 //!
+//! 4. 会話の一時ファイルを消す。使用中で消せなければ知らせ、片付けの係が、後でまた試す。
+//!
 //! 承知して消したときは、何が分からないままだったかを、知らせに残す。会話は消えるので、ほかに書く所がない。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +28,7 @@ use super::{Done, number};
 use crate::desk::Desk;
 use crate::desk::changes::Change;
 use crate::desk::http::{Body, Hub, Json, Refused, Screen, blocking};
+use crate::desk::leftovers;
 use crate::desk::peers::Product;
 use crate::desk::succeed::background_words;
 
@@ -247,7 +250,18 @@ async fn erase(
         for one in peers.chain([who]) {
             desk.changes.thread(one);
         }
-        if notice.is_some() {
+        let clean = leftovers::clear(&desk.here.data, number(&thread, "会話")?);
+        if !clean {
+            let left = Notice {
+                kind: "erased_files_left".into(),
+                thread: None,
+                body: json!({ "thread": thread }),
+                once: Some(format!("erased_files_left:{thread}")),
+            };
+            // 会話はもう消えている。知らせを残せなくても、断らない
+            let _ = desk.save(|writer| writer.tell_user(&left));
+        }
+        if notice.is_some() || !clean {
             desk.changes.tell(Change::Notices);
         }
         Ok::<_, Refused>(Json(done.into()))

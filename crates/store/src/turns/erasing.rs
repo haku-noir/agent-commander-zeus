@@ -16,7 +16,7 @@ use super::with::{self, Notice};
 use super::{Once, TurnError};
 use crate::db::{Reader, WriteTx, Writer};
 use crate::talk::unsettled;
-use crate::{Applied, Item, Operation, StoreError};
+use crate::{Applied, Item, Operation, StoreError, Ulid};
 
 /// 消しても、写しか続きが残る会話
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -134,6 +134,16 @@ impl Reader {
     /// 消した会話の写しか続きが残る会話
     pub fn heirs(&self, who: ThreadId) -> Result<Vec<Heir>, TurnError> {
         heirs(&self.conn, &id(who.0))
+    }
+
+    /// 消した会話
+    pub fn erased_threads(&self) -> Result<Vec<Ulid>, StoreError> {
+        let mut read = self
+            .conn
+            .prepare("SELECT id FROM threads WHERE deleted_at NOTNULL")?;
+        let all = read.query_map([], |row| row.get::<_, String>(0))?;
+        let all: Vec<String> = all.collect::<Result<_, _>>()?;
+        Ok(all.iter().filter_map(|id| id.parse().ok()).collect())
     }
 
     /// 今の様子。消す口に、見たものとして渡す
