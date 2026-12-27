@@ -1915,10 +1915,15 @@ fn acz_46_a_word_is_erased_on_the_screen_and_is_left_nowhere() {
     edge.see("消すものがありません");
     edge.fill("わけ", "会話に貼った");
     edge.wait(off);
-    // 短い文字列は、消える件数を入れるまで押せない
+    // 短い文字列は、消える件数を入れるまで押せない。消すと変わる守りは、分けて出す
+    let guard = json!({ "operation": new_operation(), "words": [{ "kind": "personal", "word": "架空です" }] });
+    let added = house.change("POST", "/api/v1/scan-words", &guard);
+    assert_eq!(added.status, 200, "{added:?}");
     edge.fill("消す文字列", "です");
     edge.press("探す");
     edge.see("関係のない文章も消えます");
+    edge.see("消すと変わる守り");
+    edge.see("検査で探す語がなくなる（守りが緩む）");
     let count = edge.eval("document.querySelector('dialog').innerText.match(/ACZ：(\\d+)件/)[1]");
     let count = count.as_str().unwrap().to_owned();
     edge.fill("わけ", "会話に貼った");
