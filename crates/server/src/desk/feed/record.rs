@@ -57,11 +57,25 @@ impl Record {
     }
 }
 
+/// 変化に出た版
+#[derive(Debug, Clone)]
+pub(super) enum Versions {
+    These(BTreeSet<String>),
+    /// 変化では知らされていないので、すべての版を読む。前の版に付いた判断を、消えたと取り違えない
+    Every,
+}
+
+impl Default for Versions {
+    fn default() -> Self {
+        Self::These(BTreeSet::new())
+    }
+}
+
 /// 対象を読む。`ask` は、一回の呼び出し。`ops` は、変化に出た操作
 pub(super) fn look(
     target: Target,
     ops: &BTreeSet<OpId>,
-    versions: &BTreeSet<String>,
+    versions: &Versions,
     ask: &dyn Fn(&[&str]) -> Result<Reply, Failed>,
 ) -> Looked {
     let found = match target {
@@ -292,7 +306,7 @@ fn of_event(target: Target, event: &Value, before: Option<&Value>, detail: &Valu
 fn proposal(
     target: Target,
     ops: &BTreeSet<OpId>,
-    versions: &BTreeSet<String>,
+    versions: &Versions,
     ask: &dyn Fn(&[&str]) -> Result<Reply, Failed>,
 ) -> Result<Record, Looked> {
     let reference = target_ref(target);
@@ -300,6 +314,13 @@ fn proposal(
     let mut record = of_proposal(&latest.data).ok_or(Looked::Unavailable)?;
     record.stale = stale(&latest);
     let now = format!("{reference}@{}", latest.data["version"]);
+    let versions = match versions {
+        Versions::These(some) => some.clone(),
+        Versions::Every => {
+            let last = unread(latest.data["version"].as_u64())?;
+            (1..last).map(|one| format!("{reference}@{one}")).collect()
+        }
+    };
     for version in versions.iter().filter(|version| **version != now) {
         let shown = ask(&["proposal", "show", version]).map_err(refused)?;
         let more = unread(of_proposal(&shown.data))?;
@@ -405,7 +426,7 @@ mod tests {
                 more: json!({ "limited": 0, "withheld": 0, "next": null }),
             })
         };
-        match look(target, &BTreeSet::new(), &BTreeSet::new(), &ask) {
+        match look(target, &BTreeSet::new(), &Versions::default(), &ask) {
             Looked::Seen(record) => record.rulings().iter().map(|one| one.what).collect(),
             _ => panic!("読めない"),
         }
@@ -517,7 +538,7 @@ mod tests {
                 more: json!({ "limited": 0 }),
             })
         };
-        let Looked::Seen(record) = look(target, &ops, &BTreeSet::new(), &ask) else {
+        let Looked::Seen(record) = look(target, &ops, &Versions::default(), &ask) else {
             panic!("読めない");
         };
         let recorded_by = operator(&shown["data"]["decisions"][0]["recorded_by"]);
@@ -530,7 +551,7 @@ mod tests {
         assert!(!record.over, "取り消されて、また判断を待つ");
         // 履歴にない操作は、取り下げか直した版。届けないが、見つかったことにする
         let more = BTreeSet::from([OpId(5)]);
-        let Looked::Seen(record) = look(target, &more, &BTreeSet::new(), &ask) else {
+        let Looked::Seen(record) = look(target, &more, &Versions::default(), &ask) else {
             panic!("読めない");
         };
         assert_eq!(record.rulings()[2].what, Ruled::Other);

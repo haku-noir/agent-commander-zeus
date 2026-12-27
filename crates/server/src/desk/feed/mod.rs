@@ -19,11 +19,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acz_rules::{
-    About, Delivery, History, Interest, Listeners, Look, OpId, Recipient, Subject, Target,
-    ThreadId, Time, TurnNo, interest, to_deliver,
+    About, Attachment, DeliveredKey, Delivery, History, Interest, Listeners, Look, OpId, Recipient,
+    Subject, Target, ThreadId, Time, TurnNo, interest, to_deliver,
 };
 use acz_store::{
-    AiValue, Arrival, Checked, Fed, FeedSave, Notice, Reader, TurnError, Ulid, Wait, Waiting,
+    AiValue, Arrival, Checked, Fed, FeedSave, Gone, Notice, Reader, TurnError, Ulid, Wait, Waiting,
     WaitsFound, known_actors, target_of, target_ref,
 };
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ use super::peers::{Call, Failed, Mark, Peers, Product, Reply};
 use super::reopen::Reopener;
 use super::reread::{PAGE, is_refused, pages};
 use super::talks::Talks;
-use record::{Looked, Record, look};
+use record::{Looked, Record, Versions, look};
 
 /// 尋ね直すまでの間。2倍ずつ延ばす。
 const FIRST: Duration = Duration::from_secs(1);
@@ -154,8 +154,17 @@ struct Moved {
     ops: Vec<OpId>,
     /// 履歴の全部を見直す
     reread: bool,
-    versions: BTreeSet<String>,
+    versions: Versions,
     origin: Option<ThreadId>,
+}
+
+/// 読み直すわけ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// 変化に出たものだけ
+    Changes,
+    /// 相手が控えから戻った。待っている対象と、届けたことのある対象のすべて
+    Resync,
 }
 
 fn now() -> Time {
@@ -187,6 +196,17 @@ fn hidden_notice(target: Option<Target>, who: ThreadId) -> Notice {
         thread: Some(who),
         body: json!({ "ref": reference }),
         once: Some(format!("awaited_hidden:{of}:{}", thread(who))),
+    }
+}
+
+/// どこにも送れない対象について、判断があった。操作ごとに一度、利用者にだけ、参照だけを示す
+fn ruling_hidden(target: Target, op: OpId, who: ThreadId) -> Notice {
+    let op = Ulid::from_number(op.0);
+    Notice {
+        kind: "ruling_hidden".into(),
+        thread: Some(who),
+        body: json!({ "ref": target_ref(target) }),
+        once: Some(format!("ruling_hidden:{op}:{}", target_ref(target))),
     }
 }
 
@@ -491,7 +511,17 @@ impl Feed {
         let Ok(position) = self.reader.feed_position(self.product.name()) else {
             return Round::Again;
         };
-        let (all, position) = match self.changes(&by, position.as_deref()) {
+        let mut why = Why::Changes;
+        let mut read = self.changes(&by, position.as_deref());
+        if matches!(&read, Err(Some(failed)) if is_refused(failed, "resync")) {
+            why = Why::Resync;
+            // 位置を先に取る。読み直す間に決まったものは、次に変化で届く
+            read = self.changes(&by, None).and_then(|(_, position)| {
+                let all = self.to_reread(&by)?;
+                Ok((all, position))
+            });
+        }
+        let (all, position) = match read {
             Ok(read) => read,
             Err(failed) => {
                 if let Some(failed) = failed {
@@ -501,11 +531,12 @@ impl Feed {
             }
         };
         for _ in 0..TRIES {
-            let (save, end) = match self.gather(&by, &all, &position) {
+            let (save, end) = match self.gather(&by, &all, &position, why) {
                 Ok(gathered) => gathered,
                 Err(_) => return Round::Again,
             };
-            let told = !save.notices.is_empty() || !save.user_only.is_empty();
+            let told =
+                !(save.notices.is_empty() && save.user_only.is_empty() && save.gone.is_empty());
             match self.save(|writer| writer.feed(&save)) {
                 Err(over) => return over,
                 Ok(None) => return Round::Again,
@@ -579,12 +610,49 @@ impl Feed {
         })
     }
 
+    /// 相手が控えから戻ったときに、読み直す対象。終わっていない依頼のTaskは、今の報告をたどる
+    fn to_reread(&self, by: &str) -> Result<Vec<Changed>, Option<Failed>> {
+        let found = self.reader.to_reread(self.product.name());
+        let mut found = found.map_err(|_| None)?;
+        let tasks: Vec<&str> = found.tasks.iter().map(String::as_str).collect();
+        for some in tasks.chunks(AT_ONCE) {
+            let words: Vec<&str> = ["show"].iter().chain(some).copied().collect();
+            let reply = self.call(&words, Some(by), INDEX).map_err(Some)?;
+            let items = reply.data["items"].as_array().ok_or(None)?;
+            if items.len() != some.len() {
+                return Err(None);
+            }
+            for item in items {
+                let detail = &item["detail"];
+                match item["status"].as_str() {
+                    Some("ok") => {
+                        let all = [&detail["report_in_review"], &detail["acceptance"]["report"]];
+                        let all = all.into_iter().filter_map(Value::as_str);
+                        found.targets.extend(all.filter_map(target_of));
+                    }
+                    // なくなったTaskは、値の読み直しで分かる
+                    Some("withheld" | "not_found" | "lost") => {}
+                    _ => return Err(None),
+                }
+            }
+        }
+        let changed = |target| Changed {
+            target,
+            reference: target_ref(target),
+            op: None,
+            origin: None,
+            what: Interest::Reread,
+        };
+        Ok(found.targets.into_iter().map(changed).collect())
+    }
+
     /// 履歴を取り、届けるものを決め、文を作る。
     fn gather(
         &self,
         by: &str,
         all: &[Changed],
         position: &str,
+        why: Why,
     ) -> Result<(FeedSave, Round), TurnError> {
         let targets: BTreeSet<Target> = all.iter().map(|one| one.target).collect();
         let listening = self.reader.listening(&targets)?;
@@ -599,7 +667,7 @@ impl Feed {
                 Interest::Value | Interest::Reread => true,
                 Interest::Redacted | Interest::Lost | Interest::Nothing => continue,
             };
-            if reread && waited(&one.target).is_empty() {
+            if reread && why == Why::Changes && waited(&one.target).is_empty() {
                 continue;
             }
             let into = moved.entry(one.target).or_insert_with(|| {
@@ -607,7 +675,10 @@ impl Feed {
                 Moved::default()
             });
             into.reread |= reread;
-            into.versions.insert(one.reference.clone());
+            match (&mut into.versions, why) {
+                (Versions::These(some), Why::Changes) => drop(some.insert(one.reference.clone())),
+                (all, _) => *all = Versions::Every,
+            }
             into.origin = into.origin.or(one.origin);
             if let (false, Some(op)) = (reread, one.op) {
                 into.ops.push(op);
@@ -622,6 +693,7 @@ impl Feed {
         let mut subjects = vec![];
         let mut records: BTreeMap<Target, Record> = BTreeMap::new();
         let mut looks: Vec<(Target, OpId)> = vec![];
+        let mut gone: Vec<(Target, ThreadId)> = vec![];
         for target in &order {
             let moved = &moved[target];
             let ops: BTreeSet<OpId> = moved.ops.iter().copied().collect();
@@ -635,11 +707,28 @@ impl Feed {
                     }
                     (History::Read(rulings), Some(*record))
                 }
-                Looked::Gone => (History::Gone, None),
+                Looked::Gone => {
+                    // ふだんの変化では、消えたとは言わない
+                    if why == Why::Resync {
+                        let open = waited(target).iter().filter(|(_, open)| *open);
+                        gone.extend(open.map(|(who, _)| (*target, *who)));
+                    }
+                    (History::Gone, None)
+                }
                 Looked::Unavailable => (History::Unavailable, None),
                 Looked::Hidden => {
                     // 何が決まったかは分からない。記録は残し、また送れるようになったら届ける
-                    let open = waited(target).iter().filter(|(_, open)| *open);
+                    let waits = waited(target);
+                    let here =
+                        |who: &ThreadId| listening.seats.iter().any(|one| one.thread == *who);
+                    let from = moved.origin.filter(here);
+                    let first = waits.first().map(|(who, _)| *who).or(from);
+                    if let (false, Some(who)) = (ops.is_empty(), first) {
+                        let all = ops.iter().map(|op| ruling_hidden(*target, *op, who));
+                        save.notices.extend(all);
+                        continue;
+                    }
+                    let open = waits.iter().filter(|(_, open)| *open);
                     let notices = open.map(|(who, _)| hidden_notice(Some(*target), *who));
                     save.notices.extend(notices);
                     continue;
@@ -684,12 +773,35 @@ impl Feed {
         }
         let feed = to_deliver(
             &subjects,
-            Look::Changes(&looks),
+            match why {
+                Why::Changes => Look::Changes(&looks),
+                Why::Resync => Look::Resync,
+            },
             &listening.seats,
             &listening.delivered,
         );
         let mut again: BTreeSet<Target> = feed.retry.iter().copied().collect();
         for one in &feed.deliver {
+            if let (About::Vanished, Recipient::Thread(to)) = (one.key.about, one.key.to) {
+                // 待っていた対象ごとなくなったのなら、そのことも、この知らせで足りる
+                let ai = records.get(&one.key.target).map(|record| &record.ai);
+                let body = words::vanished(one.key.target);
+                let notice = self.vanished(one.key, Some(to));
+                match self.may_name(one.key.target, to, ai)? {
+                    Some(value) => {
+                        let key = one.key;
+                        save.notices.push(notice);
+                        save.arrivals.push(Arrival {
+                            key,
+                            to,
+                            body,
+                            value,
+                        });
+                    }
+                    None => save.user_only.push((one.key, notice)),
+                }
+                continue;
+            }
             match self.arrival(one, &moved)? {
                 Some(arrival) => save.arrivals.push(arrival),
                 None => {
@@ -697,7 +809,34 @@ impl Feed {
                 }
             }
         }
+        for (target, who) in gone {
+            let known = |key: &DeliveredKey| {
+                (key.target, key.to, key.about) == (target, Recipient::Thread(who), About::Vanished)
+            };
+            let told = feed.deliver.iter().any(|one| known(&one.key));
+            let is_here = |one: &&Attachment| one.thread == who && !one.gone;
+            let say = match listening.seats.iter().any(|one| is_here(&one)) && !told {
+                true => self.may_name(target, who, None)?,
+                false => None,
+            };
+            save.gone.push(Gone {
+                target,
+                who,
+                say: say.map(|value| (words::gone(target), value)),
+                notice: Notice {
+                    kind: "awaited_lost".into(),
+                    thread: Some(who),
+                    body: json!({ "ref": target_ref(target) }),
+                    once: None,
+                },
+            });
+        }
         for one in feed.user_only {
+            if one.key.about == About::Vanished {
+                let notice = self.vanished(one.key, None);
+                save.user_only.push((one.key, notice));
+                continue;
+            }
             let title = records.get(&one.key.target);
             let title = title.and_then(|record| record.title.clone());
             save.user_only.push((
@@ -720,6 +859,35 @@ impl Feed {
             false => Round::Again,
         };
         Ok((save, end))
+    }
+
+    fn vanished(&self, key: DeliveredKey, thread: Option<ThreadId>) -> Notice {
+        Notice {
+            kind: "ruling_vanished".into(),
+            thread,
+            body: json!({ "product": self.product.name(), "ref": target_ref(key.target) }),
+            once: None,
+        }
+    }
+
+    /// 参照だけの文を、会話の今のプロバイダに渡せるなら、その値。`ai` は、今の値。なければ、最後に確かめた値を使う。
+    /// 一度も確かめていないものは、渡せない
+    fn may_name(
+        &self,
+        target: Target,
+        who: ThreadId,
+        ai: Option<&Value>,
+    ) -> Result<Option<Checked>, TurnError> {
+        let known = match ai {
+            Some(ai) => value(ai, true).enforced,
+            None => self.reader.last_value(target)?,
+        };
+        let provider = self.reader.provider_of(who)?;
+        let allowed = |known: &AiValue| provider.is_some_and(|provider| known.allows(&provider));
+        Ok(known.filter(allowed).map(|known| Checked {
+            source: None,
+            enforced: Some(known),
+        }))
     }
 
     /// 届け先の担当とプロバイダで読み直して、文を作る。取れなければ `None`

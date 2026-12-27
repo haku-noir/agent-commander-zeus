@@ -1,7 +1,8 @@
 //! 試験用の偽の `wmh` と `kbp`。設定のフォルダ（`WMH_CONFIG`、`KBP_CONFIG`）にある台本のとおりに答える。
 //!
 //! 台本は `fake-wmh.json`、`fake-kbp.json`。操作の名前ごとに、答えか、呼ばれた順の答えの並び（足りなければ、最後のもの）を
-//! 書く。`<操作> <参照>`、`<操作> <参照> <読む相手>` と書けば、その参照と相手のときだけの答えになる。
+//! 書く。`<操作> <参照>`、`<操作> <参照> <読む相手>` と書けば、その参照と相手のときだけの答えになる。`<操作> --after <位置>` なら、
+//! その位置から読むときだけの答え。
 //!
 //! 書いていない `version`、`actor add`、`changes`、`links` は、約束どおりに
 //! 答える。後の二つは、何もないと答える。
@@ -63,7 +64,10 @@ fn named(script: &Value, operation: &str, argv: &[String]) -> String {
         .as_ref()
         .zip(reader)
         .map(|(one, reader)| format!("{one} {reader}"));
-    let all = [both, one].into_iter().flatten();
+    let after = argv.iter().position(|word| word == "--after");
+    let after = after.and_then(|at| argv.get(at + 1));
+    let after = after.map(|after| format!("{operation} --after {after}"));
+    let all = [after, both, one].into_iter().flatten();
     let mut all = all.filter(|key| !script[key].is_null());
     all.next().unwrap_or_else(|| operation.into())
 }

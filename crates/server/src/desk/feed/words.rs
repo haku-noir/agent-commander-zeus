@@ -54,6 +54,31 @@ pub(super) fn body(
     format!("{text}\n今の様子は `{show} {reference}` で読める。")
 }
 
+fn product(target: Target) -> &'static str {
+    match target {
+        Target::Proposal(_) => "KBP",
+        _ => "WMH",
+    }
+}
+
+/// 届けた判断が、相手の記録に残っていない
+pub(super) fn vanished(target: Target) -> String {
+    format!(
+        "{} について前に届けた判断は、{}を控えから戻したため、今の記録に残っていない。その判断に頼った作業を見直す。",
+        target_ref(target),
+        product(target)
+    )
+}
+
+/// 待っていた対象が、なくなった
+pub(super) fn gone(target: Target) -> String {
+    format!(
+        "待っていた {} は、{}にない。控えから戻したときに、失われた可能性がある。まだ要るなら、出し直す。",
+        target_ref(target),
+        product(target)
+    )
+}
+
 /// 届け先に送れないもの。何が決まったかも書かない
 pub(super) fn bare(target: Target) -> String {
     format!("{} について、動きがあった。", target_ref(target))

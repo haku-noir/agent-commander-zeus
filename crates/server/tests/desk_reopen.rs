@@ -559,3 +559,139 @@ fn acz_24_only_unlinking_the_product_lets_the_talks_go_on() {
     let sent_now = "SELECT count(*) > 0 FROM turns WHERE number = 3 AND sent_at NOTNULL";
     house.until(sent_now, "1");
 }
+
+// ── 決まったことの読み直し ──
+
+const Q: &str = "wmh:question/00000000000000000000000074";
+const Q2: &str = "wmh:question/00000000000000000000000075";
+/// 会話に届いた答えと、消えたことの知らせ。届いた順。控えから戻したときに、番号を替えて移した前の行は除く
+const ARRIVED: &str = "SELECT ifnull(group_concat(CASE WHEN body LIKE '%残っていない%' THEN '消えた'
+    ELSE substr(body, instr(body, '答え：') + 3, 2) END, ' '), '') FROM (SELECT * FROM turn_inputs WHERE kind = 'wmh' AND withdrawn_at IS NULL ORDER BY id)";
+const INPUTS: &str =
+    "SELECT position FROM feed_positions WHERE purpose = 'inputs' AND product = 'wmh'";
+
+/// まだ終わっていない問いと、その答え
+fn asked(says: &mut Value, reference: &str, all: &[u128]) {
+    let op = |number: u128| acz_store::Ulid::from_number(number).to_string();
+    let answers = all
+        .iter()
+        .map(|one| json!({ "op": op(*one), "kind": "answer", "text": format!("{one:02}") }));
+    let detail = json!({ "created_by": LEAD, "source": null, "options": [], "answers": answers.collect::<Vec<_>>(), "conclusion": null });
+    let item = json!({ "ref": reference, "status": "ok", "title": "架空の問い", "state": "open", "ai": open(), "detail": detail });
+    says[format!("show {reference}")] = data(json!({ "items": [item] }));
+    let events = all.iter().map(|one| {
+        json!({ "type": "answer", "op": op(*one), "from": null, "to": null, "actor": USER,
+        "decided_by": USER, "proxy": null, "reason": null, "source": null, "at": "x" })
+    });
+    says[format!("history {reference}")] = json!({ "data": { "events": events.collect::<Vec<_>>() }, "more": { "limited": 0, "withheld": 0, "next": null } });
+}
+
+fn position(at: &str, items: &Value) -> Value {
+    data(json!({ "position": at, "items": items }))
+}
+
+/// 会話は止めてあり、届いたものは、待ちに並ぶ。`Q` と `Q2` の答えを待っている
+fn waiting(says: &Value) -> House {
+    let house = house(&Script::new());
+    script(&house.at("conf"), "wmh", says);
+    let waits = [Q, Q2].map(|one| {
+        format!(
+            "INSERT INTO awaited (id, thread_id, target_ref, asked_at)
+             SELECT printf('%026d', (SELECT count(*) FROM awaited)), id, '{one}', 'x' FROM threads;"
+        )
+    });
+    house.sql(&format!(
+        "INSERT INTO thread_holds (thread_id, reason, at) SELECT id, 'stopped', 'x' FROM threads; {}
+         INSERT INTO feed_positions VALUES ('wmh', 'inputs', '旧:1', 'x', NULL)",
+        waits.concat()
+    ));
+    house
+}
+
+/// 相手が控えから戻った後の読み直しの途中で落ちても、始め直せば、同じ判断が二度届かず、抜けない
+#[test]
+fn acz_30_a_crash_while_rereading_a_restored_product_loses_and_repeats_nothing() {
+    let mut good = json!({ "changes --after 旧:1": refuse("resync"), "changes": position("新:7", &json!([])),
+        "changes --after 新:7": position("新:7", &json!([])) });
+    asked(&mut good, Q, &[1, 2]);
+    asked(&mut good, Q2, &[3]);
+    let mut bad = good.clone();
+    bad[format!("history {Q2}")] = json!({ "hang": true });
+    let house = waiting(&bad);
+    let live = house.start();
+    let second =
+        |call: &Value| call["argv"].to_string().contains(Q2) && call["operation"] == "history";
+    let end = std::time::Instant::now() + LIMIT;
+    while !calls(&house.at("conf"), "wmh").iter().any(second) {
+        assert!(std::time::Instant::now() < end, "{}", house.picture());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    live.kill();
+    assert_eq!(
+        (house.one(ARRIVED), house.one(INPUTS)),
+        (String::new(), "旧:1".into()),
+        "全部を読むまで、何も残さない"
+    );
+    script(&house.at("conf"), "wmh", &good);
+    for _ in 0..2 {
+        house.sql("UPDATE meta SET crashed_at = NULL; UPDATE feed_positions SET position = '旧:1' WHERE purpose = 'inputs'");
+        let live = house.start();
+        house.until(INPUTS, "新:7");
+        live.kill();
+        assert_eq!(house.one(ARRIVED), "01 02 03");
+    }
+}
+
+/// ACZと相手の両方が、控えから戻った。控えの後に届けた分は、もう一度だけ届き、相手から消えた分は、消えたと一度だけ示す
+#[test]
+fn acz_30_when_both_are_restored_every_ruling_arrives_once() {
+    let mut says = json!({ "changes --after 旧:1": position("旧:5", &json!([{ "ref": Q, "type": "answer", "source": null, "actor": USER,
+        "op": acz_store::Ulid::from_number(1).to_string(), "at": "x" }])), "changes --after 旧:5": position("旧:5", &json!([])),
+        "changes": position("旧:5", &json!([])) });
+    asked(&mut says, Q, &[1]);
+    asked(&mut says, Q2, &[]);
+    let house = waiting(&says);
+    let live = house.start();
+    house.until(ARRIVED, "01");
+    let person = [("ACZ_FOR", "human")];
+    let acz = |args: &[&str]| {
+        let args = [args, &["--as", USER, "--json"]].concat();
+        let (code, out, err) = house.acz(&args, &person);
+        assert_eq!(code, Some(0), "{out}{err}");
+        serde_json::from_str::<Value>(&out).unwrap()["data"].clone()
+    };
+    let made = acz(&["backup", "create", "--op", &new_operation()]);
+    // 控えの後に届いた答え
+    says["changes --after 旧:5"] = position(
+        "旧:6",
+        &json!([{ "ref": Q2, "type": "answer", "source": null, "actor": USER,
+        "op": acz_store::Ulid::from_number(2).to_string(), "at": "x" }]),
+    );
+    says["changes --after 旧:6"] = position("旧:6", &json!([]));
+    asked(&mut says, Q2, &[2]);
+    script(&house.at("conf"), "wmh", &says);
+    // 始めると、間隔を待たずに読む
+    live.kill();
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    let live = house.start();
+    house.until(ARRIVED, "01 02");
+    live.kill();
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    acz(&["backup", "restore", made["backup"]["id"].as_str().unwrap()]);
+    assert_eq!(house.one(ARRIVED), "01");
+    // 相手は、一番の答えより前に戻り、その後に三番の答えが出た
+    let mut says = json!({ "changes --after 旧:5": refuse("resync"), "changes": position("新:3", &json!([])),
+        "changes --after 新:3": position("新:3", &json!([])) });
+    asked(&mut says, Q, &[3]);
+    asked(&mut says, Q2, &[2]);
+    script(&house.at("conf"), "wmh", &says);
+    for _ in 0..2 {
+        let live = house.start();
+        house.until(INPUTS, "新:3");
+        live.kill();
+        assert_eq!(house.one(ARRIVED), "01 03 消えた 02");
+        let told = "SELECT count(*) FROM notifications WHERE kind = 'ruling_vanished'";
+        assert_eq!(house.one(told), "1");
+        house.sql("UPDATE meta SET crashed_at = NULL; UPDATE feed_positions SET position = '旧:5' WHERE purpose = 'inputs'");
+    }
+}

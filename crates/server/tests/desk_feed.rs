@@ -543,6 +543,289 @@ fn a_target_that_is_gone_does_not_stop_the_rest() {
     );
 }
 
+/// 相手が控えから戻った。`history` は、それぞれの問いの今の履歴
+fn restored(all: &[(&str, Value)]) -> Value {
+    let mut says = json!({
+        "changes": page("新:7", &[], 0), "changes --after 新:7": page("新:7", &[], 0), "changes --after g:0": refuse("resync"),
+    });
+    for (reference, events) in all {
+        says[format!("show {reference}")] = question(reference, "open", ME, Value::Null, None);
+        says[format!("history {reference}")] = events.clone();
+    }
+    says
+}
+
+const NOTICES: &str = "SELECT group_concat(kind || ifnull(' ' || (body ->> 'ref'), ''), ' ') FROM (SELECT * FROM notifications ORDER BY id)";
+const OPEN_WAITS: &str = "SELECT count(*) FROM awaited WHERE ended_at IS NULL";
+
+impl World {
+    /// 会話に、判断を届けてある
+    fn told(&self, who: usize, target: &str, number: u128) {
+        self.sql(&format!(
+            "INSERT INTO delivered VALUES ('{}', '{target}', '{}', 'ruling', 'x')",
+            op(number),
+            ulid(self.who[who])
+        ));
+    }
+}
+
+/// 相手が控えから戻ったら、待っている対象と、届けたことのある対象の履歴を読み、まだ届けていないものだけを届ける。取れない
+/// ものがあれば、位置を進めずに、残りを取り直す。何度読んでも、同じ判断は二度届かない
+#[test]
+fn acz_30_after_a_product_is_restored_only_the_missed_rulings_arrive() {
+    let answered = |all: &[u128]| {
+        let all = all
+            .iter()
+            .map(|op| event("answer", *op, Value::Null, Value::Null, Value::Null));
+        history(&all.collect::<Vec<_>>())
+    };
+    let good = restored(&[(Q, answered(&[4, 5])), (Q2, answered(&[6]))]);
+    let mut bad = good.clone();
+    bad[format!("history {Q2}")] = refuse("busy");
+    let world = World::new(&bad, &json!({}));
+    world.read_from("wmh");
+    world.waits(0, Q);
+    world.waits(1, Q2);
+    world.told(0, Q, 4);
+    let mut feed = world.feed(Product::Wmh);
+    for _ in 0..2 {
+        assert_eq!(feed.read(), Round::Again);
+        assert_eq!(world.arrived(), ["1", "0", "0"]);
+        assert_eq!(world.one(POSITION), "wmhg:0");
+    }
+    world.wmh(&good);
+    for _ in 0..2 {
+        assert_eq!(feed.read(), Round::Done);
+        assert_eq!(world.arrived(), ["1", "1", "0"]);
+        assert_eq!(world.one(POSITION), "wmh新:7");
+    }
+    // 位置を失っても、鍵があるので二度届かない
+    world.sql("UPDATE feed_positions SET position = 'g:0'");
+    assert_eq!(feed.read(), Round::Done);
+    assert_eq!(world.arrived(), ["1", "1", "0"]);
+    assert_eq!(world.one(OPEN_WAITS), "2");
+    assert_eq!(world.one(NOTICES), "");
+}
+
+/// 担当を続けた後に相手が戻っても、前の会話に届けたものは届けず、残りと、消えたことを、続きの会話に届ける
+#[test]
+fn acz_30_a_restored_product_is_reread_for_the_talk_that_goes_on() {
+    let answer = |op| event("answer", op, Value::Null, Value::Null, Value::Null);
+    let world = World::new(
+        &restored(&[(Q, history(&[answer(4), answer(6)]))]),
+        &json!({}),
+    );
+    world.read_from("wmh");
+    world.waits(0, Q);
+    for number in [4, 5] {
+        world.told(0, Q, number);
+    }
+    world.sql(&format!(
+        "UPDATE threads SET continued_by = '{1}' WHERE id = '{0}'; UPDATE awaited SET thread_id = '{1}'",
+        ulid(world.who[0]), ulid(world.who[1])
+    ));
+    for _ in 0..2 {
+        assert_eq!(world.feed(Product::Wmh).read(), Round::Done);
+        assert_eq!(world.arrived(), ["0", "2", "0"]);
+        world.sql("UPDATE feed_positions SET position = 'g:0'");
+    }
+    let keys = "SELECT group_concat(about || ltrim(op_id, '0'), ' ') FROM (SELECT * FROM delivered WHERE thread_id LIKE '%' ORDER BY rowid)";
+    assert_eq!(world.one(keys), "ruling4 ruling5 ruling6 vanished5");
+}
+
+/// 届けた後に履歴から消えた判断は、利用者とその会話に、参照だけで一度示す。会話のプロバイダに送れない参照なら、利用者にだけ。
+/// 答え直されたら、新しい判断として届く
+#[test]
+fn acz_30_a_ruling_lost_in_a_restore_is_told_once() {
+    for (ai, arrives) in [
+        (json!({ "all": "allow" }), "1"),
+        (
+            json!({ "all": "allow", "except": { "claude": "deny" } }),
+            "0",
+        ),
+    ] {
+        let mut says = restored(&[(Q, history(&[]))]);
+        says[format!("show {Q}")]["data"]["items"][0]["ai"] = ai;
+        let world = World::new(&says, &json!({}));
+        world.read_from("wmh");
+        world.waits(0, Q);
+        world.told(0, Q, 5);
+        let mut feed = world.feed(Product::Wmh);
+        for _ in 0..2 {
+            assert_eq!(feed.read(), Round::Done);
+            assert_eq!(world.arrived(), [arrives, "0", "0"]);
+            assert_eq!(world.one(NOTICES), format!("ruling_vanished {Q}"));
+            world.sql("UPDATE feed_positions SET position = 'g:0'");
+        }
+        if arrives == "1" {
+            let body = world.one("SELECT body FROM turn_inputs");
+            assert!(
+                body.starts_with(Q) && body.contains("残っていない") && !body.contains("題"),
+                "{body}"
+            );
+            assert_eq!(world.unsendable("claude"), 0);
+        }
+        says["changes --after 新:7"] = page("新:8", &[change(Q, "answer", 6, Value::Null)], 0);
+        says[format!("history {Q}")] =
+            history(&[event("answer", 6, Value::Null, Value::Null, Value::Null)]);
+        world.wmh(&says);
+        world.sql("UPDATE feed_positions SET position = '新:7'");
+        assert_eq!(feed.read(), Round::Done);
+        let keys = "SELECT count(*) FROM delivered WHERE about = 'ruling'";
+        assert_eq!(world.one(keys), "2");
+    }
+}
+
+/// 待っている問いそのものがなくなったら、待ちを終え、一度だけ知らせる。会話には、送れると確かめてある参照だけを渡す
+#[test]
+fn acz_50_a_question_lost_in_a_restore_is_waited_for_no_longer() {
+    let known = |value: &str| Some(value.to_owned());
+    for (value, told_before, want) in [
+        (known(OPEN), false, ["1", "awaited_lost"]),
+        (
+            known(r#"{"all":"allow","except":{"claude":"deny"}}"#),
+            false,
+            ["0", "awaited_lost"],
+        ),
+        (None, false, ["0", "awaited_lost"]),
+        // 届けた答えも一緒に消えた。会話には、一つにまとめる
+        (known(OPEN), true, ["1", "awaited_lost ruling_vanished"]),
+    ] {
+        let mut says = restored(&[]);
+        says["show"] = data(json!({ "items": [{ "ref": Q, "status": "not_found" }] }));
+        let world = World::that_read(&says, &json!({}), false);
+        world.read_from("wmh");
+        world.waits(0, Q);
+        if let Some(value) = &value {
+            world.sql(&format!(
+                "INSERT INTO given_items (thread_id, turn, position, how, ref, source_ai, source_checked_at, enforced_ai)
+                 VALUES ('{}', 1, 9, 'opened', '{Q}', '{OPEN}', '2030-01-01T00:00:00.000Z', '{value}')",
+                ulid(world.who[0])
+            ));
+        }
+        if told_before {
+            world.told(0, Q, 5);
+        }
+        for _ in 0..2 {
+            assert_eq!(world.feed(Product::Wmh).read(), Round::Done);
+            assert_eq!(world.arrived()[0], want[0], "{value:?}");
+            let kinds = "SELECT group_concat(kind, ' ') FROM (SELECT * FROM notifications WHERE kind <> 'cannot_start' ORDER BY kind)";
+            assert_eq!(world.one(kinds), want[1], "{value:?}");
+            assert_eq!(world.one(OPEN_WAITS), "0", "また催促する");
+            world.sql("UPDATE feed_positions SET position = 'g:0' WHERE purpose = 'inputs'");
+        }
+    }
+}
+
+/// 終わっていない依頼のTaskは、今の報告をたどる。記録が一つもなくても、頼んだ会話に届く。閉じた依頼と、読めないTaskは、たどらない
+#[test]
+fn a_report_of_an_open_request_is_found_after_a_restore() {
+    let report = json!({ "ref": R, "status": "ok", "title": "報告", "state": "accepted", "ai": { "all": "allow" },
+        "detail": { "executor": OTHER, "requester": USER, "source": null, "task": format!("{TASK}@2") } });
+    let task = |report: &Value| {
+        let detail = json!({ "report_in_review": null, "acceptance": { "report": report } });
+        data(
+            json!({ "items": [{ "ref": TASK, "status": "ok", "state": "done", "detail": detail }] }),
+        )
+    };
+    for (stage, shown, want) in [
+        ("open", task(&json!(R)), Some("1")),
+        ("closed", task(&json!(R)), Some("0")),
+        (
+            "open",
+            data(json!({ "items": [{ "ref": TASK, "status": "withheld" }] })),
+            Some("0"),
+        ),
+        ("open", refuse("busy"), None),
+    ] {
+        let mut says = restored(&[]);
+        says[format!("show {TASK}")] = shown;
+        says[format!("show {R}")] = data(json!({ "items": [report] }));
+        says[format!("history {R}")] = history(&[event(
+            "acceptance",
+            5,
+            json!("pending"),
+            json!("accepted"),
+            Value::Null,
+        )]);
+        let world = World::new(&says, &json!({}));
+        world.read_from("wmh");
+        world.ended(2);
+        let closed = if stage == "closed" {
+            "'result', 0, 'x', 'x'"
+        } else {
+            "NULL, 0, 'x', NULL"
+        };
+        world.sql(&format!(
+            "INSERT INTO messages (id, kind, from_thread, from_turn, reply_thread, to_thread, body, task_ref, task_version, stage,
+                     ending, written_reads, created_at, closed_at)
+                 VALUES (printf('%026d', 1), 'request', '{1}', 1, '{1}', '{0}', '依頼', '{TASK}', 2, '{stage}', {closed})",
+            ulid(world.who[1]), ulid(world.who[2])
+        ));
+        let end = world.feed(Product::Wmh).read();
+        match want {
+            Some(count) => assert_eq!((end, &*world.arrived()[2]), (Round::Done, count), "{stage}"),
+            None => assert_eq!((end, &*world.one(POSITION)), (Round::Again, "wmhg:0")),
+        }
+    }
+}
+
+/// 変更案の判断は、版ごとにある。前の版で届けた判断を、消えたと取り違えない
+#[test]
+fn a_ruling_on_an_older_version_is_not_taken_as_lost() {
+    let show = |version: u64, decisions: Value| {
+        data(
+            json!({ "ref": format!("{P}@{version}"), "state": "returned", "version": version, "title": "架空の案",
+            "authors": [ME], "decisions": decisions, "ai": { "all": "allow" } }),
+        )
+    };
+    let decision = |number| json!({ "result": "returned", "op": op(number), "recorded_by": USER, "reason": "例が足りない" });
+    let mut says = restored(&[]);
+    says[format!("proposal show {P}")] = show(3, json!([decision(7)]));
+    says[format!("proposal show {P}@1")] = show(1, json!([decision(5)]));
+    says[format!("proposal show {P}@2")] = show(2, json!([decision(6)]));
+    let world = World::new(&json!({}), &says);
+    world.read_from("kbp");
+    world.waits(0, P);
+    for number in [5, 7] {
+        world.told(0, P, number);
+    }
+    assert_eq!(world.feed(Product::Kbp).read(), Round::Done);
+    assert_eq!((&*world.arrived()[0], &*world.one(NOTICES)), ("1", ""));
+}
+
+/// どこにも送れない対象の判断は、操作ごとに一度、待っていた会話を持つ利用者にだけ、参照だけを示す。会話には何も届けず、催促も
+/// しない。また送れるようになったら、届ける。待つ会話がなければ、示さない
+#[test]
+fn acz_23_a_ruling_nobody_may_read_is_told_only_to_the_person() {
+    let withheld = data(json!({ "items": [{ "ref": Q, "status": "withheld" }] }));
+    let says = json!({ "show": withheld, "history": refuse("withheld"),
+        "changes": page("g:5", &[change(Q, "answer", 4, Value::Null), change(Q, "state", 5, Value::Null)], 0) });
+    let world = World::new(&says, &json!({}));
+    world.read_from("wmh");
+    assert_eq!(world.feed(Product::Wmh).read(), Round::Done);
+    assert_eq!(world.one(NOTICES), "", "だれも待っていない");
+    world.waits(0, Q);
+    for _ in 0..2 {
+        assert_eq!(world.feed(Product::Wmh).read(), Round::Done);
+        assert_eq!(world.arrived()[0], "0");
+        assert_eq!(
+            world.one(NOTICES),
+            format!("ruling_hidden {Q} ruling_hidden {Q}")
+        );
+        assert_eq!(world.one(OPEN_WAITS), "1");
+    }
+    assert_eq!(
+        world.one("SELECT group_concat(DISTINCT body) FROM notifications"),
+        json!({ "ref": Q }).to_string()
+    );
+    let mut says = concluded(ME, Value::Null);
+    says["changes"] = page("g:9", &[change(Q, "visibility", 8, Value::Null)], 0);
+    world.wmh(&says);
+    assert_eq!(world.feed(Product::Wmh).read(), Round::Done);
+    assert_eq!(world.arrived()[0], "1");
+}
+
 /// どこにも送れなくなった対象は、利用者にだけ一度示し、記録を残して先へ進む。また送れるようになったら、届けていない判断を届ける
 #[test]
 fn a_target_nobody_may_read_is_kept_until_it_can_be_read() {
@@ -1048,6 +1331,23 @@ fn acz_22_a_restored_product_does_not_loosen_what_acz_knows() {
     assert_eq!(world.caught(Product::Wmh), (false, true));
     assert_eq!(world.one(READ), "kbp前:11 wmh新:71");
     assert_eq!(world.one(VALUES), "allow deny allow");
+}
+
+/// 相手が控えから戻って、前に開けた参照が開けなくなったら、最後に覚えた題と日時を添えて、利用者に一度示す
+#[test]
+fn what_a_restored_product_lost_is_told_with_its_last_title() {
+    let doc = format!("{DOC}@1#line=1-2");
+    let wmh = json!({ "changes --after 前:1": refuse("resync"), "changes": page("新:7", &[], 0),
+        "resolve": answers(&[(&doc, "not_found"), (DOC2, "open")]) });
+    let world = World::that_read(&wmh, &Value::Null, false);
+    world.sql(&format!(
+        "UPDATE given_items SET title = '架空の題' WHERE ref = '{doc}'"
+    ));
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    let told = "SELECT group_concat(kind || (body ->> 'items')) FROM notifications";
+    let want = json!([{ "at": "2030-01-01T00:00:00.000Z", "ref": doc, "title": "架空の題" }]);
+    assert_eq!(world.one(told), format!("outside_lost{want}"));
 }
 
 /// 相手で消された対象は、写しを消し、渡したTurnを利用者に示す。実体が失われただけなら、写しは残す。渡していないものは示さない

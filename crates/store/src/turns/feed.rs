@@ -17,9 +17,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::names::{id, number};
 use super::read::rows;
 use super::with::{self, Checked, Content, Notice, With};
-use super::{Ask, Mismatch, TurnError, actors, port};
+use super::{Ask, Mismatch, TurnError, actors, port, spellings};
 use crate::db::{Reader, WriteTx, Writer};
-use crate::{StoreError, Ulid};
+use crate::{AiValue, StoreError, Ulid};
 
 /// `feed_positions` の、入力にする読み方
 const INPUTS: &str = "inputs";
@@ -60,6 +60,25 @@ pub struct Arrival {
     pub value: Checked,
 }
 
+/// 待っていた対象が、なくなっていた。まだ待っている記録があるときだけ、待ちを終え、一緒に知らせる
+#[derive(Debug, Clone)]
+pub struct Gone {
+    pub target: Target,
+    pub who: ThreadId,
+    /// 会話に渡す文。送れると確かめられなければ `None`
+    pub say: Option<(String, Checked)>,
+    pub notice: Notice,
+}
+
+/// 相手が控えから戻ったときに、読み直すもの
+#[derive(Debug, Clone, Default)]
+pub struct ToReread {
+    /// 待っている対象と、届けたことのある対象
+    pub targets: BTreeSet<Target>,
+    /// 終わっていない依頼のTask。版を付けない参照
+    pub tasks: BTreeSet<String>,
+}
+
 /// 一度に保存するもの
 #[derive(Debug, Clone, Default)]
 pub struct FeedSave {
@@ -68,6 +87,7 @@ pub struct FeedSave {
     pub seats: Vec<Attachment>,
     pub waits: Vec<Wait>,
     pub arrivals: Vec<Arrival>,
+    pub gone: Vec<Gone>,
     /// 届ける会話がないので、利用者にだけ示すもの
     pub user_only: Vec<(DeliveredKey, Notice)>,
     pub notices: Vec<Notice>,
@@ -207,6 +227,39 @@ impl Reader {
         Ok(find.query_row([], |row| row.get(0))?)
     }
 
+    /// 相手が控えから戻ったときに、読み直すもの。変化では知らされないので、記録から集める
+    pub fn to_reread(&self, product: &str) -> Result<ToReread, TurnError> {
+        let sql = "SELECT target_ref FROM awaited WHERE ended_at IS NULL AND target_ref GLOB ?1
+                   UNION SELECT target_ref FROM delivered WHERE target_ref GLOB ?1
+                   UNION SELECT task_ref FROM messages
+                       WHERE kind = 'request' AND stage <> 'closed' AND task_ref GLOB ?1";
+        let all = format!("{}:*", known(product)?);
+        let all: Vec<String> = rows(&self.conn, sql, [all], |row| row.get(0))?;
+        let mut found = ToReread::default();
+        for one in all {
+            match target_of(&one) {
+                Some(target) => drop(found.targets.insert(target)),
+                None => found.tasks.extend(
+                    one.split('@')
+                        .next()
+                        .map(str::to_owned)
+                        .filter(|_| one.starts_with("wmh:task/")),
+                ),
+            }
+        }
+        Ok(found)
+    }
+
+    /// 対象の、最後に確かめた値。渡したものと届いたもののうち、いちばん厳しいもの。一度も確かめていなければ `None`
+    pub fn last_value(&self, target: Target) -> Result<Option<AiValue>, TurnError> {
+        let sql = "WITH own AS (SELECT value FROM json_each(?1))
+                   SELECT enforced_ai FROM given_items WHERE how <> 'omitted' AND ref IN own AND enforced_ai NOTNULL
+                   UNION SELECT enforced_ai FROM turn_inputs WHERE origin_ref IN own AND enforced_ai NOTNULL";
+        let own = spellings(&self.conn, &target_ref(target))?;
+        let all: Vec<AiValue> = rows(&self.conn, sql, [own], |row| row.get(0))?;
+        Ok(all.into_iter().reduce(|a, b| a.strictest(&b)))
+    }
+
     pub fn listening(&self, targets: &BTreeSet<Target>) -> Result<Listening, TurnError> {
         let mut found = Listening {
             seats: seats(&self.conn)?,
@@ -323,6 +376,36 @@ fn deliver(tx: &WriteTx<'_>, key: &DeliveredKey, now: &str) -> Result<bool, Turn
     Ok(true)
 }
 
+/// 会話の、次に送る待ちのTurnに入れる
+fn arrive(
+    tx: &mut WriteTx<'_>,
+    to: ThreadId,
+    target: Target,
+    body: &str,
+    value: &Checked,
+) -> Result<(), TurnError> {
+    let with = With {
+        input: Some(Content {
+            body: Some(body.into()),
+            origin: Some(target_ref(target)),
+            value: value.clone(),
+            ..Content::default()
+        }),
+        ..With::default()
+    };
+    let source = match target {
+        Target::Proposal(_) => Source::Kbp,
+        _ => Source::Wmh,
+    };
+    let arrive = |fresh: &mut port::Fresh<'_, '_>| {
+        let input = fresh.input(source);
+        let duplicate = false;
+        Ask::Op(to, Op::Arrive { input, duplicate })
+    };
+    port::run(tx, arrive, &with)?;
+    Ok(())
+}
+
 impl Writer {
     /// Turnが `product` に出したものを尋ね終えた。印と、待っている対象を、一緒に残す
     pub fn asked_outside(
@@ -359,27 +442,22 @@ impl Writer {
             let now = tx.now();
             let mut told = BTreeSet::new();
             for one in &save.arrivals {
-                let with = With {
-                    input: Some(Content {
-                        body: Some(one.body.clone()),
-                        origin: Some(target_ref(one.key.target)),
-                        value: one.value.clone(),
-                        ..Content::default()
-                    }),
-                    ..With::default()
-                };
-                let source = match one.key.target {
-                    Target::Proposal(_) => Source::Kbp,
-                    _ => Source::Wmh,
-                };
-                let arrive = |fresh: &mut port::Fresh<'_, '_>| {
-                    let input = fresh.input(source);
-                    let duplicate = false;
-                    Ask::Op(one.to, Op::Arrive { input, duplicate })
-                };
                 if deliver(tx, &one.key, &now)? {
-                    port::run(tx, arrive, &with)?;
+                    arrive(tx, one.to, one.key.target, &one.body, &one.value)?;
                     told.insert(one.to);
+                }
+            }
+            for one in &save.gone {
+                let sql = "UPDATE awaited SET ended_at = ?3
+                           WHERE (thread_id, target_ref) = (?1, ?2) AND ended_at IS NULL";
+                let ended = params![id(one.who.0), target_ref(one.target), now];
+                if tx.conn().execute(sql, ended)? == 0 {
+                    continue;
+                }
+                with::notify(tx, &one.notice)?;
+                if let Some((body, value)) = &one.say {
+                    arrive(tx, one.who, one.target, body, value)?;
+                    told.insert(one.who);
                 }
             }
             for (key, notice) in &save.user_only {

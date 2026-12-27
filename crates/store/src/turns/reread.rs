@@ -145,6 +145,14 @@ impl Reader {
 }
 
 impl Reader {
+    /// 渡したか開いたものの、最後に覚えた題。利用者に示すときだけに使う
+    pub fn last_title(&self, reference: &str) -> Result<Option<String>, TurnError> {
+        let sql = "SELECT title FROM given_items WHERE ref = ?1 AND title NOTNULL
+                   ORDER BY source_checked_at DESC LIMIT 1";
+        let mut find = self.conn.prepare_cached(sql)?;
+        Ok(find.query_row([reference], |row| row.get(0)).optional()?)
+    }
+
     /// 控えから戻した後に、確かめ直せていない参照
     pub fn unsure_refs(&self, product: &str) -> Result<Vec<String>, TurnError> {
         let sql = "SELECT ref FROM unsure_refs WHERE product = ?1 ORDER BY ref";

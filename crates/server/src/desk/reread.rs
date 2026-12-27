@@ -225,7 +225,7 @@ impl Reopener {
         for (origin, answer) in answers {
             match answer {
                 Heard::Value(value) => values.push((origin.reference, value)),
-                Heard::Gone => gone.push(origin.checked_at),
+                Heard::Gone => gone.push(origin),
                 // 控えから戻した後だけ、持つ会話を止めて、先へ進む。ふだんは、位置を進めずに取り直す
                 Heard::Later if !state.done => later.push(origin.reference),
                 Heard::Later => unheard |= !unsure.contains(&origin.reference),
@@ -238,10 +238,26 @@ impl Reopener {
             return Ok(so_far(tightened));
         }
         let mut notices = vec![];
+        // 前に確かめられたものだけ。初めから扱えない参照は、失われたのではない
+        let lost = gone.iter().filter(|one| one.checked_at.is_some());
+        let lost: Vec<&OutsideOrigin> = lost.filter(|_| restored).collect();
+        if !lost.is_empty() {
+            let shown = lost.iter().take(SHOWN).map(|one| {
+                let title = reader.last_title(&one.reference)?;
+                Ok(json!({ "ref": one.reference, "title": title, "at": one.checked_at }))
+            });
+            let shown = shown.collect::<Result<Vec<_>, TurnError>>()?;
+            let body = json!({ "product": name, "count": lost.len(), "items": shown });
+            let once = format!(
+                "outside_lost:{name}:{}",
+                position.as_deref().unwrap_or_default()
+            );
+            notices.push(notice("outside_lost", body, once));
+        }
         if !state.done && !gone.is_empty() {
             // 控えの前に確かめた値を、使い続ける
             let count = gone.len();
-            let oldest = gone.into_iter().flatten().min();
+            let oldest = gone.iter().filter_map(|one| one.checked_at.as_ref()).min();
             let body = json!({ "product": name, "count": count, "oldest": oldest });
             let once = format!("values_unconfirmed:{}:{name}", reader.generation()?);
             notices.push(notice("values_unconfirmed", body, once));

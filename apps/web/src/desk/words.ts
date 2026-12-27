@@ -49,7 +49,7 @@ export const noticeWords = closed({
   round_trip: "往復が上限に達した", cycle: "依頼が、輪になって待っている", restored: "控えから戻した",
   provider_switched: "利用上限で、プロバイダを替えた", provider_not_switched: "利用上限の後、プロバイダを替えなかった",
   actor_refused: "担当の登録を断られた", actor_free: "担当を登録できた",
-  task_unchecked: "WMHのTaskを確かめ直せない", ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "待っている答えは、会話に届かない",
+  task_unchecked: "WMHのTaskを確かめ直せない", ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "待っている答えは、会話に届かない", ruling_hidden: "WMHかKBPで決まったことがあるが、会話には届けられない", ruling_vanished: "会話に届けた判断が、記録に残っていない", awaited_lost: "会話が待っていたものが、なくなっている", outside_lost: "前に開けた資料や知識が、失われた可能性がある",
   restored_unread: "控えから戻した後の確かめが終わるまで、会話を止めている", restored_unsure: "控えから戻した後に、確かめ直せないものがあるので、この会話を止めている", values_unconfirmed: "控えから戻した後に、確かめ直せない値がある",
   source_redacted: "渡したものが、WMHかKBPで消された", source_lost: "渡したものの実体が失われた",
   backup_failed: "今日の控えを作れなかった", backup_unusable: "使えない控えがある（自動では消さない）", backup_broken: "壊れて移したDBが残っている（自動では消さない）",
@@ -87,6 +87,17 @@ export function noticeText(kind: string, body: unknown): string | null {
       return `${text("title") ? `「${text("title")}」` : "題は取得できない"}${text("ref") ? `（${text("ref")}）` : ""}`;
     case "awaited_hidden":
       return "会話が答えを待っているものは、どのプロバイダにも送れない。答えが出ても、会話には届かない。";
+    case "ruling_hidden":
+      return `${text("ref") ?? ""}。どのプロバイダにも送れないので、会話には渡さない。中身は、WMHかKBPで見る。送れるようにすると、届く。`;
+    case "ruling_vanished":
+      return `${text("ref") ?? ""}。${PRODUCT(text("product"))}を控えから戻したため、残っていない。要るなら、もう一度決める。`;
+    case "awaited_lost":
+      return `${text("ref") ?? ""}。控えから戻したときに、失われた可能性がある。待つのをやめたので、要るなら、出し直す。`;
+    case "outside_lost": {
+      const items: { ref?: string; title?: string | null; at?: string }[] = Array.isArray(of.items) ? of.items : [];
+      const shown = items.map((one) => `${one.title ? `「${one.title}」` : ""}${one.ref ?? ""}${one.at ? `（${time(one.at)}に確かめた）` : ""}`);
+      return `${PRODUCT(text("product"))}を控えから戻した後、${of.count ?? ""}件を開けない：${shown.join("、")}。`;
+    }
     case "value_file_unread":
       return "会話で何を開いたかが分からないので、今のプロバイダのほかには送れない。";
     case "turn_ended":
