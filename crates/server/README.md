@@ -16,6 +16,7 @@
 | `http.rs` | 入口の検査、誰が呼んだか、断る答えの形 |
 | `open.rs` | 画面を開く人の確かめ（リンク、番号、ブラウザの鍵）、札 |
 | `redact.rs` | 秘密を消す、端末の口。答えは `acz-cli` の `redact` が作る |
+| `erasures.rs` | 同じ文字列を、3製品で探す |
 | `data.rs` | 控えと書き出しの、端末の口。答えは `acz-cli` の `backup` が作る |
 | `daily.rs` | 日ごとの控えと掃除。その日の最初のTurnの前にすることは、ここ |
 | `changes.rs` | 変わったことの知らせ（WebSocket） |
@@ -141,6 +142,7 @@
 | `POST /api/v1/decisions` | `what`、`ref`、`expect`、`input` | 判断を送る。結果を10秒まで待ち、下の行を返す。まだ分からなければ `state` は `pending` で、裏で送り直す。同じ対象に `pending` のものがあれば `blocked` で断り、`detail.pending` にその行を入れる |
 | `POST /api/v1/decisions/{判断}/resend` | `expect` | 相手が控えから戻って `missing` になった判断を、同じ操作IDと同じ中身で送り直す。`expect` は、今の様子を見せた後の `rev`。下したときと違えば `conflict` で断るので、新しい判断として決め直してもらう。更新番号を渡さない判断では、書かない。返事は `POST /api/v1/decisions` と同じ |
 | `POST /api/v1/decisions/{判断}/drop` | | `missing` の判断を、もう送らないと決める（`abandoned`） |
+| `POST /api/v1/erasures/look` | `word`（消す文字列。操作IDは要らない） | 同じ文字列を、WMH、KBP、ACZで探す。何も変えず、何も残さない。製品ごとの分（`products`。消す順）、`whole`、`needs_count`、`needs`、`guards`（消すと変わる守り）、`attachments`（文章ではない添付。`found` なら、入っている）。下の「秘密を消す」 |
 | `GET /api/v1/decisions` | `open`、`limit` | 送った判断（`decisions`）。新しい順。`open` なら、終わっていないものだけ |
 | `GET /api/v1/works` | | 長くかかる仕事の様子と結果。新しい順 |
 | `GET /api/v1/allowed-addresses` | | pushの検査の作者欄で、許したメールアドレス |
@@ -175,6 +177,7 @@
 - **`state` は、どの口でも同じ。** `read`（読めた。`items` が空か、`item` が `null` なら、本当にない）、`unavailable`（取得できない。`why` を出す）、`unlinked`（つないでいない）。読めなかったとき、`items` は空ではなく `null`。空の一覧を「ない」と出してよいのは、`read` のときだけ。
 - `said` の `state` は、`said`（利用者の発言がある）、`none`（ない）、`undone`（あったが、取り消した応答。`words` は返す）、`undelivered`（送っていないか、届いたか分からない）、`lost`（会話を消したか、控えから戻して失った）、`not_found`。
 - **判断の行**は、`op`、`product`、`what`、`ref`、`state`、`code`、`message`（断られたわけ）、`trouble`（`pending` で、最後に送ったときに分からなかったわけ）、`items`（変わった対象の `ref`、`state`、`rev`）、`at`、`finished_at`。`state` は、`pending`、`done`、`conflict`（見た後に変わっていた。読み直して見せ、新しい `operation` で決め直してもらう）、`refused`、`missing`（相手が控えから戻った。`code` が `lost` なら、行われた後に消えた。`restored` なら、結果が分からないまま。今の様子を見て、送り直すか、送らないかを決めてもらう）、`abandoned`（送らないと決めた）。
+- **秘密を消す（`erasures`）**：製品ごとの分は、`product`（`wmh`、`kbp`、`acz`）、`state`（`read`、`unavailable`、`unlinked`）、`why`。`read` のときだけ、`found`（`ref`、`field`、`count`）、`count`（その製品の合計）、`pending`、`remaining`、`outside`（消去が届かない所。`together` が真なら、つないだほかの製品の中なので、一緒に消える）、`warnings`。**件数は、製品をまたいで足さない。`whole` が真のときだけ、見つからない文字列を「ほかにない」と示してよい。** `needs_count` なら短いので、件数を確かめてもらう。`needs` に `accept_unreachable` があれば、残ることの承知が要る。
 - `expect` は、画面に見せたものの `rev` をそのまま渡す。変更案の `ref` には、見せた版を付ける。
 
 | `what` | `input` |

@@ -18,6 +18,7 @@ pub mod daily;
 mod data;
 mod decisions;
 pub mod env;
+mod erasures;
 pub mod feed;
 pub mod first;
 mod folders;

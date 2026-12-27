@@ -143,7 +143,7 @@ impl Secrets {
     }
 
     /// 件数を見たうえで選んでもらうほど、短いものがあるか
-    pub(crate) fn short(&self) -> bool {
+    pub fn short(&self) -> bool {
         let digits =
             |one: &str| one.len() < SHORT_DIGITS && one.bytes().all(|b| b.is_ascii_digit());
         self.texts()
@@ -411,7 +411,7 @@ impl Secrets {
     }
 
     /// 示してよい形。場所の名前に使う
-    pub(crate) fn masked(&self, text: &str) -> String {
+    pub fn masked(&self, text: &str) -> String {
         let mut all = self.erased(text, false).into_iter();
         all.next().unwrap_or_else(|| {
             if self.edits(text, false.into()).is_empty() {
