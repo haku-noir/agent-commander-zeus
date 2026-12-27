@@ -59,8 +59,8 @@
 | `POST /api/v1/threads` | `workspace`、`profile`、`provider`、`title`、`model`、`effort`、`actor`、`actor_name` | 会話を作る。`actor` は下の「担当」。`profile` を書かなければ、使えるもののうち、いちばん古いもの。`provider` を書かなければ、Profileの値。作った後は、Profileを直しても、プロバイダは替わらない |
 | `GET /api/v1/threads/{会話}` | | 会話の行と、CLIの様子（`link`） |
 | `PATCH /api/v1/threads/{会話}` | `title`、`rev`、`generation`、`provider`、`model`、`effort` | 書いたものだけを変える。`title` には、見ていた会話の `rev` と、`state` の `generation` が要る。どちらかが今と違えば `conflict`（秘密を消すと `rev` が上がり、控えから戻すと世代が替わるので、消した文を書き戻さない）。`model` と `effort` は、この会話だけの値。`null` は、Profileの値（なければ、プロバイダの初めの値）に戻す |
-| `GET …/value` | | 会話を送ってよいプロバイダ。利用者が決めた値（`own`）と、読んだものの値も合わせたもの（`whole`） |
-| `PUT …/value` | `ai`（`{"all":"allow","except":{"codex":"deny"}}` の形） | 会話の値を決める。厳しくした分は、渡した先の会話にも伝わる。緩めても、`whole` は、読んだものの値より緩くならず、もう渡した先も緩まない |
+| `GET …/value` | | 会話を送ってよいプロバイダ。利用者が決めた値（`own`）、読んだものの値も合わせたもの（`whole`）、読んだものだけの値（`others`） |
+| `PUT …/value` | `ai`（`{"all":"allow","except":{"codex":"deny"}}` の形）、`seen`（見ていた `own`。必ず付ける） | 会話の値を決める。今の `own` が `seen` と違えば `conflict`。厳しくした分は、渡した先の会話にも伝わる。緩めても、`whole` は、読んだものの値より緩くならず、もう渡した先も緩まない |
 | `POST …/actor` | `actor`、`actor_name` | 担当なしの会話に、後から付ける。登録を断られた会話で、選び直すときにも使う |
 | `POST …/continue`、`…/replace` | `accept`、`title`、`workspace`、`profile`、`provider`、`model`、`effort`。`replace` には `actor`、`actor_name` も | 会話を止め、同じ担当か、別の担当で、新しい会話が続ける。CLIの終わりを待つので、25秒ほど返らないことがある |
 | `GET /api/v1/actors` | `profile` | 今は使われていない担当（`actors`。最後に使ったものが先）と、新しい担当の初めの名前（`name`） |

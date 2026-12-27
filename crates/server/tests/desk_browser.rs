@@ -697,7 +697,8 @@ fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
     closed(&mut edge);
     // 送れないプロバイダは、選ぶ所に出さない
     let thread = house.one("SELECT id FROM threads");
-    let body = json!({ "operation": new_operation(), "ai": { "all": "allow", "except": { "codex": "deny" } } });
+    let body = json!({ "operation": new_operation(), "ai": { "all": "allow", "except": { "codex": "deny" } },
+                       "seen": { "all": "allow" } });
     let told = house.change("PUT", &format!("/api/v1/threads/{thread}/value"), &body);
     assert_eq!(told.status, 200, "{told:?}");
 
@@ -734,7 +735,8 @@ fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
 
     // 前の会話の方が厳しくなっていれば、続きの会話を同じだけ厳しくしてから送る
     let strict = json!({ "all": "allow", "except": { "codex": "deny", "agy": "deny" } });
-    let body = json!({ "operation": new_operation(), "ai": strict });
+    let seen = json!({ "all": "allow", "except": { "codex": "deny" } });
+    let body = json!({ "operation": new_operation(), "ai": strict, "seen": seen });
     let told = house.change("PUT", &format!("/api/v1/threads/{thread}/value"), &body);
     assert_eq!(told.status, 200, "{told:?}");
     edge.press("残った入力 1件を、続きの会話に送る…");
@@ -810,5 +812,66 @@ fn a_permission_says_what_it_does_and_is_not_passed_by_accident() {
     edge.see("今、決めることはありません。");
     edge.press("会話");
     edge.see("終わり");
+    assert_clean(&house, &edge);
+}
+
+/// ACZ-27：送ってよい先は、何がどこへ送れるようになるかを出してから緩める。前に見た値のままでは、変えない
+#[test]
+fn acz_27_who_may_read_a_talk_is_changed_on_the_screen() {
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let script = kind.begin(Script::new().with(launch(1)));
+    let mut house = House::with(kind, &script.with(text("返答")).then("complete"), "");
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("題のない会話");
+    say(&mut edge, "一番");
+    edge.see("返答");
+    house.settle();
+    let own = "SELECT ai FROM threads";
+    let open = house.one(own);
+    let codex = "document.querySelectorAll('dialog input[type=checkbox]')[1]";
+
+    edge.press("送ってよい先を変える…");
+    asked(&mut edge);
+    edge.wait("document.querySelector('dialog button.main').disabled");
+    click(&mut edge, codex);
+    edge.see("厳しくすると");
+    edge.miss("送れるようになります");
+    edge.press("やめる");
+    closed(&mut edge);
+    assert_eq!(house.one(own), open);
+    edge.press("送ってよい先を変える…");
+    click(&mut edge, codex);
+    edge.press("厳しくして変える");
+    closed(&mut edge);
+    let strict = house.one(own);
+    assert!(strict.contains("codex"), "{strict}");
+
+    // 緩める前に、何がどこへ送れるようになるかを出す
+    edge.press("送ってよい先を変える…");
+    click(&mut edge, codex);
+    edge.see("この会話の中身（応答1件と、待っている入力0件）が、次の応答からCodexにも送れるようになります");
+    // 開いている間に、ほかで変わった
+    let thread = house.one("SELECT id FROM threads");
+    let both = json!({ "all": "allow", "except": { "codex": "deny", "agy": "deny" } });
+    let seen = json!({ "all": "allow", "except": { "codex": "deny" } });
+    let body = json!({ "operation": new_operation(), "ai": both, "seen": seen });
+    let told = house.change("PUT", &format!("/api/v1/threads/{thread}/value"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    let both = house.one(own);
+    edge.press("緩めて変える");
+    edge.see("読み直す");
+    assert_eq!(house.one(own), both);
+    edge.press("読み直す");
+    click(&mut edge, codex);
+    edge.press("緩めて変える");
+    closed(&mut edge);
+    let left = house.one(own);
+    assert!(left.contains("agy") && !left.contains("codex"), "{left}");
     assert_clean(&house, &edge);
 }

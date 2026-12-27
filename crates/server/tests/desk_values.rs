@@ -52,10 +52,11 @@ fn a_person_changes_who_may_read_a_talk() {
 
     let set = |ai: Value| {
         let operation = new_operation();
+        let seen = house.get(&house.thread("value"))["own"].clone();
         let told = house.change(
             "PUT",
             &house.thread("value"),
-            &json!({ "operation": operation, "ai": ai }),
+            &json!({ "operation": operation, "ai": ai, "seen": seen }),
         );
         assert_eq!(told.status, 200, "{told:?}");
         operation
@@ -76,8 +77,17 @@ fn a_person_changes_who_may_read_a_talk() {
     );
     assert_eq!(
         house.get(&house.thread("value")),
-        json!({ "own": strict, "whole": strict })
+        json!({ "own": strict, "whole": strict, "others": { "all": "allow" } })
     );
+    // 見ていた値を付けなければ、変えない。前に見た値のままなら、ほかで厳しくした分を緩めない
+    let open = json!({ "all": "allow" });
+    let blind = json!({ "operation": new_operation(), "ai": open });
+    let stale = json!({ "operation": new_operation(), "ai": open, "seen": open });
+    for (body, status) in [(blind, 400), (stale, 409)] {
+        let told = house.change("PUT", &house.thread("value"), &body);
+        assert_eq!(told.status, status, "{told:?}");
+    }
+    assert_eq!(house.get(&house.thread("value"))["own"], strict);
 
     let operation = set(json!({ "all": "allow" }));
     assert_eq!(status(), "ok");
@@ -93,7 +103,8 @@ fn a_person_changes_who_may_read_a_talk() {
         (&json!(user), &json!(operation))
     );
     // 形の違う値は、断る
-    let wrong = json!({ "operation": new_operation(), "ai": { "all": "maybe" } });
+    let wrong = json!({ "operation": new_operation(), "ai": { "all": "maybe" },
+                        "seen": { "all": "allow" } });
     assert_eq!(
         house.change("PUT", &house.thread("value"), &wrong).status,
         400

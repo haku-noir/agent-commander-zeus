@@ -31,6 +31,8 @@ async fn show(screen: Screen, Path(thread): Path<String>) -> Result<Json<ThreadV
 struct Ask {
     operation: String,
     ai: AiValue,
+    /// 画面が見ていた、利用者の値。今の値と違えば `conflict`
+    seen: AiValue,
 }
 
 async fn set(
@@ -42,14 +44,17 @@ async fn set(
     let id = number(&ask.operation, "操作")?;
     let caller = screen.caller();
     let work = move || {
-        let input = json!({ "thread": thread, "ai": ask.ai.to_string() });
+        let input =
+            json!({ "thread": thread, "ai": ask.ai.to_string(), "seen": ask.seen.to_string() });
         let operation = Operation {
             id,
             name: "value",
             caller: &caller,
             input: &input,
         };
-        let set = |writer: &mut Writer| writer.set_thread_value(&operation, who, &ask.ai);
+        let set = |writer: &mut Writer| {
+            writer.set_thread_value(&operation, who, &ask.ai, Some(&ask.seen))
+        };
         let done = settled(screen.desk.talks.ask(|runner| runner.save(set)))?;
         screen.desk.changes.thread(who);
         Ok(Json(done.into()))

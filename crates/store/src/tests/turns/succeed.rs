@@ -831,7 +831,9 @@ fn acz_23_the_talk_that_goes_on_keeps_where_the_former_one_may_be_sent() {
     let place = half_done();
     let mut writer = place.open().unwrap();
     let value: AiValue = NO_CODEX.parse().unwrap();
-    writer.set_thread_value(&asked(800), A, &value).unwrap();
+    writer
+        .set_thread_value(&asked(800), A, &value, None)
+        .unwrap();
     let to_codex = Succeeding {
         provider: Some("codex".into()),
         ..ask(true, None)
@@ -850,7 +852,9 @@ fn acz_23_the_talk_that_goes_on_keeps_where_the_former_one_may_be_sent() {
     assert_eq!(ai(new), value);
     // 後から前の会話を厳しくしても、続きの会話の値は変えない
     let closed: AiValue = r#"{"all":"deny"}"#.parse().unwrap();
-    writer.set_thread_value(&asked(801), A, &closed).unwrap();
+    writer
+        .set_thread_value(&asked(801), A, &closed, None)
+        .unwrap();
     assert_eq!(ai(new), value);
 
     // 起動した会話の続きを、起動した側が頼むときも同じ
@@ -861,7 +865,7 @@ fn acz_23_the_talk_that_goes_on_keeps_where_the_former_one_may_be_sent() {
         INSERT INTO thread_holds (thread_id, reason, at) VALUES (printf('%026d', 5), 'stopped', 'x')";
     place.raw(kid);
     writer
-        .set_thread_value(&asked(802), ThreadId(5), &value)
+        .set_thread_value(&asked(802), ThreadId(5), &value, None)
         .unwrap();
     answering(&mut writer, new);
     let of_kid = Succeeding {

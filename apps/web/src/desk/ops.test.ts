@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { deniedFor, leftWords, ranges, staying, tighten } from "./ops.ts";
+import { deniedFor, leftWords, ranges, staying, tighten, withDenied } from "./ops.ts";
 import type { Input, Turn } from "./types.ts";
 
 test("番号は、続くものをまとめる", () => {
@@ -46,4 +46,13 @@ test("続きの会話が緩いときだけ、両方を満たす値を作る", ()
   const onlyClaude = { all: "deny", except: { claude: "allow" } } as const;
   assert.deepEqual(tighten(open, onlyClaude), onlyClaude);
   assert.deepEqual(tighten(noCodex, onlyClaude), { all: "deny", except: { claude: "allow" } });
+});
+
+test("印を変えても、一括の値は変えず、例外だけを変える", () => {
+  const providers = ["claude", "codex", "agy"];
+  assert.deepEqual(withDenied({ all: "allow" }, providers, ["codex"]), { all: "allow", except: { codex: "deny" } });
+  assert.deepEqual(withDenied({ all: "allow", except: { codex: "deny" } }, providers, []), { all: "allow" });
+  // 一覧にないプロバイダの例外と、一括の値は、そのまま
+  assert.deepEqual(withDenied({ all: "deny", except: { other: "allow" } }, providers, ["codex", "agy"]),
+    { all: "deny", except: { other: "allow", claude: "allow" } });
 });

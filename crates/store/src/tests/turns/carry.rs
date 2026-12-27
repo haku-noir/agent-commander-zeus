@@ -58,7 +58,7 @@ fn say_with(writer: &mut Writer, who: ThreadId, body: &str, file: Ulid) {
 fn value(writer: &mut Writer, number: u128, who: ThreadId, value: &str) {
     let value: AiValue = value.parse().unwrap();
     writer
-        .set_thread_value(&asked(number), who, &value)
+        .set_thread_value(&asked(number), who, &value, None)
         .unwrap();
 }
 

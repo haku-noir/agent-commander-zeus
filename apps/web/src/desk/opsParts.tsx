@@ -8,7 +8,7 @@ import "./ops.css";
 
 /** 開いている操作の窓。欄や応答が描き直されても、幅が変わっても残るように、画面の枠の側で持つ */
 export type Asked = { thread: string } & (
-  | { what: "continue" | "replace" | "archive" | "close" }
+  | { what: "continue" | "replace" | "archive" | "close" | "value" }
   /** `made` は、担当を移した直後。`next` は、移した先（知らせが届く前にも分かるように渡す） */
   | { what: "carry" | "made"; next?: string }
   | { what: "rewind" | "fork"; turn: number }
