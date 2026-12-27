@@ -72,6 +72,7 @@ pub(crate) fn open_thread(conn: &rusqlite::Connection, me: &str) -> Result<(), C
     }
 }
 
+pub(crate) use actors::linked;
 pub use actors::{
     ACTOR_NAME, ActorRefusal, ActorRow, ActorWish, Choosing, Registered, RegisteringRow,
     Registration, is_actor,

@@ -286,7 +286,7 @@ pub(super) fn user_actor(conn: &Connection) -> Result<Option<String>, TurnError>
     actor_setting(conn, USER)
 }
 
-pub(super) fn linked(conn: &Connection) -> Result<Vec<String>, TurnError> {
+pub(crate) fn linked(conn: &Connection) -> Result<Vec<String>, TurnError> {
     let value = screen::setting(conn, LINKED)?;
     let value = value.map(|value| serde_json::from_str(&value));
     Ok(value
