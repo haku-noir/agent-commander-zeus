@@ -626,6 +626,11 @@ fn acz_10_a_talk_is_rewound_forked_and_archived_on_the_screen() {
     edge.press("この会話を保管する…");
     asked(&mut edge);
     edge.see("戻す操作はありません");
+    // 幅が変わって右の欄が消えても、窓は残る
+    edge.width(390);
+    edge.wait("!document.querySelector('.side')?.checkVisibility()");
+    edge.wait("document.querySelector('dialog[open]')?.checkVisibility()");
+    edge.width(1280);
     edge.press("やめる");
     closed(&mut edge);
     let archived = "SELECT count(*) FROM threads WHERE archived_at IS NOT NULL";
@@ -698,7 +703,7 @@ fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
 
     edge.press("担当を替える…");
     asked(&mut edge);
-    edge.see("別の担当の新しい会話が続けます");
+    edge.see("別の担当が、新しい会話で続けます");
     edge.see("Codexは、この会話を送れない設定なので、選べません");
     edge.wait("JSON.stringify([...document.querySelector('dialog select[aria-label=\"プロバイダ\"]').options].map((one) => one.value)) === '[\"claude\",\"agy\"]'");
     edge.wait("document.querySelector('dialog .op-quote')?.textContent === '次の依頼'");
@@ -708,15 +713,40 @@ fn acz_23_a_talk_is_handed_to_another_actor_on_the_screen() {
     edge.press("担当を替える…");
     edge.fill("担当の名前", "後の担当");
     edge.press("止めて、担当を替える");
+    // 移した直後に、残った入力を送るかを聞く。初めの焦点は、送らない方
     edge.see("続きの会話を作りました");
-    edge.see("入力が1件残っています");
+    edge.see("まだ送っていない入力が1件残っています");
     edge.wait("document.querySelector('dialog .op-quote')?.textContent === '次の依頼'");
+    edge.wait("document.activeElement.textContent === '前の会話に残す'");
     house.until("SELECT count(*) FROM threads", "2");
-    edge.press("前の会話に戻る");
+    edge.press("前の会話に残す");
     closed(&mut edge);
     edge.see("この会話の続きは");
-    edge.see("残った入力 1件は、続きの会話には届きません");
-    edge.press("続きの会話を開く");
-    edge.miss("この会話の続きは");
+    edge.see("残った入力 1件は、まだ続きの会話に送っていません");
+
+    // 前の会話で再開すると、残った入力はこの会話で送られる。先に示す
+    edge.press("再開する");
+    asked(&mut edge);
+    edge.see("残った利用者の入力1件が、この会話（担当なし）で送られます");
+    edge.press("やめる");
+    closed(&mut edge);
     assert_eq!(house.arrivals("次の依頼"), 0);
+
+    // 前の会話の方が厳しくなっていれば、続きの会話を同じだけ厳しくしてから送る
+    let strict = json!({ "all": "allow", "except": { "codex": "deny", "agy": "deny" } });
+    let body = json!({ "operation": new_operation(), "ai": strict });
+    let told = house.change("PUT", &format!("/api/v1/threads/{thread}/value"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    edge.press("残った入力 1件を、続きの会話に送る…");
+    asked(&mut edge);
+    edge.see("このままでは送れません");
+    edge.wait("document.querySelector('dialog button.main').disabled");
+    edge.press("続きの会話も同じだけ厳しくする");
+    edge.miss("このままでは送れません");
+    edge.press("1件を送る");
+    closed(&mut edge);
+    edge.miss("この会話の続きは");
+    edge.see("続き");
+    house.until("SELECT count(*) FROM turns WHERE state = 'waiting'", "0");
+    assert_eq!(house.arrivals("次の依頼"), 1);
 }
