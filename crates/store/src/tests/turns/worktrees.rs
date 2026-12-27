@@ -307,6 +307,25 @@ fn acz_23_unsendable_places_follow_into_the_new_one() {
     assert_eq!(s.rules(), wanted);
 }
 
+/// 写した規則の場所は、区切りを新しい作業場所にそろえる。一覧に、混ざった形で出さない
+#[cfg(windows)]
+#[test]
+fn acz_23_a_carried_place_is_written_with_one_kind_of_separator() {
+    let mut s = scene();
+    let deny = r#"{"all":"deny"}"#;
+    let path = r"Z:\Work\repo\Docs\Secret";
+    let key = acz_os_platform::workspace_path_key(path);
+    let sql = format!("INSERT INTO path_rules VALUES ('{key}', '{path}', '{deny}', 'x')");
+    s.place.raw(&sql);
+    let new = NewWorktree {
+        path: r"Z:\Work\repo-worktrees\a".into(),
+        ..s.asked("a")
+    };
+    s.begin(1, &new).unwrap();
+    let carried = format!(r"Z:\Work\repo-worktrees\a\Docs\Secret{deny}");
+    assert!(s.rules().contains(&carried), "{:?}", s.rules());
+}
+
 impl Scene {
     fn finished(&mut self, op: u128, name: &str) -> Ulid {
         let made = self.begun(op, name);

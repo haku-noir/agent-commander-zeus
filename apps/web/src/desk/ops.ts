@@ -24,6 +24,8 @@ export interface ForkShown {
 
 export interface Leaving {
   answering: boolean; letters: { id: string; kind: string; mine: boolean; peer: string }[]; unrecorded: number; inputs: string[];
+  /** 担当を「活動の終わり」にするかを、尋ねてよい */
+  retire: boolean;
 }
 
 export const LETTERS: Record<string, string> = { request: "依頼", question: "質問", notice: "連絡" };

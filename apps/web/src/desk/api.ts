@@ -7,10 +7,12 @@ export class Refused extends Error {
   readonly code: string;
   /** 先に要るものの名前 */
   readonly needs: string[];
-  constructor(code: string, message: string, needs: string[] = []) {
+  readonly detail?: unknown;
+  constructor(code: string, message: string, needs: string[] = [], detail?: unknown) {
     super(message);
     this.code = code;
     this.needs = needs;
+    this.detail = detail;
   }
 }
 
@@ -25,7 +27,7 @@ export async function ask<T>(method: string, path: string, body?: object, stop?:
   const headers: Record<string, string> = body ? { "Content-Type": "application/json" } : {};
   if (key) headers.Authorization = `Bearer ${key}`;
   let answer: Response;
-  let said: { error?: string; message?: string; needs?: string[] };
+  let said: Said;
   try {
     const late = AbortSignal.timeout(90_000);
     const signal = stop ? AbortSignal.any([late, stop]) : late;
@@ -38,11 +40,13 @@ export async function ask<T>(method: string, path: string, body?: object, stop?:
   throw unfit(answer.status, said, key);
 }
 
-function unfit(status: number, said: { error?: string; message?: string; needs?: string[] }, key: string | null): Error {
+interface Said { error?: string; message?: string; needs?: string[]; detail?: unknown }
+
+function unfit(status: number, said: Said, key: string | null): Error {
   // ほかのタブが新しい鍵を置いていれば、それは残す
   if (status === 401 && key && localStorage.getItem(KEY) === key) localStorage.removeItem(KEY);
   if (status >= 500) return new Silent(said.message ?? "サーバーの中で誤りが起きた");
-  return new Refused(said.error ?? "", said.message ?? `断られた（${said.error}）`, said.needs);
+  return new Refused(said.error ?? "", said.message ?? `断られた（${said.error}）`, said.needs, said.detail);
 }
 
 /** 中身そのものを、送るか受ける。大きいので、電話からでも終わるように長く待つ。 */

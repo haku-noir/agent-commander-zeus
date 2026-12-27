@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { Refused, change } from "./api.ts";
 import { CloseDialog } from "./Dialogs.tsx";
+import { EraseDialog } from "./Erase.tsx";
 import { open, pick, useView } from "./live.ts";
 import { ActorFields, type Seat, seated } from "./NewTalk.tsx";
 import { LETTERS, type Leaving, type Value, deniedFor, staying, tighten } from "./ops.ts";
@@ -18,7 +19,7 @@ export function TalkOps({ talk }: { talk: Talk }) {
   const { server } = useView();
   // 担当を移せるのは、まだ続きのない会話だけ
   const moves = !!server?.connected.wmh && !talk.continued_by;
-  const ask = (what: "continue" | "replace" | "archive" | "value") => () => openOp({ thread: talk.id, what });
+  const ask = (what: "continue" | "replace" | "archive" | "erase" | "value") => () => openOp({ thread: talk.id, what });
   return (
     <div className="ops">
       <button onClick={ask("value")}>送ってよい先を変える…</button>
@@ -29,6 +30,7 @@ export function TalkOps({ talk }: { talk: Talk }) {
           <button onClick={ask("archive")}>この会話を保管する…</button>
         </>
       )}
+      <button onClick={ask("erase")}>この会話を消す…</button>
     </div>
   );
 }
@@ -44,6 +46,7 @@ export function TalkDialogs({ talk }: { talk: Talk }) {
     case "continue":
     case "replace": return <SucceedDialog talk={talk} keep={asked.what === "continue"} onClose={close} />;
     case "archive": return <ArchiveDialog talk={talk} onClose={close} />;
+    case "erase": return <EraseDialog talk={talk} onClose={close} />;
     case "value": return <ValueDialog talk={talk} onClose={close} />;
     case "close": return <CloseDialog talk={talk} onClose={close} />;
     case "rewind": return <RewindDialog talk={talk} to={asked.turn} onClose={close} />;
@@ -75,16 +78,20 @@ function ArchiveDialog({ talk, onClose }: { talk: Talk; onClose: () => void }) {
   const { found, failed, reload } = useLook<Leaving>(path);
   const { busy, act, said, clear } = useOp();
   const { named, body } = useNames();
+  /** 担当を「活動の終わり」にする。初めは、残す */
+  const [chosen, setRetire] = useState(false);
+  const retire = chosen && !!found?.retire;
   const go = () => act(async () => {
-    await change("POST", path, { letters: found!.letters.map((one) => one.id), inputs: found!.inputs, unrecorded: found!.unrecorded });
+    await change("POST", path, { letters: found!.letters.map((one) => one.id), inputs: found!.inputs, unrecorded: found!.unrecorded, retire });
     onClose();
   });
   const ends = found?.letters.length ?? 0;
+  const also = [ends > 0 && `依頼と質問${ends}件`, retire && "担当"].filter(Boolean).join("と、");
   const background = backgroundWords(talk);
   return (
     <OpDialog title="この会話を保管しますか" onClose={onClose} said={said}
       more={(failed || said) && <button onClick={() => (clear(), reload())}>読み直す</button>}
-      ok={found && <button className="danger" disabled={busy || found.answering} onClick={go}>{ends ? `保管する（依頼と質問${ends}件を終わりにする）` : "保管する"}</button>}>
+      ok={found && <button className="danger" disabled={busy || found.answering} onClick={go}>{also ? `保管する（${also}を終わりにする）` : "保管する"}</button>}>
       {!found && !failed && <p className="muted">確かめています。</p>}
       {failed && <p className="said" role="status">保管できない：{failed}</p>}
       {found && (
@@ -101,6 +108,14 @@ function ArchiveDialog({ talk, onClose }: { talk: Talk; onClose: () => void }) {
             found.unrecorded > 0 && `記録先のない「決まったこと」${found.unrecorded}件は、記録されないまま残る`,
             talk.actor && `担当（${talk.actor.name ?? "名前は取得できない"}）を、この会話から外す`,
           ]} />
+          {found.retire && (
+            <fieldset className="op-part">
+              <legend>担当（{talk.actor?.name ?? "名前は取得できない"}）</legend>
+              <label><input type="radio" name="retire" checked={!chosen} onChange={() => setRetire(false)} />残す</label>
+              <label><input type="radio" name="retire" checked={chosen} onChange={() => setRetire(true)} />「活動の終わり」にする</label>
+              {chosen && <p className="bad">終わりにした担当は、ACZからは、もう選べません。WMHに断られても、会話の保管は戻らず、知らせが出ます。</p>}
+            </fieldset>
+          )}
         </>
       )}
     </OpDialog>
