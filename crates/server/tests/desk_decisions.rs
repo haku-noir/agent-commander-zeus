@@ -440,6 +440,7 @@ fn acz_29_what_was_seen_before_a_restore_is_never_decided() {
         json!("新:1 x"),
     ] {
         body["position"] = odd;
+        body["operation"] = json!(new_operation());
         assert_eq!(
             decide(&house, &body).body["error"],
             json!("invalid_input"),
