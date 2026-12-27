@@ -4,6 +4,9 @@
 //! 忘れない。見ていた更新番号も一緒に残し、送り直すときも替えない。相手が先に変わっていれば、相手が断る。
 //!
 //! 結果の分からない判断がある対象には、次の判断を受けない。先の結果しだいで、意味が変わるため。
+//!
+//! 判断には、下したときの、相手の変化の位置を付ける。送り直す前に、その位置が通じるかを確かめ、相手が控えから戻っていれば、
+//! もう送らない（[`Decided::Restored`]）。同じ更新番号が、利用者の見ていない中身を指すことがあるため。
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
@@ -15,7 +18,7 @@ use super::names::number;
 use super::read::rows;
 use super::reread::Object;
 use super::with::{self, Notice};
-use crate::db::{Reader, Writer};
+use crate::db::{Reader, WriteTx, Writer};
 use crate::{Applied, Operation, StoreError, Ulid};
 
 /// `outbox` のうち、判断の分。担当の登録は、会話を待たせるので、別に扱う
@@ -34,6 +37,8 @@ pub struct NewDecision<'a> {
     /// 利用者が見ていた更新番号。受けない操作では `None`
     pub expect: Option<i64>,
     pub input: &'a Value,
+    /// 下したときの、相手の変化の位置。分からなければ `None`
+    pub position: Option<&'a str>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +65,7 @@ pub struct ToDecide {
     pub reference: String,
     pub expect: Option<i64>,
     pub input: Value,
+    pub position: Option<String>,
     /// 判断した利用者。`wmh:actor/<ID>`
     pub by: String,
 }
@@ -78,6 +84,8 @@ pub enum Decided {
         code: String,
         message: String,
     },
+    /// 前に送った結果が分からないまま、相手が控えから戻っていた
+    Restored,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -136,6 +144,36 @@ fn unsettled(conn: &Connection, new: &NewDecision<'_>) -> Result<Option<Ulid>, T
         .transpose()
 }
 
+/// 判断を、待ちとして残す。ほかの変更と、同じ保存で行える
+pub(super) fn insert(
+    tx: &mut WriteTx<'_>,
+    op: Ulid,
+    new: &NewDecision<'_>,
+) -> Result<(), DecideError> {
+    let by = user_actor(tx.conn())?.ok_or(DecideError::NoUser)?;
+    if let Some(op) = unsettled(tx.conn(), new)? {
+        return Err(DecideError::Unsettled(op));
+    }
+    let input = json!({ "what": new.what, "ref": new.reference, "expect": new.expect, "input": new.input,
+                       "position": new.position });
+    let row = params![
+        op.to_string(),
+        new.product,
+        new.command,
+        input.to_string(),
+        by,
+        tx.now()
+    ];
+    tx.conn()
+        .execute(
+            "INSERT INTO outbox (op_id, product, command, input, actor, state, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+            row,
+        )
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
 impl Writer {
     /// 判断を残す。送るのは、呼ぶ側
     pub fn decide(
@@ -144,26 +182,7 @@ impl Writer {
         new: &NewDecision<'_>,
     ) -> Result<Applied, DecideError> {
         self.apply(operation, |tx| {
-            let by = user_actor(tx.conn())?.ok_or(DecideError::NoUser)?;
-            if let Some(op) = unsettled(tx.conn(), new)? {
-                return Err(DecideError::Unsettled(op));
-            }
-            let input = json!({ "what": new.what, "ref": new.reference, "expect": new.expect, "input": new.input });
-            let row = params![
-                operation.id.to_string(),
-                new.product,
-                new.command,
-                input.to_string(),
-                by,
-                tx.now()
-            ];
-            tx.conn()
-                .execute(
-                    "INSERT INTO outbox (op_id, product, command, input, actor, state, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
-                    row,
-                )
-                .map_err(StoreError::from)?;
+            insert(tx, operation.id, new)?;
             Ok(vec![])
         })
     }
@@ -180,6 +199,7 @@ impl Writer {
                 Decided::Refused { code, message } => {
                     ("refused", json!({ "code": code, "message": short(message) }))
                 }
+                Decided::Restored => ("missing", json!({ "code": "restored" })),
             };
             let sql = "UPDATE outbox SET state = ?2, result = ?3, finished_at = ?4
                        WHERE op_id = ?1 AND state = 'pending'
@@ -224,6 +244,7 @@ impl Reader {
                 command,
                 reference: input["ref"].as_str().unwrap_or_default().into(),
                 expect: input["expect"].as_i64(),
+                position: input["position"].as_str().map(Into::into),
                 input: input["input"].take(),
                 by,
             })

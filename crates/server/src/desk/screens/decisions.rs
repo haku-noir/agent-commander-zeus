@@ -265,6 +265,7 @@ async fn decide(screen: Screen, Body(ask): Body<Ask>) -> Result<Json<Row>, Refus
             caller: &caller,
             input: &whole,
         };
+        let position = desk.position_now(one.product)?;
         let new = NewDecision {
             product: one.product.name(),
             command,
@@ -272,6 +273,7 @@ async fn decide(screen: Screen, Body(ask): Body<Ask>) -> Result<Json<Row>, Refus
             reference: &ask.r#ref,
             expect: ask.expect,
             input: &input,
+            position: position.as_deref(),
         };
         let watch = desk.decisions.watch(id);
         let saved = desk.save(|writer| {

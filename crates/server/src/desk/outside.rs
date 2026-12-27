@@ -7,10 +7,12 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use acz_rules::ThreadId;
 use acz_store::{SystemSource, Ulid};
 use serde_json::{Value, json};
 
 use super::Desk;
+use super::changes::thread;
 use super::http::Refused;
 use super::peers::{Call, Failed, Product, Reply};
 
@@ -18,9 +20,10 @@ use super::peers::{Call, Failed, Product, Reply};
 pub(super) const HUMAN: &str = "human";
 /// 一回の呼び出しの上限より、短くはしない。上限そのものは、呼ぶ部品が持つ。
 const LONG: Duration = Duration::from_secs(3600);
-/// 一度に読む履歴の件数と、読むページの上限。
-const PAGE: &str = "200";
+/// 読むページの上限。
 const PAGES: usize = 50;
+/// 範囲の終わりに書く番号。まだない応答を含んでもよい
+const LAST_TURN: u32 = 999_999_999;
 
 /// 読めたか。
 #[derive(Debug, Clone, PartialEq)]
@@ -177,6 +180,51 @@ impl Desk {
         Ok(read)
     }
 
+    /// 会話を、発端か根拠か本文の元にした、`product` の記録。結び方ごとに1行で、製品の形のまま。`from` があれば、その番号
+    /// から後の応答の分だけ。会話を消す前と、巻き戻す前に見せる
+    pub(super) fn wrote(
+        &self,
+        product: Product,
+        who: ThreadId,
+        from: Option<u64>,
+    ) -> Result<Reach<Vec<Value>>, Refused> {
+        let mut reference = format!("acz:thread/{}", thread(who));
+        if let Some(from) = from {
+            reference = format!("{reference}#turn={from}-{LAST_TURN}");
+        }
+        let odd = || Reach::Unavailable(format!("{}の返事を読めない", product.shown()));
+        let (mut all, mut after): (Vec<Value>, Option<String>) = (vec![], None);
+        for _ in 0..PAGES {
+            let mut words = vec!["links", reference.as_str()];
+            // KBPは、件数を選べず、全部を返す
+            if product == Product::Wmh {
+                words.extend(["--limit", product.page()]);
+                words.extend(after.iter().flat_map(|after| ["--after", after]));
+            }
+            let reply = match self.as_human(product, &words)? {
+                Reach::Read(Some(reply)) => reply,
+                Reach::Read(None) => return Ok(odd()),
+                Reach::Unavailable(why) => return Ok(Reach::Unavailable(why)),
+                Reach::Unlinked => return Ok(Reach::Unlinked),
+            };
+            let items = match product {
+                Product::Wmh => &reply.data["items"],
+                Product::Kbp => &reply.data["results"][0]["items"],
+            };
+            let Some(items) = items.as_array() else {
+                return Ok(odd());
+            };
+            all.extend(items.iter().cloned());
+            match (reply.more["limited"].as_u64(), reply.more["next"].as_str()) {
+                (Some(0), _) => return Ok(Reach::Read(all)),
+                (Some(_), Some(next)) if product == Product::Wmh => after = Some(next.into()),
+                // 全部は見えていない。少なく見せない
+                _ => return Ok(odd()),
+            }
+        }
+        Ok(odd())
+    }
+
     /// 対象の全体。なければ `Read(None)`
     pub(super) fn look_at(&self, one: &Pointed) -> Result<Reach<Option<Value>>, Refused> {
         let words: &[&str] = match one.kind.as_str() {
@@ -231,7 +279,7 @@ impl Desk {
         let (mut found, mut after): (Vec<Value>, Option<String>) = (vec![], None);
         for page in 0.. {
             let odd = || Reach::Unavailable("WMHの履歴を読めない".into());
-            let mut words = vec!["history", one.text.as_str(), "--limit", PAGE];
+            let mut words = vec!["history", one.text.as_str(), "--limit", one.product.page()];
             words.extend(after.iter().flat_map(|after| ["--after", after]));
             let reply = match self.as_human(one.product, &words)? {
                 Reach::Read(Some(reply)) if page < PAGES => reply,

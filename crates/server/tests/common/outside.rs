@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use super::live::*;
 use super::wmh::USER;
 
+const AUTOMATION: &str = "wmh:actor/00000000000000000000000009";
+
 pub fn data(data: Value) -> Value {
     json!({ "data": data })
 }
@@ -18,7 +20,11 @@ pub fn refuse(code: &str) -> Value {
 
 /// 両方をつないであり、利用者の担当を結んである
 pub fn house(wmh: &Value, kbp: &Value) -> House {
-    let house = House::new(Kind::Claude, &Script::new());
+    house_with(&Script::new(), wmh, kbp)
+}
+
+pub fn house_with(turns: &Script, wmh: &Value, kbp: &Value) -> House {
+    let house = House::new(Kind::Claude, turns);
     let rest = std::fs::read_to_string(house.at("conf/rest.toml")).unwrap();
     let programs = ["wmh", "kbp"].map(|name| {
         let program = binary(&format!("fake-{name}"));
@@ -30,7 +36,8 @@ pub fn house(wmh: &Value, kbp: &Value) -> House {
     );
     std::fs::write(house.at("conf/rest.toml"), rest).unwrap();
     house.sql(&format!(
-        r#"INSERT INTO settings VALUES ('user_actor', '"{USER}"', 'x'), ('linked_products', '["kbp","wmh"]', 'x')"#
+        r#"INSERT INTO settings VALUES ('user_actor', '"{USER}"', 'x'), ('automation_actor', '"{AUTOMATION}"', 'x'),
+            ('linked_products', '["kbp","wmh"]', 'x')"#
     ));
     set(&house, wmh, kbp);
     house

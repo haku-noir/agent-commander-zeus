@@ -4,18 +4,23 @@
 //!
 //! 行われたか分からない答え（時間切れ、読めない、版が合わない、後でなら通る）では、待ちのまま、同じ操作IDで送り直す。
 //! 版が合わないときも、前の呼び出しが届いていたかもしれないので、行われなかったとは言わない。
+//!
+//! 送り直す前には、判断を下した後に相手が控えから戻っていないかを確かめる。戻っていれば、もう送らずに、利用者に返す。
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use acz_store::{Decided, Reader, ToDecide, Ulid};
+use acz_store::{Decided, Reader, ToDecide, TurnError, Ulid};
 use serde_json::{Value, json};
 
+use super::Desk;
 use super::changes::Change;
 use super::outside::HUMAN;
-use super::peers::{Call, Failed, Peers, Product};
+use super::peers::{Call, Failed, Peers, Product, Reply};
+use super::reopen::INDEX;
 use super::repeat::{Errand, Repeater};
+use super::reread::is_refused;
 use super::talks::Talks;
 
 /// 一回の呼び出しの上限より、短くはしない。上限そのものは、呼ぶ部品が持つ。
@@ -57,6 +62,7 @@ impl Decisions {
                 talks: talks.clone(),
                 reader: read()?,
                 watched: made.watched.clone(),
+                tried: HashSet::new(),
             };
             let started = Repeater::start(&format!("acz-decide-{}", product.name()), calls);
             let failed = |error| format!("判断を送る係を始められない: {error}");
@@ -88,6 +94,8 @@ struct Calls {
     talks: Talks,
     reader: Reader,
     watched: Watched,
+    /// 一度は送ったもの
+    tried: HashSet<Ulid>,
 }
 
 /// 変わった対象のうち、画面が使うもの。題と本文は入れない
@@ -97,11 +105,63 @@ fn items(data: &Value) -> Value {
     all.map(one).collect()
 }
 
-impl Calls {
-    fn send(&self, op: Ulid, one: &ToDecide) -> Result<Decided, String> {
-        if !self.peers.connected().is_linked(self.product.name()) {
-            return Err(format!("{}につないでいない", self.product.shown()));
+/// 変化を尋ねる。自動処理の担当として読む
+fn changes(
+    peers: &Peers,
+    by: Option<&str>,
+    product: Product,
+    words: &[&str],
+) -> Result<Reply, Failed> {
+    let call = Call {
+        words,
+        by,
+        reader: Some(INDEX),
+        op: None,
+        input: None,
+        until: Instant::now() + LONG,
+    };
+    peers.call(product, call)
+}
+
+impl Desk {
+    /// 今の、相手の変化の位置。届かなければ、前に読み終えた位置
+    pub(super) fn position_now(&self, product: Product) -> Result<Option<String>, TurnError> {
+        let by = self.read(|reader| reader.automation_actor())?;
+        let peers = self.here.peers.as_ref();
+        let now = peers.and_then(|peers| {
+            let now = changes(peers, by.as_deref(), product, &["changes"]).ok()?;
+            now.data["position"].as_str().map(str::to_owned)
+        });
+        match now {
+            Some(now) => Ok(Some(now)),
+            None => self.read(|reader| reader.feed_position(product.name())),
         }
+    }
+}
+
+fn is_watched(watched: &Watched, op: Ulid) -> bool {
+    let all = watched.lock().unwrap_or_else(PoisonError::into_inner);
+    all.contains(&op)
+}
+
+impl Calls {
+    fn by(&self) -> Option<String> {
+        self.reader.automation_actor().ok().flatten()
+    }
+
+    /// 判断を下した後に、相手が控えから戻ったか。`position` は、下したときの位置
+    fn is_restored(&self, position: &str) -> Result<bool, String> {
+        let words = ["changes", "--after", position, "--limit", "1"];
+        match changes(&self.peers, self.by().as_deref(), self.product, &words) {
+            Ok(_) => Ok(false),
+            Err(failed) if is_refused(&failed, "resync") => Ok(true),
+            // 変化を扱えない版では、確かめられない
+            Err(failed) if is_refused(&failed, "unsupported") => Ok(false),
+            Err(failed) => Err(failed.why().into()),
+        }
+    }
+
+    fn send(&self, op: Ulid, one: &ToDecide) -> Result<Decided, String> {
         let expect = one.expect.map(|expect| expect.to_string());
         let mut words: Vec<&str> = one.command.split(' ').collect();
         // `review` は、対象ではなく、記録の番号で指す
@@ -140,7 +200,18 @@ impl Errand for Calls {
     }
 
     fn call(&mut self, op: Ulid, one: &ToDecide) -> Option<Result<(), String>> {
-        let answer = match self.send(op, one) {
+        // 画面が見て、すぐに送る初めの一回のほかは、間が空いている
+        let is_first = is_watched(&self.watched, op) && self.tried.insert(op);
+        if !self.peers.connected().is_linked(self.product.name()) {
+            return Some(Err(format!("{}につないでいない", self.product.shown())));
+        }
+        let position = one.position.as_deref().filter(|_| !is_first);
+        let restored = position.map_or(Ok(false), |position| self.is_restored(position));
+        let answer = restored.and_then(|restored| match restored {
+            true => Ok(Decided::Restored),
+            false => self.send(op, one),
+        });
+        let answer = match answer {
             Ok(answer) => answer,
             Err(why) => return Some(Err(why)),
         };

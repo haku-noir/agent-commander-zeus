@@ -379,7 +379,7 @@ impl Refused {
     }
 
     /// 見た後に、ほかの操作で変わった。
-    fn conflict(say: impl Into<String>) -> Self {
+    pub(super) fn conflict(say: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, "conflict", say)
     }
 
@@ -506,6 +506,7 @@ impl From<ActorRefusal> for Refused {
             ActorRefusal::NotYours => Self::not_permitted(say),
             ActorRefusal::NoRegistrar
             | ActorRefusal::InUse
+            | ActorRefusal::Retired
             | ActorRefusal::AlreadyBound
             | ActorRefusal::Unsettled
             | ActorRefusal::NoActor

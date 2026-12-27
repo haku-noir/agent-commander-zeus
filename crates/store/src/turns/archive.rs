@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 
 use acz_rules::{MessageOp, ThreadId};
 use rusqlite::{Connection, params};
+use serde_json::json;
 
+use super::actors::{RETIRE, current};
+use super::decisions::{DecideError, NewDecision, insert};
 use super::names::{id, number};
 use super::port::run;
 use super::read::rows;
@@ -44,11 +47,22 @@ pub struct Seen {
     pub unrecorded: usize,
 }
 
+/// 担当を「活動の終わり」にする
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Retire {
+    /// 今の、WMHの変化の位置。分からなければ `None`
+    pub position: Option<String>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
     /// 見た後に、終わりになるものか、失うものが増えた
     #[error("見た後に増えた")]
     Grown,
+    #[error("この会話には、担当がない")]
+    NoActor,
+    #[error(transparent)]
+    Retire(#[from] DecideError),
     #[error(transparent)]
     Turn(#[from] TurnError),
 }
@@ -59,7 +73,7 @@ impl From<StoreError> for ArchiveError {
     }
 }
 
-fn leaving(conn: &Connection, me: &str) -> Result<Leaving, TurnError> {
+pub(super) fn leaving(conn: &Connection, me: &str) -> Result<Leaving, TurnError> {
     let sql = "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1 AND state = 'sent')";
     let answering = conn.query_row(sql, [me], |row| row.get(0))?;
     let sql = "SELECT id, kind, reply_thread = ?1,
@@ -103,6 +117,17 @@ impl Writer {
         who: ThreadId,
         seen: &Seen,
     ) -> Result<(Applied, Vec<ThreadId>), ArchiveError> {
+        self.archive_with(operation, who, seen, None)
+    }
+
+    /// `retire` があれば、会話の担当を「活動の終わり」にする操作も、同じ保存で残す。断られても、保管は戻さない
+    pub fn archive_with(
+        &mut self,
+        operation: &Operation<'_>,
+        who: ThreadId,
+        seen: &Seen,
+        retire: Option<&Retire>,
+    ) -> Result<(Applied, Vec<ThreadId>), ArchiveError> {
         let me = id(who.0);
         let mut peers = BTreeSet::new();
         let applied = self.apply(operation, |tx| -> Result<_, ArchiveError> {
@@ -119,6 +144,20 @@ impl Writer {
             }
             for one in &now.letters {
                 peers.insert(number(&one.peer)?);
+            }
+            if let Some(Retire { position }) = retire {
+                let actor = current(tx.conn(), &me)?.ok_or(ArchiveError::NoActor)?;
+                let op = tx.new_id().map_err(StoreError::from)?;
+                let new = NewDecision {
+                    product: "wmh",
+                    command: RETIRE,
+                    what: "actor.retire",
+                    reference: &actor,
+                    expect: None,
+                    input: &json!({ "state": "retired" }),
+                    position: position.as_deref(),
+                };
+                insert(tx, op, &new)?;
             }
             let remove =
                 |_: &mut super::Fresh<'_, '_>| Ask::Message(MessageOp::Remove { thread: who });

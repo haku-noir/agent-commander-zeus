@@ -80,8 +80,10 @@
 | `POST …/release` | `reason`、`peer` | 止めている理由（会話の `holds`）を外す |
 | `POST …/resolve` | `turn`、`input`、`resend` | 届いたか分からないものを、もう一度送るか、届いたものとする |
 | `POST …/carry` | `inputs`（入力の番号の並び） | 担当を移した後、前の会話に残る利用者の入力を、続きの今の会話へ送る。取り下げと追加は一度に行い、添付も指す。前の会話の「送ってよい先」が、続きの会話より厳しければ `blocked`。残っていない番号があれば `conflict`。利用者だけの操作 |
-| `GET …/archive` | | 保管する前に知らせるもの。応答中か（`answering`）、終わりになる依頼と質問（`letters`。`id`、`kind`、この会話が出したものかの `mine`、相手の会話の `peer`）、未記録の決定の数（`unrecorded`）、まだ送っていない入力（`inputs`）、担当（`actor`。WMHにつないでいるときだけ） |
-| `POST …/archive` | `letters`（番号の並び）、`inputs`、`unrecorded` | 保管する。渡すのは、見る口が返したもの。見た後に増えていれば `conflict`。応答中は `blocked`。依頼と質問の取り下げや知らせ、入力の取り下げは、同じ保存で行う。開いているCLIは閉じる。戻す操作はない |
+| `GET …/archive` | | 保管する前に知らせるもの。応答中か（`answering`）、終わりになる依頼と質問（`letters`。`id`、`kind`、この会話が出したものかの `mine`、相手の会話の `peer`）、未記録の決定の数（`unrecorded`）、まだ送っていない入力（`inputs`）、担当（`actor`。WMHにつないでいるときだけ）、担当を「活動の終わり」にするかを尋ねてよいか（`retire`） |
+| `POST …/archive` | `letters`（番号の並び）、`inputs`、`unrecorded`、`retire` | 保管する。`retire` を真にすると、担当を「活動の終わり」にする操作も、同じ保存で残し、裏で送る（`GET /api/v1/decisions` に `actor.retire` として出る）。断られても保管は済んだままで、知らせ（`decision_not_made`）を出す。渡すのは、見る口が返したもの。見た後に増えていれば `conflict`。応答中は `blocked`。依頼と質問の取り下げや知らせ、入力の取り下げは、同じ保存で行う。開いているCLIは閉じる。戻す操作はない |
+| `GET …/erase` | | 会話を消す前に見るもの。消す口に渡す `seen`、応答中か（`answering`）、終わりになる依頼と質問（`letters`。`archive` と同じ形）、まだ送っていない入力の数（`inputs`）、未記録の決定の数（`unrecorded`）、失われる裏の処理（`background`）、相手の会話に残る依頼と返信（`sent`）、写しか続きの残る会話（`heirs`。`kind` は `fork` か `continued`）、WMHとKBPに書いたもの（`wrote`。`…/wrote` の `products` と同じ形）、結果の分からない操作（`unsettled`）、期限まで残る控え（`backups`） |
+| `POST …/erase` | `seen`、`accept`（`wmh_unread`、`kbp_unread`、`unsettled` の並び） | 会話を消す。戻せない。会話を止め、CLIが終わるのを待つので、25秒ほど返らないことがある。見た後に増えていれば `conflict`。応答中は `blocked`。調べられない製品か、結果の分からない操作があれば `blocked` で断り、`needs` に承知の要るもの、`detail` にわけを入れる。調べないまま消したら、知らせ（`erased_unchecked`。`thread`、`unread`）に残す。一時ファイルが使用中で残れば、知らせ（`erased_files_left`。`thread`）を出し、後でまた消す |
 | `GET …/rewind` | `to`（応答の番号） | 巻き戻す前に見るもの。何も変えない。行う口に渡す `seen`、もう一度届くもの（`again`。元の順）、取り下げる待ちの入力（`withdrawn`）と、相手がまだ読んでいないもの（`called_off`）、取り下げる許可と問いの数（`approvals`）、取り消す応答で頼んだことへの返事のうち待ちに残る数（`replies_waiting`）、現在地の版と項目の数の今（`note`）と後（`note_after`）、答え待ちの数（`awaited`）、止まる裏の処理（`background`）、戻らないもの（`kept`。変わったファイル `files`、つないでいる製品 `products`、送ったpush `pushes`、起動した会話 `started`、ほかの会話が受け取ったもの `received`）。応答中や不明があれば `blocked`。`again`、`withdrawn`、`called_off` の各項目は `id`、`kind`、相手の会話の `peer`。`again` と `withdrawn` は、本文があれば、初めの200文字を `text` に持つ |
 | `POST …/rewind` | `to`、`seen` | 指定した応答より後を取り消す。会話を止め、CLIが終わるのを待ってから、一度に保存する。25秒ほど返らないことがある。間に合わなければ `unavailable`（会話は止まったまま。同じ操作IDで続きから行う）。見た後に変わっていれば `conflict` |
 | `GET …/fork` | `at` | 分岐する前に見るもの。何も変えない。分岐点（`at`）、写す応答の数（`turns`）、作業場所（`workspace`）、写さないものの数（`left`）、つないでいる製品（`products`）。行えないときは、行うときと同じわけで `blocked`。行う口は、見た後に変わっていても断らず、行った時の数を返す |
@@ -130,6 +132,7 @@
 | `GET /api/v1/inbox` | `product` | 「あなたの番」のうち、WMHとKBPの分（`products`。書かなければ両方）。`product`、`state`、`why`、`items`（製品の `inbox` の形のまま）、`last`（取得できないとき、最後に読めた `items` と時刻の `at`。なければ `null`）、`sending`（まだ結果の分からない判断。下の `decisions` の行）。製品ごとに呼べば、遅い方を待たない |
 | `GET /api/v1/outside` | `ref`、`record` | WMHかKBPの対象を、利用者として開く。`state`、`why`、`item`（製品の `show` か `proposal show` の形のまま。なければ `null`）。`record`（「あなたの番」の代理の記録の番号）を書くと、`item` の代わりに `record`（記録した人の `by`、`decided_by`、`source`、`at`、`reason`）。`source` は、発端を一つに決められなければ `null` |
 | `GET /api/v1/outside/said` | `source`（`acz:thread/<ID>#turn=<番号>`） | 代理の記録の、元の発言。`state`、書いたままの `words`（`text`、問いへの答えなら `question`、`at`）、分岐して写した応答なら元の応答（`from`） |
+| `GET …/wrote` | `from`（応答の番号） | この会話を発端や根拠にした、WMHとKBPの記録（`products`）。`product`、`state`、`why`、対象の数の `count`、結び方ごとの `items`（製品の `links` の形のまま。KBPの `excerpt_bytes` が0より大きければ、写した抜粋がKBPに残る）。`from` を書くと、その番号から後の応答の分だけ。巻き戻す前に見せる |
 | `POST /api/v1/decisions` | `what`、`ref`、`expect`、`input` | 判断を送る。結果を10秒まで待ち、下の行を返す。まだ分からなければ `state` は `pending` で、裏で送り直す。同じ対象に `pending` のものがあれば `blocked` で断り、`detail.pending` にその行を入れる |
 | `GET /api/v1/decisions` | `open`、`limit` | 送った判断（`decisions`）。新しい順。`open` なら、終わっていないものだけ |
 | `GET /api/v1/works` | | 長くかかる仕事の様子と結果。新しい順 |
@@ -158,7 +161,7 @@
 
 - **`state` は、どの口でも同じ。** `read`（読めた。`items` が空か、`item` が `null` なら、本当にない）、`unavailable`（取得できない。`why` を出す）、`unlinked`（つないでいない）。読めなかったとき、`items` は空ではなく `null`。空の一覧を「ない」と出してよいのは、`read` のときだけ。
 - `said` の `state` は、`said`（利用者の発言がある）、`none`（ない）、`undone`（あったが、取り消した応答。`words` は返す）、`undelivered`（送っていないか、届いたか分からない）、`lost`（会話を消したか、控えから戻して失った）、`not_found`。
-- **判断の行**は、`op`、`product`、`what`、`ref`、`state`、`code`、`message`（断られたわけ）、`trouble`（`pending` で、最後に送ったときに分からなかったわけ）、`items`（変わった対象の `ref`、`state`、`rev`）、`at`、`finished_at`。`state` は、`pending`、`done`、`conflict`（見た後に変わっていた。読み直して見せ、新しい `operation` で決め直してもらう）、`refused`、`missing`（控えから戻した相手から消えた）。
+- **判断の行**は、`op`、`product`、`what`、`ref`、`state`、`code`、`message`（断られたわけ）、`trouble`（`pending` で、最後に送ったときに分からなかったわけ）、`items`（変わった対象の `ref`、`state`、`rev`）、`at`、`finished_at`。`state` は、`pending`、`done`、`conflict`（見た後に変わっていた。読み直して見せ、新しい `operation` で決め直してもらう）、`refused`、`missing`（結果が分からないまま、相手が控えから戻った。今の様子を見て、決め直す）。
 - `expect` は、画面に見せたものの `rev` をそのまま渡す。変更案の `ref` には、見せた版を付ける。
 
 | `what` | `input` |

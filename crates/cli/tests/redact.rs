@@ -397,6 +397,28 @@ fn what_stays_is_shown_before_erasing() {
     assert_eq!(after["warnings"][1], before["warnings"][0]);
 }
 
+/// つないだ製品の中に残り得ることを、見るだけのとき、見つからないとき、消した後のどれでも伝える。つないでいなければ、言わない
+#[test]
+fn a_linked_product_is_told_as_not_erased() {
+    let world = written(KEY);
+    let told = |said: &Value| {
+        let all = said["warnings"].as_array().unwrap().iter();
+        let all = all.filter(|one| one["code"] == "not_checked");
+        let all = all.map(|one| one["message"].as_str().unwrap().to_owned());
+        all.filter(|one| one.contains(" redact`")).count()
+    };
+    assert_eq!(told(&redact(&world, KEY, &["--dry-run"]).json()), 0);
+    world.run(r#"INSERT INTO settings VALUES ('linked_products', '["kbp","wmh"]', 'x')"#);
+    for (word, more) in [
+        (KEY, &["--dry-run"][..]),
+        ("どこにもない文字列", &[]),
+        (KEY, &[]),
+    ] {
+        let said = redact(&world, word, more).json();
+        assert_eq!(told(&said), 2, "{said}");
+    }
+}
+
 /// 使えない控えがあれば断り、承知したら続ける。残っている間は `pending`
 #[test]
 fn an_unusable_backup_is_accepted_knowingly() {

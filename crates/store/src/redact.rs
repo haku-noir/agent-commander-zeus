@@ -212,6 +212,9 @@ pub struct Searched {
     pub raw_checked: bool,
     /// 渡された文字列の、終わりの改行を取り除いた
     pub trimmed: bool,
+    /// つないでいる。その製品の中は、調べも消しもしていない
+    pub wmh: bool,
+    pub kbp: bool,
 }
 
 /// 消した結果
@@ -396,6 +399,11 @@ impl Redactor {
             .map(|one| (one.info.id.clone(), one.count))
             .collect();
         let threads: BTreeSet<String> = found.threads(&conn)?.into_keys().collect();
+        let all = crate::turns::linked(&conn).map_err(|why| match why {
+            crate::TurnError::Store(why) => why,
+            _ => StoreError::Damaged,
+        })?;
+        let linked = |name: &str| all.iter().any(|one| one == name);
         let look = Look {
             total: places.iter().map(|place| place.count).sum(),
             sent: sent_by(&conn, &threads)?,
@@ -411,6 +419,8 @@ impl Redactor {
             searched: Searched {
                 raw_checked: raw,
                 trimmed: secrets.trimmed(),
+                wmh: linked("wmh"),
+                kbp: linked("kbp"),
             },
             short: secrets.short(),
             exports: masked(exports, secrets),
@@ -1220,7 +1230,7 @@ impl Erasing {
             unread: checked.unread,
             searched: Searched {
                 raw_checked: checked.raw,
-                trimmed: secrets.trimmed(),
+                ..look.searched
             },
             other_attachments: look.other_attachments,
             fixed: look.fixed,

@@ -189,3 +189,54 @@ fn only_known_references_reach_a_product() {
     });
     assert_eq!(other.count(), 0);
 }
+
+/// 会話がWMHとKBPに書いたものを、ページの終わりまで集める。取得できないときと、全部が見えないときは、ないとは言わない。巻き戻す
+/// 前には、取り消す番号から後だけを尋ねる
+#[test]
+fn what_a_talk_wrote_outside_is_counted_whole_or_not_at_all() {
+    let row = |reference: &str, role: &str| json!({ "ref": reference, "role": role, "title": "架空", "state": "open", "excerpt_bytes": 33 });
+    let page = |items: Value, limited: u64, next: Value| json!({ "data": { "items": items }, "more": { "limited": limited, "withheld": 0, "next": next } });
+    let kbp = |items: Value, limited: u64| json!({ "data": { "results": [{ "items": items }] }, "more": { "limited": limited, "withheld": 0, "next": null } });
+    let wmh = json!({ "links": page(json!([row(Q, "source")]), 1, json!("a1")), "links --after a1": page(json!([row(P, "source"), row(Q, "reference")]), 0, Value::Null) });
+    let house = house(
+        &wmh,
+        &json!({ "links": kbp(json!([row(P, "basis"), row(P, "origin")]), 0) }),
+    );
+    let _live = house.start();
+    let path = house.thread("wrote");
+    let all = house.get(&path)["products"].clone();
+    assert_eq!(
+        (&all[0]["state"], &all[0]["count"]),
+        (&json!("read"), &json!(2)),
+        "{all}"
+    );
+    assert_eq!(all[0]["items"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        (&all[1]["count"], &all[1]["items"][0]["excerpt_bytes"]),
+        (&json!(1), &json!(33))
+    );
+    house.get(&format!("{path}?from=4"));
+    let own = format!("acz:thread/{}", house.one("SELECT id FROM threads"));
+    let asked = sent(&house, "kbp", "links");
+    let asked = asked
+        .iter()
+        .filter(|(words, _)| words.contains(&"human".to_owned()));
+    let asked: Vec<&str> = asked.map(|(words, _)| words[1].as_str()).collect();
+    assert_eq!(asked, [own.clone(), format!("{own}#turn=4-999999999")]);
+    for (say, state, count) in [
+        (kbp(json!([]), 0), "read", json!(0)),
+        (kbp(json!([row(P, "basis")]), 3), "unavailable", Value::Null),
+        (refuse("busy"), "unavailable", Value::Null),
+        (data(json!({ "items": [] })), "unavailable", Value::Null),
+    ] {
+        set(&house, &wmh, &json!({ "links": say }));
+        let all = house.get(&path)["products"].clone();
+        assert_eq!(
+            (&all[1]["state"], &all[1]["count"]),
+            (&json!(state), &count),
+            "{say}"
+        );
+        assert_eq!(all[1]["items"].is_null(), state != "read", "{say}");
+        assert_eq!(all[0]["count"], json!(2), "もう片方は見える");
+    }
+}
