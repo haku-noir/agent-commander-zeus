@@ -102,6 +102,10 @@ dialog .foot { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-e
 .card input:not([type="checkbox"]), .card textarea { width: 100%; margin: 2px 0; }
 .permit { border-color: var(--you); overflow-wrap: anywhere; }
 .said { border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; }
+main.page { width: 100%; }
+.page .page { padding: 0; }
+.steps { display: flex; flex-wrap: wrap; gap: 4px 12px; list-style: none; margin: 8px 0; padding: 0; }
+.steps [aria-current] { font-weight: 700; }
 .seen { opacity: 0.6; }
 .finding { display: block; }
 

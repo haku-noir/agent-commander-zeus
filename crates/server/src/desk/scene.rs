@@ -38,7 +38,7 @@ const UNASKED: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct Shared {
     /// `PATH`。先頭が、`git-remote-acz` と `acz` のフォルダ
-    path: String,
+    pub(super) path: String,
     /// pushを仲介役に受けさせる設定
     broker: Vec<(String, String)>,
 }

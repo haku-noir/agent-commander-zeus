@@ -134,6 +134,7 @@
 | `GET /api/v1/products/wmh/people` | | 利用者として結べる、WMHの活動中の人 |
 | `POST /api/v1/products/{製品}/link` | `user_actor`（WMHだけ。必ず要る）、`user_name`（KBPだけ） | つなぐ。`製品` は `wmh` か `kbp`。ACZの自動処理の担当がなければ作る。WMHの担当を結んでいなければ、KBPは利用者の名前が要り（`needs` は `user_name`）、WMHの担当で作られたKBPは、先にWMHをつなぐ（`needs` は `wmh`）。覚えた名前があって担当を結んだ後は、`kbp actor link` でつないで、名前を忘れる。版が合わなければ `unsupported`、データがまだない、返事がないときは `unavailable`、相手が断ったら `blocked`（`detail.code` に相手の記号） |
 | `POST /api/v1/products/{製品}/unlink` | | 外す。結んだ担当は残る |
+| `GET /api/v1/providers` | | Claude、Codex、agyの様子（`providers` の `name`、`found`、`version`、`login`（`done`、`missing`、`unknown`）、`why`）。AIは呼ばない。返るまでに最長20秒ほど |
 | `GET /api/v1/inbox` | `product` | 「あなたの番」のうち、WMHとKBPの分（`products`。書かなければ両方）。`product`、`state`、`why`、`items`（製品の `inbox` の形のまま）、`last`（取得できないとき、最後に読めた `items` と時刻の `at`。なければ `null`）、`sending`（まだ結果の分からない判断。下の `decisions` の行）。製品ごとに呼べば、遅い方を待たない |
 | `GET /api/v1/outside` | `ref`、`record` | WMHかKBPの対象を、利用者として開く。`state`、`why`、`item`（製品の `show` か `proposal show` の形のまま。なければ `null`）。`record`（「あなたの番」の代理の記録の番号）を書くと、`item` の代わりに `record`（記録した人の `by`、`decided_by`、`source`、`at`、`reason`）。`source` は、発端を一つに決められなければ `null` |
 | `GET /api/v1/outside/said` | `source`（`acz:thread/<ID>#turn=<番号>`） | 代理の記録の、元の発言。`state`、書いたままの `words`（`text`、問いへの答えなら `question`、`at`）、分岐して写した応答なら元の応答（`from`） |

@@ -406,6 +406,7 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("POST", "/api/v1/products/wmh/init".into()),
         ("POST", "/api/v1/products/wmh/link".into()),
         ("POST", "/api/v1/products/wmh/unlink".into()),
+        ("GET", "/api/v1/providers".into()),
         ("GET", "/api/v1/allowed-addresses".into()),
         ("POST", "/api/v1/allowed-addresses".into()),
         ("POST", "/api/v1/allowed-addresses/remove".into()),
