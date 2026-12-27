@@ -19,11 +19,10 @@ use acz_store::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ENV_TOKEN;
 use crate::args::Args;
 use crate::ask::{Warning, knows_space, symbol, tell_op};
 use crate::reply::{SPACE, contract, done, no_more};
-use crate::terminal::{Refused, Unanswered, places, post};
+use crate::terminal::{Refused, Unanswered, person_only, places, post};
 
 /// 控えと書き出しを頼む口。`sky/local.key` の鍵で呼ぶ。
 pub const DATA_PATH: &str = "/terminal/v1/data";
@@ -395,11 +394,7 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
     if !knows_space(args) {
         return Err(Refused("unsupported", "領域は `main` だけを扱う".into()));
     }
-    let reader = std::env::var_os("ACZ_FOR").filter(|value| !value.is_empty());
-    if std::env::var_os(ENV_TOKEN).is_some() || reader.is_some_and(|reader| reader != "human") {
-        let say = "控え、復元、書き出しは、利用者だけが行えます。自分の端末から行ってください";
-        return Err(Refused("needs_person", say.into()));
-    }
+    person_only("控え、復元、書き出しは、利用者だけが行えます。自分の端末から行ってください")?;
     let (own, words): (&[&str], usize) = match operation {
         "create" => (&["--as", "--op", "--input"], 2),
         "list" => (&[], 2),
