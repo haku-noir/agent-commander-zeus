@@ -12,6 +12,7 @@
 //! また送れるようになったら、履歴を読み直して届ける。
 
 mod record;
+mod sent;
 mod words;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -133,6 +134,8 @@ pub struct Feed {
     talks: Talks,
     reopener: Reopener,
     reader: Reader,
+    /// 相手が控えから戻ったかもしれず、送った操作が残っているかを、まだ確かめていない
+    sent_due: bool,
     /// 尋ねた回数と、次に尋ねる時刻
     tries: HashMap<(ThreadId, TurnNo), (u32, Instant)>,
     /// この実行ファイルは、`links` を扱えない。入れ替わるまで呼ばない。`changes` の分は、値の読み直しと一緒に覚える
@@ -226,6 +229,7 @@ impl Feed {
             reopener,
             reader,
             tries: HashMap::new(),
+            sent_due: true,
             unable: BTreeMap::new(),
         }
     }
@@ -246,6 +250,7 @@ impl Feed {
             let noticed = &noticed[self.product as usize];
             let restored = last.is_none_or(|last| {
                 noticed.load(Ordering::Relaxed) && last.elapsed() >= AGAIN.min(rhythm.waiting)
+                    || self.sent_due && last.elapsed() >= rhythm.waiting
             });
             if due || unread || unsure || restored || self.has_no_position() {
                 // 先に下ろす。読む間に気付いた分を、消さないように
@@ -258,6 +263,13 @@ impl Feed {
                     return;
                 }
                 last = Some(Instant::now());
+                if self.sent_due {
+                    match self.sent() {
+                        Round::Over => return,
+                        // まだつないでいなければ、つないだ後に、すぐ位置を取る
+                        end => self.sent_due = end != Round::Done,
+                    }
+                }
             }
             // 画面が開いたことの合図はない。開いた画面には、この間隔までに気付く
             let mut wait = rhythm.viewing.min(rhythm.waiting);
@@ -529,6 +541,7 @@ impl Feed {
         let mut read = self.changes(&by, position.as_deref());
         if matches!(&read, Err(Some(failed)) if is_refused(failed, "resync")) {
             why = Why::Resync;
+            self.sent_due = true;
             // 位置を先に取る。読み直す間に決まったものは、次に変化で届く
             read = self.changes(&by, None).and_then(|(_, position)| {
                 let all = self.to_reread(&by)?;

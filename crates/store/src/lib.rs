@@ -111,13 +111,15 @@ pub use turns::{
     TurnError, UNFIT, Unscanned, Usage, Watched, With,
 };
 pub use turns::{AboutTask, GivenTask, LetterTask, OpenTask, source_file, value_file};
+pub use turns::{
+    AgainError, DecideError, Decided, DecisionRow, NewDecision, Sent as SentDecision, ToDecide,
+};
 pub use turns::{ArchiveError, Leaving, OpenLetter, Retire, Seen};
 pub use turns::{
     Arrival, Fed, FeedSave, Gone, Listening, ToReread, Wait, Waiting, WaitsFound, known_actors,
     target_of, target_ref,
 };
 pub use turns::{CutReading, HandedOver, Inherited, LeftBehind, Rehearsal, Role, Succeeding};
-pub use turns::{DecideError, Decided, DecisionRow, NewDecision, ToDecide};
 pub use turns::{EraseError, EraseRehearsal, EraseSeen, Heir};
 pub use turns::{GivenRow, TurnDetail, UsedRow, WholeTurn};
 pub use turns::{GuardedPlace, NearPlace, NearTalk, Object, Opens, PathRule, Rereading};

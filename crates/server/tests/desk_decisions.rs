@@ -419,3 +419,73 @@ fn an_actor_is_retired_when_its_talk_is_archived() {
         assert_eq!(house.one(notices), told);
     }
 }
+
+/// 相手が控えから戻って、行われた判断が消えた。利用者に示し、今の様子を見て選んだときだけ、同じ操作IDで送り直す。送らないとも
+/// 決められる
+#[test]
+fn acz_29_a_decision_lost_in_a_restore_is_offered_again() {
+    let mut wmh =
+        json!({ "question conclude": made(Q, "resolved"), "task accept": made(TASK, "done") });
+    let house = house(&wmh, &json!({}));
+    let live = house.start();
+    house.until(
+        "SELECT count(*) FROM feed_positions WHERE purpose = 'sent'",
+        "2",
+    );
+    let ops = [new_operation(), new_operation()];
+    let bodies = [
+        ask(&ops[0], "question.conclude", Q, 3, json!({ "choice": 1 })),
+        ask(&ops[1], "task.accept", TASK, 5, json!({ "report": REPORT })),
+    ];
+    for body in &bodies {
+        assert_eq!(decide(&house, body).body["state"], json!("done"));
+    }
+    live.kill();
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    wmh["changes --after 試験:1"] = refuse("resync");
+    wmh["changes"] = data(json!({ "position": "新:1", "items": [] }));
+    wmh["history"] =
+        json!({ "data": { "events": [] }, "more": { "limited": 0, "withheld": 0, "next": null } });
+    set(&house, &wmh, &json!({}));
+    let _live = house.start();
+    house.until("SELECT count(*) FROM outbox WHERE state = 'missing'", "2");
+    assert_eq!(
+        house.one("SELECT body ->> 'count' FROM notifications WHERE kind = 'decisions_lost'"),
+        "2"
+    );
+    let open = house.get(&format!("{DECISIONS}?open=true"))["decisions"].clone();
+    assert_eq!(
+        (open.as_array().unwrap().len(), &open[0]["code"]),
+        (2, &json!("lost")),
+        "{open}"
+    );
+    assert_eq!(
+        sent(&house, "wmh", "question conclude").len(),
+        1,
+        "自動では送らない"
+    );
+    let post = |op: &str, what: &str, more: Value| {
+        let mut body = more;
+        body["operation"] = json!(new_operation());
+        house.change("POST", &format!("{DECISIONS}/{op}/{what}"), &body)
+    };
+    let changed = post(&ops[0], "resend", json!({ "expect": 4 }));
+    assert_eq!(
+        (changed.status, &changed.body["error"]),
+        (409, &json!("conflict")),
+        "{changed:?}"
+    );
+    let again = post(&ops[0], "resend", json!({ "expect": 3 }));
+    assert_eq!(again.body["state"], json!("done"), "{again:?}");
+    let all = sent(&house, "wmh", "question conclude");
+    assert!(all.len() == 2 && all[0] == all[1], "{all:?}");
+    let dropped = post(&ops[1], "drop", json!({}));
+    assert_eq!(dropped.body["state"], json!("abandoned"), "{dropped:?}");
+    assert_eq!(
+        post(&ops[1], "resend", json!({ "expect": 5 })).body["error"],
+        json!("blocked")
+    );
+    assert_eq!(sent(&house, "wmh", "task accept").len(), 1);
+    let open = house.get(&format!("{DECISIONS}?open=true"));
+    assert_eq!(open["decisions"], json!([]));
+}
