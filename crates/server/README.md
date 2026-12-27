@@ -51,7 +51,7 @@
 | `GET /api/v1/notices` | `unread`、`limit` | 利用者への知らせ。新しい順 |
 | `POST /api/v1/notices/read` | `notices`（番号の並び） | 読んだことにする。何度行っても同じなので、`operation` は要らない |
 | `GET /api/v1/workspaces` | `archived` | 作業場所の一覧 |
-| `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す |
+| `POST /api/v1/workspaces` | `path`、`name` | 登録する。もうある場所なら、その行を返す。ネットワークの場所は、開かずに断る |
 | `GET /api/v1/workspaces/{作業場所}/diff` | | 今のコミットと作業フォルダの違い（`files`）。`path`（作業ツリーの根から）、`code`（`git status --porcelain` の2文字）、`patch`、`binary`（バイナリか、4 MBを超える）、`cut`（差分が途中まで。1件64 KB、全部で1 MB）。Gitの知らないファイルは、大きさ（`size`）まで。一覧は1,000件までで、超えれば全体の `cut`。Gitの中にないか、読めなければ `blocked` |
 | `GET /api/v1/conflicts` | | 同じリポジトリの別々のworktreeで、保存していない変更が重なるファイル（`conflicts` の `path` と `threads`）。保管していない会話の作業場所を読む。読めなかった作業場所は `unread` |
 | `GET /api/v1/folders` | `path` | 作業場所を選ぶためのフォルダの一覧（`folders` の `name`、`path`、`link`、`choosable`、`why`）。ファイルは出さない。`path` を書かなければ、ホームとドライブ。`why` は `products`（3製品のデータと設定の場所）、`network`（開かない）、`unreadable`、`name`（点か空白で終わる名前）。1,000件を超えれば `cut`。見ている場所そのものの `path`、`parent`、`choosable`、`why` も返す |
@@ -102,7 +102,7 @@
 | `PUT /api/v1/instructions` | `workspace`、`seen`、`text` | 共通の指示を置き換える。`workspace` を書かなければ、全体。`seen` は、見ていたもの |
 | `GET /api/v1/rules` | `profile`、`workspace`、`provider` | 会話を開くときに渡す「守ること」。部分ごとの文と分量（`bytes`）、上限（`limit`）。会話ごとに違う一時フォルダの場所は `<会話ごとの場所>` と出すので、渡すものとは分量が少し違う |
 | `GET /api/v1/path-rules` | | 送らない場所（`rules` の `path`、`ai`、`added_at`） |
-| `GET /api/v1/path-rules/near` | `path` | 場所の周り。登録する形の場所（`path`。初めての場所は、リンクを解く）、今の規則（`rule`）、上に重なる規則（`above`）、作業フォルダがその中にある会話（`inside`）と、作業フォルダが場所を含む会話（`around`）。ない場所と相対の場所は断る |
+| `GET /api/v1/path-rules/near` | `path` | 場所の周り。登録する形の場所（`path`。初めての場所は、リンクを解く）、今の規則（`rule`）、上に重なる規則（`above`）、作業フォルダがその中にある会話（`inside`）と、作業フォルダが場所を含む会話（`around`）。ない場所と相対の場所は断る。ネットワークの場所は、開かずに断る（`PUT` も同じ） |
 | `PUT /api/v1/path-rules` | `path`、`ai`（送らないプロバイダが1つは要る）、`seen`（見ていた `ai`。まだない場所は `null`。省けない） | 足すか直す。今の値が `seen` と違えば `conflict` |
 | `POST /api/v1/path-rules/remove` | `path`、`seen` | 外す。今の値が `seen` と違えば `conflict` |
 | `GET /api/v1/tool-classes` | | MCPの道具（`tools` の `tool`、`server`、`name`、`class`）。分類したものと、許可を尋ねたことのあるもの。`class` は `read`、`external` か `null` |
