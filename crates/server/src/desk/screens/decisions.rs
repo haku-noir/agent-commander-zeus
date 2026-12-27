@@ -1,7 +1,8 @@
 //! 利用者の判断を、WMHとKBPへ送る口（docs/DETAIL.md 11章「画面からの操作」、12章）。
 //!
 //! 画面から送れるのは、[`KINDS`] に書いた操作だけ。どれも、画面が見ていた更新番号を、そのまま相手に渡す。ここで読み直して
-//! 入れ替えない。見た後に変わっていれば、相手が `conflict` で断り、利用者が決め直す。
+//! 入れ替えない。見た後に変わっていれば、相手が `conflict` で断り、利用者が決め直す。見たときの相手の位置（`position`）も
+//! 受け取り、その後に相手が控えから戻っていれば、送らない。
 
 use std::time::{Duration, Instant};
 
@@ -17,7 +18,7 @@ use crate::desk::Desk;
 use crate::desk::changes::Change;
 use crate::desk::decisions::Watch;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
-use crate::desk::outside::{Pointed, pointed};
+use crate::desk::outside::{Pointed, Reach, pointed};
 use crate::desk::peers::Product;
 
 /// 結果を待つ時間。過ぎたら、待ちとして返し、裏で送り直す
@@ -199,6 +200,8 @@ struct Ask {
     r#ref: String,
     /// 画面が見ていた更新番号（`rev`）
     expect: Option<i64>,
+    /// 対象と一緒に受け取った、相手の位置。`null` も、そのまま返す
+    position: Value,
     #[serde(default)]
     input: Map<String, Value>,
 }
@@ -251,6 +254,29 @@ fn read(ask: &Ask, one: &Pointed) -> Result<(&'static str, Value), Refused> {
     Ok((kind.command, Value::Object(ask.input.clone())))
 }
 
+/// 画面が対象を読んだときの、相手の位置。`null` を受けるのは、製品が変化を扱えない版のときだけ
+fn seen_at(desk: &Desk, product: Product, seen: &Value) -> Result<Option<String>, Refused> {
+    let fits = |text: &&str| {
+        let short = (1..=200).contains(&text.len()) && !text.starts_with('-');
+        short && !text.contains(|one: char| one.is_whitespace() || one.is_control())
+    };
+    match seen {
+        Value::String(text) if fits(&text.as_str()) => Ok(Some(text.clone())),
+        Value::Null => match desk.position(product)? {
+            Reach::Read(None) => Ok(None),
+            Reach::Read(Some(_)) => Err(Refused::invalid(NO_POSITION)),
+            Reach::Unavailable(why) => Err(Refused::unavailable_because(why)),
+            Reach::Unlinked => Err(Refused::blocked(format!(
+                "{}につないでいない",
+                product.shown()
+            ))),
+        },
+        _ => Err(Refused::invalid(NO_POSITION)),
+    }
+}
+
+const NO_POSITION: &str = "`position` に、対象と一緒に受け取った、相手の位置が要る";
+
 /// 送る係を起こし、結果を待つ。保存した後に呼ぶ
 fn settled(
     desk: &Desk,
@@ -292,15 +318,14 @@ async fn decide(screen: Screen, Body(ask): Body<Ask>) -> Result<Json<Row>, Refus
             let say = format!("{}につないでいない", one.product.shown());
             return Err(Refused::blocked(say));
         }
-        let whole =
-            json!({ "what": ask.what, "ref": ask.r#ref, "expect": ask.expect, "input": ask.input });
+        let whole = json!({ "what": ask.what, "ref": ask.r#ref, "expect": ask.expect, "position": ask.position, "input": ask.input });
         let operation = Operation {
             id,
             name: "decide",
             caller: &caller,
             input: &whole,
         };
-        let position = desk.position_now(one.product)?;
+        let position = seen_at(desk, one.product, &ask.position)?;
         let new = NewDecision {
             product: one.product.name(),
             command,
@@ -336,6 +361,8 @@ struct Again {
     operation: String,
     /// 今、画面が見ている更新番号。更新番号を渡さない判断では、書かない
     expect: Option<i64>,
+    /// 今の様子と一緒に受け取った、相手の位置
+    position: Value,
 }
 
 fn again(desk: &Desk, why: AgainError) -> Refused {
@@ -367,14 +394,15 @@ async fn resend(
             let say = format!("{}につないでいない", product.shown());
             return Err(Refused::blocked(say));
         }
-        let input = json!({ "resend": op.to_string(), "expect": ask.expect });
+        let input =
+            json!({ "resend": op.to_string(), "expect": ask.expect, "position": ask.position });
         let operation = Operation {
             id,
             name: "decide_again",
             caller: &caller,
             input: &input,
         };
-        let position = desk.position_now(product)?;
+        let position = seen_at(desk, product, &ask.position)?;
         let watch = desk.decisions.watch(op);
         desk.save(|writer| {
             let saved = writer.decide_again(&operation, op, ask.expect, position.as_deref());

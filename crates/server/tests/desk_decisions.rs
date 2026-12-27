@@ -26,7 +26,7 @@ fn made(reference: &str, state: &str) -> Value {
 }
 
 fn ask(op: &str, what: &str, reference: &str, expect: i64, input: Value) -> Value {
-    json!({ "operation": op, "what": what, "ref": reference, "expect": expect, "input": input })
+    json!({ "operation": op, "what": what, "ref": reference, "expect": expect, "position": "試験:1", "input": input })
 }
 
 fn decide(house: &House, body: &Value) -> Told {
@@ -116,7 +116,7 @@ fn a_decision_is_sent_once_exactly_as_it_was_seen() {
     }
     // 代理の記録は、記録の番号で指す。対象も更新番号も渡さない
     let op = new_operation();
-    let body = json!({ "operation": op, "what": "review.cancel", "ref": Q, "input": { "record": RECORD, "reason": "まだ" } });
+    let body = json!({ "operation": op, "what": "review.cancel", "ref": Q, "position": "試験:1", "input": { "record": RECORD, "reason": "まだ" } });
     assert_eq!(decide(&house, &body).body["state"], json!("done"));
     let (words, input) = sent(&house, "wmh", "review").remove(0);
     assert_eq!(words[..3], ["review", "--channel", "screen"]);
@@ -309,7 +309,7 @@ fn only_the_listed_decisions_reach_a_product() {
         ("review.confirm", Q, json!(3), json!({ "record": RECORD })),
         ("review.erase", Q, Value::Null, json!({ "record": RECORD })),
     ] {
-        let body = json!({ "operation": new_operation(), "what": what, "ref": reference, "expect": expect, "input": input });
+        let body = json!({ "operation": new_operation(), "what": what, "ref": reference, "expect": expect, "position": "試験:1", "input": input });
         let told = decide(&house, &body);
         assert_eq!(
             (told.status, &told.body["error"]),
@@ -362,13 +362,14 @@ fn acz_29_a_decision_is_not_sent_into_a_restored_product() {
         let open = house.get(&format!("{DECISIONS}?open=true"));
         assert_eq!(open["decisions"][0]["state"], json!("missing"), "{open}");
         // 戻った後に決め直したものは、巻き込まない。結果がすぐに分からなければ、送り直す
-        let next = ask(
+        let mut next = ask(
             &new_operation(),
             "question.conclude",
             Q,
             1,
             json!({ "choice": 2 }),
         );
+        next["position"] = json!("新:1");
         if !again {
             assert_eq!(decide(&house, &next).body["state"], json!("pending"));
         }
@@ -387,6 +388,78 @@ fn acz_29_a_decision_is_not_sent_into_a_restored_product() {
             "{after:?}"
         );
     }
+}
+
+/// 画面が見てから判断を下すまでに、相手が控えから戻った。一度も送らずに、読み直してもらう。位置は、対象と一緒に返したものだけを
+/// 受ける
+#[test]
+fn acz_29_what_was_seen_before_a_restore_is_never_decided() {
+    let show = data(json!({ "items": [{ "ref": Q, "status": "ok", "rev": 3 }] }));
+    let mut wmh = json!({ "show": show, "inbox": data(json!({ "items": [] })), "question conclude": made(Q, "resolved") });
+    let house = house(&wmh, &json!({}));
+    let _live = house.start();
+    let read = |path: &str| house.get(path)["position"].clone();
+    let look = format!("/api/v1/outside?ref={Q}");
+    assert_eq!(read(&look), json!("試験:1"));
+    // 位置は、対象より先に取る。後に取ると、間に戻ったことに気付けない
+    read(&look);
+    let all = calls(&house.at("conf"), "wmh");
+    let shows = |call: &&Value| call["operation"] == "show";
+    let last: Vec<_> = all.iter().skip_while(|call| !shows(call)).skip(1).collect();
+    let second = last.iter().position(shows).unwrap();
+    assert!(
+        last[..second]
+            .iter()
+            .any(|call| call["operation"] == "changes"),
+        "{last:?}"
+    );
+    let inbox = house.get(&format!("{INBOX}?product=wmh"));
+    assert_eq!(inbox["products"][0]["position"], json!("試験:1"), "{inbox}");
+    wmh["changes --after 試験:1"] = refuse("resync");
+    wmh["changes"] = data(json!({ "position": "新:1", "items": [] }));
+    set(&house, &wmh, &json!({}));
+    let mut body = ask(
+        &new_operation(),
+        "question.conclude",
+        Q,
+        3,
+        json!({ "choice": 1 }),
+    );
+    let told = decide(&house, &body);
+    assert_eq!(
+        (&told.body["state"], &told.body["code"]),
+        (&json!("conflict"), &json!("resync")),
+        "{told:?}"
+    );
+    assert!(sent(&house, "wmh", "question conclude").is_empty());
+    for odd in [
+        Value::Null,
+        json!(1),
+        json!(""),
+        json!("--op"),
+        json!("新:1 x"),
+    ] {
+        body["position"] = odd;
+        assert_eq!(
+            decide(&house, &body).body["error"],
+            json!("invalid_input"),
+            "{body}"
+        );
+    }
+    body["position"] = read(&look);
+    body["operation"] = json!(new_operation());
+    assert_eq!(decide(&house, &body).body["state"], json!("done"));
+    // 変化を扱えない版なら、`null` を返し、そのまま受ける
+    wmh["changes"] = refuse("unsupported");
+    set(&house, &wmh, &json!({}));
+    body["position"] = read(&look);
+    body["operation"] = json!(new_operation());
+    assert_eq!(body["position"], Value::Null);
+    assert_eq!(decide(&house, &body).body["state"], json!("done"));
+    // 位置を取れなければ、対象も「取得できない」
+    wmh["changes"] = refuse("busy");
+    set(&house, &wmh, &json!({}));
+    assert_eq!(house.get(&look)["state"], json!("unavailable"));
 }
 
 /// 保管するときに、担当を「活動の終わり」にできる。WMHが断っても、保管は済んだままで、断られたことを知らせる。担当のない会話
@@ -469,20 +542,33 @@ fn acz_29_a_decision_lost_in_a_restore_is_offered_again() {
         body["operation"] = json!(new_operation());
         house.change("POST", &format!("{DECISIONS}/{op}/{what}"), &body)
     };
-    let changed = post(&ops[0], "resend", json!({ "expect": 4 }));
+    let changed = post(
+        &ops[0],
+        "resend",
+        json!({ "expect": 4, "position": "新:1" }),
+    );
     assert_eq!(
         (changed.status, &changed.body["error"]),
         (409, &json!("conflict")),
         "{changed:?}"
     );
-    let again = post(&ops[0], "resend", json!({ "expect": 3 }));
+    let again = post(
+        &ops[0],
+        "resend",
+        json!({ "expect": 3, "position": "新:1" }),
+    );
     assert_eq!(again.body["state"], json!("done"), "{again:?}");
     let all = sent(&house, "wmh", "question conclude");
     assert!(all.len() == 2 && all[0] == all[1], "{all:?}");
     let dropped = post(&ops[1], "drop", json!({}));
     assert_eq!(dropped.body["state"], json!("abandoned"), "{dropped:?}");
     assert_eq!(
-        post(&ops[1], "resend", json!({ "expect": 5 })).body["error"],
+        post(
+            &ops[1],
+            "resend",
+            json!({ "expect": 5, "position": "新:1" })
+        )
+        .body["error"],
         json!("blocked")
     );
     assert_eq!(sent(&house, "wmh", "task accept").len(), 1);

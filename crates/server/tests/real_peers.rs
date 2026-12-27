@@ -154,6 +154,13 @@ impl Real {
         all["items"].as_array().unwrap().clone()
     }
 
+    /// 画面が対象を見たときの、相手の位置
+    fn position(&self, reference: &str) -> Value {
+        let told = self.house.get(&format!("/api/v1/outside?ref={reference}"));
+        assert!(told["position"].is_string(), "{told}");
+        told["position"].clone()
+    }
+
     #[track_caller]
     fn post(&self, path: &str, mut body: Value) -> Value {
         body["operation"] = json!(new_operation());
@@ -957,7 +964,8 @@ fn acz_29_decisions_from_the_screen_are_made_once_in_the_real_products() {
         shown["items"][0]["state"].as_str().unwrap().to_owned()
     };
     let decide = |what: &str, reference: &str, expect: Value, input: Value| {
-        let body = json!({ "what": what, "ref": reference, "expect": expect, "input": input });
+        let position = real.position(reference);
+        let body = json!({ "what": what, "ref": reference, "expect": expect, "position": position, "input": input });
         real.post("/api/v1/decisions", body)
     };
     let (first, second, third) = (ask("一つ目"), ask("二つ目"), ask("三つ目"));
@@ -1097,7 +1105,10 @@ fn acz_29_decisions_from_the_screen_are_made_once_in_the_real_products() {
     let op = real
         .house
         .one("SELECT op_id FROM outbox WHERE command = 'actor edit'");
-    let sent = real.post(&format!("/api/v1/decisions/{op}/resend"), json!({}));
+    let sent = real.post(
+        &format!("/api/v1/decisions/{op}/resend"),
+        json!({ "position": real.position(&agent) }),
+    );
     assert!(sent["state"] == "done" && retired(), "{sent}");
 }
 
@@ -1143,7 +1154,7 @@ fn a_ruling_in_the_real_kbp_reaches_the_waiting_talk() {
         "INSERT INTO thread_holds (thread_id, reason, at) SELECT id, 'stopped', 'x' FROM threads;
          INSERT INTO awaited (id, thread_id, target_ref, asked_at) SELECT printf('%026d', 1), id, '{target}', 'x' FROM threads"
     ));
-    let body = json!({ "what": "proposal.return", "ref": proposal, "expect": 1, "input": { "reason": "例が足りない" } });
+    let body = json!({ "what": "proposal.return", "ref": proposal, "expect": 1, "position": real.position(&proposal), "input": { "reason": "例が足りない" } });
     assert_eq!(real.post("/api/v1/decisions", body)["state"], json!("done"));
     let arrived = "SELECT count(*) || max(body LIKE '%差し戻された%例が足りない%') FROM turn_inputs WHERE kind = 'kbp'";
     house.until(arrived, "11");
