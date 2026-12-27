@@ -536,6 +536,19 @@ fn an_interrupt_drops_the_open_questions() {
 }
 
 /// 中断を求めた後に届いた問い合わせは、渡さない。渡すと、規則が自動で許可し、止めたはずの道具が動く。
+/// 取り下げを伝える前に終わりが届いても、取り下げが先。二度は伝えない。
+#[test]
+fn a_question_is_taken_back_before_the_end_is_told() {
+    let mut talk = Talk::started();
+    talk.hear(&[tool_use("t1"), hook("h1", "t1", "ls")]);
+    talk.reader.interrupt(talk.now).unwrap();
+    assert_eq!(
+        talk.steps(&[aborted(&[1])]),
+        ["ask-gone", "broken U1 Interrupted"]
+    );
+    assert!(talk.reader.give_up_asks().signals.is_empty());
+}
+
 #[test]
 fn a_question_after_the_interrupt_is_refused_on_the_spot() {
     let refused = |out: &Out| {
