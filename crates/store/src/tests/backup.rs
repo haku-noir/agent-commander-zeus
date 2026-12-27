@@ -531,3 +531,54 @@ fn a_removal_cut_off_by_a_kill_is_finished() {
     );
     assert!(backups(&place.root).unwrap()[0].info.is_ok());
 }
+
+/// 組の記録は、控えの中から秘密を消した後も残る。取れたものは替えない。欠けたものは、取れたら替わる
+#[test]
+fn a_set_keeps_its_members_through_an_erasure() {
+    let place = super::redact::story();
+    let mut writer = place.open().unwrap();
+    let info = take(&mut writer);
+    let member = |backup: Option<&str>| crate::SetMember {
+        product: "wmh".into(),
+        missing: backup.is_none().then(|| "busy".into()),
+        backup: backup.map(|id| crate::TheirBackup {
+            id: id.into(),
+            at: "2030-01-01T00:00:00.000Z".into(),
+            position: "g:1".into(),
+            version: "0.1.0".into(),
+        }),
+        tried_at: "2030-01-01T00:00:00.000Z".into(),
+    };
+    let ids = |info: &BackupInfo| {
+        let all = info.together.iter();
+        all.map(|one| one.backup.as_ref().map(|one| one.id.clone()))
+            .collect::<Vec<_>>()
+    };
+    let sweep = writer.backups();
+    assert_eq!(ids(&sweep.join(&info.id, member(None)).unwrap()), [None]);
+    for id in ["一つ目", "二つ目"] {
+        assert_eq!(
+            ids(&sweep.join(&info.id, member(Some(id))).unwrap()),
+            [Some("一つ目".into())]
+        );
+    }
+    assert!(matches!(
+        sweep.join(&Ulid::from_number(1).to_string(), member(None)),
+        Err(StoreError::NoBackup)
+    ));
+    // 消去と掃除も、同じ記録を書き直す。重ねない
+    let sweeping = writer.result_store().start_sweeping().unwrap();
+    let busy = sweep.join(&info.id, member(None));
+    assert!(matches!(busy, Err(StoreError::BackupRunning)));
+    drop(sweeping);
+    writer
+        .redact(super::redact::wish(super::redact::SECRET))
+        .unwrap();
+    let listed = backups(&place.root).unwrap();
+    let mut all = listed.iter();
+    let mine = all.find(|one| one.id.to_string() == info.id).unwrap();
+    let kept = mine.info.as_ref().unwrap();
+    assert!(kept.digest != info.digest, "控えの中を直した");
+    assert_eq!(ids(kept), [Some("一つ目".into())]);
+    assert_eq!(sweep.verify(mine.id).unwrap(), 0);
+}

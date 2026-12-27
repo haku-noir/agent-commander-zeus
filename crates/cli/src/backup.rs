@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 
 use crate::args::Args;
 use crate::ask::{Warning, knows_space, symbol, tell_op};
+use crate::peers::{Peers, Product, Setup};
 use crate::reply::{SPACE, contract, done, no_more};
+use crate::sets::{self, Lack};
 use crate::terminal::{Refused, Unanswered, person_only, places, post};
 
 /// 控えと書き出しを頼む口。`sky/local.key` の鍵で呼ぶ。
@@ -126,12 +128,55 @@ fn told(data: Value) -> Reply {
 pub trait Holder {
     /// `None` なら、サーバーを始めているか、止めている途中。
     fn writer<T>(&mut self, work: impl FnOnce(&mut Writer) -> T) -> Option<T>;
+
+    /// 作った控えに、つないだ製品の控えを足して組にする。欠けた製品を返す。欠けても、ACZの控えは使える
+    fn join(&mut self, info: BackupInfo) -> (BackupInfo, Vec<Lack>);
 }
 
-impl Holder for Writer {
+/// 自分で開いた口と、WMHとKBPを呼ぶ部品。つないでいなければ `None`
+struct Direct(Writer, Option<Peers>, DataRoot);
+
+impl Holder for Direct {
     fn writer<T>(&mut self, work: impl FnOnce(&mut Writer) -> T) -> Option<T> {
-        Some(work(self))
+        Some(work(&mut self.0))
     }
+
+    fn join(&mut self, info: BackupInfo) -> (BackupInfo, Vec<Lack>) {
+        let Some(peers) = &self.1 else {
+            return (info, vec![]);
+        };
+        let backups = self.0.backups();
+        let by = |product: Product| {
+            let reader = Reader::open(&self.2).ok()?;
+            reader.acting_automation(product.name()).ok().flatten()
+        };
+        let linked: Vec<Product> = Product::ALL
+            .into_iter()
+            .filter(|one| peers.connected().is_linked(one.name()))
+            .collect();
+        sets::join(peers, &backups, info.clone(), &linked, &by).unwrap_or((info, vec![]))
+    }
+}
+
+/// サーバーがないときに、つないだ製品を呼ぶ部品。
+fn peers_of(config: &Path, root: &DataRoot) -> Option<Peers> {
+    let linked = Reader::open(root).ok()?.linked_products().ok()?;
+    let linked: Vec<Product> = linked
+        .iter()
+        .filter_map(|name| Product::named(name))
+        .collect();
+    if linked.is_empty() {
+        return None;
+    }
+    let settings = acz_store::settings(config).unwrap_or_default();
+    let setup = Setup {
+        data: root.clone(),
+        config: config.to_owned(),
+        programs: settings.programs,
+        path: std::env::var_os("PATH").unwrap_or_default(),
+        limit: settings.intervals.call_timeout,
+    };
+    Peers::start(setup, &linked).ok()
 }
 
 /// 頼まれたことを行う。`user` は、設定に結んである利用者の担当。`fault` は、保存の失敗を記録する口。
@@ -214,7 +259,21 @@ fn create(
         BackupAsked::New(backup) => backup.finish()?,
         BackupAsked::Before(info) => *info,
     };
-    Ok(told(json!({ "backup": shown(&info) })))
+    let (info, lacks) = holder.join(info);
+    let lack = |one: &Lack| Warning {
+        code: "backup_failed".into(),
+        message: format!(
+            "{}の控えは取れなかった（{}：{}）。同じ `--op` で、もう一度行うと、足りない分だけを取る",
+            one.product.shown(),
+            sets::why(one.why),
+            one.said
+        ),
+        reference: None,
+    };
+    Ok(Reply::Done {
+        data: json!({ "backup": shown(&info) }),
+        warnings: lacks.iter().map(lack).collect(),
+    })
 }
 
 fn verify(id: &str, holder: &mut impl Holder) -> Result<Reply, Why> {
@@ -545,10 +604,15 @@ fn carry(data: Option<PathBuf>, ask: Ask) -> Result<Reply, Refused> {
             backups_apart(root).map(|checker| answered(check(backup, &checker), &|_| {}))
         }
         _ => match Writer::open(root, SystemSource) {
-            Ok(mut writer) => {
+            Ok(writer) => {
                 let user = user(root).map_err(|error| Refused(error.code(), stored(&error)))?;
                 let ask = ask.clone();
-                Ok(carry_out(ask, user.as_deref(), &mut writer, &|_| {}))
+                let peers = match &ask {
+                    Ask::Create { .. } => peers_of(&places.config.at, root),
+                    _ => None,
+                };
+                let mut holder = Direct(writer, peers, root.clone());
+                Ok(carry_out(ask, user.as_deref(), &mut holder, &|_| {}))
             }
             Err(error) => Err(error),
         },

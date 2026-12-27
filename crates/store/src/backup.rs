@@ -87,6 +87,30 @@ pub struct BackupInfo {
     /// 頼まれて作ったときの操作ID。送り直しで、二つ目を作らないため
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
+    /// 一緒に取った、WMHとKBPの控え。この控えの番号が、組の番号になる。取る前に落ちた製品は、入っていない
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub together: Vec<SetMember>,
+}
+
+/// 組にした、ほかの製品の控え。DBの外にあって消去が届かないので、相手の文や、場所の名前は書かない
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetMember {
+    pub product: String,
+    /// 欠けていれば `None`
+    pub backup: Option<TheirBackup>,
+    /// 欠けているわけ。ACZが決めた記号
+    pub missing: Option<String>,
+    /// 取ろうとした時刻。UTC
+    pub tried_at: String,
+}
+
+/// 製品の控えの番号、作った時刻、変化の位置、その時の製品の版
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TheirBackup {
+    pub id: String,
+    pub at: String,
+    pub position: String,
+    pub version: String,
 }
 
 /// 使えない控えの、わけ
@@ -512,6 +536,7 @@ pub(crate) fn begin(
         mark: saved.mark,
         erased: BTreeSet::new(),
         op: None,
+        together: vec![],
     };
     Ok(Backup {
         source,
@@ -816,6 +841,23 @@ impl Backups {
             }
         }
         files.sync()
+    }
+
+    /// `set` の組に、ほかの製品の控えを足す。もう取れているものは替えない。消去と掃除の間は断る。重ねて呼ばない
+    pub fn join(&self, set: &str, one: SetMember) -> Result<BackupInfo, StoreError> {
+        // 消去は、この記録も書き直す
+        let _working = self.0.start_working()?;
+        let files = Files::new(self.0.root());
+        let id = set.parse().map_err(|_| StoreError::NoBackup)?;
+        let mut info = files.record(id)?.ok_or(StoreError::NoBackup)?;
+        let mut before = info.together.iter();
+        if before.any(|had| had.product == one.product && had.backup.is_some()) {
+            return Ok(info);
+        }
+        info.together.retain(|had| had.product != one.product);
+        info.together.push(one);
+        sealed::write(&files.of(&info.id, RECORD), &info)?;
+        Ok(info)
     }
 
     /// 控えを広げて開き、記録と比べる。使えれば、欠けているか、中身の壊れている結果の数を返す。
