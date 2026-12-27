@@ -21,6 +21,15 @@ use serde_json::{Value, json};
 use super::{made, operation};
 
 const SERVER: &str = env!("CARGO_BIN_EXE_acz-server");
+/// OSの決まった場所を決める環境変数。本物の `cosmos` と `cosmos.toml` は、この下にある。
+const PLACES: [&str; 6] = [
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "HOME",
+    "USERPROFILE",
+];
 /// 必ず利用者に尋ねるコマンド。
 pub const ASKED: &str = "npm publish";
 
@@ -218,6 +227,26 @@ impl House {
         self.dir.path().join(name)
     }
 
+    /// OSの決まった場所を、一時フォルダの中にする。指定を忘れた試験が、利用者の本物を読み書きしないように。
+    fn keep_away(&self, command: &mut Command) {
+        for name in PLACES {
+            command.env(name, self.at("home").join(name));
+        }
+    }
+
+    /// 差し替わっていなければ、始めない。`keep_away` の後で、試験が足した環境変数も含めて見る。
+    #[track_caller]
+    fn kept_away(&self, command: &Command) {
+        for name in PLACES {
+            let mut set = command.get_envs();
+            let inside = set.any(|(set, value)| {
+                set.eq_ignore_ascii_case(name)
+                    && value.is_some_and(|value| Path::new(value).starts_with(self.dir.path()))
+            });
+            assert!(inside, "{name} が、試験の一時フォルダの外を指している");
+        }
+    }
+
     pub fn port(&self) -> u32 {
         self.port.load(Ordering::Relaxed)
     }
@@ -270,14 +299,13 @@ impl House {
             .args(args)
             .env("ACZ_CONFIG", self.at("conf"))
             .env_remove("ACZ_DATA")
-            // 利用者の設定を読まない
-            .env("HOME", self.at("home"))
-            .env("USERPROFILE", self.at("home"))
             .env("SOME_SECRET_TOKEN", "a-value-the-agent-must-not-see")
-            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(file.try_clone().unwrap())
             .stderr(file);
+        self.keep_away(&mut command);
+        command.envs(env.iter().copied());
+        self.kept_away(&command);
         // 自分だけの端末を持たせる。止める求めが、試験に届かないように
         configure_background(&mut command);
         let child = command.spawn().unwrap();
@@ -372,10 +400,12 @@ impl House {
             .env("ACZ_CONFIG", self.at("conf"))
             .env("ACZ_DATA", self.root.path())
             .env_remove("ACZ_TOKEN")
-            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        self.keep_away(&mut command);
+        command.envs(env.iter().copied());
+        self.kept_away(&command);
         configure_background(&mut command);
         let mut child = command.spawn().unwrap();
         // 読まずに終わることもある
