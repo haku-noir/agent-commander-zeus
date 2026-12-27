@@ -40,13 +40,13 @@ export function Instructions({ server }: { server: Server }) {
   );
 }
 
-function Editor({ was, onClose, onSaved }: { was: Editing; onClose: () => void; onSaved: () => void }) {
+function Editor({ was, onClose, onSaved }: { was: Editing; onClose: () => void; onSaved: () => Promise<void> }) {
   const [text, setText] = useState(was.text);
   const { busy, act, said } = useOp();
   const save = () => act(async () => {
     const { workspace, seen, generation } = was;
     await change("PUT", "/api/v1/instructions", { ...(workspace ? { workspace } : {}), seen, generation, text });
-    onSaved();
+    await onSaved();
     onClose();
   });
   return (

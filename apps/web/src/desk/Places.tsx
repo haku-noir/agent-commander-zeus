@@ -2,7 +2,7 @@
 import { useState } from "react";
 
 import { change, settle } from "./api.ts";
-import { useView } from "./live.ts";
+import { reread, useView } from "./live.ts";
 import { Confirm } from "./opsParts.tsx";
 import { Pick, useAct } from "./parts.tsx";
 import type { Repository, Unreached } from "./types.ts";
@@ -38,7 +38,7 @@ export function Places() {
 /** 区分と方針を変える。見ていた値と世代を付けるので、ほかで変わっていれば、知らずに緩めない */
 const decide = (generation: string, was: Repository, to: object) => change("PATCH", `/api/v1/repositories/${was.id}`, {
   ...to, generation, seen: { audience: was.audience, push_policy: was.push_policy, push_refs: was.push_refs },
-});
+}).then(reread.repositories);
 
 export function Audience({ repository }: { repository: Repository }) {
   const { server } = useView();

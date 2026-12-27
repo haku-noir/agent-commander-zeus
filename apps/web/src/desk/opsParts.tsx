@@ -49,16 +49,17 @@ export function useLook<T>(path: string) {
 export function useList<T>(path: string, also?: unknown) {
   const { server } = useView();
   const [read, setRead] = useState<{ found?: T; failed?: string }>({});
-  const [again, setAgain] = useState(0);
+  const load = (gone: () => boolean) => ask<T>("GET", path).then(
+    (found) => void (gone() || setRead({ found })),
+    (error: Error) => void (gone() || setRead((last) => ({ found: last.found, failed: error.message }))),
+  );
   useEffect(() => {
     let gone = false;
-    ask<T>("GET", path).then(
-      (found) => gone || setRead({ found }),
-      (error: Error) => gone || setRead((last) => ({ found: last.found, failed: error.message })),
-    );
+    void load(() => gone);
     return () => void (gone = true);
-  }, [path, server, again, also]);
-  return { ...read, reload: () => setAgain((n) => n + 1) };
+  }, [path, server, also]);
+  /** 待つと、読み直した中身が出てから戻る */
+  return { ...read, reload: () => load(() => false) };
 }
 
 /** 押したものが終わるまで待つ。返事がなければ、同じ操作として続きから行えると出す。 */

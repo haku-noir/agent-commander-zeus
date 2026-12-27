@@ -2,6 +2,7 @@
 import { useState } from "react";
 
 import { change } from "./api.ts";
+import { reread } from "./live.ts";
 import { Confirm, useList, useOp } from "./opsParts.tsx";
 import type { Server } from "./types.ts";
 import { time } from "./words.ts";
@@ -14,7 +15,7 @@ export function PassNames({ server }: { server: Server }) {
   /** `seen` は、窓を開いたときに見ていた名前 */
   const [asked, setAsked] = useState<{ name: string; why: string; seen: string[] } | null>(null);
   const { busy, act, said } = useOp();
-  const pass = (seen: string[], pass_names: string[]) => change("PATCH", "/api/v1/settings", { pass_names, seen: { pass_names: seen } });
+  const pass = (seen: string[], pass_names: string[]) => change("PATCH", "/api/v1/settings", { pass_names, seen: { pass_names: seen } }).then(reread.server);
   return (
     <>
       <h2>渡してよい鍵</h2>

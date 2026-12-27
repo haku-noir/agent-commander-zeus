@@ -58,13 +58,11 @@ function set(part: Partial<View>) {
 
 const get = <T>(rest: string) => ask<T>("GET", `/api/v1/${rest}`);
 
-/** 同時に一つだけ読む。読む間に変わったら、終わってから読み直す。読めなければ、間を空ける。 */
+/** 同時に一つだけ読む。読む間に変わったら、終わってから読み直す。読めなければ、間を空ける。待つと、呼んだ後の中身が読めてから戻る。 */
 function reader(read: () => Promise<void>): () => Promise<void> {
-  let [reading, again] = [false, false];
-  return async () => {
-    again = true;
-    if (reading) return;
-    reading = true;
+  let again = false;
+  let reading: Promise<void> | null = null;
+  const loop = async () => {
     while (again && view.phase === "open") {
       again = false;
       try {
@@ -76,7 +74,12 @@ function reader(read: () => Promise<void>): () => Promise<void> {
         await new Promise((done) => setTimeout(done, 2000));
       }
     }
-    reading = false;
+    reading = null;
+  };
+  return () => {
+    again = true;
+    if (!reading && view.phase === "open") reading = loop();
+    return reading ?? Promise.resolve();
   };
 }
 
@@ -88,6 +91,8 @@ const readServer = reader(async () => {
   if (restored) void readPicked();
 });
 const readProfiles = reader(async () => set(await get<Pick<View, "profiles">>("profiles")));
+/** 見ていた値を付けて変える画面は、変えた後、読み直しを待つ。知らせを待つと、続けて変えたときに、自分の変更を「ほかで変わった」にする */
+export const reread = { server: () => readServer(), profiles: () => readProfiles(), repositories: () => readRepositories() };
 
 const SEEN = "acz.seen";
 

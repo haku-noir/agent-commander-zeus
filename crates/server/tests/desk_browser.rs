@@ -1078,6 +1078,11 @@ fn acz_27_guard_settings_are_loosened_only_after_a_look() {
     edge.press("やめる");
     closed(&mut edge);
     assert_eq!(saved("approval_mode"), "");
+    // 変えた後の読み直しが遅くても、続けて変えたときに、自分の変更を「ほかで変わった」にしない
+    edge.eval(
+        "const now = window.fetch; window.fetch = (to, how) => String(to).endsWith('/api/v1/state')
+         ? new Promise(done => setTimeout(done, 1500)).then(() => now(to, how)) : now(to, how)",
+    );
     mode(&mut edge, "full_access");
     edge.press("このモードにする");
     closed(&mut edge);

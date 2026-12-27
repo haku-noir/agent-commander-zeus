@@ -2,7 +2,7 @@
 import { useState } from "react";
 
 import { change } from "./api.ts";
-import { useView } from "./live.ts";
+import { reread, useView } from "./live.ts";
 import { Confirm, OpDialog, Part, useOp } from "./opsParts.tsx";
 import { Pick } from "./parts.tsx";
 import type { Profile, Server } from "./types.ts";
@@ -45,7 +45,7 @@ function Archive({ profile, onClose }: { profile: Profile; onClose: () => void }
   const { talks } = useView();
   const using = talks.filter((one) => one.profile === profile.id && !one.archived_at);
   return (
-    <Confirm title="役割を片付ける" ok="この役割を片付ける" onClose={onClose} onOk={() => change("POST", `/api/v1/profiles/${profile.id}/archive`, {})}>
+    <Confirm title="役割を片付ける" ok="この役割を片付ける" onClose={onClose} onOk={() => change("POST", `/api/v1/profiles/${profile.id}/archive`, {}).then(reread.profiles)}>
       <p>「{profile.name}」は、新しい会話で選べなくなります。<span className="bad">元に戻す操作は、ありません。</span></p>
       <Part title={`使っている会話 ${using.length}件（そのまま続きます）`} all={using.map(nameOf)} />
     </Confirm>
@@ -82,9 +82,10 @@ function Editor({ was, generation, server, onClose }: { was: Profile; generation
       // 実行の初めの値は、まとめて置き換わる。この画面で変えないものは、そのまま返す
       run: { ...was.run, provider: provider || null, model: (provider && model.trim()) || null, effort: (provider && effort.trim()) || null, env: words(env), web_search: web },
     };
-    return was.id
+    const sent = was.id
       ? change("PATCH", `/api/v1/profiles/${was.id}`, { ...body, rev: was.rev, generation })
       : change("POST", "/api/v1/profiles", body);
+    return sent.then(reread.profiles);
   };
   const press = () => {
     const more = added(was, permissions, words(env), web);

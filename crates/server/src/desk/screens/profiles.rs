@@ -383,7 +383,7 @@ struct Rules {
     parts: Vec<PartRow>,
     /// 全部を渡すときの分量。
     bytes: u64,
-    /// 超えると、ほかに渡せるものが減る。
+    /// 超えると、送らずに止まる。
     limit: u64,
 }
 
