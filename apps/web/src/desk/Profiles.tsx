@@ -52,14 +52,21 @@ function Archive({ profile, onClose }: { profile: Profile; onClose: () => void }
   );
 }
 
+type Choice = Profile["run"]["others"][number];
+const UNSENDABLE = "「送ってよい先」で送れないものがある会話は、替わりません。";
+/** 利用上限のときの替え先。努力度だけの違いは、同じ先とする */
+const aim = ({ provider, model }: Choice) => `${providerName(provider)}${model ? `（${model}）` : ""}`;
+
 /** 保存すると、できるようになること */
-function added(was: Profile, permissions: Profile["permissions"], env: string[], web: boolean) {
+function added(was: Profile, permissions: Profile["permissions"], env: string[], web: boolean, others: Choice[]) {
   const acts = ACTS.flatMap(([act, label]) => {
     const ranges = RANGES.filter(([range]) => permissions[act]?.includes(range) && !was.permissions[act]?.includes(range));
     return ranges.length ? [`${label}：${ranges.map(([, name]) => name).join("、")}`] : [];
   });
   const keys = env.filter((name) => !was.run.env.includes(name)).map((name) => `環境変数「${name}」の値を読める`);
-  return [...acts, ...keys, ...(web && !was.run.web_search ? ["Webを検索できる"] : [])];
+  const before = was.run.others.map(aim);
+  const aims = [...new Set(others.map(aim))].filter((one) => !before.includes(one)).map((one) => `上限のとき、${one}に替えられる`);
+  return [...acts, ...keys, ...(web && !was.run.web_search ? ["Webを検索できる"] : []), ...aims];
 }
 
 function Editor({ was, generation, server, onClose }: { was: Profile; generation: string; server: Server; onClose: () => void }) {
@@ -72,15 +79,17 @@ function Editor({ was, generation, server, onClose }: { was: Profile; generation
   const [env, setEnv] = useState(was.run.env.join(" "));
   const [web, setWeb] = useState(was.run.web_search);
   const [permissions, setPermissions] = useState(was.permissions);
+  const [others, setOthers] = useState(was.run.others);
   const [asked, setAsked] = useState<string[] | null>(null);
   const { busy, act, said } = useOp();
   const { talks } = useView();
 
+  const tried = others.map((one) => ({ provider: one.provider, model: one.model?.trim() || null, effort: one.effort?.trim() || null }));
   const save = () => {
     const body = {
       name, instructions, with_kbp: withKbp, permissions,
       // 実行の初めの値は、まとめて置き換わる。この画面で変えないものは、そのまま返す
-      run: { ...was.run, provider: provider || null, model: (provider && model.trim()) || null, effort: (provider && effort.trim()) || null, env: words(env), web_search: web },
+      run: { ...was.run, others: tried, provider: provider || null, model: (provider && model.trim()) || null, effort: (provider && effort.trim()) || null, env: words(env), web_search: web },
     };
     const sent = was.id
       ? change("PATCH", `/api/v1/profiles/${was.id}`, { ...body, rev: was.rev, generation })
@@ -88,7 +97,7 @@ function Editor({ was, generation, server, onClose }: { was: Profile; generation
     return sent.then(reread.profiles);
   };
   const press = () => {
-    const more = added(was, permissions, words(env), web);
+    const more = added(was, permissions, words(env), web, tried);
     if (more.length) setAsked(more);
     else void act(async () => (await save(), onClose()));
   };
@@ -120,6 +129,7 @@ function Editor({ was, generation, server, onClose }: { was: Profile; generation
         <label>Webの検索</label>
         <label><input type="checkbox" checked={web} onChange={(e) => setWeb(e.target.checked)} />使える（起動のときに決められるプロバイダだけに効く）</label>
       </div>
+      <Others others={others} providers={server.providers} onChange={setOthers} />
       {ACTS.map(([op, label]) => (
         <fieldset key={op}>
           <legend>{label}できる相手</legend>
@@ -136,10 +146,38 @@ function Editor({ was, generation, server, onClose }: { was: Profile; generation
       )}
       {asked && (
         <Confirm title="役割にできることを足す" ok="足して保存する" onClose={() => setAsked(null)} onOk={async () => (await save(), onClose())}>
-          <p>「{name}」の会話が、次のことをできるようになります。</p>
+          <p>「{name}」の会話で、次のことができるようになります。</p>
           <ul>{asked.map((one) => <li className="bad" key={one}>{one}</li>)}</ul>
+          {tried.length > 0 && <p>{UNSENDABLE}</p>}
         </Confirm>
       )}
     </OpDialog>
+  );
+}
+
+/** 利用上限で中断したときの、代わりの候補。上から順に確かめる */
+function Others({ others, providers, onChange }: { others: Choice[]; providers: string[]; onChange: (others: Choice[]) => void }) {
+  const set = (at: number, to: Partial<Choice>) => onChange(others.map((one, n) => (n === at ? { ...one, ...to } : one)));
+  const move = (at: number, by: number) => {
+    const next = [...others];
+    next.splice(at + by, 0, ...next.splice(at, 1));
+    onChange(next);
+  };
+  return (
+    <fieldset>
+      <legend>利用上限のときの、代わりの候補</legend>
+      <p className="muted">上限が解けるのを待つ間に、上から順に確かめて、会話を渡せる候補に替えます（「利用上限が解けたら、自動で続ける」が入っているとき）。{UNSENDABLE}</p>
+      {others.map((one, n) => (
+        <p key={n} role="group" aria-label={`候補${n + 1}`}>
+          <Pick label={`候補${n + 1}のプロバイダ`} value={one.provider} from={[...new Set([one.provider, ...providers])]} words={providerName} onPick={(provider) => set(n, { provider })} />
+          <input aria-label={`候補${n + 1}のモデル`} placeholder="モデル（空なら初めの値）" value={one.model ?? ""} onChange={(e) => set(n, { model: e.target.value })} />
+          <input aria-label={`候補${n + 1}の努力度`} placeholder="努力度（空なら初めの値）" value={one.effort ?? ""} onChange={(e) => set(n, { effort: e.target.value })} />
+          <button disabled={n === 0} onClick={() => move(n, -1)}>上へ</button>
+          <button disabled={n === others.length - 1} onClick={() => move(n, 1)}>下へ</button>
+          <button onClick={() => onChange(others.filter((_, at) => at !== n))}>消す</button>
+        </p>
+      ))}
+      <button disabled={!providers.length} onClick={() => onChange([...others, { provider: providers[0], model: null, effort: null }])}>候補を足す</button>
+    </fieldset>
   );
 }

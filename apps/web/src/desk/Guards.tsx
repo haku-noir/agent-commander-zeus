@@ -36,7 +36,7 @@ export function PassNames({ server }: { server: Server }) {
       </details>
       {asked && (
         <Confirm title="環境変数を渡す" ok="この名前を渡す" onClose={() => setAsked(null)} onOk={() => pass(asked.seen, [...asked.seen, asked.name])}>
-          <p>エージェントが「{asked.name}」の値を読めるようになります。値は、プロバイダへ送られることがあります。次に会話を開くときから効きます。</p>
+          <p>エージェントが「{asked.name}」の値を読めるようになります。値は、プロバイダへ送られることがあります。続いている会話にも、次の応答から渡ります。</p>
           {asked.why !== "not_listed" && <p className="bad">{WHY[asked.why]}ので、渡していなかったものです。</p>}
         </Confirm>
       )}

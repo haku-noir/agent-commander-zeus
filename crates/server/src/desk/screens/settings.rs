@@ -192,7 +192,7 @@ struct Ticket {
 /// 変化の知らせ（`/api/v1/changes`）につなぐための札。一度だけ使える。
 async fn ticket(screen: Screen) -> Result<Json<Ticket>, Refused> {
     let tickets = &screen.desk.tickets;
-    let ticket = tickets.give(std::time::Instant::now());
+    let ticket = tickets.give_to(screen.browser, std::time::Instant::now());
     Ok(Json(Ticket {
         ticket: ticket.map_err(|_| Refused::internal())?,
         seconds: tickets.seconds(),

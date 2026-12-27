@@ -6,6 +6,7 @@ mod actors;
 mod archive;
 mod attachments;
 mod backups;
+mod browsers;
 mod carry;
 mod checks;
 mod classes;
@@ -69,6 +70,7 @@ const MOST: usize = 500;
 pub fn router(hub: Hub) -> Router<Hub> {
     Router::new()
         .merge(archive::router())
+        .merge(browsers::router())
         .merge(attachments::router())
         .merge(backups::router())
         .merge(carry::router())
