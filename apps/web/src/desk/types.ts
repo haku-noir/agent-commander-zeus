@@ -44,7 +44,7 @@ export interface Ref { name: string; before: string | null; after: string | null
 export interface Approval {
   id: string; thread: string; turn: number; kind: string; state: string; answer: string | null; created_at: string;
   subject: {
-    tool?: string; act?: unknown; outside?: unknown; reasons?: string[]; raw?: unknown; refs?: Ref[]; first_host?: boolean;
+    tool?: string; act?: unknown; outside?: unknown; reasons?: string[]; raw?: unknown; refs?: Ref[]; first_host?: boolean; by_hook?: boolean;
     question?: string; choices?: string[];
   };
   push: {

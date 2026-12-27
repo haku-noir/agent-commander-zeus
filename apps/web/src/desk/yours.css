@@ -1,0 +1,7 @@
+/* 「あなたの番」と、許可の欄。 */
+.head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-top: 8px; }
+.head + .card, .head + .permit { margin-top: 2px; }
+.gone { opacity: 0.6; }
+.quote { border-left: 3px solid var(--line); padding-left: 10px; max-height: 12em; overflow: auto; }
+/* 右から左に書く文字で、コマンドの見え方が入れ替わらないようにする */
+pre.target { font: 13px/1.5 Consolas, Menlo, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; direction: ltr; unicode-bidi: bidi-override; }

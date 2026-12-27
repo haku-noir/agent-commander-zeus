@@ -561,3 +561,65 @@ fn turns_that_cannot_be_sent_are_opened_and_picked() {
     );
     assert_clean(&house, &edge);
 }
+
+/// 許可の欄は、長いコマンドと見えない文字を隠さず、出てすぐと、押しっぱなしのEnterでは通さない。答えた欄は、結果を少し残す
+#[test]
+fn a_permission_says_what_it_does_and_is_not_passed_by_accident() {
+    const ALLOW: &str = "[...document.querySelectorAll('.permit button')].find((one) => one.textContent === '許す')";
+    let Some(web) = web() else { return };
+    let kind = Kind::Claude;
+    let long = format!(
+        "npm publish \u{202e}--tag {} ; rm -r secret",
+        "x".repeat(2000)
+    );
+    let script = kind
+        .begin(Script::new().with(launch(1)))
+        .with(json!({ "do": "ask", "command": long }))
+        .with(json!({ "do": "ask", "command": "npm publish --second" }))
+        .with(text("終わり"))
+        .then("complete");
+    let mut house = House::with(kind, &script, "");
+    house.web = Some(web);
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    enter(&house, &mut edge);
+    edge.press("会話");
+    edge.press("題のない会話");
+    // 二つ目の欄が出た瞬間に、「許す」が押せるかを控える
+    edge.eval(
+        "new MutationObserver(() => { const card = [...document.querySelectorAll('.permit')].find((one) => one.innerText.includes('--second'));
+           const found = card && [...card.querySelectorAll('button')].find((one) => one.textContent === '許す');
+           if (found && window.first === undefined) window.first = found.disabled; })
+         .observe(document.body, { subtree: true, childList: true })",
+    );
+    say(&mut edge, "一番");
+    edge.press("あなたの番");
+    edge.see("コマンドを実行する");
+    edge.see("⟨U+202E⟩");
+    edge.see("文字を省いた");
+    edge.see("全部を出すまで、許せない。");
+    assert!(!edge.shown().contains("rm -r secret"));
+    // 出てすぐの間ではなく、「断る」が押せるようになっても、「許す」は押せない
+    edge.wait("[...document.querySelectorAll('.permit button')].some((one) => one.textContent === '断る' && !one.disabled)");
+    assert_eq!(edge.eval(&format!("{ALLOW}.disabled")), json!(true));
+    edge.press("全部を出す");
+    edge.see("rm -r secret");
+    edge.wait(&format!("!{ALLOW}.disabled"));
+    let held = format!(
+        "(() => {{ const down = new KeyboardEvent('keydown', {{ key: 'Enter', repeat: true, bubbles: true, cancelable: true }});
+           {ALLOW}.dispatchEvent(down); return down.defaultPrevented; }})()"
+    );
+    assert_eq!(edge.eval(&held), json!(true));
+    edge.press("許す");
+    edge.see("許した");
+    edge.see("npm publish --second");
+    assert_eq!(edge.eval("window.first"), json!(true));
+    // 答えた欄は、しばらくして消える
+    edge.miss("rm -r secret");
+    edge.press("許す");
+    edge.see("今、決めることはありません。");
+    edge.press("会話");
+    edge.see("終わり");
+    assert_clean(&house, &edge);
+}
