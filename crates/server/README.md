@@ -146,7 +146,7 @@
 | `GET …/wrote` | `from`（応答の番号） | この会話を発端や根拠にした、WMHとKBPの記録（`products`）。`product`、`state`、`why`、対象の数の `count`、結び方ごとの `items`（製品の `links` の形のまま。KBPの `excerpt_bytes` が0より大きければ、写した抜粋がKBPに残る）。`from` を書くと、その番号から後の応答の分だけ。巻き戻す前に見せる |
 | `GET /api/v1/outside/list` | `kind`、`state`（`,` で区切る）、`goal`、`depth`、`project`、`assignee`、`limit`（200まで。初めは50）、`after` | WMHの一覧（目標、問い、作業、実行など）。`state`、`why`、`position`、`page`（`items`、続きがあれば `limited` と `next`）。`next` を `after` に渡して続ける |
 | `GET /api/v1/outside/grants` | `target`、`to` | 任せた権利（`grants`。WMHの `grant list` の形のまま）。全部を読み切ってから返し、読み切れなければ `unavailable` |
-| `POST /api/v1/decisions/try` | `what`（`visibility` か `grant.give`）、`ref`、`expect`、`input` | 送る前に、何が変わり、何が緩むかを見る。何も保存しない。`changes` に、`items`（`ref`、`title`、今の `ai`・`external`、新しく送れるようになる `opens`）、`loosens`、`hidden`（参照を示せないものの数）、`given`（同じ相手に、もう任せてあるもの）、`refused`（送っても断られるなら、記号とわけ） |
+| `POST /api/v1/decisions/try` | `what`（`visibility` か `grant.give`）、`ref`、`expect`、`input` | 送る前に、何が変わり、何が緩むかを見る。何も保存しない。`changes` に、`items`（`ref`、`title`、今の `ai`・`external`、新しく送れるようになる `opens`）、`loosens`、`hidden`（参照を示せないものの数。`linked` を真にして1以上なら、緩むとみなす）、`seen`（緩める判断に、そのまま渡すもの）、`given`（同じ相手に、もう任せてあるもの）、`refused`（送っても断られるなら、記号とわけ） |
 | `POST /api/v1/decisions` | `what`、`ref`、`expect`、`position`、`input` | 判断を送る。結果を10秒まで待ち、下の行を返す。まだ分からなければ `state` は `pending` で、裏で送り直す。同じ対象に `pending` のものがあれば `blocked` で断り、`detail.pending` にその行を入れる |
 | `POST /api/v1/decisions/{判断}/resend` | `expect`、`position` | 相手が控えから戻って `missing` になった判断を、同じ操作IDと同じ中身で送り直す。`expect` は、今の様子を見せた後の `rev`。下したときと違えば `conflict` で断るので、新しい判断として決め直してもらう。更新番号を渡さない判断では、書かない。返事は `POST /api/v1/decisions` と同じ |
 | `POST /api/v1/decisions/{判断}/drop` | | `missing` の判断を、もう送らないと決める（`abandoned`） |
@@ -189,7 +189,7 @@
 - `said` の `state` は、`said`（利用者の発言がある）、`none`（ない）、`undone`（あったが、取り消した応答。`words` は返す）、`undelivered`（送っていないか、届いたか分からない）、`lost`（会話を消したか、控えから戻して失った）、`not_found`。
 - **判断の行**は、`op`、`product`、`what`、`ref`、`state`、`code`、`message`（断られたわけ）、`trouble`（`pending` で、最後に送ったときに分からなかったわけ）、`items`（変わった対象の `ref`、`state`、`rev`）、`at`、`finished_at`。`state` は、`pending`、`done`、`conflict`（見た後に変わっていた。読み直して見せ、新しい `operation` で決め直してもらう）、`refused`、`missing`（相手が控えから戻った。`code` が `lost` なら、行われた後に消えた。`restored` なら、結果が分からないまま。今の様子を見て、送り直すか、送らないかを決めてもらう）、`abandoned`（送らないと決めた）。
 - **秘密を消す（`erasures`）**：製品ごとの分は、`product`（`wmh`、`kbp`、`acz`）、`state`（`read`、`unavailable`、`unlinked`）、`why`。`read` のときだけ、`found`（`ref`、`field`、`count`）、`count`（その製品の合計）、`pending`、`remaining`、`outside`（消去が届かない所。`together` が真なら、つないだほかの製品の中なので、一緒に消える）、`warnings`。**件数は、製品をまたいで足さない。`whole` が真のときだけ、見つからない文字列を「3製品の中には、ほかにない」と示してよい。** 作業フォルダや、KBPが取り込んだ元の文書のような、製品の外の調べ残しは、`warnings`（`not_checked`、`index_unavailable`）にある。 `needs_count` なら短いので、件数を確かめてもらう。`needs` に `accept_unreachable` があれば、残ることの承知が要る。
-- **消去**は、`op`、`reason`、`at`、`now`（今消している製品。動いていなければ `null`）、`products`。製品ごとに、`product`、`state`、`shown`（初めに見せた件数。見られなかったなら `null`）、`result`、`updated_at`。`state` は、`waiting`（まだ呼んでいない）、`unknown`（行われたか分からない）、`done`、`pending`（残りがある。`result.remaining`）、`changed`（見せた時と違うので、消していない）、`refused`。`result` は、`why` か、見るときと同じ形。`result.again` は、終わりに見たら、また書かれていた件数。`unchecked` は、終わりに見られなかった。`unsure` は、消えたのか、文字列が違うのか、分からない。
+- **消去**は、`op`、`reason`、`at`、`now`（今消している製品。動いていなければ `null`）、`products`。製品ごとに、`product`、`state`、`shown`（初めに見せた件数。見られなかったなら `null`）、`result`、`updated_at`。`state` は、`waiting`（まだ呼んでいない）、`unknown`（行われたか分からない）、`done`、`pending`（残りがある。`result.remaining`）、`changed`（見せた時と違うので、消していない）、`refused`。`result` は、`why` か、見るときと同じ形。`result.outside` には、前に示した所も残す。今の返事にないものには `earlier`（真）が付く。前に示したが、今は確かめられていない、という意味で、なくなったとは言えない。返事がなかったときも付く。`result.again` は、終わりに見たら、また書かれていた件数。`unchecked` は、終わりに見られなかった。`unsure` は、消えたのか、文字列が違うのか、分からない。
 - **`position` は、対象と同じ返事で受け取ったものを、`null` でもそのまま渡す。** ほかの返事のものと混ぜない。その対象を読んだ後に相手が控えから戻っていれば、送らずに `conflict`（`code` は `resync`）を返す。`pending` になった後に戻ったと分かれば、`missing`。
 - `expect` は、画面に見せたものの `rev` をそのまま渡す。変更案の `ref` には、見せた版を付ける。
 
@@ -203,7 +203,7 @@
 | `run.settle` | `to`（`unknown`、`failed`、`interrupted`）、`reason` |
 | `grant.give` | `right`、`to`。省ける：`may_delegate`、`on_behalf_of` |
 | `grant.revoke` | `grant`（権利の番号）。省ける：`reason`。`ref` は、その権利の対象 |
-| `visibility` | `ai` か `external`。省ける：`linked`、`reason`。**緩むなら、先に `try` で見せ、`items` の参照の全部を `seen` に入れる。** なければ `needs` に `seen`、見た後に増えていれば `conflict` |
+| `visibility` | `ai` か `external`。省ける：`linked`、`reason`。**緩むなら、先に `try` で見せ、その `changes.seen` を、そのまま `seen` に入れる。** なければ `needs` に `seen`、見た後に、緩むものか、送れるようになる先が増えていれば `conflict` |
 | `question.answer` | `kind`（`answer` か `counter`）、`text`。省ける：`evidence` |
 | `question.conclude` | `choice` か `text`。省ける：`scope`、`evidence`、`for_old_target` |
 | `question.defer` | `condition`。省ける：`reason` |
@@ -292,6 +292,7 @@
 | `link` | `thread`、`link` | CLIの様子は、欄のとおり |
 | `text` | `thread`、`turn`、`text` | 書いている途中の文章の続き。`{"watch": "<会話>"}` を送った画面にだけ届く。保存した記録が原本 |
 | `decisions` | | 送った判断と、「あなたの番」 |
+| `outside` | | 「あなたの番」のWMHとKBPの分。どちらかの変化を読んだとき |
 | `approvals`、`notices`、`workspaces`、`repositories`、`works`、`erasures`、`settings`、`profiles`、`browsers` | | それぞれの一覧。`profiles` には、共通の指示も入る。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある。`settings` は、設定と、pushの検査の設定（許すアドレス、ホスト、探す語）。`browsers` は、覚えたブラウザと、番号の様子 |
 
 - サーバーを止めるときと、始め直すときは、番号1012で閉じる。札を取り直して、つなぎ直す。

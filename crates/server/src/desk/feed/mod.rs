@@ -595,6 +595,9 @@ impl Feed {
                     if told {
                         self.talks.changes.tell(Change::Notices);
                     }
+                    if !all.is_empty() {
+                        self.talks.changes.tell(Change::Outside);
+                    }
                     return end;
                 }
             }

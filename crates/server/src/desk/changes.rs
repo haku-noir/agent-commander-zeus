@@ -58,6 +58,8 @@ pub enum Change {
     Approvals,
     /// WMHとKBPへ送る判断が増えたか、結果が分かった。
     Decisions,
+    /// WMHかKBPの変化を読んだ。「あなたの番」が変わり得る
+    Outside,
     Repositories,
     /// 長くかかる仕事が始まったか、進んだか、終わった。
     Works,

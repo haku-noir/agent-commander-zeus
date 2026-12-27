@@ -67,12 +67,12 @@ export function useSteady() {
   return box;
 }
 
-/** 出てすぐは押せない。続けて押した指やキーが、次に出たものを通さないように。 */
-export function useArmed(wait = 700): boolean {
-  const [armed, setArmed] = useState(false);
+/** 出てすぐは押せない。続けて押した指やキーが、次に出たものを通さないように。`of` が替わるたびに、数え直す。 */
+export function useArmed(of: unknown = null, wait = 700): boolean {
+  const [armed, setArmed] = useState<{ of: unknown }>();
   useEffect(() => {
-    const timer = setTimeout(() => setArmed(true), wait);
+    const timer = setTimeout(() => setArmed({ of }), wait);
     return () => clearTimeout(timer);
-  }, [wait]);
-  return armed;
+  }, [of, wait]);
+  return !!armed && armed.of === of;
 }

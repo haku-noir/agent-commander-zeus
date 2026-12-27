@@ -295,6 +295,9 @@ impl Desk {
 /// 消す順
 const ORDER: [&str; 3] = ["wmh", "kbp", ACZ];
 
+/// 「届かない所」のうち、製品が、今あるものだけを挙げる種類
+const PRESENT: [&str; 2] = ["unusable_backup", "broken"];
+
 /// 消している印。落とすと、次を始められる。
 struct Running(Arc<Desk>);
 
@@ -323,14 +326,16 @@ impl Job {
         for name in names {
             *locked(&desk.erasures.now) = Some((self.op, name));
             desk.changes.tell(Change::Erasures);
+            let mut shown = self.shown_before(name);
             let end = match Product::named(name) {
-                Some(product) => self.outside(desk, product),
-                None => self.own(desk),
+                Some(product) => self.outside(desk, product, &mut shown),
+                None => self.own(desk, &mut shown),
             };
             // 保存できないのは、サーバーが終わるとき。様子は `unknown` か、呼ぶ前のまま残る
-            let Ok(End(state, result)) = end else {
+            let Ok(End(state, mut result)) = end else {
                 return;
             };
+            self.keep_shown(&mut result, &shown);
             if self.note(desk, name, state, Some(&result)).is_err() {
                 return;
             }
@@ -357,6 +362,51 @@ impl Job {
         })?;
         desk.changes.tell(Change::Erasures);
         Ok(())
+    }
+
+    /// これまでに示した、消去が届かない所
+    fn shown_before(&self, name: &str) -> Vec<Value> {
+        let mut all = self.before.products.iter();
+        let one = all.find(|one| one.product == name);
+        let outside = one.and_then(|one| one.result.as_ref()?["outside"].as_array());
+        outside.cloned().unwrap_or_default()
+    }
+
+    /// 前に示した所を、`result` に残す。続きの返事が、もう探せない所を落とすことがあるため。今の返事にないものは
+    /// `earlier` とする。今あるものだけを挙げる種類は、製品が答えたときだけ外す
+    fn keep_shown(&self, result: &mut Value, shown: &[Value]) {
+        let answered = result["outside"].is_array();
+        let mut all = result["outside"].as_array().cloned().unwrap_or_default();
+        for one in shown {
+            let same = |now: &Value| (&now["kind"], &now["place"]) == (&one["kind"], &one["place"]);
+            let is_gone = answered
+                && one["kind"]
+                    .as_str()
+                    .is_some_and(|kind| PRESENT.contains(&kind));
+            if is_gone || all.iter().any(same) {
+                continue;
+            }
+            let mut one = one.clone();
+            one["earlier"] = json!(true);
+            all.push(one);
+        }
+        if answered || !all.is_empty() {
+            result["outside"] = json!(all);
+        }
+    }
+
+    /// 呼ぶ前に、行われたか分からないと書く。返事が届かなくても、直前に見た、届かない所が残るように
+    fn about_to_call(
+        &self,
+        desk: &Desk,
+        name: &str,
+        now: &Told,
+        shown: &mut Vec<Value>,
+    ) -> Result<(), Refused> {
+        let mut result = json!({ "outside": now.outside });
+        self.keep_shown(&mut result, shown);
+        *shown = result["outside"].as_array().cloned().unwrap_or_default();
+        self.note(desk, name, SideState::Unknown, Some(&result))
     }
 
     /// 行われたか分からないまま、残っていた製品か
@@ -390,7 +440,13 @@ impl Job {
         End(state, result)
     }
 
-    fn outside(&self, desk: &Desk, product: Product) -> Result<End, Refused> {
+    /// `before` は、これまでに示した、届かない所。直前に見た分を足す
+    fn outside(
+        &self,
+        desk: &Desk,
+        product: Product,
+        before: &mut Vec<Value>,
+    ) -> Result<End, Refused> {
         let name = product.name();
         let not_called = |say: &str| Ok(why(self.not_called(name), say));
         let Some(Some(shown)) = self.seen.sides.get(name) else {
@@ -407,7 +463,7 @@ impl Job {
                 json!({ "why": GROWN, "count": now.count }),
             ));
         }
-        self.note(desk, name, SideState::Unknown, None)?;
+        self.about_to_call(desk, name, &now, before)?;
         let count = now.count.to_string();
         let more = ["--reason", &self.reason, "--count", &count];
         let failed = match desk.redact_in(product, &self.word, &more, Some(self.op))? {
@@ -436,7 +492,7 @@ impl Job {
         })
     }
 
-    fn own(&self, desk: &Desk) -> Result<End, Refused> {
+    fn own(&self, desk: &Desk, before: &mut Vec<Value>) -> Result<End, Refused> {
         let secrets = self.word.secrets().map_err(Refused::invalid)?;
         let Some(Some(shown)) = self.seen.sides.get(ACZ) else {
             return Ok(why(
@@ -455,7 +511,7 @@ impl Job {
                 json!({ "why": GROWN, "count": now.count }),
             ));
         }
-        self.note(desk, ACZ, SideState::Unknown, None)?;
+        self.about_to_call(desk, ACZ, &now, before)?;
         let by = desk.read_apart(|reader| reader.user_actor())?;
         let erase = |continues| -> Result<cli::Reply, Refused> {
             let wish = Wish {

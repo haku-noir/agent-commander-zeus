@@ -92,7 +92,10 @@ fn a_talk_is_led_on_the_screen_and_survives_a_restart() {
         edge.press("4. 作業場所");
         edge.fill("フォルダの場所", &house.at("work").to_string_lossy());
         edge.press("作業場所を登録する");
-        edge.see("リポジトリ ");
+        // 登録した作業場所の、公開の区分とpushの方針をここで選べる。凍結などは出さない
+        edge.see("公開の区分：決まっていない");
+        edge.see("pushの方針：");
+        assert!(!edge.shown().contains("凍結の前に調べる"));
         edge.press("終わる");
         edge.press("新しい会話");
         edge.fill("プロバイダ", kind.name());

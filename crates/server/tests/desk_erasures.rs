@@ -637,3 +637,85 @@ fn acz_46_attachments_that_are_not_text_are_named() {
         "{seen}"
     );
 }
+
+/// 続きの返事が、前に示した「届かない所」を落としても、記録には残す。返事が届かなくても、直前に見た分が残る。なくなったと分かる
+/// 種類だけを外す
+#[test]
+fn acz_46_what_was_shown_as_left_is_never_lost() {
+    let left = |kind: &str, place: &str| json!({ "kind": kind, "place": place, "at": null });
+    let doc = left("original", &format!("記録 {KEY}"));
+    let all = json!([doc, left("broken", "broken-1"), left("original", DOC)]);
+    let some = told(&[(ENTRY, 1)], all.clone());
+    let mut pending = erased(&[(ENTRY, 1)]);
+    pending["data"]["pending"] = json!(true);
+    pending["data"]["outside"] = all;
+    // 印は、今の返事にないものだけに付く
+    let places = |one: &Value| {
+        let all = one["products"][1]["result"]["outside"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let brief = |one: &Value| {
+            format!(
+                "{}{}",
+                one["place"].as_str().unwrap(),
+                if one["earlier"] == true {
+                    "（前）"
+                } else {
+                    ""
+                }
+            )
+        };
+        all.iter().map(brief).collect::<Vec<_>>().join(" ")
+    };
+    let (doc, earlier) = (
+        format!("記録 ［消去］ broken-1 {DOC}"),
+        format!("記録 ［消去］（前） {DOC}（前）"),
+    );
+    let fine = json!({ "redact --dry-run": told(&[], json!([])), "redact": erased(&[]) });
+    for (answer, state) in [
+        (pending, "pending"),
+        (json!({ "raw": "壊れた返事" }), "unknown"),
+        (json!({ "hang": true }), "unknown"),
+    ] {
+        let hangs = answer["hang"] == true;
+        let (house, mut live) = talked(
+            &fine,
+            &json!({ "redact --dry-run": some, "redact": answer }),
+        );
+        let op = new_operation();
+        assert_eq!(
+            house.change("POST", ALL, &ask(&op, &look(&house))).status,
+            200
+        );
+        if hangs {
+            // 返事の前に落ちた。呼ぶ前に書いた分が残る
+            house.until(SIDES, "wmh:done kbp:unknown acz:waiting");
+            live.kill();
+            house.sql("UPDATE meta SET crashed_at = NULL");
+            live = house.start();
+            assert_eq!(places(&house.get(ALL)["erasures"][0]), doc);
+        } else {
+            let one = ends(&house, ["done", state, "done"]);
+            let want = match state {
+                "pending" => doc.clone(),
+                _ => format!("記録 ［消去］（前） broken-1（前） {DOC}（前）"),
+            };
+            assert_eq!(
+                places(&one),
+                want,
+                "答えがなければ、何もなくなったとは言わない"
+            );
+        }
+        // 続きの返事には、どれもない。もう一度続けても、残る
+        script(
+            &house.at("conf"),
+            "kbp",
+            &json!({ "redact --dry-run": told(&[], json!([])), "redact": erased(&[(ENTRY, 1)]) }),
+        );
+        assert_eq!(resume(&house, &op, &see_again(&house, &op)).status, 200);
+        assert_eq!(places(&ends(&house, ["done"; 3])), earlier);
+        assert_nowhere(house.root.path());
+        drop(live);
+    }
+}

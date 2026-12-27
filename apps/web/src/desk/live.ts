@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from "react";
 
 import { Refused, ask, hasKey, remember, takeCode } from "./api.ts";
+import { type Decision, type Inbox, PRODUCTS, type Product, type Turns } from "./inbox.ts";
 import { byLast, merged, same, unsaved } from "./merge.ts";
 import { type Seen, loadSeen, read } from "./state.ts";
 import type { Approval, Event, Grant, Link, Notice, Place, Profile, Repository, Server, Talk, Turn, Work } from "./types.ts";
@@ -28,6 +29,10 @@ export interface View {
   works: Work[];
   notices: Notice[];
   unread: number;
+  /** 「あなたの番」のWMHとKBPの分。製品ごとに、読めた順に入る */
+  inbox: Inbox;
+  /** WMHとKBPへ送った判断。新しい順 */
+  decided: Decision[];
   /** このブラウザで、どこまで読んだか。 */
   seen: Seen;
   /** 開いている画面。 */
@@ -51,7 +56,7 @@ export type Page = "talks" | "permits" | "places" | "notices" | "settings";
 const nothingOpen = { turns: [], events: [], older: { turns: false, events: false }, writing: null };
 let view: View = {
   phase: "opening", why: "", joined: false, server: null, places: [], placed: false, profiles: [], devices: 0, wipes: 0, repositories: [], talks: [], approvals: [],
-  grants: [], works: [], notices: [], unread: 0, seen: { since: "", talks: {} }, page: "talks", listed: false, picked: null, beat: 0, ...nothingOpen,
+  grants: [], works: [], notices: [], unread: 0, inbox: {}, decided: [], seen: { since: "", talks: {} }, page: "talks", listed: false, picked: null, beat: 0, ...nothingOpen,
 };
 const listeners = new Set<() => void>();
 const listen = (tell: () => void) => (listeners.add(tell), () => listeners.delete(tell));
@@ -97,8 +102,15 @@ const readServer = reader(async () => {
   if (restored) void readPicked();
 });
 const readProfiles = reader(async () => set(await get<Pick<View, "profiles">>("profiles")));
+/** 応答のない一つが、もう一つを待たせないように、製品ごとに読む */
+const readInbox = Object.fromEntries(PRODUCTS.map((product) => [product, reader(async () => {
+  const [read] = (await get<{ products: Turns[] }>(`inbox?product=${product}`)).products;
+  set({ inbox: { ...view.inbox, [product]: read } });
+})])) as Record<Product, () => Promise<void>>;
+const readTurns = () => Promise.all(PRODUCTS.map((product) => readInbox[product]())).then(() => undefined);
+const readDecisions = reader(async () => set({ decided: (await get<{ decisions: Decision[] }>("decisions?limit=200")).decisions }));
 /** 見ていた値を付けて変える画面は、変えた後、読み直しを待つ。知らせを待つと、続けて変えたときに、自分の変更を「ほかで変わった」にする */
-export const reread = { server: () => readServer(), profiles: () => readProfiles(), repositories: () => readRepositories(), places: () => readPlaces() };
+export const reread = { server: () => readServer(), profiles: () => readProfiles(), repositories: () => readRepositories(), places: () => readPlaces(), inbox: () => readTurns(), decisions: () => readDecisions() };
 
 const SEEN = "acz.seen";
 
@@ -196,7 +208,7 @@ export async function readOlder() {
 }
 
 function readAll() {
-  for (const read of [readServer, readPlaces, readProfiles, readRepositories, readTalks, readApprovals, readWorks, readNotices, readPicked]) void read();
+  for (const read of [readServer, readPlaces, readProfiles, readRepositories, readTalks, readApprovals, readWorks, readNotices, readTurns, readDecisions, readPicked]) void read();
 }
 
 let line: WebSocket | null = null;
@@ -233,7 +245,7 @@ type Change =
   | { kind: "thread"; thread: string }
   | { kind: "link"; thread: string; link: Link | null }
   | { kind: "text"; thread: string; turn: number; text: string }
-  | { kind: "hello" | "resync" | "approvals" | "decisions" | "notices" | "workspaces" | "repositories" | "works" | "settings" | "profiles" | "browsers" | "erasures" };
+  | { kind: "hello" | "resync" | "approvals" | "decisions" | "outside" | "notices" | "workspaces" | "repositories" | "works" | "settings" | "profiles" | "browsers" | "erasures" };
 
 function hear(change: Change) {
   switch (change.kind) {
@@ -263,6 +275,10 @@ function hear(change: Change) {
       return void readApprovals();
     case "notices":
       return void readNotices();
+    case "decisions":
+      return void (readDecisions(), readTurns());
+    case "outside":
+      return void readTurns();
     case "workspaces":
       // Gitのフォルダを登録すると、リポジトリも増える
       return void (readPlaces(), readRepositories());
@@ -271,7 +287,8 @@ function hear(change: Change) {
     case "works":
       return void readWorks();
     case "settings":
-      return void readServer();
+      // 製品をつないだり外したりしたときも
+      return void (readServer(), readTurns());
     case "profiles":
       return void readProfiles();
     case "browsers":

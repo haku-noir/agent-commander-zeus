@@ -1,0 +1,83 @@
+// 「あなたの番」のWMHとKBPの分。製品ごとに読み、取得できないことと、ないことを分けて出す。
+import { useEffect, useState } from "react";
+
+import { Judge } from "./Judge.tsx";
+import { type Inbox, PRODUCT_NAMES, PRODUCTS, type Product, type Turn, decisionWords, latestFor, oldestTurns, turnKey, turnWords } from "./inbox.ts";
+import { reread, useView } from "./live.ts";
+import { visible } from "./permit.ts";
+import { Lingering } from "./steady.tsx";
+import { clock, time } from "./words.ts";
+import "./inbox.css";
+
+const flags = (turn: Turn) => [
+  turn.person_only && "あなただけが決められる", turn.target_changed && "対象が新しい版になった", turn.own_result && "実行した本人の記録",
+  turn.old_version && "報告は古い版のもの", turn.why_text,
+].filter(Boolean).join("　");
+
+export function Outside({ held }: { held: boolean }) {
+  const { inbox, server } = useView();
+  // 開くたびに、今の一覧を読む
+  useEffect(() => void (reread.inbox(), reread.decisions()), []);
+  return <>{PRODUCTS.filter((product) => server?.connected[product]).map((product) => <Turns key={product} product={product} inbox={inbox} held={held} />)}</>;
+}
+
+function Turns({ product, inbox, held }: { product: Product; inbox: Inbox; held: boolean }) {
+  const { decided } = useView();
+  /** 開いている欄。一覧から消えても、閉じるまで残す */
+  const [opened, setOpened] = useState<Record<string, Turn>>({});
+  const read = inbox[product];
+  const name = PRODUCT_NAMES[product];
+  if (read?.state === "unlinked") return null;
+  const items = read?.items ?? [];
+  const now = new Map(items.map((turn) => [turnKey(turn), turn]));
+  const kept = Object.entries(opened).filter(([key]) => !now.has(key)).map(([, turn]) => turn);
+  const rows = oldestTurns([...items, ...kept]).map((turn) => ({ key: turnKey(turn), item: turn }));
+  const toggle = (key: string, turn: Turn) => {
+    const { [key]: was, ...rest } = opened;
+    setOpened(was ? rest : { ...opened, [key]: turn });
+  };
+  return (
+    <section aria-label={`${name}の判断`}>
+      <h2>{name}の判断</h2>
+      {!read && <p className="muted">{name}を読んでいる。</p>}
+      {read?.state === "read" && !items.length && <p className="muted">{name}で、決めることはありません。</p>}
+      {read?.state === "unavailable" && (
+        <>
+          <p className="warn">{name}を取得できない：{read.why}　<button onClick={() => reread.inbox()}>もう一度読む</button></p>
+          {read.last && (
+            <div className="card old">
+              <p className="muted">{time(read.last.at)}に読めた一覧。古いので、ここからは判断できない。</p>
+              <ul>{read.last.items.map((turn) => <li key={turnKey(turn)}>{turnWords(turn.kind)}：{visible(turn.title)}</li>)}</ul>
+              {!read.last.items.length && <p className="muted">その時は、なかった。</p>}
+            </div>
+          )}
+        </>
+      )}
+      <Lingering held={held} of={rows}>
+        {(turn, gone) => {
+          const key = turnKey(turn);
+          const current = now.get(key) ?? null;
+          const shown = current ?? turn;
+          const last = latestFor(decided, turn.ref);
+          const sending = read?.sending.find((one) => latestFor([one], turn.ref));
+          const why = read?.state !== "read" ? `${name}を取得できないので、今は判断できない` : sending ? "前に送った判断の結果がまだ分からないので、次の判断は送れない" : null;
+          return (
+            <div className="card turn" role="group" aria-label={visible(shown.title)}>
+              <p className="head">
+                <span className="tag">{turnWords(shown.kind)}</span>
+                <button className="link" aria-expanded={!!opened[key]} disabled={gone || read?.state !== "read" && !opened[key]} onClick={() => toggle(key, shown)}>{visible(shown.title)}</button>
+                <span className="muted">{clock(shown.since)}から</span>
+              </p>
+              {shown.summary && <p className="muted">{visible(shown.summary)}</p>}
+              {flags(shown) && <p className="muted">{flags(shown)}</p>}
+              {last && <p className={last.state === "done" ? "muted" : "warn"} role="status">前に送った判断　{decisionWords(last)}</p>}
+              {shown.kind === "proxy_review" && <p className="muted">代理の記録の確認は、まだこの画面でできない。</p>}
+              {!!opened[key] && shown.kind !== "proxy_review" && <Judge turn={opened[key]} now={current} held={why} />}
+              {!!opened[key] && !current && <button onClick={() => toggle(key, turn)}>閉じる</button>}
+            </div>
+          );
+        }}
+      </Lingering>
+    </section>
+  );
+}
