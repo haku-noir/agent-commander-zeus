@@ -1,4 +1,5 @@
-//! WMHとKBPの実行ファイルを呼ぶ部品（docs/DETAIL.md 11章「呼び出しと、画面からの操作」）。
+//! WMHとKBPの実行ファイルを呼ぶ部品（docs/DETAIL.md 11章「呼び出しと、画面からの操作」）。サーバーと、サーバーを止めて行う端末の
+//! 操作が、同じものを使う。
 //!
 //! - 名乗りと読む相手は、引数で渡す。引き継いだ `WMH_*`、`KBP_*`、`ACZ_*` は、すべて外す。残っていると、相手が、名乗りを
 //!   替えたとみなして断る。領域、データの根元、設定のフォルダは、ACZの値を渡す。
@@ -16,11 +17,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use acz_cli::redact::Word;
-use acz_store::{DataRoot, Programs, Registration, Secrets, Ulid};
-use serde_json::{Value, json};
+use acz_store::{DataRoot, Programs, Secrets, Ulid};
+use serde_json::Value;
 
-use super::actors::{Answer, Registry};
+use crate::redact::Word;
 pub use link::{Connected, Link};
 use link::{Program, Stamp};
 
@@ -115,7 +115,7 @@ impl Failed {
     }
 
     /// わけの中の、消す文字列を伏せる。
-    pub(super) fn masked(self, secrets: &Secrets) -> Self {
+    pub fn masked(self, secrets: &Secrets) -> Self {
         let hide = |why: String| secrets.masked(&why);
         match self {
             Self::NotCalled(why) => Self::NotCalled(hide(why)),
@@ -196,7 +196,7 @@ struct Inner {
 
 /// 実行ファイルが入れ替わったかを見分ける印。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Mark(Program);
+pub struct Mark(Program);
 
 impl std::fmt::Debug for Peers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -304,7 +304,7 @@ impl Peers {
     }
 
     /// 今の実行ファイルの印。入れ替わると、違うものになる。見つからなければ `None`
-    pub(super) fn mark(&self, product: Product) -> Option<Mark> {
+    pub fn mark(&self, product: Product) -> Option<Mark> {
         self.0.program(product).map(Mark)
     }
 
@@ -391,7 +391,7 @@ fn watch(peers: &Weak<Inner>, waking: &Receiver<()>) {
 
 /// 約束の版が合うか。1.0になるまでは、2つ目の数字が違えば、対応しない（製品間の約束1章「版の違い」）。
 fn fits(product: Product, contract: Option<&str>, data: &Value) -> Version {
-    let own = acz_cli::contract();
+    let own = crate::contract();
     let Some(contract) = contract else {
         return Version::Unknown(format!("{} の版の答えを読めない", product.name()));
     };
@@ -422,51 +422,6 @@ fn same_contract(own: &str, theirs: &str) -> bool {
     let (own, theirs) = (numbers(own), numbers(theirs));
     let part = |of: &[u64], at: usize| of.get(at).copied().unwrap_or(0);
     part(&own, 0) == part(&theirs, 0) && (part(&own, 0) > 0 || part(&own, 1) == part(&theirs, 1))
-}
-
-/// 担当の登録（7章）。種別は、いつも「エージェント」。
-impl Registry for Peers {
-    fn add(&self, ask: &Registration) -> Answer {
-        let input = json!({ "name": ask.name, "kind": "agent" });
-        self.add_actor(&ask.by, ask.op, &input)
-    }
-}
-
-impl Peers {
-    pub(super) fn add_actor(&self, by: &str, op: Ulid, input: &Value) -> Answer {
-        if !self.0.connected.is_linked("wmh") {
-            return Answer::Unknown("WMHにつないでいない".into());
-        }
-        self.add_actor_before_linking(by, op, input)
-    }
-
-    /// つなぐ前にも、ACZ自身の担当を作る。
-    pub(super) fn add_actor_before_linking(&self, by: &str, op: Ulid, input: &Value) -> Answer {
-        let done = self.call(
-            Product::Wmh,
-            Call {
-                words: &["actor", "add"],
-                by: Some(by),
-                reader: None,
-                op: Some(op),
-                input: Some(input),
-                until: Instant::now() + self.0.setup.limit,
-            },
-        );
-        match done {
-            Ok(reply) => match reply.data["items"][0]["ref"].as_str() {
-                Some(actor) if acz_store::is_actor(actor) => Answer::Made(actor.into()),
-                _ => Answer::Unknown("WMHの返事を読めない".into()),
-            },
-            Err(Failed::OtherVersion(message)) => Answer::Refused {
-                code: "unsupported".into(),
-                message,
-            },
-            Err(failed) if failed.is_for_now() => Answer::Unknown(failed.why().into()),
-            Err(Failed::Refused { code, message }) => Answer::Refused { code, message },
-            Err(failed) => Answer::Unknown(failed.why().into()),
-        }
-    }
 }
 
 #[cfg(test)]

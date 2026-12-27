@@ -5,12 +5,12 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-use acz_cli::redact::Word;
 use acz_os_platform::spawn_helper;
 use serde_json::Value;
 
 use super::link::Program;
 use super::{Call, Failed, Product, Reply, Setup, json, same_contract};
+use crate::redact::Word;
 
 /// 読む返事の大きさの上限（バイト）。
 const MOST: u64 = 16 << 20;
@@ -125,7 +125,7 @@ pub(super) fn run(
 fn parse(product: Product, text: &[u8], exit: Option<i32>) -> Option<Result<Reply, Failed>> {
     let mut all = json::read(text)?;
     let contract = all["contract"].as_str()?;
-    let own = acz_cli::contract();
+    let own = crate::contract();
     if !same_contract(&own, contract) {
         let why = super::other(product, &own, contract);
         return Some(Err(Failed::OtherVersion(why)));

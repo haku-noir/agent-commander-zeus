@@ -11,6 +11,7 @@
 //! - `acz redact`：利用者が、書いてしまった秘密を消す（`redact`）。サーバーの口も、同じ部品で答える。
 //! - `acz backup`、`export`：利用者が、控えを作り、戻し、書き出す（`backup`）。控えと書き出しの口も、同じ部品。
 //!   引数の読み方は `args`、返す形は `reply` に、一つずつ置く。
+//! - `peers`：WMHとKBPの実行ファイルを呼ぶ部品。サーバーも使う。
 //! - `git-remote-acz`：エージェントの `git push` を受けて、サーバーへ渡す（`push`）。
 
 mod args;
@@ -21,6 +22,7 @@ pub mod fault;
 pub mod letters;
 pub mod note;
 pub mod now;
+pub mod peers;
 pub mod push;
 pub mod read;
 pub mod redact;
