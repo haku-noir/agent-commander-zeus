@@ -39,6 +39,8 @@ pub(super) const AUTOMATION: &str = "automation_actor";
 pub(super) const LINKED: &str = "linked_products";
 /// KBPだけで使うときの、利用者の名前。WMHの担当（`user_actor`）の約束の形ではないので、分けて持つ
 pub(super) const KBP_USER: &str = "kbp_user";
+/// KBPだけで使うときの、ACZ自身の自動処理の名前。`automation_actor` は、WMHの担当なので、分けて持つ
+pub(super) const KBP_AUTOMATION: &str = "kbp_automation";
 /// 担当の名前の、約束の上限（文字）
 pub const ACTOR_NAME: usize = 120;
 /// 断られたわけの文を残す長さ（文字）
@@ -312,9 +314,25 @@ pub(super) fn acting(conn: &Connection, product: &str) -> Result<Option<String>,
     Ok(kbp_name(conn)?.map(|name| format!("name:{name}")))
 }
 
-/// 秘密を消した後は、値がない
+/// `product` を `--for index` で読むときの名乗り。
+///
+/// KBPは、WMHの担当につなぐ前はWMHの担当を知らず、つないだ後は名前を断る。名前を持つのは、つなぐ前だけ
+fn automating(conn: &Connection, product: &str) -> Result<Option<String>, TurnError> {
+    if product == "kbp"
+        && let Some(name) = name_setting(conn, KBP_AUTOMATION)?
+    {
+        return Ok(Some(format!("name:{name}")));
+    }
+    actor_setting(conn, AUTOMATION)
+}
+
 fn kbp_name(conn: &Connection) -> Result<Option<String>, TurnError> {
-    let value = screen::setting(conn, KBP_USER)?;
+    name_setting(conn, KBP_USER)
+}
+
+/// 秘密を消した後は、値がない
+fn name_setting(conn: &Connection, key: &str) -> Result<Option<String>, TurnError> {
+    let value = screen::setting(conn, key)?;
     let value = value.and_then(|value| serde_json::from_str::<Option<String>>(&value).ok());
     Ok(value.flatten())
 }
@@ -683,7 +701,12 @@ impl Reader {
         acting(&self.conn, product)
     }
 
-    /// 変化を読むときなどに名乗る、ACZ自身の、自動処理の担当
+    /// `product`（`wmh`、`kbp`）の変化などを読むときの、ACZ自身の名乗り
+    pub fn acting_automation(&self, product: &str) -> Result<Option<String>, TurnError> {
+        automating(&self.conn, product)
+    }
+
+    /// ACZ自身の、自動処理の担当（WMHの担当）
     pub fn automation_actor(&self) -> Result<Option<String>, TurnError> {
         actor_setting(&self.conn, AUTOMATION)
     }

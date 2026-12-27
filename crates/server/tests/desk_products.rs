@@ -14,6 +14,8 @@ const NAME: &str = "架空野ぞろ太郎";
 const PERSON: (&str, &str) = ("ACZ_FOR", "human");
 const PROPOSAL: &str = "kbp:proposal/00000000000000000000000074@1";
 const KEPT: &str = "SELECT ifnull((SELECT value FROM settings WHERE key = 'kbp_user'), '')";
+/// KBPだけのときの、ACZ自身の自動処理の名前
+const ITSELF: &str = "SELECT ifnull((SELECT value FROM settings WHERE key = 'kbp_automation'), '')";
 
 /// 偽の `wmh` と `kbp` を設定に書いた、本物のサーバー。
 fn house(wmh: &Value, kbp: &Value) -> House {
@@ -187,6 +189,27 @@ fn acz_kbp_alone_is_used_by_name_until_wmh_comes() {
     assert_eq!(told.body["error"], "invalid_input", "{told:?}");
     ok(post(&house, "kbp", "link", json!({ "user_name": NAME })));
     assert_eq!(house.one(KEPT), format!("\"{NAME}\""));
+    // ACZの自動処理は、利用者の名前で名乗って作る。もうあれば、作らない
+    assert_eq!(house.one(ITSELF), "\"ACZの自動処理\"");
+    let added = sent(&house, "kbp", "actor add");
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert!(
+        added[0].contains(&format!("--as name:{NAME} ")),
+        "{added:?}"
+    );
+    let input = calls(&house.at("conf"), "kbp");
+    let input = input.iter().find(|call| call["operation"] == "actor add");
+    assert_eq!(
+        input.unwrap()["input"],
+        json!({ "name": "ACZの自動処理", "kind": "automation" })
+    );
+    let mut both = alone(Value::Null);
+    let ours =
+        json!({ "ref": "name:ACZの自動処理", "actor_kind": "automation", "state": "active" });
+    both["data"]["items"].as_array_mut().unwrap().push(ours);
+    change(both, json!({}));
+    ok(post(&house, "kbp", "link", json!({ "user_name": NAME })));
+    assert_eq!(sent(&house, "kbp", "actor add").len(), 1);
     let all = house.get("/api/v1/products");
     assert_eq!(
         (&all["user_actor"], &all["kbp_user"]),
@@ -204,6 +227,13 @@ fn acz_kbp_alone_is_used_by_name_until_wmh_comes() {
     assert_eq!(told["state"], "done", "{told}");
     let decided = sent(&house, "kbp", "proposal return");
     assert!(decided[0].contains(&by_name), "{decided:?}");
+    // 変化は、ACZの名前で、`index` として読む
+    let itself = "--as name:ACZの自動処理 --for index ";
+    let heard = sent(&house, "kbp", "changes");
+    assert!(
+        !heard.is_empty() && heard.iter().all(|one| one.contains(itself)),
+        "{heard:?}"
+    );
 
     // 人の名前なので、書き出しに入り、秘密を消すときに探される。送った控え（`outbox`）は、書き出さないが、探す
     let actor = "SELECT actor FROM outbox WHERE product = 'kbp'";
@@ -258,6 +288,7 @@ fn acz_kbp_alone_is_used_by_name_until_wmh_comes() {
     let told = post(&house, "kbp", "link", json!({}));
     assert_eq!(told.status, 503, "{told:?}");
     assert_eq!(house.one(KEPT), format!("\"{NAME}\""));
+    assert_eq!(house.one(ITSELF), "\"ACZの自動処理\"");
 
     change(alone(Value::Null), items(json!([])));
     let op = new_operation();
@@ -267,7 +298,7 @@ fn acz_kbp_alone_is_used_by_name_until_wmh_comes() {
          --op {op} --space main --json"
     );
     assert_eq!(sent(&house, "kbp", "actor link").last(), Some(&want));
-    assert_eq!(house.one(KEPT), "");
+    assert_eq!((house.one(KEPT), house.one(ITSELF)), ("".into(), "".into()));
     // つないだ後の一覧には、WMHの担当がいる。送り直しは、同じ答え
     change(
         items(json!([{ "ref": USER, "actor_kind": "person" }])),

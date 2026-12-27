@@ -193,6 +193,8 @@ pub struct LinkSeats {
     pub automation: Option<String>,
     /// KBPだけで使うときの、利用者の名前。`Some(None)` なら消す
     pub kbp_user: Option<Option<String>>,
+    /// KBPだけで使うときの、ACZ自身の自動処理の名前。`Some(None)` なら消す
+    pub kbp_automation: Option<Option<String>>,
 }
 
 impl Writer {
@@ -255,14 +257,19 @@ impl Writer {
                     write_setting(tx, key, &json!(actor))?;
                 }
             }
-            match &seats.kbp_user {
-                Some(Some(name)) => write_setting(tx, actors::KBP_USER, &json!(name))?,
-                Some(None) => {
-                    let sql = "DELETE FROM settings WHERE key = ?1";
-                    let gone = tx.conn().execute(sql, [actors::KBP_USER]);
-                    gone.map_err(StoreError::from)?;
+            for (key, name) in [
+                (actors::KBP_USER, &seats.kbp_user),
+                (actors::KBP_AUTOMATION, &seats.kbp_automation),
+            ] {
+                match name {
+                    Some(Some(name)) => write_setting(tx, key, &json!(name))?,
+                    Some(None) => {
+                        let sql = "DELETE FROM settings WHERE key = ?1";
+                        let gone = tx.conn().execute(sql, [key]);
+                        gone.map_err(StoreError::from)?;
+                    }
+                    None => {}
                 }
-                None => {}
             }
             Ok(vec![])
         })

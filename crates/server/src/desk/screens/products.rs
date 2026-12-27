@@ -318,16 +318,52 @@ struct Link {
     user_name: Option<String>,
 }
 
-/// KBPをつなぐ前に、利用者の名乗りを決める。返すのは、覚える名前の変え方。
+/// KBPをつなぐときに、覚える名前の変え方
+struct KbpNames {
+    user: Option<Option<String>>,
+    automation: Option<Option<String>>,
+}
+
+/// KBPの名前の担当のうち、ACZ自身の自動処理。なければ、利用者の名前で名乗って作る。
+/// 名前は決まっているので、送り直しても二つにならない
+fn automation_by_name(peers: &Peers, all: &[Actor], user: &str, op: Ulid) -> Result<(), Refused> {
+    let reference = format!("name:{AUTOMATION}");
+    if let Some(ours) = all.iter().find(|one| one.reference == reference) {
+        if ours.is_active("automation") {
+            return Ok(());
+        }
+        let say = format!("KBPの「{AUTOMATION}」は、活動中の自動処理ではない");
+        return Err(Refused::blocked(say));
+    }
+    let input = json!({ "name": AUTOMATION, "kind": "automation" });
+    let by = format!("name:{user}");
+    let call = Call {
+        words: &["actor", "add"],
+        by: Some(&by),
+        reader: None,
+        op: Some(op),
+        input: Some(&input),
+        until: Instant::now() + LONG,
+    };
+    let added = peers.call(Product::Kbp, call);
+    added.map(drop).map_err(|why| Refused::by_peer(&why))
+}
+
+/// KBPをつなぐ前に、利用者とACZの名乗りを決める。返すのは、覚える名前の変え方（利用者、ACZの自動処理）。
 ///
-/// WMHの担当がなければ、KBPの名前の担当を名乗る。担当ができた後は、その名前を担当につなぎ（`kbp actor link`）、
-/// 名前は忘れる
+/// WMHの担当がなければ、KBPの名前の担当を名乗る。担当ができた後は、利用者の名前を担当につなぎ（`kbp actor link`）、
+/// 名前はどちらも忘れる
 fn kbp_seat(
     desk: &Desk,
     peers: &Peers,
     given: Option<String>,
     op: Ulid,
-) -> Result<Option<Option<String>>, Refused> {
+) -> Result<KbpNames, Refused> {
+    // 担当でつないだら、名前では読まない
+    let linked_by_actor = |user_name| KbpNames {
+        user: user_name,
+        automation: Some(None),
+    };
     let user = desk.read_apart(|reader| reader.user_actor())?;
     let kept = desk.read(|reader| reader.kbp_user())?;
     let listed = actors(peers, Product::Kbp);
@@ -350,7 +386,11 @@ fn kbp_seat(
         }
         let name = given.or(kept).ok_or_else(ask_name)?;
         named(&all, &name).ok_or_else(nobody)?;
-        return Ok(Some(Some(name)));
+        automation_by_name(peers, &all, &name, op)?;
+        return Ok(KbpNames {
+            user: Some(Some(name)),
+            automation: Some(Some(AUTOMATION.into())),
+        });
     };
     let Some(name) = kept.or(given) else {
         // 一覧を読めなければ、データがあるかだけを確かめる
@@ -362,7 +402,7 @@ fn kbp_seat(
                 found.map_err(|why| Refused::by_peer(&why))?;
             }
         }
-        return Ok(None);
+        return Ok(linked_by_actor(None));
     };
     let all = listed.map_err(|why| Refused::by_peer(&why))?;
     match named(&all, &name) {
@@ -376,7 +416,7 @@ fn kbp_seat(
         // WMHの担当で作った領域では、名前は使わない
         None => {}
     }
-    Ok(Some(None))
+    Ok(linked_by_actor(Some(None)))
 }
 
 /// KBPの名前の担当を、WMHの担当につなぐ。KBPの自動処理の担当も渡す
@@ -433,7 +473,10 @@ async fn link(
                 let ours = (AUTOMATION, known.as_deref());
                 change.automation = Some(automation(peers, user, ours, op)?);
             }
-            None => change.kbp_user = kbp_seat(desk, peers, user_name, op)?,
+            None => {
+                let names = kbp_seat(desk, peers, user_name, op)?;
+                (change.kbp_user, change.kbp_automation) = (names.user, names.automation);
+            }
         }
         save(&screen, op, &input, &change, product, true)
     };

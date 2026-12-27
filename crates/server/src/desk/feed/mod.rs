@@ -363,9 +363,10 @@ impl Feed {
         }
     }
 
-    /// 自動処理の担当。つなぐときに作る
+    /// ACZ自身の名乗り。つなぐときに作る
     fn automation(&self) -> Option<String> {
-        self.reader.automation_actor().ok().flatten()
+        let by = self.reader.acting_automation(self.product.name());
+        by.ok().flatten()
     }
 
     fn save<T>(

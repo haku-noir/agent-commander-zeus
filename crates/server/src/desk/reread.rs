@@ -212,7 +212,7 @@ impl Reopener {
                 count,
             }),
         };
-        let by = reader.automation_actor()?;
+        let by = reader.acting_automation(name)?;
         let call = |words: &[&str]| {
             let call = Call {
                 words,
