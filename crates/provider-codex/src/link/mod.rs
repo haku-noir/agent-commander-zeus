@@ -38,6 +38,15 @@ fn text_of(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
+/// 会話を開くときに起動する実行ファイル。`set` は、設定の指定。
+pub fn program_at(set: Option<&str>) -> Result<String, ProviderError> {
+    resolve_program(
+        set,
+        on_path("codex"),
+        acz_os_platform::find_app_package_location,
+    )
+}
+
 fn user_items(input: &TurnInput) -> Vec<Value> {
     let mut text = input.text.clone();
     for (file, body) in input.files() {
@@ -289,11 +298,7 @@ impl CodexConnector {
     }
 
     fn program(&self) -> Result<String, ProviderError> {
-        resolve_program(
-            self.program.as_deref(),
-            on_path("codex"),
-            acz_os_platform::find_app_package_location,
-        )
+        program_at(self.program.as_deref())
     }
 
     /// 会話を開かずに一度起動し、枠を尋ねる。

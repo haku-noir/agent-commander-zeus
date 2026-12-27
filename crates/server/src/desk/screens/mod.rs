@@ -23,6 +23,7 @@ mod permits;
 mod places;
 mod products;
 mod profiles;
+pub(super) mod providers;
 mod pushes;
 mod repositories;
 mod resume;
@@ -84,6 +85,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(places::router())
         .merge(products::router())
         .merge(profiles::router())
+        .merge(providers::router())
         .merge(threads::router())
         .merge(usage::router())
         .merge(values::router())
