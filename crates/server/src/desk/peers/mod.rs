@@ -96,6 +96,8 @@ pub enum Failed {
     OtherVersion(String),
     /// 返事がないか、読めない。行われたかは分からない。
     Unknown(String),
+    /// DBがまだない。`init` するまで、通らない。
+    NoData(String),
     /// 断られた。約束の記号と、わけ。
     Refused { code: String, message: String },
 }
@@ -103,7 +105,10 @@ pub enum Failed {
 impl Failed {
     pub fn why(&self) -> &str {
         match self {
-            Self::NotCalled(why) | Self::OtherVersion(why) | Self::Unknown(why) => why,
+            Self::NotCalled(why)
+            | Self::OtherVersion(why)
+            | Self::Unknown(why)
+            | Self::NoData(why) => why,
             Self::Refused { message, .. } => message,
         }
     }
@@ -111,7 +116,7 @@ impl Failed {
     /// 同じ操作IDで、後から呼べば通ることがある。
     pub fn is_for_now(&self) -> bool {
         match self {
-            Self::NotCalled(_) | Self::Unknown(_) => true,
+            Self::NotCalled(_) | Self::Unknown(_) | Self::NoData(_) => true,
             Self::OtherVersion(_) => false,
             Self::Refused { code, .. } => {
                 matches!(code.as_str(), "busy" | "unavailable" | "internal")

@@ -96,7 +96,7 @@ fn the_first_start_makes_the_data_where_the_screen_says() {
     assert_eq!(told.unwrap().status, 401);
 
     let told = ask(&house, &key, "/api/v1/setup");
-    let data = &told.body["data"];
+    let data = &told.body;
     assert_eq!(
         (&data["ready"], &data["from"], &data["fixed"]),
         (&json!(false), &json!("os"), &json!(false)),
@@ -140,7 +140,7 @@ fn the_first_start_makes_the_data_where_the_screen_says() {
     live.until_said("Tailscaleの口: ", 1);
     // 同じ鍵のまま、ふつうの状態になる
     let told = ask(&house, &key, "/api/v1/setup");
-    assert_eq!(told.body["data"]["ready"], json!(true), "{told:?}");
+    assert_eq!(told.body["ready"], json!(true), "{told:?}");
     assert_eq!(ask(&house, &key, "/api/v1/state").status, 200);
     let written = std::fs::read_to_string(&cosmos).unwrap();
     assert!(written.starts_with("data_root = "), "{written}");
@@ -173,7 +173,7 @@ fn a_start_that_fell_over_is_taken_up_again() {
     assert_eq!(ask(&house, &lost, "/api/v1/setup").status, 401);
     let key = browser(&house);
     let told = ask(&house, &key, "/api/v1/setup");
-    let data = &told.body["data"];
+    let data = &told.body;
     assert_eq!(
         (&data["from"], &data["fixed"]),
         (&json!("cosmos_file"), &json!(true)),

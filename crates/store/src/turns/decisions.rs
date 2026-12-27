@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::TurnError;
-use super::actors::user_actor;
+use super::actors::acting;
 use super::names::number;
 use super::read::rows;
 use super::reread::Object;
@@ -144,7 +144,7 @@ impl Writer {
         new: &NewDecision<'_>,
     ) -> Result<Applied, DecideError> {
         self.apply(operation, |tx| {
-            let by = user_actor(tx.conn())?.ok_or(DecideError::NoUser)?;
+            let by = acting(tx.conn(), new.product)?.ok_or(DecideError::NoUser)?;
             if let Some(op) = unsettled(tx.conn(), new)? {
                 return Err(DecideError::Unsettled(op));
             }

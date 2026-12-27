@@ -12,5 +12,5 @@ pub(super) fn router() -> Router<Hub> {
 
 async fn show(screen: Screen) -> Json<Value> {
     let path = screen.desk.here.data.path().to_string_lossy();
-    Json(json!({ "data": { "ready": true, "path": path } }))
+    Json(json!({ "ready": true, "path": path }))
 }

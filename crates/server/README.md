@@ -124,9 +124,10 @@
 | `PATCH /api/v1/repositories/{リポジトリ}` | `audience`、`push_policy`、`push_refs` | 書いたものだけを変える。`push_refs` は、方針が `listed` のときに要る |
 | `POST …/look`、`…/check` | | 凍結の前の調べ、付いているかの確かめ。何も変えないので、`operation` は要らない。仕事を返す |
 | `POST …/freeze`、`…/thaw` | | 凍結、解除。始めたら返す。`again` と `work`（仕事）が付く |
-| `GET /api/v1/products` | | WMHとKBPの様子。`linked`（つないだ）、`usable`（使える）、`program`（場所）、`state`（`fits`、`other`（版が合わない）、`unknown`（見つからないか、確かめられない））、`version`、`why`。結んだ担当（`user_actor`、`automation_actor`）も返す |
+| `GET /api/v1/products` | | WMHとKBPの様子。`linked`（つないだ）、`usable`（使える）、`program`（場所）、`state`（`fits`、`other`（版が合わない）、`unknown`（見つからないか、確かめられない））、`version`、`why`、`data`（`ready`、`missing`（`init` が要る）、`unknown`）。結んだ担当（`user_actor`、`automation_actor`）と、KBPだけのときの利用者の名前（`kbp_user`）も返す |
+| `POST /api/v1/products/{製品}/init` | `user_name`（WMHと、WMHを使わないKBP）か、`user_actor`（WMHの人を管理者にするKBP） | データがなければ作る。`admin`（作った最初の管理者。前からあれば `null`）を返す。`user_actor` のときは、WMHに「KBPの自動処理」の担当がなければ作って渡す |
 | `GET /api/v1/products/wmh/people` | | 利用者として結べる、WMHの活動中の人 |
-| `POST /api/v1/products/{製品}/link` | `user_actor`（WMHだけ。必ず要る） | つなぐ。`製品` は `wmh` か `kbp`。ACZの自動処理の担当がなければ作る。版が合わなければ `unsupported`、データがまだない、返事がないときは `unavailable`、相手が断ったら `blocked`（`detail.code` に相手の記号） |
+| `POST /api/v1/products/{製品}/link` | `user_actor`（WMHだけ。必ず要る）、`user_name`（KBPだけ） | つなぐ。`製品` は `wmh` か `kbp`。ACZの自動処理の担当がなければ作る。WMHの担当を結んでいなければ、KBPは利用者の名前が要り（`needs` は `user_name`）、WMHの担当で作られたKBPは、先にWMHをつなぐ（`needs` は `wmh`）。覚えた名前があって担当を結んだ後は、`kbp actor link` でつないで、名前を忘れる。版が合わなければ `unsupported`、データがまだない、返事がないときは `unavailable`、相手が断ったら `blocked`（`detail.code` に相手の記号） |
 | `POST /api/v1/products/{製品}/unlink` | | 外す。結んだ担当は残る |
 | `GET /api/v1/inbox` | `product` | 「あなたの番」のうち、WMHとKBPの分（`products`。書かなければ両方）。`product`、`state`、`why`、`items`（製品の `inbox` の形のまま）、`last`（取得できないとき、最後に読めた `items` と時刻の `at`。なければ `null`）、`sending`（まだ結果の分からない判断。下の `decisions` の行）。製品ごとに呼べば、遅い方を待たない |
 | `GET /api/v1/outside` | `ref`、`record` | WMHかKBPの対象を、利用者として開く。`state`、`why`、`item`（製品の `show` か `proposal show` の形のまま。なければ `null`）。`record`（「あなたの番」の代理の記録の番号）を書くと、`item` の代わりに `record`（記録した人の `by`、`decided_by`、`source`、`at`、`reason`）。`source` は、発端を一つに決められなければ `null` |

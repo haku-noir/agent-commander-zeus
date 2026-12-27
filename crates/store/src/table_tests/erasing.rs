@@ -92,6 +92,7 @@ pub(crate) const ERASABLE: &[(&str, &str, &str)] = &[
     ("path_rules", "path_key", "秘密"),
     ("path_rules", "path", "秘密"),
     ("outbox", "input", "{\"x\":\"秘密\"}"),
+    ("outbox", "actor", "name:秘密"),
     ("unsure_refs", "ref", "git:a@1:秘密"),
     ("outbox", "result", "{\"x\":\"秘密\"}"),
     ("changes", "source", "wmh:doc/1#sec=秘密"),
@@ -163,7 +164,6 @@ const NO_SECRET: &[(&str, &[&str])] = &[
         &[
             "thread_actors.actor",
             "clearances.actor",
-            "outbox.actor",
             "changes.actor",
             "erasures.actor",
             "value_moves.actor",
@@ -414,6 +414,7 @@ fn records_do_not_change_while_the_gate_is_shut() {
         ("push_grants", "branch"),
         ("approvals", "subject"),
         ("outbox", "result"),
+        ("outbox", "actor"),
         ("changes", "source"),
         ("erasures", "reason"),
     ] {

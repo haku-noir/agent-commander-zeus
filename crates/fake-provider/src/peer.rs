@@ -13,6 +13,7 @@
 //! |---|---|
 //! | `data`、`more`、`warnings` | 成功 |
 //! | `error` | `[<記号>, <文>]` で断る |
+//! | `next` | 断るときの、次にすること |
 //! | `raw` | この文字列を、そのまま出す |
 //! | `exit` | 終了コード |
 //! | `contract` | 約束の版 |
@@ -177,8 +178,9 @@ pub fn run(name: &str) {
         json!({ "contract": contract, "ok": refused.is_none(), "space": "main", "op": null });
     match refused {
         Some(error) => {
+            let next = say["next"].as_array().cloned().unwrap_or_default();
             all["error"] = json!({ "code": error[0], "message": error[1], "rule": null,
-            "refs": [], "missing": [], "next": [] })
+            "refs": [], "missing": [], "next": next })
         }
         None => {
             all["data"] = say["data"].clone();

@@ -239,11 +239,6 @@ async fn remember(
 
 #[derive(Serialize)]
 struct Status {
-    data: Data,
-}
-
-#[derive(Serialize)]
-struct Data {
     ready: bool,
     path: String,
     /// `argument`、`environment`、`cosmos_file`、`os`
@@ -255,17 +250,15 @@ struct Data {
 async fn show(_: Known, State(waiting): State<Waiting>) -> Json<Status> {
     let data = &waiting.0.places.data;
     Json(Status {
-        data: Data {
-            ready: false,
-            path: data.at.path().to_string_lossy().into_owned(),
-            from: match data.origin {
-                Origin::Argument => "argument",
-                Origin::Environment => "environment",
-                Origin::CosmosFile => "cosmos_file",
-                Origin::Os => "os",
-            },
-            fixed: data.origin != Origin::Os,
+        ready: false,
+        path: data.at.path().to_string_lossy().into_owned(),
+        from: match data.origin {
+            Origin::Argument => "argument",
+            Origin::Environment => "environment",
+            Origin::CosmosFile => "cosmos_file",
+            Origin::Os => "os",
         },
+        fixed: data.origin != Origin::Os,
     })
 }
 

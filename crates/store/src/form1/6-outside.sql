@@ -26,9 +26,10 @@ WHEN EXISTS (SELECT 1 FROM outbox WHERE op_id = NEW.op_id)
 BEGIN SELECT RAISE(ABORT, 'ACZ-29: 送る操作は置き換えられない'); END;
 
 CREATE TRIGGER outbox_keep BEFORE UPDATE ON outbox
-WHEN (NEW.op_id, NEW.product, NEW.command, NEW.actor, NEW.thread_id, NEW.created_at)
-     IS NOT (OLD.op_id, OLD.product, OLD.command, OLD.actor, OLD.thread_id, OLD.created_at)
-     OR (NEW.input <> OLD.input AND NOT EXISTS (SELECT 1 FROM erase_gate))
+WHEN (NEW.op_id, NEW.product, NEW.command, NEW.thread_id, NEW.created_at)
+     IS NOT (OLD.op_id, OLD.product, OLD.command, OLD.thread_id, OLD.created_at)
+     -- 名乗りには、KBPだけのときの利用者の名前が入る
+     OR ((NEW.input <> OLD.input OR NEW.actor <> OLD.actor) AND NOT EXISTS (SELECT 1 FROM erase_gate))
 BEGIN SELECT RAISE(ABORT, 'ACZ-29: 同じ操作IDの内容は変えられない'); END;
 
 -- 済んだ操作は、相手の履歴から消えたと分かったとき（missing）だけ、利用者が選んで送り直せる
