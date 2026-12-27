@@ -54,6 +54,14 @@ impl Product {
             Self::Kbp => "KBP",
         }
     }
+
+    /// 一覧を読むときに、一回で頼む件数（`--limit`）。相手が受ける上限を超えると、断られる
+    pub fn page(self) -> &'static str {
+        match self {
+            Self::Wmh => "200",
+            Self::Kbp => "50",
+        }
+    }
 }
 
 /// 一回の呼び出し。

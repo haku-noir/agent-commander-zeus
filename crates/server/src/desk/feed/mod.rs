@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use super::changes::{Change, thread};
 use super::peers::{Call, Failed, Mark, Peers, Product, Reply};
 use super::reopen::Reopener;
-use super::reread::{PAGE, is_refused, pages};
+use super::reread::{is_refused, pages};
 use super::talks::Talks;
 use record::{Looked, Record, Versions, look};
 
@@ -412,7 +412,7 @@ impl Feed {
             }
             let mut words = vec!["links", turn.as_str()];
             if self.product == Product::Wmh {
-                words.extend(["--limit", PAGE]);
+                words.extend(["--limit", self.product.page()]);
             }
             words.extend(after.iter().flat_map(|after| ["--after", after.as_str()]));
             let reply = self.call(&words, Some(by), INDEX).map_err(Some)?;
@@ -576,7 +576,7 @@ impl Feed {
         after: Option<&str>,
     ) -> Result<(Vec<Changed>, String), Option<Failed>> {
         let call = |words: &[&str]| self.call(words, Some(by), INDEX);
-        let (all, position) = pages(&call, after)?;
+        let (all, position) = pages(self.product, &call, after)?;
         Ok((
             all.iter().filter_map(|one| self.changed(one)).collect(),
             position,
