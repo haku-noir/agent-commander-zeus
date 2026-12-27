@@ -143,11 +143,17 @@ fn parse(product: Product, text: &[u8], exit: Option<i32>) -> Option<Result<Repl
         (false, 1..) => {
             let error = &all["error"];
             let code = error["code"].as_str()?.into();
-            let message = error["message"].as_str()?.into();
+            let mut message = error["message"].as_str()?.to_owned();
             // 次にすることが `init` なら、DBがまだない
             let next = error["next"].as_array();
             if next.is_some_and(|all| all.iter().any(|one| one == "init")) {
                 return Some(Err(Failed::NoData(message)));
+            }
+            // 画面には、確かめたと伝える所がない。端末での行い方を足す
+            let mut all = next.into_iter().flatten().filter_map(Value::as_str);
+            if let Some(next) = all.find(|one| one.ends_with("--secret-checked")) {
+                let name = product.name();
+                message = format!("{message}（秘密でなければ、端末で `{name} {next}` として行う）");
             }
             Some(Err(Failed::Refused { code, message }))
         }

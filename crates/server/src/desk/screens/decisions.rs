@@ -6,7 +6,6 @@
 
 mod kinds;
 
-use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use acz_store::{AgainError, DecideError, DecisionRow, NewDecision, Operation, Ulid};
@@ -23,7 +22,7 @@ use crate::desk::decisions::Watch;
 use crate::desk::http::{Body, Hub, Json, Params, Refused, Screen, blocking};
 use crate::desk::outside::{Pointed, Reach, pointed};
 use crate::desk::peers::Product;
-use crate::desk::work::is_of;
+use crate::desk::work::{Loosened, is_of};
 use kinds::{KINDS, Type, checked, right};
 
 /// 結果を待つ時間。過ぎたら、待ちとして返し、裏で送り直す
@@ -65,8 +64,8 @@ struct Ask {
     expect: Option<i64>,
     /// 対象と一緒に受け取った、相手の位置。`null` も、そのまま返す
     position: Value,
-    /// 公開範囲を緩めるときだけ。`try` で見た、変わるものの参照
-    seen: Option<BTreeSet<String>>,
+    /// 公開範囲を緩めるときだけ。`try` が返した `seen` を、そのまま
+    seen: Option<Loosened>,
     #[serde(default)]
     input: Map<String, Value>,
 }
@@ -165,19 +164,14 @@ fn as_shown(desk: &Desk, ask: &Ask, read: &Read) -> Result<(), Refused> {
             if shown.refused.is_some() || !shown.loosens {
                 return Ok(());
             }
-            let now: BTreeSet<&str> = shown
-                .items
-                .iter()
-                .filter_map(|one| one["ref"].as_str())
-                .collect();
             let Some(seen) = &ask.seen else {
                 let say = "公開範囲が緩む。何が送れるようになるかを見て、承知してから行う";
-                return Err(Refused::needs(&["seen"], say).with(json!({ "items": shown.items })));
+                return Err(Refused::needs(&["seen"], say).with(json!(shown)));
             };
-            match now.iter().all(|one| seen.contains(*one)) {
-                true => Ok(()),
-                false => Err(Refused::conflict(
-                    "見た後に、一緒に緩むものが増えた。もう一度見て決める",
+            match shown.seen.exceeds(seen) {
+                false => Ok(()),
+                true => Err(Refused::conflict(
+                    "見た後に、緩むものか、送れるようになる先が増えた。もう一度見て決める",
                 )),
             }
         }
