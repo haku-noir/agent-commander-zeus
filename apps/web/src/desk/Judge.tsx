@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { MarkdownBody, MarkdownView } from "../MarkdownView.tsx";
 import { ask, change } from "./api.ts";
-import { ACTION_WORDS, type Action, type Decision, EMPTY, type Form, type Turn, actionsOf, changedSince, inputOf, marks, reloaded, written } from "./inbox.ts";
+import { ACTION_WORDS, type Action, type Decision, EMPTY, type Form, type Look, type Opened, type Turn, actionsOf, changedSince, inputOf, look, marks, reloaded, written } from "./inbox.ts";
 import { reread } from "./live.ts";
 import { useAct } from "./parts.tsx";
 import { marked, visible } from "./permit.ts";
@@ -24,9 +24,8 @@ interface Detail {
   result?: string; body?: string | null; checked?: string | null; unchecked?: string | null;
   checks?: { condition: string; text?: string | null; result: string; how?: string | null }[];
 }
-interface Opened { state: "read" | "unavailable" | "unlinked"; why: string | null; item: Item | null }
 
-const open = (ref: string) => ask<Opened>("GET", `/api/v1/outside?ref=${encodeURIComponent(ref)}`);
+const open = (ref: string) => ask<Opened<Item>>("GET", `/api/v1/outside?ref=${encodeURIComponent(ref)}`);
 const RESULTS: Record<string, string> = { met: "満たした", unmet: "満たしていない", unknown: "分からない", succeeded: "成功", failed: "失敗" };
 
 /** 信用しない文章。見えない文字は印にして、Markdownとして出す */
@@ -37,7 +36,7 @@ const Text = ({ of }: { of: unknown }) => {
 };
 const Part = ({ title, children }: { title: string; children: ReactNode }) => <><h4>{title}</h4>{children}</>;
 
-function Shown({ kind, item, report }: { kind: string; item: Item; report: Item | null }) {
+function Shown({ kind, item, report }: { kind: string; item: Item; report?: Item }) {
   const detail = item.detail ?? {};
   return (
     <>
@@ -140,7 +139,7 @@ export function Judge({ turn, now, held }: { turn: Turn; now: Turn | null; held:
 
   /** 欄と送る中身を決める行。読み直すと決めるまで替えない */
   const [row, setRow] = useState(turn);
-  const [read, setRead] = useState<{ item?: Item; report?: Item | null; failed?: string; gone?: boolean }>({});
+  const [read, setRead] = useState<Look<Item>>({});
   const [again, setAgain] = useState(0);
   const [picked, setAction] = useState<Action | null>(null);
   const [form, setForm] = useState<Form>(EMPTY);
@@ -155,18 +154,7 @@ export function Judge({ turn, now, held }: { turn: Turn; now: Turn | null; held:
     const latest = now ?? row;
     setRow(latest);
     setRead({});
-    const load = async () => {
-      const told = await open(latest.ref);
-      if (told.state !== "read") return { failed: told.why ?? "つないでいない" };
-      if (!told.item) return { gone: true };
-      if (latest.kind !== "task_review") return { item: told.item };
-      // 報告を見せられなければ、受入も差し戻しもさせない
-      const ref = told.item.detail?.report_in_review;
-      const report = ref ? await open(ref) : null;
-      if (!report?.item) return { failed: report?.why ?? "受入を待つ報告がない" };
-      return { item: told.item, report: report.item };
-    };
-    load().then((found) => gone || setRead(found), (error: Error) => gone || setRead({ failed: error.message }));
+    look(open, latest).then((found) => gone || setRead(found), (error: Error) => gone || setRead({ failed: error.message }));
     return () => void (gone = true);
   }, [again]);
   const reload = async () => {
@@ -181,7 +169,7 @@ export function Judge({ turn, now, held }: { turn: Turn; now: Turn | null; held:
   const { item, report } = read;
   const changed = !!item && !!now && changedSince(item, row, now);
   const send = (input: Record<string, unknown>) => act(async () => {
-    const done = await change<Decision>("POST", "/api/v1/decisions", { what: action, ref: item!.ref, expect: item!.rev, input });
+    const done = await change<Decision>("POST", "/api/v1/decisions", { what: action, ref: item!.ref, expect: item!.rev, position: read.position ?? null, input });
     setResult(done);
     if (done.state === "done") setForm(EMPTY);
     // 変わっていたら、今のものを読み直して見せる
@@ -194,7 +182,7 @@ export function Judge({ turn, now, held }: { turn: Turn; now: Turn | null; held:
       {!item && !read.failed && !read.gone && <p className="muted">読んでいる。</p>}
       {read.failed && <p className="warn">取得できないので、判断できない：{read.failed} <button onClick={reload}>もう一度読む</button></p>}
       {read.gone && <p className="warn">この対象は、もうない。</p>}
-      {item && <Shown kind={row.kind} item={item} report={report ?? null} />}
+      {item && <Shown kind={row.kind} item={item} report={report} />}
       {!now && !held && result?.state !== "done" && <p className="warn">この対象は、あなたの番ではなくなった。</p>}
       {changed && <p className="warn">開いた後に、変わった。読み直すまで、決められない。<button onClick={reload}>読み直す</button></p>}
       {result?.state === "done" && now && <p><button onClick={reload}>今の様子を読む</button></p>}

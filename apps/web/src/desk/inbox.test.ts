@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  type Decision, EMPTY, type Inbox, type Turn, type Turns, actionsOf, changedSince, decisionWords, inputOf, latestFor, marks, nothingOutside, oldestTurns, reloaded, turnCount, turnKey, written,
+  type Decision, EMPTY, type Inbox, type Turn, type Turns, actionsOf, changedSince, decisionWords, inputOf, latestFor, look, marks, nothingOutside, oldestTurns, reloaded, turnCount, turnKey, written,
 } from "./inbox.ts";
 
 const turn = (part: Partial<Turn> = {}): Turn => ({ kind: "task_review", ref: "wmh:task/A@1", rev: 3, title: "架空の作業", since: "2030-01-01T00:00:00.000Z", ...part });
@@ -73,6 +73,17 @@ test("要るものが足りないと、送らない", () => {
   assert.deepEqual(inputOf("task.accept", form({ meets: true }), turn({ old_version: true }), "wmh:report/R"), { report: "wmh:report/R", meets_current: true });
 });
 
+test("送る位置は、対象と同じ返事のもの。受入は、報告より先に読んだ作業の方", async () => {
+  type Item = { detail?: { report_in_review?: string } };
+  const replies: Record<string, [string | null, Item]> = {
+    "wmh:task/A@1": ["作業の位置", { detail: { report_in_review: "wmh:report/R" } }], "wmh:report/R": ["報告の位置", {}], "wmh:question/Q@1": [null, {}],
+  };
+  const open = async (ref: string) => ({ state: "read" as const, why: null, position: replies[ref][0], item: replies[ref][1] });
+  assert.equal((await look(open, turn())).position, "作業の位置");
+  // 変化を扱えない版の `null` は、そのまま
+  assert.equal((await look(open, turn({ kind: "question_decide", ref: "wmh:question/Q@1" }))).position, null);
+});
+
 test("読み直した後は、選び直す。書いた文は残る", () => {
   const before = { ...EMPTY, choice: 1, meets: true, old: true, text: "こう", reason: "わけ" };
   assert.deepEqual(reloaded(before), { ...EMPTY, text: "こう", reason: "わけ" });
@@ -87,6 +98,8 @@ test("対象ごとの、最後の判断", () => {
   assert.match(decisionWords(decision({ state: "refused", message: "権利がない" })), /差し戻す：断られた（権利がない）/);
   assert.match(decisionWords(decision({ state: "pending", trouble: "返事がない" })), /まだ分からない.*返事がない/);
   assert.match(decisionWords(decision({ state: "pending" })), /結果を待っている/);
+  assert.match(decisionWords(decision({ state: "conflict", code: "resync" })), /見た後に、WMHが控えから戻ったので、行われなかった/);
+  assert.match(decisionWords(decision({ state: "conflict" })), /見た後に変わっていたので/);
   assert.match(decisionWords(decision({ state: "missing", code: "lost" })), /行われた後に/);
   assert.match(decisionWords(decision({ state: "missing", code: "restored" })), /行われたか分からない/);
 });

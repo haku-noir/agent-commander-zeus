@@ -176,6 +176,36 @@ fn the_turns_of_wmh_and_kbp_are_read_and_decided_on_the_screen() {
     assert_eq!(edge.wrong, Vec::<String>::new());
 }
 
+/// 送る位置は、開いた対象の返事のもの。見た後に相手が控えから戻っていれば、一度も送らない
+#[test]
+fn what_was_seen_before_a_restore_is_not_decided() {
+    let Some(web) = web() else { return };
+    let mut script = wmh(1);
+    let mut house = house(&script, &kbp());
+    let (_live, mut edge) = open(&mut house, web);
+    edge.see("架空の問い");
+    // 一覧を読んだ後に、位置が進む。開いた対象の返事は、新しい位置を持つ
+    script["changes"] = data(json!({ "position": "開いた:2", "items": [] }));
+    set(&house, &script, &kbp());
+    edge.press("架空の問い");
+    edge.press("答えを確定する…");
+    choose(&mut edge, "下に置く");
+    // 開いた後に、相手が控えから戻る。一覧の位置で送ると、気付けない
+    script["changes --after 開いた:2"] = refuse("resync");
+    script["changes"] = data(json!({ "position": "戻った:1", "items": [] }));
+    set(&house, &script, &kbp());
+    edge.press("答えを確定する");
+    edge.see("見た後に、WMHが控えから戻ったので、行われなかった");
+    assert!(sent(&house, "wmh", "question conclude").is_empty());
+    // 読み直して、選び直せば送れる
+    not_sendable(&mut edge);
+    choose(&mut edge, "下に置く");
+    edge.press("答えを確定する");
+    edge.see("答えを確定する：行われた");
+    assert_eq!(sent(&house, "wmh", "question conclude").len(), 1);
+    assert_eq!(edge.wrong, Vec::<String>::new());
+}
+
 /// 取得できないことを、ないことにしない。開いた後に変われば、読み直すまで決めさせない
 #[test]
 fn what_cannot_be_read_or_has_changed_is_not_decided() {

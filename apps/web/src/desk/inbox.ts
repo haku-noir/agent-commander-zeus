@@ -123,6 +123,25 @@ export function inputOf(action: Action, form: Form, turn: Turn, report: string |
   }
 }
 
+/** `outside` の返事。`position` は、読んだ時の相手の位置。`null` のままのこともある */
+export interface Opened<T> { state: "read" | "unavailable" | "unlinked"; why: string | null; position: string | null; item: T | null }
+
+/** 判断の欄が、開いて読んだもの。`position` は、`item` と同じ返事のもの */
+export interface Look<T> { item?: T; report?: T; position?: string | null; failed?: string; gone?: boolean }
+
+/** 行の対象を開く。受入は報告も読み、報告を見せられなければ、受入も差し戻しもさせない */
+export async function look<T extends { detail?: { report_in_review?: string | null } }>(open: (ref: string) => Promise<Opened<T>>, row: Turn): Promise<Look<T>> {
+  const told = await open(row.ref);
+  if (told.state !== "read") return { failed: told.why ?? "つないでいない" };
+  const { item, position } = told;
+  if (!item) return { gone: true };
+  if (row.kind !== "task_review") return { item, position };
+  const ref = item.detail?.report_in_review;
+  const report = ref ? await open(ref) : null;
+  // 位置は、先に読んだ作業の方。二つを読む間に相手が戻っても、気付ける
+  return report?.item ? { item, report: report.item, position } : { failed: report?.why ?? "受入を待つ報告がない" };
+}
+
 /** 欄で見せたもの（`shown`）か、欄を作った行（`row`）が、今の一覧と違う。違えば、読み直すまで決めさせない */
 export function changedSince(shown: { ref: string; rev: number }, row: Turn, now: Turn): boolean {
   const version = (ref: string) => ref.split("@")[1];
@@ -142,7 +161,10 @@ export function decisionWords(one: Decision): string {
     missing: one.code === "lost" ? "行われた後に、相手が控えから戻って消えた" : "相手が控えから戻り、行われたか分からない",
   };
   const why = one.state === "pending" ? one.trouble : one.state === "refused" ? one.message : null;
-  return `${what}：${state[one.state] ?? one.state}${why ? `（${why}）` : ""}`;
+  const words = one.state === "conflict" && one.code === "resync"
+    ? `見た後に、${PRODUCT_NAMES[one.product]}が控えから戻ったので、行われなかった。読み直して、決め直してください`
+    : state[one.state] ?? one.state;
+  return `${what}：${words}${why ? `（${why}）` : ""}`;
 }
 
 /** 利用者が読むので隠さないが、送り先に限りがあることは示す */
