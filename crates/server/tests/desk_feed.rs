@@ -1156,10 +1156,12 @@ fn acz_29_what_was_sent_is_checked_after_a_restore() {
     let world = World::new(&says, &json!({}));
     let review = |record: &str| json!({ "items": [{ "record": record, "action": "confirm" }] });
     let none = json!({});
+    // 画面が見せた参照には、版が付いている
+    let versioned = &*format!("{Q2}@1");
     for (number, what, target, input) in [
         (1, "question.answer", Q, &none),
         (2, "question.answer", Q, &none),
-        (3, "question.answer", Q2, &none),
+        (3, "question.answer", versioned, &none),
         (4, "task.accept", R, &none),
         (5, "review.confirm", Q, &review(RECORD)),
         (

@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use acz_rules::ThreadId;
-use acz_store::{SystemSource, Ulid};
+use acz_store::{Object, SystemSource, Ulid};
 use serde_json::{Value, json};
 
 use super::Desk;
@@ -276,10 +276,17 @@ impl Desk {
         let Some(turn) = turn else {
             return Ok(Reach::Read(None));
         };
+        // 「あなたの番」の参照には、版が付いている。履歴は、版ごとには分かれていない
+        let reference = Object::of(&one.text).base;
         let (mut found, mut after): (Vec<Value>, Option<String>) = (vec![], None);
         for page in 0.. {
             let odd = || Reach::Unavailable("WMHの履歴を読めない".into());
-            let mut words = vec!["history", one.text.as_str(), "--limit", one.product.page()];
+            let mut words = vec![
+                "history",
+                reference.as_str(),
+                "--limit",
+                one.product.page(),
+            ];
             words.extend(after.iter().flat_map(|after| ["--after", after]));
             let reply = match self.as_human(one.product, &words)? {
                 Reach::Read(Some(reply)) if page < PAGES => reply,
