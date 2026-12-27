@@ -3,6 +3,7 @@ import { change } from "./api.ts";
 import { ClosedPlaces } from "./ClosedPlaces.tsx";
 import { useView } from "./live.ts";
 import { Pick, useAct } from "./parts.tsx";
+import { ToolClasses } from "./ToolClasses.tsx";
 import { modeWords } from "./words.ts";
 
 export function Settings() {
@@ -17,6 +18,7 @@ export function Settings() {
       {said}
       {server.started !== "normal" && <p className="warn">{server.started === "restored" ? "控えから戻した" : "続けて落ちた"}ので、全部の会話を、確かめるまで止めています。会話ごとに外してください。</p>}
       <ClosedPlaces />
+      <ToolClasses />
       <details>
         <summary>エージェントに渡していない環境変数　{server.withheld.length}件</summary>
         {server.withheld.map(({ name, why }) => <p className="muted" key={name}>{name}（{why}）</p>)}

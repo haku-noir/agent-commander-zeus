@@ -105,6 +105,8 @@
 | `GET /api/v1/path-rules/near` | `path` | 場所の周り。登録する形の場所（`path`。初めての場所は、リンクを解く）、今の規則（`rule`）、上に重なる規則（`above`）、作業フォルダがその中にある会話（`inside`）と、作業フォルダが場所を含む会話（`around`）。ない場所と相対の場所は断る |
 | `PUT /api/v1/path-rules` | `path`、`ai`（送らないプロバイダが1つは要る）、`seen`（見ていた `ai`。まだない場所は `null`。省けない） | 足すか直す。今の値が `seen` と違えば `conflict` |
 | `POST /api/v1/path-rules/remove` | `path`、`seen` | 外す。今の値が `seen` と違えば `conflict` |
+| `GET /api/v1/tool-classes` | | MCPの道具（`tools` の `tool`、`server`、`name`、`class`）。分類したものと、許可を尋ねたことのあるもの。`class` は `read`、`external` か `null` |
+| `PUT /api/v1/tool-classes` | `tool`、`class`（`read` か `external`）、`seen`（見ていた `class`。なければ `null`。省けない） | 分類を決める。今の分類が `seen` と違えば `conflict`。分類を消す口はない |
 | `GET /api/v1/approvals`、`/{許可}` | `waiting`、`limit` | 許可と確認。新しい順 |
 | `POST /api/v1/approvals/{許可}/answer` | `allow`、`text` | 許可に答える。一度だけ決まるので、`operation` は要らない。同じ答えの送り直しは受ける。pushの確認と問いには使えない |
 | `POST …/reply` | `text` | エージェントの問い（種類 `ask`）に答える。次の入力で届く。`operation` は要らず、同じ答えの送り直しは受ける |

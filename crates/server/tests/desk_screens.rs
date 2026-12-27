@@ -320,6 +320,8 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
         ("PUT", "/api/v1/instructions".into()),
         ("GET", "/api/v1/rules".into()),
         ("GET", "/api/v1/path-rules".into()),
+        ("GET", "/api/v1/tool-classes".into()),
+        ("PUT", "/api/v1/tool-classes".into()),
         ("PUT", "/api/v1/path-rules".into()),
         ("GET", "/api/v1/path-rules/near?path=a".into()),
         ("POST", "/api/v1/path-rules/remove".into()),

@@ -10,6 +10,7 @@ mod archive;
 mod asks;
 mod carry;
 mod checks;
+mod classes;
 mod closed;
 mod detail;
 mod feed;

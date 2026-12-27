@@ -1,10 +1,10 @@
 // 送らない場所の一覧と、足す・直す・外すの窓。変える前に、重なる会話と、読めるようになるものを出す。
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-import { ask, change } from "./api.ts";
+import { change } from "./api.ts";
 import { useView } from "./live.ts";
 import { type Value, deniedFor, tighten, withDenied } from "./ops.ts";
-import { OpDialog, Part, useLook, useOp } from "./opsParts.tsx";
+import { OpDialog, Part, useList, useLook, useOp } from "./opsParts.tsx";
 import { nameOf, providerName } from "./words.ts";
 
 const AT = "/api/v1/path-rules";
@@ -21,24 +21,14 @@ const names = (all: string[]) => all.map(providerName).join("、");
 
 export function ClosedPlaces() {
   const { server } = useView();
-  const [rules, setRules] = useState<Rule[]>();
-  const [failed, setFailed] = useState("");
-  const [again, setAgain] = useState(0);
+  const { found, failed, reload } = useList<{ rules: Rule[] }>(AT);
   const [path, setPath] = useState("");
   const [open, setOpen] = useState<Open | null>(null);
-  // ほかの画面で変えると、設定の知らせで `server` が読み直される
-  useEffect(() => {
-    let gone = false;
-    ask<{ rules: Rule[] }>("GET", AT).then(
-      (found) => gone || (setRules(found.rules), setFailed("")),
-      (error: Error) => gone || setFailed(error.message),
-    );
-    return () => void (gone = true);
-  }, [server, again]);
+  const rules = found?.rules;
   const providers = server?.providers ?? [];
   const close = (saved: boolean) => {
     setOpen(null);
-    if (saved) (setPath(""), setAgain(again + 1));
+    if (saved) (setPath(""), reload());
   };
   return (
     <>

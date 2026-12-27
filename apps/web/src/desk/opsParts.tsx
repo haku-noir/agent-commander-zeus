@@ -2,7 +2,7 @@
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import { Silent, ask } from "./api.ts";
-import { checkKey } from "./live.ts";
+import { checkKey, useView } from "./live.ts";
 import { Dialog } from "./parts.tsx";
 import "./ops.css";
 
@@ -40,6 +40,22 @@ export function useLook<T>(path: string) {
     return () => void (gone = true);
   }, [path, again]);
   return { ...read, reload: () => setAgain(again + 1) };
+}
+
+/** 設定の一覧。ほかの画面で変えると、設定の知らせで `server` が読み直されるので、そこで読み直す。読む間も、前の中身を出す */
+export function useList<T>(path: string) {
+  const { server } = useView();
+  const [read, setRead] = useState<{ found?: T; failed?: string }>({});
+  const [again, setAgain] = useState(0);
+  useEffect(() => {
+    let gone = false;
+    ask<T>("GET", path).then(
+      (found) => gone || setRead({ found }),
+      (error: Error) => gone || setRead((last) => ({ found: last.found, failed: error.message })),
+    );
+    return () => void (gone = true);
+  }, [path, server, again]);
+  return { ...read, reload: () => setAgain((n) => n + 1) };
 }
 
 /** 押したものが終わるまで待つ。返事がなければ、同じ操作として続きから行えると出す。 */
