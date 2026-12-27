@@ -289,6 +289,9 @@ impl AcpReader {
         let Some(answer) = self.answer.take_if(|answer| answer.token == token) else {
             return;
         };
+        // 中断で取り下げた問い合わせは、中断の結果より先に知らせる。呼んだ側の知らせより、返事が先に着くことがある。
+        let gone = std::mem::take(&mut self.given_up);
+        self.drop_asks(out, gone, STOPPED);
         let told = reply.as_ref().map_or(&Value::Null, |value| &value["usage"]);
         // 数を入れない返事でも、途中で知らされた分は使っている。
         let usage = match told.is_null() {
