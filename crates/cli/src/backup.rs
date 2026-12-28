@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::args::Args;
 use crate::ask::{Warning, knows_space, symbol, tell_op};
-use crate::peers::{Peers, Product, Setup};
+use crate::peers::{Peers, Product};
 use crate::reply::{SPACE, contract, done, no_more};
 use crate::sets::{self, Lack};
 use crate::terminal::{Refused, Unanswered, person_only, places, post};
@@ -173,23 +173,7 @@ fn peers_of(config: &Path, root: &DataRoot) -> Option<Peers> {
         .iter()
         .filter_map(|name| Product::named(name))
         .collect();
-    calling(config, root, &linked)
-}
-
-/// `products` を呼ぶ部品。DBは読まない。
-fn calling(config: &Path, root: &DataRoot, products: &[Product]) -> Option<Peers> {
-    if products.is_empty() {
-        return None;
-    }
-    let settings = acz_store::settings(config).unwrap_or_default();
-    let setup = Setup {
-        data: root.clone(),
-        config: config.to_owned(),
-        programs: settings.programs,
-        path: std::env::var_os("PATH").unwrap_or_default(),
-        limit: settings.intervals.call_timeout,
-    };
-    Peers::start(setup, products).ok()
+    Peers::alone(config, root, &linked)
 }
 
 /// 頼まれたことを行う。`user` は、設定に結んである利用者の担当。`fault` は、保存の失敗を記録する口。
@@ -661,7 +645,7 @@ fn with_theirs(places: &Places, id: &str, mut reply: Reply) -> Reply {
     let set = set.and_then(|from| backup_record(root, &from).ok());
     let all = set.as_ref().map_or(vec![], products_of);
     if let (Reply::Done { data, .. }, Some(set), false) = (&mut reply, &set, all.is_empty())
-        && let Some(peers) = calling(&places.config.at, root, &all)
+        && let Some(peers) = Peers::alone(&places.config.at, root, &all)
     {
         let by = |product: Product| acting(root, product);
         let callers = Callers {
@@ -722,7 +706,7 @@ fn restore(
     let by = |product: Product| acting(root, product).or_else(|| wish.by.map(str::to_owned));
     // 断る文に、取れていない製品の、代わりの控えを書くため
     let nearest = |product: Product| {
-        let peers = calling(&places.config.at, root, &[product])?;
+        let peers = Peers::alone(&places.config.at, root, &[product])?;
         let callers = Callers {
             peers: &peers,
             by: &by,
@@ -737,7 +721,7 @@ fn restore(
         Ok(hold) => hold,
         Err(error) => return Ok(unable(error)),
     };
-    let peers = calling(&places.config.at, root, &chosen.theirs);
+    let peers = Peers::alone(&places.config.at, root, &chosen.theirs);
     let callers = peers.as_ref().map(|peers| Callers { peers, by: &by });
     let restoring = Work {
         hold: &hold,

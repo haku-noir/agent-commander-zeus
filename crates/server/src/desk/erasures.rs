@@ -7,6 +7,7 @@
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeSet, VecDeque};
 use std::hash::BuildHasher;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use acz_cli::everywhere::{Home, Job, Looked, ORDER, Shown, look_everywhere};
@@ -85,7 +86,10 @@ fn number() -> Result<Ulid, Refused> {
 
 impl Desk {
     /// 実行係に頼む。サーバーを終えていれば断る
-    fn by_runner<T>(&self, work: impl FnOnce(&mut ByRunner<'_>) -> T) -> Result<T, Refused> {
+    pub(super) fn by_runner<T>(
+        &self,
+        work: impl FnOnce(&mut ByRunner<'_>) -> T,
+    ) -> Result<T, Refused> {
         let done = self.talks.ask(|runner| {
             let stopped = false;
             let mut eraser = ByRunner { runner, stopped };
@@ -136,6 +140,22 @@ impl Home for Desk {
         Ok(all.filter_map(|one| one.op?.parse().ok()).collect())
     }
 
+    fn before(&self, op: Ulid) -> Result<Option<Everywhere>, Refused> {
+        Ok(self.read(|reader| reader.everywhere_of(op))?)
+    }
+
+    fn begin(
+        &self,
+        op: Ulid,
+        reason: &str,
+        sides: &[(&'static str, Option<u64>)],
+    ) -> Result<(), Refused> {
+        self.save(|writer| {
+            let begun = writer.begin_everywhere(op, reason, sides);
+            begun.map(|_| ()).map_err(TurnError::from)
+        })
+    }
+
     fn note(
         &self,
         op: Ulid,
@@ -149,6 +169,17 @@ impl Home for Desk {
         })?;
         self.changes.tell(Change::Erasures);
         Ok(())
+    }
+
+    fn alone<T>(&self, op: Ulid, work: impl FnOnce() -> T) -> Result<T, Refused> {
+        if !self.erasures.begin(op) {
+            return Err(busy());
+        }
+        let running = Running(self);
+        let done = work();
+        drop(running);
+        self.tell_unfinished_erasures();
+        Ok(done)
     }
 
     fn now(&self, op: Ulid, product: &'static str) {
@@ -184,8 +215,7 @@ impl Desk {
 
     /// 消し始める。終わりを待たない。返すのは、製品ごとの様子
     pub(super) fn erase_everywhere(self: &Arc<Self>, ask: Start) -> Result<Everywhere, Refused> {
-        let row = |op| self.read(|reader| reader.everywhere_of(op));
-        let before = row(ask.op)?;
+        let before = self.before(ask.op)?;
         let resumed = ask.reason.is_none();
         if self.erasures.now().is_some_and(|(op, _)| op == ask.op) || before.is_some() && !resumed {
             // 送り直し
@@ -249,18 +279,15 @@ impl Desk {
             return Err(Refused::needs(&needs, say));
         }
         if !self.erasures.begin(ask.op) {
-            return Err(Refused::blocked("ほかの消去が進んでいる。終わってから行う"));
+            return Err(busy());
         }
         // ここから先は、どう終わっても、次を始められるようにする
         let running = Running(self.clone());
         if before.is_none() {
             let sides = seen.shown.counts(&names);
-            self.save(|writer| {
-                let begun = writer.begin_everywhere(ask.op, &reason, &sides);
-                begun.map_err(TurnError::from)
-            })?;
+            self.begin(ask.op, &reason, &sides)?;
         }
-        let told = row(ask.op)?.ok_or_else(Refused::internal)?;
+        let told = self.before(ask.op)?.ok_or_else(Refused::internal)?;
         let job = Job {
             op: ask.op,
             word: ask.word,
@@ -312,9 +339,13 @@ impl Desk {
 }
 
 /// 消している印。落とすと、次を始められる。
-struct Running(Arc<Desk>);
+struct Running<D: Deref<Target = Desk>>(D);
 
-impl Drop for Running {
+fn busy() -> Refused {
+    Refused::blocked("ほかの消去が進んでいる。終わってから行う")
+}
+
+impl<D: Deref<Target = Desk>> Drop for Running<D> {
     fn drop(&mut self) {
         *locked(&self.0.erasures.now) = None;
         self.0.changes.tell(Change::Erasures);

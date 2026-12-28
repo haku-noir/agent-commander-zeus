@@ -5,13 +5,20 @@
 //! - 製品の返事は、約束の項目だけを読み、文と場所の名前に同じ文字列があれば伏せる。
 //! - 読めなかった製品を、「見つからなかった」とは言わない。
 
+mod alone;
+mod asked;
 mod run;
 
+pub(crate) use alone::Alone;
+pub use asked::{Wanted, carry_out};
 pub use run::{Job, ORDER, Shown, UNREACHABLE, UNREAD};
 
 use std::time::{Duration, Instant};
 
-use acz_store::{Guard, Look, OtherAttachment, RedactError, Secrets, SideState, Ulid, Wish};
+use acz_store::{
+    Everywhere, Guard, Look, OtherAttachment, RedactError, Secrets, SideState, StoreError, Ulid,
+    Wish,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -23,6 +30,8 @@ use crate::redact::{Memory, Reply, Word, looked};
 const LOOK: Duration = Duration::from_secs(120);
 /// 一つの製品で消し終えるまで。控えの全部を直す
 const ERASE: Duration = Duration::from_secs(60 * 60);
+/// 控えの掃除が終わるのを待つ上限
+const SWEPT: Duration = Duration::from_secs(10);
 pub const ACZ: &str = "acz";
 
 /// 仕事が置かれた所。サーバーでは実行係を通し、止まっていれば、端末が鍵を取って直に行う。
@@ -42,6 +51,15 @@ pub trait Home: Sync {
     fn erase(&self, wish: Wish) -> Result<Reply, Self::Stop>;
     /// 途中で止まったままの、ACZの消去。
     fn stopped(&self) -> Result<Vec<Ulid>, Self::Stop>;
+    /// これまでの、製品ごとの様子。始めていなければ `None`
+    fn before(&self, op: Ulid) -> Result<Option<Everywhere>, Self::Stop>;
+    /// どの製品も、まだ呼んでいないと残す。`sides` は、製品と、見せた件数。
+    fn begin(
+        &self,
+        op: Ulid,
+        reason: &str,
+        sides: &[(&'static str, Option<u64>)],
+    ) -> Result<(), Self::Stop>;
     /// 製品の様子を残す。
     fn note(
         &self,
@@ -50,6 +68,8 @@ pub trait Home: Sync {
         state: SideState,
         result: Option<&Value>,
     ) -> Result<(), Self::Stop>;
+    /// 同時に行う消去は、一つだけ。ほかが進んでいれば、行わずに断る。
+    fn alone<T>(&self, op: Ulid, work: impl FnOnce() -> T) -> Result<T, Self::Stop>;
     /// これから、この製品で消す。
     fn now(&self, op: Ulid, product: &'static str);
 }
@@ -283,12 +303,33 @@ fn redact_in<H: Home>(
         .ok_or_else(|| Failed::Unknown(format!("{}の返事を読めない", product.shown()))))
 }
 
+/// 控えの掃除の間は断られる。その日の最初の応答の後に短く走るだけなので、終わるのを待つ
+fn patiently<T, S>(
+    mut work: impl FnMut() -> Result<Result<T, RedactError>, S>,
+) -> Result<Result<T, RedactError>, S> {
+    let end = Instant::now() + SWEPT;
+    loop {
+        match work()? {
+            Err(RedactError::Store(StoreError::BackupRunning)) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done => return Ok(done),
+        }
+    }
+}
+
 /// ACZの中。応答の途中の文章は、保存してから探す
 fn look_here<H: Home>(home: &H, secrets: &Secrets) -> Result<(Reach<Told>, Option<More>), H::Stop> {
-    let found = home.look(secrets)?;
-    let Ok((mut look, memory)) = found else {
-        let why = "ACZのデータを、終わりまで読めない";
-        return Ok((Reach::Unavailable(why.into()), None));
+    let found = patiently(|| home.look(secrets))?;
+    let (mut look, memory) = match found {
+        Ok(found) => found,
+        Err(why) => {
+            let why = match why.code() {
+                "busy" => "ACZで、ほかの操作がデータを使っている。時間を置いて、もう一度見る",
+                _ => "ACZのデータを、終わりまで読めない",
+            };
+            return Ok((Reach::Unavailable(why.into()), None));
+        }
     };
     // ほかの製品も一緒に見る。「調べていない」とは言わない
     (look.searched.wmh, look.searched.kbp) = (false, false);
@@ -304,3 +345,28 @@ fn look_here<H: Home>(home: &H, secrets: &Secrets) -> Result<(Reach<Told>, Optio
 }
 
 type More = (Vec<Guard>, Vec<OtherAttachment>, bool);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 掃除が終われば読める。ほかのわけでは、待たずに返す
+    #[test]
+    fn only_the_tidying_of_backups_is_waited_for() {
+        let mut asked = 0;
+        let read = patiently(|| {
+            asked += 1;
+            Ok::<_, ()>(match asked {
+                1..=2 => Err(StoreError::BackupRunning.into()),
+                _ => Ok(asked),
+            })
+        });
+        assert!(matches!(read, Ok(Ok(3))));
+        let mut asked = 0;
+        let read = patiently(|| {
+            asked += 1;
+            Ok::<Result<(), _>, ()>(Err(StoreError::Busy.into()))
+        });
+        assert!(matches!(read, Ok(Err(_))) && asked == 1);
+    }
+}

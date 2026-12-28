@@ -12,7 +12,7 @@ mod link;
 mod run;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -228,6 +228,22 @@ impl Peers {
             .name("acz-peers".into())
             .spawn(move || watch(&watched, &waking))?;
         Ok(peers)
+    }
+
+    /// サーバーが止まっているときに、端末が使う。`products` がないか、始められなければ `None`。DBは読まない。
+    pub fn alone(config: &Path, root: &DataRoot, products: &[Product]) -> Option<Self> {
+        if products.is_empty() {
+            return None;
+        }
+        let settings = acz_store::settings(config).unwrap_or_default();
+        let setup = Setup {
+            data: root.clone(),
+            config: config.to_owned(),
+            programs: settings.programs,
+            path: std::env::var_os("PATH").unwrap_or_default(),
+            limit: settings.intervals.call_timeout,
+        };
+        Self::start(setup, products).ok()
     }
 
     /// つないでいる製品。版の合わなくなったものは、外れる。
