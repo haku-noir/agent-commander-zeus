@@ -9,6 +9,7 @@ use acz_store::Everywhere;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::run::is_used_up;
 use super::{ACZ, Home, Job, Looked, ORDER, Reach, Shown, Told, UNREACHABLE, UNREAD, skipped};
 use crate::ask::Warning;
 use crate::backup::Missing;
@@ -198,13 +199,11 @@ pub fn carry_out<H: Home>(
         };
         return Ok(lacking("blocked", field, say));
     }
-    // 呼ばない製品の件数は、0と書いても、書かなくてもよい
+    // 呼ばない製品の件数は、書いても、書かなくてもよい
     let matches = |counts: &BTreeMap<String, u64>| {
         let is_gone = |name: &str| gone.contains(&name);
         let left = |all: &BTreeMap<String, u64>| {
-            let all = all
-                .iter()
-                .filter(|(name, count)| **count > 0 || !is_gone(name));
+            let all = all.iter().filter(|(name, _)| !is_gone(name));
             all.map(|(name, count)| (name.clone(), *count))
                 .collect::<BTreeMap<_, _>>()
         };
@@ -243,6 +242,9 @@ pub fn carry_out<H: Home>(
 fn lost(before: Option<&Everywhere>, name: &str) -> String {
     let mut all = before.iter().flat_map(|one| &one.products);
     let side = all.find(|one| one.product == name);
+    if side.is_some_and(is_used_up) {
+        return "前の続きで、何も見つからないまま、この操作IDを使っている。この操作では、もう消せない。残っているかもしれないなら、新しい消去として始める".into();
+    }
     let first = match side.and_then(|one| one.shown) {
         Some(count) => format!("初めは{count}件あったが"),
         None => "初めは見られなかったが".into(),
@@ -396,14 +398,15 @@ fn ended(row: &Everywhere) -> Reply {
         let result = side.result.clone().unwrap_or_else(|| json!({}));
         if !side.is_done() {
             let why = result["why"].as_str().map(|why| format!("（{why}）"));
-            say(
-                "erasure_unfinished",
-                format!(
-                    "まだ消し終えていない{}。同じ文字列と `--op {}` で続ける。消えたと分かっているなら、画面の「秘密を消す」の「一覧から閉じる」で閉じられる",
-                    why.unwrap_or_default(),
-                    row.op
-                ),
-            );
+            let next = match is_used_up(side) {
+                true => "新しい操作IDで、初めから消す".into(),
+                false => format!("同じ文字列と `--op {}` で続ける", row.op),
+            };
+            let close =
+                "消えたと分かっているなら、画面の「秘密を消す」の「一覧から閉じる」で閉じられる";
+            let why = why.unwrap_or_default();
+            let message = format!("まだ消し終えていない{why}。{next}。{close}");
+            say("erasure_unfinished", message);
         }
         if result["unsure"] == true {
             let say_ = "続きでは、何も見つからなかった。消えたのか、文字列が違うのかは分からない";

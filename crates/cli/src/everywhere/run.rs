@@ -2,8 +2,9 @@
 //!
 //! 1. 製品ごとの様子を保存してから呼ぶ。途中で落ちても、済んだものと残りが分かる。文字列は残さないので、自動では続けない。
 //! 2. 製品ごとに、消す直前にもう一度見る。見せた所のほかにあれば、消さない。短い文字列では、減っていても消さない。
-//! 3. 初めにあったものが続きで見つからなければ、呼ばない。製品は、違う文字列にも「0件で終わった」と答え、その操作IDを使い終えるため。
-//!    正しい文字列で続けても、もう消せなくなる。
+//! 3. 初めにあったものが続きで見つからなければ、まだ呼んでいない製品は、呼ばない。製品は、違う文字列にも「0件で終わった」と答え、
+//!    その操作IDを使い終えるので、正しい文字列で続けても、もう消せなくなる。返事が届かなかった製品は呼ぶ。済んでいれば、最初の結果が
+//!    返るので、消えたと分かる。
 //! 4. 元のあるWMHを先に、写しのあるACZを後に消す。残っている元から、また写されないように。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,11 +85,26 @@ fn is_gone(before: &ErasingSide, seen: Option<u64>) -> bool {
     !before.is_done() && seen == Some(0) && before.shown != Some(0)
 }
 
-/// 見つからないので、呼ばない。製品が前に答えていれば、同じ文字列かを製品が確かめるので、呼ぶ。`pending` は、今の返事で、
-/// 終わりまで探せていないか
-fn is_skipped(before: &ErasingSide, seen: Option<u64>, pending: bool) -> bool {
-    let answered = before.state == SideState::Pending.name();
-    is_gone(before, seen) && !answered && !pending
+fn is_in(before: &ErasingSide, state: SideState) -> bool {
+    before.state == state.name()
+}
+
+/// この操作IDを、何も見つからないまま使ってしまった。正しい文字列でも、もう消せない
+pub(super) fn is_used_up(before: &ErasingSide) -> bool {
+    let unsure = |result: &Value| result["unsure"] == true;
+    is_in(before, SideState::Unknown) && before.result.as_ref().is_some_and(unsure)
+}
+
+/// 呼ばない。`pending` は、今の返事で、終わりまで探せていないか。`called` は、呼んだかもしれないか。どちらでもないのに見つから
+/// なければ、呼ぶと操作IDを使ってしまう。前に答えた製品は、同じ文字列かを製品が確かめるので、呼ぶ
+fn is_skipped(before: &ErasingSide, seen: Option<u64>, pending: bool, called: bool) -> bool {
+    let answered = is_in(before, SideState::Pending);
+    is_used_up(before) || is_gone(before, seen) && !answered && !pending && !called
+}
+
+/// ACZが途中で止まったか、確定していれば、呼んで確かめる。自分のDBで分かるので、様子には頼らない
+fn has_begun<H: Home>(home: &H, op: Ulid) -> Result<bool, H::Stop> {
+    Ok(home.stopped()?.contains(&op) || home.has_redacted(op)?)
 }
 
 /// 続けても呼ばない製品。消す順。
@@ -105,9 +121,11 @@ pub fn skipped<H: Home>(
         else {
             continue;
         };
-        if is_skipped(before, Some(told.count), told.pending)
-            && !(*name == ACZ && home.stopped()?.contains(&op))
-        {
+        let called = match *name {
+            ACZ => has_begun(home, op)?,
+            _ => is_in(before, SideState::Unknown),
+        };
+        if is_skipped(before, Some(told.count), told.pending, called) {
             all.push(*name);
         }
     }
@@ -136,6 +154,11 @@ fn fits(now: &[Spot], shown: &[Spot], short: bool) -> bool {
 /// 一つの製品の終わり方。
 struct End(SideState, Value);
 
+fn grown(now: &Told) -> End {
+    let result = json!({ "why": GROWN, "count": now.count });
+    End(SideState::Changed, result)
+}
+
 fn why(state: SideState, why: &str) -> End {
     End(state, json!({ "why": why }))
 }
@@ -145,6 +168,11 @@ const NOT_THE_SAME: &str = "前に止まった消去と、同じ文字列かを�
 const USED: &str = "この操作IDは、もう使われている。前に消した後でまた書かれたのか、違う文字列で消したのかは、分からない。今あるものは消していないので、新しい消去として始める";
 /// 消えたか、違うか、分からない
 const GONE: &str = "初めにあったか、見られなかったものが、この文字列では見つからない。違う文字列かもしれないので、呼んでいない";
+/// 呼んだが、答えにも何もなかったか、もうそうなっている
+const USED_UP: &str = "初めにあったか、見られなかったものが、見つからなかった。違う文字列で、この操作IDを使ってしまったかもしれない。この操作では、もう消せない。残っているかもしれないなら、新しい消去として始める";
+/// 見てから消すまでの間に、ほかの係が写しを消すと、件数が合わずに断られる。減っただけなら、数え直して、この回数まで消す。
+/// 短い文字列では、減っていれば [`fits`] で止まり、選び直してもらう
+const TRIES: usize = 3;
 const GROWN: &str = "見せた時と、ある所か件数が違うので、まだ消していない。もう一度見て決める";
 
 /// 消す順
@@ -261,11 +289,16 @@ impl Job {
 
     /// 続きで見つからないので、呼ばない。同じ回で前の製品を消して減ったものは、見直したときにはあったので、呼ぶ。`now` は、直前に
     /// 見たもの
-    fn skip(&self, name: &str, now: &Told) -> Option<End> {
+    fn skip(&self, name: &str, now: &Told, called: bool) -> Option<End> {
         let before = self.side_before(name)?;
-        is_skipped(before, self.seen.count(name), now.pending).then(|| {
-            let result = json!({ "why": GONE, "unsure": true });
-            End(self.not_called(name), result)
+        let skipped = is_skipped(before, self.seen.count(name), now.pending, called);
+        skipped.then(|| match is_used_up(before) {
+            true => End(
+                SideState::Unknown,
+                json!({ "why": USED_UP, "unsure": true }),
+            ),
+            // 呼んだかもしれないものは、ここには来ない
+            false => End(SideState::Waiting, json!({ "why": GONE, "unsure": true })),
         })
     }
 
@@ -277,9 +310,12 @@ impl Job {
         let state = match gone.filter(|_| told.found.is_empty()) {
             Some(before) => {
                 result["unsure"] = json!(true);
-                match before.state == SideState::Pending.name() {
+                match is_in(before, SideState::Pending) {
                     true => SideState::Pending,
-                    false => SideState::Unknown,
+                    false => {
+                        result["why"] = json!(USED_UP);
+                        SideState::Unknown
+                    }
                 }
             }
             None if told.pending => SideState::Pending,
@@ -300,27 +336,38 @@ impl Job {
         let Some(Some(shown)) = self.seen.sides.get(name) else {
             return not_called("見られなかったので、まだ消していない");
         };
-        let now = match look_in(home, product, &self.word)? {
-            Reach::Read(now) => now,
-            Reach::Unavailable(say) => return not_called(&say),
-            Reach::Unlinked => return not_called("つないでいない"),
-        };
-        if let Some(end) = self.skip(name, &now) {
-            return Ok(end);
-        }
-        if !fits(&now.found, shown, self.seen.short) {
-            return Ok(End(
-                SideState::Changed,
-                json!({ "why": GROWN, "count": now.count }),
-            ));
-        }
-        self.about_to_call(home, name, &now, before)?;
-        let count = now.count.to_string();
-        let more = ["--reason", &self.reason, "--count", &count];
-        let failed = match redact_in(home, product, &self.word, &more, Some(self.op))? {
-            Ok(Reach::Read(told)) => return Ok(self.ended(name, &told)),
-            Ok(_) => return not_called("つないでいない"),
-            Err(failed) => failed,
+        let called = self.was_unknown(name);
+        let mut tries = 0;
+        let failed = loop {
+            let now = match look_in(home, product, &self.word)? {
+                Reach::Read(now) => now,
+                Reach::Unavailable(say) => return not_called(&say),
+                Reach::Unlinked => return not_called("つないでいない"),
+            };
+            if let Some(end) = self.skip(name, &now, called) {
+                return Ok(end);
+            }
+            if !fits(&now.found, shown, self.seen.short) {
+                return Ok(grown(&now));
+            }
+            self.about_to_call(home, name, &now, before)?;
+            let count = now.count.to_string();
+            let more = ["--reason", &self.reason, "--count", &count];
+            let failed = match redact_in(home, product, &self.word, &more, Some(self.op))? {
+                Ok(Reach::Read(told)) => return Ok(self.ended(name, &told)),
+                Ok(_) => return not_called("つないでいない"),
+                Err(failed) => failed,
+            };
+            tries += 1;
+            let miscounted = matches!(&failed, Failed::Refused { code, .. } if code == "blocked");
+            if !(miscounted && tries < TRIES) {
+                break failed;
+            }
+            // 件数のほかのわけなら、数え直しても同じ
+            match look_in(home, product, &self.word)? {
+                Reach::Read(again) if again.count != now.count => {}
+                _ => break failed,
+            }
         };
         let say = failed.why();
         Ok(match &failed {
@@ -348,42 +395,54 @@ impl Job {
                 "見られなかったので、まだ消していない",
             ));
         };
-        let now = match look_here(home, &secrets)?.0 {
-            Reach::Read(now) => now,
-            Reach::Unavailable(say) => return Ok(why(self.not_called(ACZ), &say)),
-            Reach::Unlinked => return Err(H::broken()),
-        };
         // 途中で止まったままの消去。この操作のものなら、ACZが、残した位置から同じ文字列かを確かめる
         let stopped = home.stopped()?;
         let is_stopped = stopped.contains(&self.op);
-        if let Some(end) = self.skip(ACZ, &now).filter(|_| !is_stopped) {
-            return Ok(end);
-        }
-        if !fits(&now.found, shown, self.seen.short) {
-            return Ok(End(
-                SideState::Changed,
-                json!({ "why": GROWN, "count": now.count }),
-            ));
-        }
-        self.about_to_call(home, ACZ, &now, before)?;
+        let called = has_begun(home, self.op)?;
         let by = home.user(ACZ)?;
-        let erase = |continues| {
-            home.erase(Wish {
-                op: self.op,
-                secrets: self.word.secrets().map_err(H::wrong)?,
-                reason: Some(self.reason.clone()),
-                by: by.clone(),
-                continues,
-                accept_unreachable: self.accept_unreachable,
-                shown: Some(now.count),
-                attachments: self.attachments.clone(),
-            })
-        };
         // ほかの消去が止まっていれば、その続きとして終える。文字列が違うと断られたら、別の消去として行う
         let other = stopped.into_iter().find(|_| !is_stopped);
-        let reply = match erase(other)? {
-            Reply::Refused { code, .. } if other.is_some() && code == "blocked" => erase(None)?,
-            reply => reply,
+        let mut tries = 0;
+        let reply = loop {
+            let now = match look_here(home, &secrets)?.0 {
+                Reach::Read(now) => now,
+                Reach::Unavailable(say) => return Ok(why(self.not_called(ACZ), &say)),
+                Reach::Unlinked => return Err(H::broken()),
+            };
+            if let Some(end) = self.skip(ACZ, &now, called) {
+                return Ok(end);
+            }
+            if !fits(&now.found, shown, self.seen.short) {
+                return Ok(grown(&now));
+            }
+            self.about_to_call(home, ACZ, &now, before)?;
+            let erase = |continues| {
+                home.erase(Wish {
+                    op: self.op,
+                    secrets: self.word.secrets().map_err(H::wrong)?,
+                    reason: Some(self.reason.clone()),
+                    by: by.clone(),
+                    continues,
+                    accept_unreachable: self.accept_unreachable,
+                    shown: Some(now.count),
+                    attachments: self.attachments.clone(),
+                })
+            };
+            let reply = match erase(other)? {
+                Reply::Refused { code, .. } if other.is_some() && code == "blocked" => erase(None)?,
+                reply => reply,
+            };
+            tries += 1;
+            let miscounted = matches!(
+                &reply,
+                Reply::Refused {
+                    look_first: true,
+                    ..
+                }
+            );
+            if !(miscounted && tries < TRIES) {
+                break reply;
+            }
         };
         Ok(match reply {
             Reply::Done { data, warnings } => {

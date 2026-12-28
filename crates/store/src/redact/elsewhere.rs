@@ -72,6 +72,12 @@ impl Reader {
         self.erasing("WHERE op_id IN (SELECT DISTINCT op_id FROM erasures_elsewhere ORDER BY op_id DESC LIMIT ?1)", SHOWN.to_string())
     }
 
+    /// ACZの中の消去が、この操作IDで確定しているか。何も当たらなかったものも覚えている
+    pub fn has_redacted(&self, op: Ulid) -> Result<bool, TurnError> {
+        let sql = "SELECT 1 FROM requests WHERE op_id = ?1";
+        Ok(self.conn.prepare_cached(sql)?.exists([op.to_string()])?)
+    }
+
     pub fn everywhere_of(&self, op: Ulid) -> Result<Option<Everywhere>, TurnError> {
         Ok(self.erasing("WHERE op_id = ?1", op.to_string())?.pop())
     }

@@ -49,6 +49,8 @@ pub trait Home: Sync {
     fn look(&self, secrets: &Secrets) -> Result<Result<(Look, Memory), RedactError>, Self::Stop>;
     /// ACZの中から消す。
     fn erase(&self, wish: Wish) -> Result<Reply, Self::Stop>;
+    /// ACZの消去が、この操作IDで確定しているか。
+    fn has_redacted(&self, op: Ulid) -> Result<bool, Self::Stop>;
     /// 途中で止まったままの、ACZの消去。
     fn stopped(&self) -> Result<Vec<Ulid>, Self::Stop>;
     /// これまでの、製品ごとの様子。始めていなければ `None`

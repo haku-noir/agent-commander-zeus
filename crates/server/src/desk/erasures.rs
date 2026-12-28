@@ -134,6 +134,10 @@ impl Home for Desk {
         self.by_runner(|eraser| erase_own(wish, eraser))
     }
 
+    fn has_redacted(&self, op: Ulid) -> Result<bool, Refused> {
+        Ok(self.read(|reader| reader.has_redacted(op))?)
+    }
+
     fn stopped(&self) -> Result<Vec<Ulid>, Refused> {
         let all = pending_erasures(&self.here.data).map_err(TurnError::from)?;
         let all = all.into_iter().filter(|one| one.waits_for.is_empty());
