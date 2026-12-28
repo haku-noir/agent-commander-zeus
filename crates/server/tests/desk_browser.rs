@@ -2211,7 +2211,7 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
         "[...document.querySelectorAll('.jobs h3')].some(one => one.innerText === '架空のリード')",
     );
 
-    // ほかで変わっても合図はないので、いつ読んだかを出し、「読み直す」と、戻ったときに読み直す
+    // ほかで変わっても合図はないので、いつ読んだかを出し、「一覧を読み直す」と、戻ったときに読み直す
     let first = wmh["list task"].clone();
     let listed = |title: &str| {
         paged(
@@ -2224,7 +2224,7 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     edge.see("に読んだ一覧");
     wmh["list task"] = listed("ほかで直された作業");
     outside::set(&house, &wmh, &json!({}));
-    edge.press("読み直す");
+    edge.press("一覧を読み直す");
     edge.see("ほかで直された作業");
     wmh["list task"] = listed("戻る前に直された作業");
     outside::set(&house, &wmh, &json!({}));
@@ -2232,7 +2232,7 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     edge.see("戻る前に直された作業");
     wmh["list task"] = first;
     outside::set(&house, &wmh, &json!({}));
-    edge.press("読み直す");
+    edge.press("一覧を読み直す");
     edge.see("架空の作業を読む");
 
     // 任せているものが読めないときに、「任せていない」と見せない

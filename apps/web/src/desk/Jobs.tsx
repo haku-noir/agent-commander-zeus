@@ -136,7 +136,7 @@ function Records({ kind, state, goal, picked, show }: { kind: Kind; state: strin
   if (listed.state !== "read") return <Trouble what="一覧" why={unread(listed.why)} again={list.again} />;
   return (
     <>
-      <p className="muted">{list.at && `${time(list.at)}に読んだ一覧。`}ほかで変わっても、ひとりでには変わらないことがある。 <button disabled={list.busy} onClick={() => void list.again()}>読み直す</button></p>
+      <p className="muted">{list.at && `${time(list.at)}に読んだ一覧。`}ほかで変わっても、ひとりでには変わらないことがある。 <button disabled={list.busy} onClick={() => void list.again()}>一覧を読み直す</button></p>
       {!listed.items.length && !listed.next && <p className="empty">当てはまる{KIND_NAMES[kind]}はありません。</p>}
       <ul className="records">
         {listed.items.map((one) => (
