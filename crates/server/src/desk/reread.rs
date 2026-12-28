@@ -380,12 +380,14 @@ impl Reopener {
                 "lost" => "source_lost",
                 _ => continue,
             };
-            let given = reader.given_in(reference)?;
+            // 消した後に渡したものは、消した文を持たない。失われたときは、いつ渡したものも、もう開けない
+            let at = item["at"].as_str().filter(|_| kind == "source_redacted");
+            let given = reader.given_in(reference, at)?;
             if given.is_empty() {
                 continue;
             }
             if kind == "source_redacted"
-                && self.keep(|writer| writer.erase_copies(reference, by))?
+                && self.keep(|writer| writer.erase_copies(reference, at, by))?
             {
                 // 消す前に読んだ準備が、写しを書き戻さないように
                 if let Some(runner) = self.runner.get() {

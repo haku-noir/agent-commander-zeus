@@ -845,6 +845,7 @@ impl Feed {
                             key,
                             to,
                             body,
+                            read_at: None,
                             value,
                         });
                     }
@@ -950,11 +951,13 @@ impl Feed {
             return Ok(None);
         };
         debug_assert_eq!(key.about, About::Ruling);
+        let read_at = Some(acz_store::time_text(now().0));
         let arrival = |body, value| {
             Some(Arrival {
                 key,
                 to,
                 body,
+                read_at: read_at.clone(),
                 value,
             })
         };

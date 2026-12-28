@@ -35,6 +35,8 @@ pub struct Content {
     pub attachments: Vec<Ulid>,
     /// WMHとKBPの参照
     pub origin: Option<String>,
+    /// そこから読み始めた時刻
+    pub read_at: Option<String>,
     pub value: Checked,
     /// 利用者の発言が答える、`acz ask` の問い
     pub ask: Option<Ulid>,

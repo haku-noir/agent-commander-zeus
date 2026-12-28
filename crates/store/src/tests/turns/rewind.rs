@@ -726,6 +726,7 @@ fn what_the_products_decided_comes_again() {
         },
         to: A,
         body: body.into(),
+        read_at: None,
         value: crate::Checked::default(),
     };
     let save = |place: &Place, product: &str, one: Arrival| FeedSave {

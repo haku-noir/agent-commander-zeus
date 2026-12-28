@@ -680,6 +680,9 @@ CREATE TABLE turn_inputs (
                       OR (json_valid(enforced_ai)
                       AND ifnull(json_extract(enforced_ai, '$.all') IN ('allow', 'deny'), 0)
                       AND ifnull(json_type(enforced_ai, '$.except'), 'object') = 'object')),
+    -- WMHとKBPから届いた文を、読み始めた時刻。そこで消された時刻と比べ、確かに後で読んだ文だけを残す。created_at は
+    -- 保存した時刻なので、読んだ後に消されたかが分からない
+    read_at       TEXT,
     written_turn  INTEGER,
     written_reads INTEGER CHECK (written_reads >= 0),
     delivery      TEXT NOT NULL DEFAULT 'with_turn' CHECK (delivery IN ('with_turn', 'steer')),
@@ -819,9 +822,9 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-2: 取り下げは、待ちの間に一度だけ�
 
 CREATE TRIGGER turn_inputs_keep_content BEFORE UPDATE ON turn_inputs
 WHEN (NEW.id, NEW.kind, NEW.from_thread, NEW.message_id, NEW.about_turn, NEW.approval_id,
-      NEW.written_turn, NEW.written_reads, NEW.created_at)
+      NEW.written_turn, NEW.written_reads, NEW.read_at, NEW.created_at)
      IS NOT (OLD.id, OLD.kind, OLD.from_thread, OLD.message_id, OLD.about_turn, OLD.approval_id,
-      OLD.written_turn, OLD.written_reads, OLD.created_at)
+      OLD.written_turn, OLD.written_reads, OLD.read_at, OLD.created_at)
      OR ((NEW.body, NEW.attachments, NEW.origin_ref, NEW.resent_from, NEW.moved_from)
          IS NOT (OLD.body, OLD.attachments, OLD.origin_ref, OLD.resent_from, OLD.moved_from)
          AND NOT EXISTS (SELECT 1 FROM erase_gate))

@@ -287,6 +287,9 @@ fn acz_30_a_ruling_reaches_the_waiting_talk_once() {
     for _ in 0..2 {
         assert_eq!(feed.read(), Round::Done);
         assert_eq!(world.arrived(), ["1", "0", "0"]);
+        // 読み始めた時刻は、保存した時刻より前。消した時刻と比べるのに使う
+        let read = "SELECT count(*) FROM turn_inputs WHERE kind = 'wmh' AND read_at <= created_at";
+        assert_eq!(world.one(read), "1");
         assert_eq!(world.one(POSITION), "wmhg:9");
     }
     let body = world.one("SELECT body FROM turn_inputs");
@@ -1639,6 +1642,30 @@ fn acz_46_what_a_product_erased_is_erased_here_and_told() {
         assert_eq!(world.one(told), want, "一度だけ示す");
         world.sql("UPDATE feed_positions SET position = '前:1'");
     }
+    // 相手が控えから戻ると、済んだ消去も、もう一度読む。消した後に渡したものは、伏せず、知らせもしない
+    let mut old = one(DOC, "redacted", 5);
+    old["at"] = json!("2000-01-01T00:00:00.000Z");
+    let again = json!({ "changes --after 前:1": refuse("resync"), "changes --after 新:0": page("新:5", &[old], 0),
+        "changes": page("新:7", &[], 0), "resolve": answers(&[(&format!("{DOC}@1#line=1-2"), "open"), (DOC2, "open")]) });
+    let world = World::that_read(&again, &Value::Null, false);
+    world.sql("UPDATE given_items SET title = '題' || position");
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    assert_eq!(world.one(titles), "題1 題2 題3");
+    let sources = "SELECT count(*) FROM notifications WHERE kind GLOB 'source_*'";
+    assert_eq!(world.one(sources), "0");
+    // いつ読んだか分からない文が混ざっていれば、それだけを伏せて、知らせる
+    world.sql(&format!(
+        "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, origin_ref, created_at)
+             VALUES ('{}', '{}', 1, 'wmh', '前の文', '{DOC}', 'x');
+         UPDATE feed_positions SET position = '前:1'",
+        op(99),
+        ulid(world.who[0])
+    ));
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    assert_eq!(world.one(titles), "題1 題2 題3");
+    let body = "SELECT body FROM turn_inputs WHERE kind = 'wmh'";
+    assert_eq!(world.one(body), "［消去］");
+    assert_eq!(world.one(sources), "1");
     // ACZが3製品から消したときの変化なら、写しは消すが、知らせない
     let world = World::that_read(&wmh, &Value::Null, false);
     world.sql(&format!(

@@ -103,7 +103,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "入力の進みと文。待っていた入力は、利用者が確かめるまで送らない",
         "turn_inputs",
-        "id thread_id turn kind body attachments from_thread message_id about_turn approval_id origin_ref written_turn written_reads delivery token steer_state carried resent_from moved_from created_at withdrawn_at",
+        "id thread_id turn kind body attachments from_thread message_id about_turn approval_id origin_ref read_at written_turn written_reads delivery token steer_state carried resent_from moved_from created_at withdrawn_at",
     ),
     (
         "相手から最後に読んだ値。使う値の方を拾う",

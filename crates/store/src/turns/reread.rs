@@ -16,6 +16,7 @@ use super::read::rows;
 use super::with::{self, Notice};
 use super::{TurnError, actors};
 use crate::db::{Reader, Writer};
+use crate::id::ms_of;
 use crate::values::Traced;
 use crate::{OutsideOrigin, StoreError};
 
@@ -86,6 +87,18 @@ pub(crate) fn spellings(conn: &Connection, reference: &str) -> Result<String, Tu
     let mut all: Vec<String> = rows(conn, sql, [], |row| row.get(0))?;
     all.retain(|one| wanted.may_be(&Object::of(one)));
     Ok(json!(all).to_string())
+}
+
+/// 渡したものが、`?3` より後に読んだと言えるか。読んだのは、Turnができた後なので、Turnができた時刻と比べる。
+/// `source_checked_at` は、開き直すたびに新しくなるので、使えない
+pub(crate) const GIVEN_LATER: &str = "ifnull((SELECT created_at FROM turns
+    WHERE (thread_id, number) = (given_items.thread_id, given_items.turn)) > ?3, 0)";
+/// 届いた文が、`?3` より後に読んだと言えるか
+pub(crate) const READ_LATER: &str = "ifnull(turn_inputs.read_at > ?3, 0)";
+
+/// 比べられる時刻。形が違えば `None` で、どれも後とは言えないことになる
+pub(crate) fn comparable(at: Option<&str>) -> Option<&str> {
+    at.filter(|at| ms_of(at).is_some())
 }
 
 /// 会話 `who` の値の元に、控えから戻した後に、まだ確かめていないものがあるか。外した製品の分は、待たない
@@ -168,13 +181,24 @@ impl Reader {
         })
     }
 
-    /// この対象を渡したか、開いた会話とTurn。版が書いてあれば、その版と、版の分からないもの
-    pub fn given_in(&self, reference: &str) -> Result<BTreeSet<(String, i64)>, TurnError> {
-        let sql = "WITH own AS (SELECT value FROM json_each(?1))
-                   SELECT thread_id, turn FROM given_items WHERE how <> 'omitted' AND ref IN own
-                   UNION SELECT thread_id, turn FROM turn_inputs WHERE origin_ref IN own";
+    /// この対象を渡したか、開いた会話とTurn。版が書いてあれば、その版と、版の分からないもの。`at` より後に読んだと言える
+    /// ものは除く
+    pub fn given_in(
+        &self,
+        reference: &str,
+        at: Option<&str>,
+    ) -> Result<BTreeSet<(String, i64)>, TurnError> {
+        let sql = format!(
+            "WITH own AS (SELECT value FROM json_each(?1))
+             SELECT thread_id, turn FROM given_items
+                 WHERE how <> 'omitted' AND ref IN own AND ?2 IS ?2 AND NOT {GIVEN_LATER}
+             UNION SELECT thread_id, turn FROM turn_inputs WHERE origin_ref IN own AND NOT {READ_LATER}"
+        );
         let own = spellings(&self.conn, reference)?;
-        let all = rows(&self.conn, sql, [own], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let values = params![own, None::<String>, comparable(at)];
+        let all = rows(&self.conn, &sql, values, |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
         Ok(all.into_iter().collect())
     }
 }
