@@ -627,7 +627,9 @@ fn a_person_can_close_what_is_kept() {
 /// 閉じると頼んだ後に、自分から応答が始まったら、終わるのを待ってから閉じる
 #[test]
 fn a_close_waits_for_an_answer_that_began_by_itself() {
-    let play = play_with(waits(500, 600_000));
+    // 応答の後、この間に次が始まらなければ閉じる。短いと、混んだPCでは、始まる前に閉じてしまう
+    const KEEP: u64 = 2_000;
+    let play = play_with(waits(KEEP, 600_000));
     let stage = play.answered();
     play.until_linked(Some(Linked::Idle));
     let closed = play.runner.close_link(A, request(1)).unwrap();
@@ -635,7 +637,7 @@ fn a_close_waits_for_an_answer_that_began_by_itself() {
     let own = Token(77);
     stage.tell(Signal::SelfBegan { token: own });
     play.until_states("completed sent");
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(KEEP));
     stage.assert_quiet();
     stage.completed(own);
     assert_eq!(stage.did(), Did::Closed);
