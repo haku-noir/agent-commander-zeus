@@ -8,6 +8,8 @@ export interface Item { ref: string; title?: string | null; excerpt_bytes?: numb
 /** WMHかKBPに書いたもの。`read` でなければ、`items` は `null`。空ではない */
 export interface Wrote { product: string; state: string; why: string | null; count: number | null; items: Item[] | null }
 
+export interface UsedPlace { name: string; kind: string; path: string }
+
 export interface EraseShown {
   /** そのまま、消す口に渡す */
   seen: object;
@@ -18,6 +20,8 @@ export interface EraseShown {
   background?: string;
   sent: { message: string; kind: string; other: string }[];
   heirs: { thread: string; title: string | null; kind: string }[];
+  /** 会話が使った作業場所。ファイルは残る */
+  places: UsedPlace[];
   wrote: Wrote[];
   unsettled: { op: string; product: string; command: string }[];
   backups: { id: string; at: string | null }[];
@@ -90,3 +94,9 @@ export function sentWords(sent: EraseShown["sent"], named: (id: string) => strin
   return [...all].map(([other, kinds]) =>
     `${named(other.replace("acz:thread/", ""))}に送った${[...kinds].map(([kind, count]) => `${kind} ${count}件`).join("、")}`);
 }
+
+/** 消しても残る、作業場所のファイル */
+export const placeLeft = (place: UsedPlace) =>
+  `作業場所「${visible(place.name)}」${place.kind === "worktree" ? "（worktree）" : ""}のファイル：${visible(place.path)}`;
+
+export const PLACES_STAY = "作業場所のファイルは、会話を消しても変わらない。秘密を含むファイルが残り得る。「作業場所」の画面で差分を確かめて片付けられるが、片付けは一覧から外すだけで、フォルダもファイルも消えない。要らないものは、自分で消す。";

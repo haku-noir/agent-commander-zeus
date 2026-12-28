@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { type Wrote, isAccepted, needed, refusedNeeds, sentWords, writtenWords } from "./erasing.ts";
+import { type Wrote, isAccepted, needed, placeLeft, refusedNeeds, sentWords, writtenWords } from "./erasing.ts";
 
 const item = (ref: string, title: string | null, excerpt_bytes?: number) => ({ ref, title, excerpt_bytes });
 const read = (product: string, ...items: ReturnType<typeof item>[]): Wrote =>
@@ -82,4 +82,8 @@ test("ACZ-9：WMHとKBPの題とわけは、見えない文字を印にする", 
     "WMHに書いたもの 1件：「請求⟨U+202E⟩書」",
     "KBPに書いたものは取得できない（返事⟨U+200B⟩がない）。あるかは分からない",
   ]);
+});
+
+test("消しても残る作業場所は、名前と場所を出し、worktreeはそう書く", () => {
+  assert.equal(placeLeft({ name: "架空", kind: "worktree", path: "/tmp/w" }), "作業場所「架空」（worktree）のファイル：/tmp/w");
 });

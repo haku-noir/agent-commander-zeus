@@ -134,7 +134,7 @@ pub(crate) use screen::held;
 pub use screen::{
     ApprovalRow, CutResult, CutTurn, EventRow, GateFacts, GrantRow, GrantedPush, HoldRow,
     InputFile, InputRow, NoticeRow, Page, PushRow, RepositoryRow, SentLetter, ThreadRow, ToldRules,
-    TurnRow, WorkspaceRow,
+    TurnRow, UsedPlace, WorkspaceRow,
 };
 pub use session::Session;
 pub use statement::{Statement, Words};

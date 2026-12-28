@@ -1716,6 +1716,8 @@ fn acz_9_what_stays_is_shown_before_a_talk_is_rewound_archived_or_erased() {
     edge.see("元に戻せません");
     edge.see("失うもの");
     edge.see("消しても残るもの");
+    edge.see(&house.one("SELECT path FROM workspaces"));
+    edge.see("会話を消しても変わらない");
     edge.see("WMHに書いたもの 1件：「並べ方」");
     edge.see("KBPを調べないまま消す");
     edge.wait(off);
@@ -1772,6 +1774,48 @@ fn gone(edge: &mut Edge, word: &str) {
         json!(word)
     );
     edge.wait(&script);
+}
+
+/// 秘密の消去が長いときは、今の製品を始めてからの時間と、どこまで待つかを出す
+#[test]
+fn a_long_erasure_tells_how_long_it_has_been() {
+    let Some(web) = web() else { return };
+    let told = |found: &[&str]| {
+        let found: Vec<Value> = found
+            .iter()
+            .map(|one| json!({ "ref": one, "field": "body", "count": 1 }))
+            .collect();
+        outside::data(json!({ "found": found, "erased": false, "pending": false,
+            "backups_erased": 0, "outside": [], "remaining": [] }))
+    };
+    let wmh = json!({ "redact --dry-run": told(&[]) });
+    let entry = "kbp:entry/00000000000000000000000072";
+    let kbp = json!({ "redact --dry-run": told(&[entry]), "redact": { "hang": true } });
+    let script = Kind::Claude
+        .begin(Script::new())
+        .with(text("返答"))
+        .then("complete");
+    let mut house = outside::house_with(&script, &wmh, &kbp);
+    house.web = Some(web);
+    house.sql("DELETE FROM settings WHERE key = 'automation_actor'");
+    let _live = house.start();
+    let _yard = Yard(&house);
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("設定");
+    edge.press("秘密を消す…");
+    asked(&mut edge);
+    edge.fill("消す文字列", "long-word-88");
+    edge.press("探す");
+    edge.see("KBP：1件");
+    edge.fill("わけ", "会話に貼った");
+    edge.press("消す");
+    edge.see("返事は最長60分待つ");
+    // 読み直しがなくても、数え続ける
+    edge.wait(
+        "/始めてから([2-9]|[1-5][0-9])秒/.test(document.querySelector('dialog[open]').innerText)",
+    );
 }
 
 #[test]
@@ -2166,6 +2210,30 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     edge.wait(
         "[...document.querySelectorAll('.jobs h3')].some(one => one.innerText === '架空のリード')",
     );
+
+    // ほかで変わっても合図はないので、いつ読んだかを出し、「読み直す」と、戻ったときに読み直す
+    let first = wmh["list task"].clone();
+    let listed = |title: &str| {
+        paged(
+            json!([item(TASK, title, "in_review", json!({}))]),
+            0,
+            Value::Null,
+        )
+    };
+    edge.press("作業");
+    edge.see("に読んだ一覧");
+    wmh["list task"] = listed("ほかで直された作業");
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("読み直す");
+    edge.see("ほかで直された作業");
+    wmh["list task"] = listed("戻る前に直された作業");
+    outside::set(&house, &wmh, &json!({}));
+    edge.eval("document.dispatchEvent(new Event('visibilitychange'))");
+    edge.see("戻る前に直された作業");
+    wmh["list task"] = first;
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("読み直す");
+    edge.see("架空の作業を読む");
 
     // 任せているものが読めないときに、「任せていない」と見せない
     wmh["grant list"] = outside::refuse("busy");

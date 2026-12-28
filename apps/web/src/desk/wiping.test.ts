@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  type ErasingSide, type Looked, type Side, ALWAYS_LEFT, clean, isClosed, listed, guardWords, leftWords, missed, missedWords, needs, placeWords, ready, resumeNote, sideHead, stateWords, verdict,
+  type ErasingSide, type Looked, type Side, ALWAYS_LEFT, clean, isClosed, listed, guardWords, leftWords, longWords, missed, missedWords, needs, placeWords, ready, resumeNote, sideHead, stateWords, verdict,
 } from "./wiping.ts";
 
 const read = (product: Side["product"], count: number, more: Partial<Side> = {}): Side => ({
@@ -172,4 +172,10 @@ test("acz_46 閉じた消去は、並びから外す。済んだことにはし�
   assert.ok(!clean(closed.products[1]));
   // 済んだだけの消去は、閉じたとは言わない
   assert.deepEqual([listed(erasure(side("done", {}))), isClosed(erasure(side("done", {})))], [false, false]);
+});
+
+test("長い消去は、始めてからの時間を出し、WMHとKBPは60分まで待つと書く", () => {
+  assert.equal(longWords("wmh", 5), "始めてから5秒。返事は最長60分待つ");
+  assert.equal(longWords("kbp", 185), "始めてから3分。返事は最長60分待つ");
+  assert.equal(longWords("acz", 60), "始めてから1分");
 });

@@ -81,3 +81,10 @@ test("控えから戻した知らせは、失われた数と、ここには出�
   const some = noticeText("restored", { lost_turns: { count: 2 }, lost_threads: { count: 0 }, lost_results: { count: 1 } }) ?? "";
   assert.match(some, /ACZで失われたもの：会話の中の番号の抜け2か所（その場所に印がある）、操作の結果1件。/);
 });
+
+test("読み終えていない知らせは、製品と、残る数か、分からないことと、読み直し続けることを出す", () => {
+  const said = (count: number | null) => noticeText("values_late", { product: "wmh", count, checked_at: null })!;
+  assert.match(said(1), /^WMHの1件を、まだ確かめ直せていない。/);
+  assert.match(said(null), /^WMHの分を、まだ確かめ直せていない（残りの数は分からない）。/);
+  assert.match(said(null), /自動で読み直し続ける/);
+});

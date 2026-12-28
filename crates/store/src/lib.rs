@@ -102,8 +102,8 @@ pub use turns::{
     NoteEntry, NoteRow, NoteVersion, NoticeRow, Page, ProfileChange, ProfileContent, ProfileRow,
     PushRow, Replied, RepositoryChange, RepositoryPlace, RepositoryRow, RunAs, RunChoice, SendEnd,
     SentLetter, SettingChange, SharedRow, StoredRef, ThreadChange, ThreadRow, ThreadValue, ToSend,
-    Together, ToldRules, TurnRow, UnsettledPush, VersionRow, WordRow, WorkspaceRow, note_kind_name,
-    note_kind_named, permissions_named, push_step_name, send_why_words,
+    Together, ToldRules, TurnRow, UnsettledPush, UsedPlace, VersionRow, WordRow, WorkspaceRow,
+    note_kind_name, note_kind_named, permissions_named, push_step_name, send_why_words,
 };
 pub use turns::{
     About, Again, Answer, Approval, ApprovalKind, Asked, Before, Checked, Content, Event, Found,
