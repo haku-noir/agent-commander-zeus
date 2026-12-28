@@ -2140,7 +2140,7 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     const GRANT: &str = "00000000000000000000000076";
     let task = |rev: u64| {
         json!({ "ref": TASK, "status": "ok", "title": "架空の作業を変える", "summary": "元の要点", "state": "in_progress", "rev": rev, "version": 1,
-            "updated_at": "2030-04-01T10:00:00.000Z", "ai": { "all": "allow", "except": { "codex": "deny" } }, "external": "none",
+            "updated_at": "2030-04-01T10:00:00.000Z", "ai": { "all": "allow", "except": { "codex": "deny", "future_ai": "deny" } }, "external": "none",
             "detail": { "purpose": "元の目的", "conditions": [{ "id": "01", "text": "元の条件" }], "runs": [RUN] } })
     };
     let run =
@@ -2327,6 +2327,7 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
 
     // 緩める前に、一緒に変わる記録を出す
     edge.press("公開範囲…");
+    edge.see("future_ai：送らない（この画面の知らないAIなので、ここでは変えられない）");
     edge.wait("(() => { const box = [...document.querySelectorAll('form[aria-label=公開範囲] label')].find(one => one.innerText.startsWith('codex'))?.querySelector('input'); if (!box) return false; if (!box.checked) box.click(); return box.checked })()");
     edge.press("公開範囲を変える");
     edge.see("新しく送れるようになる先：codex");
@@ -2335,6 +2336,11 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     edge.press("緩める");
     edge.see("公開範囲を変える：行われた");
     assert_eq!(made("visibility").len(), 1);
+    // 画面の知らないAIの指定は、そのまま送る
+    assert_eq!(
+        made("visibility")[0].1["ai"]["except"],
+        json!({ "future_ai": "deny" })
+    );
 
     edge.press("不明にする…");
     edge.fill("わけ", "動いていない");

@@ -1723,6 +1723,11 @@ fn the_work_of_the_real_wmh_is_read_on_the_screen() {
     edge.miss("取得できない");
 }
 
+/// 直す欄の、送るボタンが押せる。待たずに「直す」を押すと、開け閉めの「直す…」に当たって欄が閉じる
+#[cfg(windows)]
+const SENDABLE: &str =
+    "!!document.querySelector('form[aria-label=直す] button.main:not(:disabled)')";
+
 /// 本物のWMHを相手に、「仕事」の画面から、起票、直し、任せる、取り消し、公開範囲、中止、やり直し、実行の締めを一度ずつ行う
 #[cfg(windows)]
 #[test]
@@ -1784,9 +1789,63 @@ fn the_work_of_the_real_wmh_is_changed_on_the_screen() {
     edge.see("始める：行われた");
     edge.press("直す…");
     edge.fill("達成の条件（1行に一つ）", "一つ目の条件\n二つ目の条件");
+    edge.wait(SENDABLE);
     edge.press("直す");
     edge.see("直す：行われた");
     edge.see("二つ目の条件");
+
+    // 条件に子の目標を結んでから、文を直す。結びは残る
+    let found = |kind: &str, title: &str| {
+        let listed = real.run("wmh", &["list", kind, "--as", &admin], Value::Null);
+        let all = listed["items"].as_array().unwrap();
+        let one = all.iter().find(|one| one["title"] == json!(title));
+        base(
+            one.expect("起票したものがある")["ref"]
+                .as_str()
+                .unwrap()
+                .into(),
+        )
+    };
+    let screen_goal = found("goal", "架空の画面の目標");
+    let child = make(
+        &["goal", "add"],
+        &admin,
+        json!({ "title": "架空の子の目標", "outcome": "架空の状態" }),
+    );
+    let first = showed(&screen_goal)["detail"]["criteria"][0]["id"].clone();
+    real.run(
+        "wmh",
+        &["goal", "require", &screen_goal, "--as", &admin],
+        json!({ "criterion": first, "child": child }),
+    );
+    // 画面の外で変えたので、開き直して読む
+    edge.press("問い");
+    edge.press("目標");
+    edge.press("架空の画面の目標");
+    edge.press("直す…");
+    // 消すなら、送る前に、外れる目標の数と名前が出る
+    edge.fill("達成の条件（1行に一つ）", "二つ目の条件");
+    edge.see("この条件に結んだ目標1件も外れる：架空の子の目標");
+    edge.fill(
+        "達成の条件（1行に一つ）",
+        "一つ目の条件を直した\n二つ目の条件",
+    );
+    edge.see("結んだ目標1件は、そのまま付く：架空の子の目標");
+    edge.wait(SENDABLE);
+    edge.press("直す");
+    edge.see("直す：行われた");
+    let criteria = showed(&screen_goal)["detail"]["criteria"].clone();
+    assert_eq!(criteria[0]["text"], json!("一つ目の条件を直した"));
+    assert_eq!(criteria[0]["id"], first);
+    assert_eq!(criteria[0]["requires"], json!([child]));
+    // 取り組み中の目標の担当は外せない。WMHのわけが、そのまま出る
+    edge.press("直す…");
+    edge.fill("担当", "");
+    edge.wait(SENDABLE);
+    edge.press("直す");
+    edge.see("直す：断られた（");
+    assert_eq!(showed(&screen_goal)["detail"]["assignee"], json!(agent));
+
     edge.press("取り下げる…");
     edge.fill("わけ", "架空のわけ");
     edge.press("内容を確かめる…");
@@ -1807,8 +1866,20 @@ fn the_work_of_the_real_wmh_is_changed_on_the_screen() {
     edge.see("甲");
     edge.press("直す…");
     edge.fill("本文", "どちらかを選ぶ");
+    edge.wait(SENDABLE);
     edge.press("直す");
     edge.see("直す：行われた");
+    // 選択肢を減らすと、推奨は、同じ選択肢の今の番号になる
+    edge.press("直す…");
+    edge.fill("選択肢（1行に一つ）", "乙");
+    edge.see("推奨する選択肢：「乙」");
+    edge.wait(SENDABLE);
+    edge.press("直す");
+    let asked = found("question", "架空の画面の問い");
+    edge.see("直す：行われた");
+    let detail = showed(&asked)["detail"].clone();
+    assert_eq!(detail["options"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["recommended"], json!(1));
     edge.press("取り下げる…");
     edge.fill("わけ", "架空のわけ");
     edge.press("内容を確かめる…");
@@ -1842,12 +1913,23 @@ fn the_work_of_the_real_wmh_is_changed_on_the_screen() {
     let task = base(task);
     edge.press("直す…");
     edge.fill("目的", "架空の新しい目的");
+    edge.wait(SENDABLE);
     edge.press("直す");
     edge.see("直す：行われた");
     assert_eq!(
         showed(&task)["detail"]["purpose"],
         json!("架空の新しい目的")
     );
+    // 担当を外して、戻す
+    for (to, now) in [("", Value::Null), (agent.as_str(), json!(agent))] {
+        edge.press("直す…");
+        edge.wait(&offered("担当"));
+        edge.fill("担当", to);
+        edge.wait(SENDABLE);
+        edge.press("直す");
+        edge.see("直す：行われた");
+        assert_eq!(showed(&task)["detail"]["assignee"], now);
+    }
 
     let grants = || {
         let told = real.run("wmh", &["grant", "list", "--to", &agent], Value::Null);

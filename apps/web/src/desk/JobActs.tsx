@@ -4,7 +4,7 @@ import { type ReactNode, createContext, useContext, useEffect, useRef, useState 
 import { ask, change } from "./api.ts";
 import { type Decision, marks } from "./inbox.ts";
 import {
-  type Ai, ENDS, EXTERNAL, FIELDS, type Form, LINES_NAME, NEEDS_REASON, type Shown, WAYS, type Way, aiFrom, allows, formOf, givable, heldWords, inputOfEdit, inputOfNew, jobWords, lockedLines, opensWords, presets, visibilityInput, waysOf,
+  type Ai, ENDS, EXTERNAL, FIELDS, type Form, LINES_NAME, NEEDS_REASON, type Shown, WAYS, type Way, aiFrom, allows, formOf, givable, heldWords, inputOfEdit, inputOfNew, jobWords, lineNotes, lockedLines, opensWords, presets, recommendedLine, recommendedOf, recommendedTrouble, unknownAi, visibilityInput, waysOf,
 } from "./jobacts.ts";
 import { type Grant, KIND_NAMES, type Kind, type Page, canWords, kindOf, listPath } from "./jobs.ts";
 import { reread, useView } from "./live.ts";
@@ -115,7 +115,9 @@ function ActorPick({ label, value, pick, none }: { label: string; value: string;
 }
 
 /** 題や本文の欄 */
-function Fields({ kind, form, set, locked }: { kind: Kind; form: Form; set: (part: Partial<Form>) => void; locked: boolean }) {
+function Fields({ kind, form, set, locked, item }: { kind: Kind; form: Form; set: (part: Partial<Form>) => void; locked: boolean; item?: Shown }) {
+  const picked = kind === "question" ? recommendedLine(form, item) : undefined;
+  const trouble = kind === "question" ? recommendedTrouble(form, item) : null;
   return (
     <>
       {FIELDS[kind].map(({ key, name, rows }) => (
@@ -127,7 +129,9 @@ function Fields({ kind, form, set, locked }: { kind: Kind; form: Form; set: (par
       {locked ? <p className="muted">{LINES_NAME[kind].split("（")[0]}に改行を含むものがあるので、ここでは直せない。</p> : (
         <label>{LINES_NAME[kind]}<textarea aria-label={LINES_NAME[kind]} rows={3} value={form.lines} onChange={(e) => set({ lines: e.target.value })} /></label>
       )}
-      {kind === "question" && <label>推奨の番号（なくてもよい）<input aria-label="推奨の番号（なくてもよい）" inputMode="numeric" value={form.recommended} onChange={(e) => set({ recommended: e.target.value })} /></label>}
+      {kind === "question" && <label>推奨の番号（なくてもよい）<input aria-label="推奨の番号（なくてもよい）" inputMode="numeric" value={recommendedOf(form, item)} onChange={(e) => set({ recommended: e.target.value })} /></label>}
+      {picked !== undefined && <p className="muted">推奨する選択肢：「{visible(picked)}」</p>}
+      {trouble && <p className="warn">{visible(trouble)}</p>}
     </>
   );
 }
@@ -218,7 +222,7 @@ function Visibility({ item, seen, send, busy }: { item: Item; seen: Seen; send: 
   const [reason, setReason] = useState("");
   const [shown, setShown] = useState<{ input: unknown; changes: NonNullable<Tried["changes"]> } | null>(null);
   const { act, said, busy: looking } = useOp();
-  const input = visibilityInput(before, { ai: aiFrom(chosen, other), external }, linked, reason);
+  const input = visibilityInput(before, { ai: aiFrom(chosen, other, before.ai), external }, linked, reason);
   const look = () => act(async () => {
     const changes = passed(await rehearse("visibility", seen, input));
     // 厳しくするのは、すぐ行う。緩むときは、一緒に変わる記録を見せてから
@@ -229,6 +233,7 @@ function Visibility({ item, seen, send, busy }: { item: Item; seen: Seen; send: 
     <>
     <form className="judge" aria-label="公開範囲" onSubmit={(e) => (e.preventDefault(), input && look())}>
       {providers.map((name) => <label key={name}><input type="checkbox" checked={chosen[name]!} onChange={(e) => setChosen({ ...chosen, [name]: e.target.checked })} />{name} に送ってよい</label>)}
+      {unknownAi(before.ai, providers).map(([name, value]) => <p className="muted" key={name}>{visible(name)}：{value === "allow" ? "送ってよい" : "送らない"}（この画面の知らないAIなので、ここでは変えられない）</p>)}
       <label><input type="checkbox" checked={other} onChange={(e) => setOther(e.target.checked)} />これから増えるAIにも送ってよい</label>
       <label>外への公開<select aria-label="外への公開" value={external} onChange={(e) => setExternal(e.target.value)}>{EXTERNAL.map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
       <label><input type="checkbox" checked={linked} onChange={(e) => setLinked(e.target.checked)} />結んだ記録にも当てはめる</label>
@@ -362,7 +367,8 @@ export function RunSettle({ run }: { run: string }) {
 }
 
 /** 一つの対象に行える操作。開いたときの版と位置のまま送る。書いた文は、読み直しても残す */
-export function Acts({ item, position, reload }: { item: Item; position: string | null; reload: () => unknown }) {
+/** `name` は、結んだ記録の名前 */
+export function Acts({ item, position, reload, name }: { item: Item; position: string | null; reload: () => unknown; name: (ref: string) => string }) {
   const { decided } = useView();
   const kind = kindOf(item.ref) as Kind;
   const [open, setOpen] = useState<{ way: string; seen: Seen } | null>(null);
@@ -399,9 +405,10 @@ export function Acts({ item, position, reload }: { item: Item; position: string 
     if (way.endsWith(".edit")) {
       fields = (
         <form className="judge" aria-label="直す" onSubmit={(e) => (e.preventDefault(), edit && send(body(way, seen, edit)))}>
-          <Fields kind={kind} form={form} set={(part) => setTyped({ ...typed, ...part })} locked={lockedLines(kind, item)} />
+          <Fields kind={kind} form={form} set={(part) => setTyped({ ...typed, ...part })} locked={lockedLines(kind, item)} item={item} />
           {kind !== "question" && <ActorPick label="担当" value={form.assignee} pick={(assignee) => setTyped({ ...typed, assignee })} none="決めない" />}
           <p className="muted">{WAYS[way][1]}</p>
+          {lineNotes(kind, before, form, item).map((note, n) => <p className="warn" key={n}>{visible(note.words)}{note.refs.length > 0 && `：${note.refs.map(name).join("、")}`}</p>)}
           <button className="main" disabled={busy || !edit}>直す</button>
         </form>
       );
