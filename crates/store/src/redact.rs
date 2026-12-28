@@ -46,7 +46,7 @@ use crate::results::{ResultStore, Sweeping};
 use crate::sealed::UNFINISHED;
 use crate::{Item, Operation, StoreError, TurnError, Ulid};
 
-pub use elsewhere::{ErasingSide, Everywhere, SideState};
+pub use elsewhere::{ErasingSide, Erasures, Everywhere, SideState};
 pub use files::{Left, OtherAttachment};
 pub use needle::{Secrets, TooPlain};
 pub use pending::{Pending, pending_erasures};

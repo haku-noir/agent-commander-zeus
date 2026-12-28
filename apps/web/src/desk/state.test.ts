@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { arrange, banner, loadSeen, read, status, stoppable, unread } from "./state.ts";
+import { arrange, banner, isStale, loadSeen, read, status, stoppable, unread } from "./state.ts";
 import type { Approval, Hold, Talk } from "./types.ts";
 
 const talk = (id: string, part: Partial<Talk> = {}): Talk => ({
@@ -128,4 +128,12 @@ test("起動後の確認待ちは、止めたわけを出す", () => {
   assert.equal(detail("crashed"), "続けて落ちたので、止めた。何が届いたかを確かめてから、続ける。");
   assert.equal(detail("restored"), "控えから戻したので、止めた。何が届いたかを確かめてから、続ける。");
   assert.equal(detail(), "何が届いたかを確かめてから、続ける。");
+});
+
+test("消したか、控えから戻したら、前に読んだものを捨てる", () => {
+  const before = { generation: "a", erased: { words: 1, places: 2 } };
+  assert.equal(isStale(before, structuredClone(before)), false);
+  assert.equal(isStale(before, { ...before, generation: "b" }), true);
+  assert.equal(isStale(before, { ...before, erased: { words: 2, places: 2 } }), true);
+  assert.equal(isStale(before, { ...before, erased: { words: 1, places: 3 } }), true);
 });

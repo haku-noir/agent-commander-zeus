@@ -41,23 +41,29 @@ impl Talks {
     }
 
     pub fn users(&self) -> Users {
-        Users(Arc::downgrade(&self.runner))
+        Users {
+            runner: Arc::downgrade(&self.runner),
+            changes: self.changes.clone(),
+        }
     }
 }
 
 /// [`Talks`] を持っているものが、残っているか。裏で続くpushの検査と送信、答えの途中の呼び出しが当たる。
-pub struct Users(Weak<RwLock<Option<Runner>>>);
+pub struct Users {
+    runner: Weak<RwLock<Option<Runner>>>,
+    pub changes: Changes,
+}
 
 impl Users {
     /// [`Talks::ask`] と同じ。持ち続けずに、呼ぶ間だけ使う
     pub fn ask<T>(&self, work: impl FnOnce(&Runner) -> T) -> Option<T> {
-        let runner = self.0.upgrade()?;
+        let runner = self.runner.upgrade()?;
         let runner = runner.read().unwrap_or_else(PoisonError::into_inner);
         runner.as_ref().map(work)
     }
 
     pub fn are_gone(&self) -> bool {
-        self.0.strong_count() == 0
+        self.runner.strong_count() == 0
     }
 }
 

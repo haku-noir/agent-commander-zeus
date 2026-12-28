@@ -63,6 +63,8 @@ pub enum Change {
     Repositories,
     /// 長くかかる仕事が始まったか、進んだか、終わった。
     Works,
+    /// 中身を消した。前に読んだものを捨てて、読み直す。
+    Erased,
     /// 3製品から文字列を消す操作が、進んだか、終わった。
     Erasures,
     Notices,
@@ -165,6 +167,7 @@ impl Changes {
                 turn: turn.0,
                 text: text.clone(),
             }),
+            News::Erased => self.tell(Change::Erased),
             News::Asked { .. } | News::AskGone { .. } => self.tell(Change::Approvals),
             News::Linked { thread: who, now } => self.tell(Change::Link {
                 thread: thread(*who),

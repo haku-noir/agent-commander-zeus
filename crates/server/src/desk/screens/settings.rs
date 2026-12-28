@@ -2,7 +2,7 @@
 
 use acz_rules::RestartKind;
 use acz_runner::Runner;
-use acz_store::{Operation, SettingChange};
+use acz_store::{Erasures, Operation, SettingChange};
 use acz_tool_rules::ApprovalMode;
 use axum::Router;
 use axum::routing::{get, patch, post};
@@ -34,6 +34,8 @@ struct State {
     version: &'static str,
     /// DBの世代。控えから戻すと替わる。見ていた版を付けて変える口には、これも付ける
     generation: String,
+    /// 消した回数。変わったら、画面は、前に読んだものを捨てて読み直す
+    erased: Erasures,
     /// つないでいる、ほかの製品
     connected: Connected,
     /// 会話を作るときに選べる名前。CLIが入っているかは、確かめていない
@@ -77,7 +79,7 @@ struct Hidden {
 async fn state(screen: Screen) -> Result<Json<State>, Refused> {
     let work = move || {
         let desk = &screen.desk;
-        let (mode, auto_resume, pass_names, generation) = desk.read(|reader| {
+        let (mode, auto_resume, pass_names, generation, erased) = desk.read(|reader| {
             let mode = reader.approval_mode()?;
             let generation = reader.generation()?;
             Ok((
@@ -85,12 +87,14 @@ async fn state(screen: Screen) -> Result<Json<State>, Refused> {
                 reader.auto_resume()?,
                 reader.pass_names()?,
                 generation,
+                reader.erased()?,
             ))
         })?;
         let withheld = pick(std::env::vars_os(), &pass_names).withheld.into_iter();
         Ok(Json(State {
             version: env!("CARGO_PKG_VERSION"),
             generation: generation.to_string(),
+            erased,
             connected: Connected {
                 wmh: desk.is_connected("wmh"),
                 kbp: desk.is_connected("kbp"),
