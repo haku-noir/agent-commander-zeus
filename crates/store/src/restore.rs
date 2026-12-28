@@ -15,7 +15,9 @@
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use acz_os_platform::FileLock;
 use acz_rules::{Ceiling, Numbers, NumbersRefusal, extend_ceiling, numbers_after_restore};
 use rusqlite::backup::{Backup as Copying, StepResult};
 use rusqlite::{Connection, OpenFlags, params};
@@ -225,27 +227,77 @@ pub(crate) fn clear_unfinished(root: &DataRoot) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// 戻し終えるまで持つ鍵。3製品を順に戻す間、サーバーを始めさせない
+pub struct RestoreHold {
+    root: DataRoot,
+    lock: Arc<FileLock>,
+}
+
+impl RestoreHold {
+    /// サーバーか、ほかの操作が動いていれば [`StoreError::Busy`]
+    pub fn take(root: &DataRoot) -> Result<Self, StoreError> {
+        fs::create_dir_all(root.backup())?;
+        Ok(Self {
+            root: root.clone(),
+            lock: lock(root)?.into(),
+        })
+    }
+
+    /// 控えから戻す
+    pub fn restore(
+        &self,
+        source: impl Source + Send + 'static,
+        wish: &Restoring<'_>,
+    ) -> Result<RestoreDone, StoreError> {
+        carry_out(self, source, wish, false)
+    }
+
+    /// 戻すと何が起きるかを、何も変えずに調べる。分からないことがあっても断らず、`unsure` に示す。
+    /// 同じ操作IDで戻し終えていれば、[`RestoreDone::Again`]
+    pub fn rehearse(
+        &self,
+        source: impl Source + Send + 'static,
+        wish: &Restoring<'_>,
+    ) -> Result<RestoreDone, StoreError> {
+        carry_out(self, source, wish, true)
+    }
+}
+
+/// 控えの記録。本体は確かめない。組の中身を、戻す前に知るために使う
+pub fn backup_record(root: &DataRoot, from: &RestoreFrom) -> Result<BackupInfo, StoreError> {
+    let (files, id) = files_of(root, from);
+    let mut all = files.list()?.into_iter();
+    let found = all.find(|one| one.id == id).ok_or(StoreError::NoBackup)?;
+    Ok(found.info?)
+}
+
+fn files_of(root: &DataRoot, from: &RestoreFrom) -> (Files, Ulid) {
+    match from {
+        RestoreFrom::Here(id) => (Files::new(root), *id),
+        RestoreFrom::Folder(folder, id) => (Files::at(folder.clone()), *id),
+    }
+}
+
 /// 控えから戻す。ACZを止めてから、利用者が端末で行う
 pub fn restore(
     root: &DataRoot,
     source: impl Source + Send + 'static,
     wish: &Restoring<'_>,
 ) -> Result<RestoreDone, StoreError> {
-    carry_out(root, source, wish, false)
+    RestoreHold::take(root)?.restore(source, wish)
 }
 
-/// 戻すと何が起きるかを、何も変えずに調べる。分からないことがあっても断らず、`unsure` に示す。
-/// 同じ操作IDで戻し終えていれば、[`RestoreDone::Again`]
+/// [`RestoreHold::rehearse`]
 pub fn rehearse_restore(
     root: &DataRoot,
     source: impl Source + Send + 'static,
     wish: &Restoring<'_>,
 ) -> Result<RestoreDone, StoreError> {
-    carry_out(root, source, wish, true)
+    RestoreHold::take(root)?.rehearse(source, wish)
 }
 
 fn carry_out(
-    root: &DataRoot,
+    hold: &RestoreHold,
     source: impl Source + Send + 'static,
     wish: &Restoring<'_>,
     dry: bool,
@@ -256,9 +308,8 @@ fn carry_out(
         by,
         accept_loss,
     } = *wish;
+    let root = &hold.root;
     // 1
-    fs::create_dir_all(root.backup())?;
-    let lock = lock(root)?;
     clear_unfinished(root)?;
     backup::clear_unfinished(root)?;
     if let Ok(conn) = examine(root).and_then(|_| connect_to_read(&root.db())) {
@@ -269,17 +320,14 @@ fn carry_out(
         return Ok(RestoreDone::Again(before));
     }
     let mut ids = Ids::new(source);
-    let (files, id) = match from {
-        RestoreFrom::Here(id) => (Files::new(root), *id),
-        RestoreFrom::Folder(folder, id) => (Files::at(folder.clone()), *id),
-    };
+    let (files, id) = files_of(root, from);
     let info = files.find(id)??;
     let known = forms().len() as u32;
     if info.form > known {
         let found = info.form;
         return Err(StoreError::TooNew { found, known });
     }
-    let results = ResultStore::open(root, lock)?;
+    let results = ResultStore::open(root, Arc::clone(&hold.lock))?;
     let plain = Plain(if dry { tried(root) } else { unpacked(root) });
     files.unpack(&info, &plain.0)?;
     #[cfg(test)]

@@ -68,7 +68,7 @@ pub use config::{
 pub use db::{Reader, WriteTx, Writer, data_form};
 pub use error::StoreError;
 pub use export::{EXPORT_NOTICE, ExportError, ExportPlace, Exported, Exporting, Written};
-pub use id::{IdError, Source, SystemSource, Ulid, time_text};
+pub use id::{IdError, Source, SystemSource, Ulid, time_ms, time_text};
 pub use keep::{Day, local_day};
 pub use note::{Counted, NOTE_ITEMS, RESTORED, RestoreNote};
 pub use once::RestoredBefore;
@@ -85,7 +85,7 @@ pub use redact::{
 pub use requests::{Applied, Item, Operation};
 pub use restore::{
     DataLack, Database, LostResult, LostTurns, MarksLack, Previous, RestoreDone, RestoreFrom,
-    Restored, Restoring, Unsure, rehearse_restore, restore,
+    RestoreHold, Restored, Restoring, Unsure, backup_record, rehearse_restore, restore,
 };
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};

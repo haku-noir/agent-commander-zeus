@@ -132,6 +132,11 @@ impl Ids {
     }
 }
 
+/// 時刻の文字列を、1970年からのミリ秒にする。3製品とも、同じ形で書く
+pub fn time_ms(text: &str) -> Option<u64> {
+    ms_of(text)
+}
+
 /// `rfc3339` の逆。この部品が書いた形だけを読む
 pub(crate) fn ms_of(text: &str) -> Option<u64> {
     let number = |at: std::ops::Range<usize>| text.get(at)?.parse::<u64>().ok();
