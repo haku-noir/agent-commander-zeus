@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use acz_store::{LinkSeats, Operation, Ulid, Warning};
+use acz_store::{ActorRow, LinkSeats, Operation, Ulid, Warning};
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::{get, post};
@@ -231,6 +231,23 @@ fn actors(peers: &Peers, product: Product) -> Result<Vec<Actor>, Failed> {
     }
     let say = format!("{}の担当の一覧が終わらない", product.shown());
     Err(Failed::Unknown(say))
+}
+
+/// ACZの記録に名前のない担当に、WMHの名前を足す。読めなければ、ないまま
+pub(super) fn name_actors(desk: &Desk, rows: &mut [ActorRow]) {
+    if rows.iter().all(|one| one.name.is_some()) {
+        return;
+    }
+    let Some(peers) = desk.here.peers.as_ref() else {
+        return;
+    };
+    let Ok(all) = actors(peers, Product::Wmh) else {
+        return;
+    };
+    for row in rows.iter_mut().filter(|one| one.name.is_none()) {
+        let found = all.iter().find(|one| one.reference == row.actor);
+        row.name = found.and_then(|one| one.name.clone());
+    }
 }
 
 #[derive(Serialize)]

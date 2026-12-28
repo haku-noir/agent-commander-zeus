@@ -129,7 +129,7 @@ pub struct RegisteringRow {
     pub at: String,
 }
 
-/// 担当と、その名前。名前は、ACZが登録したものだけが分かる
+/// 担当と、その名前。ここで分かる名前は、ACZが登録した記録にあるものだけ。消した会話で登録した分は、ない
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ActorRow {
     #[serde(rename = "ref")]
@@ -137,6 +137,9 @@ pub struct ActorRow {
     pub name: Option<String>,
     /// 今使っているか、最後に使った会話
     pub thread: Option<String>,
+    /// 最後に使った時刻。今は使われていない担当の一覧だけ
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
 }
 
 /// 担当の、使われ方の一つ
@@ -791,6 +794,7 @@ impl Reader {
             actor: one.actor.clone(),
             name: added.remove(&one.actor).and_then(|found| found.name),
             thread: one.thread.clone(),
+            last: Some(one.at.clone()),
         };
         Ok(free.into_iter().map(row).collect())
     }
@@ -805,6 +809,7 @@ impl Reader {
                 name: added.get(&one.actor).and_then(|found| found.name.clone()),
                 thread: Some(thread.clone()),
                 actor: one.actor,
+                last: None,
             };
             Some((thread, row))
         });

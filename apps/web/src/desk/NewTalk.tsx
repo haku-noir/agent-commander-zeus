@@ -6,7 +6,7 @@ import { open, useView } from "./live.ts";
 import { Dialog, Pick, useAct } from "./parts.tsx";
 import { visible } from "./permit.ts";
 import type { Actor, Done, Talk } from "./types.ts";
-import { providerName, shownName } from "./words.ts";
+import { actorWords, providerName } from "./words.ts";
 
 export interface Seat { actor: string; name: string }
 
@@ -20,7 +20,7 @@ export function ActorFields({ profile, seat, onSeat, without }: { profile: strin
     ask<typeof found>("GET", `/api/v1/actors${profile ? `?profile=${profile}` : ""}`).then(setFound, (error: Error) => setFailed(error.message));
   }, [profile]);
   const words = (one: string) =>
-    one === "new" ? "新しい担当" : one === "none" ? "担当なし" : shownName(found.actors.find((actor) => actor.ref === one)?.name, "名前は取得できない");
+    one === "new" ? "新しい担当" : one === "none" ? "担当なし" : actorWords(found.actors.find((actor) => actor.ref === one) ?? { ref: one, name: null });
   return (
     <>
       <label>担当</label>

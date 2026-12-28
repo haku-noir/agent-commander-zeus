@@ -10,6 +10,7 @@ use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::products::name_actors;
 use super::{Done, number, provider, short};
 use crate::desk::Desk;
 use crate::desk::actors::wish;
@@ -96,7 +97,9 @@ async fn free(screen: Screen, Params(which): Params<Which>) -> Result<Json<Free>
                 name: reader.next_actor_name(profile)?,
             })
         };
-        Ok(Json(screen.desk.read(read)?))
+        let mut found = screen.desk.read(read)?;
+        name_actors(&screen.desk, &mut found.actors);
+        Ok(Json(found))
     };
     blocking(work).await?
 }
