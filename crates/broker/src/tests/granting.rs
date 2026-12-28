@@ -103,6 +103,21 @@ fn acz_41_a_push_within_the_grant_goes_after_the_scan() {
     assert_eq!(place.one(WAITING), "1");
 }
 
+/// 調べていない部分があれば、許した範囲の中でも、送らずに確認に出す。場所は、確認の一覧に示す
+#[test]
+fn acz_32_41_a_part_that_was_not_scanned_is_shown_and_asked_about() {
+    let place = Place::new();
+    place.granted();
+    let broker = place.broker();
+    let before = place.heads();
+    // 中身が二進のファイルは、調べられない
+    place.commit("src", "picture.bin", "\0\u{1}\u{2}\0");
+    let answer = broker.offer(WHO, &place.far(&TWO));
+    assert_eq!(why(&answer), ASKED);
+    assert!(answer.say.contains("picture.bin"), "{answer:?}");
+    assert_eq!(place.heads(), before);
+}
+
 /// 調べている間に変わったことは、送ると保存する確定の中で効く
 #[test]
 fn acz_41_what_changes_while_scanning_stops_the_push() {

@@ -233,6 +233,29 @@ fn acz_16_only_weaker_or_equal_profiles_are_started() {
     );
 }
 
+/// 起動してよい場所は、頼まれた場所ごとに確かめる。片方の許しで、もう片方には起動できない
+#[test]
+fn acz_15_starting_is_allowed_only_for_the_place_asked() {
+    let nothing: Permissions = std::iter::empty().collect();
+    let denied = Err(Denied::NotAllowed(Start));
+    for (range, allowed, other) in [
+        (
+            SameWorkspace,
+            StartPlace::SameWorkspace,
+            StartPlace::DerivedWorktree,
+        ),
+        (
+            DerivedWorktree,
+            StartPlace::DerivedWorktree,
+            StartPlace::SameWorkspace,
+        ),
+    ] {
+        let one: Permissions = [(Start, range)].into_iter().collect();
+        assert_eq!(one.check_start(allowed, &nothing), Ok(()), "{range:?}");
+        assert_eq!(one.check_start(other, &nothing), denied, "{range:?}");
+    }
+}
+
 /// 権限が収まっていても、起動する側に渡していない環境変数か、使えない検索を、相手が使えるなら起動できない
 #[test]
 fn acz_16_a_started_role_gets_no_key_that_the_starter_lacks() {

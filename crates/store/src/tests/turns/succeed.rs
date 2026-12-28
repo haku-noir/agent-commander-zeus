@@ -701,6 +701,39 @@ fn acz_15_only_the_starter_takes_over_its_own() {
     );
 }
 
+/// 起動した側が続けるときも、自分より広いProfileには替えられない
+#[test]
+fn acz_16_the_starter_cannot_continue_with_a_wider_profile() {
+    let place = half_done();
+    // 「担当」に、起動する側が持たない権限を足す
+    place.raw(
+        r#"INSERT INTO profile_versions SELECT profile_id, 2, '', '', '{}',
+               '{"merge":["same_project"]}', '[]', '{}', 'x'
+               FROM profile_versions WHERE profile_id = printf('%026d', 2);
+           INSERT INTO threads (id, workspace_id, profile_id, provider, started_by, ai, created_at)
+               SELECT printf('%026d', 5), workspace_id, profile_id, provider, id, ai, 'x' FROM threads WHERE id = printf('%026d', 1);
+           INSERT INTO thread_actors (thread_id, actor, attached_at) VALUES (printf('%026d', 5), 'wmh:actor/0000000000000000000000000K', 'x');
+           INSERT INTO thread_holds (thread_id, reason, at) VALUES (printf('%026d', 5), 'stopped', 'x')"#,
+    );
+    let mut writer = place.open().unwrap();
+    let lead = go(&mut writer, 900, &ask(true, None)).unwrap();
+    answering(&mut writer, lead);
+    let of_kid = Succeeding {
+        from: ThreadId(5),
+        by: Chooser::Agent(lead),
+        request: Some(("続きを頼む", false)),
+        ..ask(true, None)
+    };
+    let wider = Succeeding {
+        profile: Some(Role::Id(Ulid::from_number(2))),
+        ..of_kid.clone()
+    };
+    let why = go(&mut writer, 901, &wider).unwrap_err();
+    assert!(why.contains("自分より広いProfile"), "{why}");
+    // 同じProfileのままなら、続けられる
+    go(&mut writer, 902, &of_kid).unwrap();
+}
+
 /// 会話1（担当LEAD）が、二つ目の応答で利用者に尋ね、3からの依頼を読み、止まっている。ほかに待つものはない。会話1の
 /// 応答は、Claudeにしか送れない
 fn asked_and_stopped() -> Place {
