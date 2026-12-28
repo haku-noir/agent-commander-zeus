@@ -44,6 +44,7 @@ mod redact;
 mod requests;
 mod restore;
 mod results;
+mod retold;
 mod sealed;
 #[cfg(test)]
 mod stop;

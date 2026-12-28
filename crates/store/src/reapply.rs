@@ -332,27 +332,6 @@ impl Fix<'_> {
         Ok(all.collect::<Result<_, _>>()?)
     }
 
-    /// 控えの後の消去を、変化の続きに足す。足した後の位置を返す。更新番号を決めた後に呼ぶ
-    pub(crate) fn tell_redactions(&self) -> Result<Option<u64>, StoreError> {
-        let mut last = None;
-        for one in &self.fixed.redactions {
-            for (thread, first) in &one.talks {
-                // 控えにある分は、もう知らせてある。消した会話は、失われたことを知らせてある。消したTurnが控えにまだなければ、
-                // 番号を書けないので、会話の全部とする。写しを持つ側が、広く見直すだけで済む
-                let sql = "INSERT INTO main.changes (type, thread_id, first_turn, actor, op_id, at)
-                           SELECT 'redacted', id, (SELECT number FROM main.turns WHERE thread_id = ?1 AND number = ?2),
-                               ?3, ?4, ?5 FROM main.threads
-                           WHERE id = ?1 AND deleted_at IS NULL AND NOT EXISTS (
-                               SELECT 1 FROM main.changes WHERE type = 'redacted' AND op_id = ?4 AND thread_id = ?1)";
-                let values = params![thread, first, one.by, one.op, one.at];
-                if self.copy.execute(sql, values)? > 0 {
-                    last = Some(self.copy.last_insert_rowid().cast_unsigned());
-                }
-            }
-        }
-        Ok(last)
-    }
-
     fn strings(&self, sql: &str) -> Result<Vec<String>, StoreError> {
         let mut read = self.copy.prepare(sql)?;
         let found = read.query_map([], |row| row.get(0))?;
