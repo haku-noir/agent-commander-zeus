@@ -1624,6 +1624,32 @@ fn acz_46_a_word_is_erased_from_the_real_products() {
     let seen = ask(&["--dry-run"]);
     let all = seen["data"]["products"].as_array().unwrap();
     assert!(all.iter().all(|one| one["count"] == json!(0)), "{seen:#}");
+
+    // WMHだけが断った後に、違う文字列で続けても、WMHの操作IDを使わない。正しい文字列で続ければ消える
+    const THIRD: &str = "third-word-99";
+    let doc = json!({ "title": "架空の文書", "summary": "要点", "body": format!("本文 {THIRD}") });
+    real.made("wmh", &[&["doc", "add"], &shared[..]].concat(), doc);
+    let rest = std::fs::read_to_string(house.at("conf/acz.toml")).unwrap();
+    let away = rest.replace("wmh.exe", "no-wmh.exe");
+    assert_ne!(away, rest);
+    std::fs::write(house.at("conf/acz.toml"), away).unwrap();
+    let ask = |word: &str, more: &[&str]| -> Value {
+        let args = [&base[..], more, &["--json"]].concat();
+        let (_, out, err) = house.acz_with(&args, &[("ACZ_FOR", "human")], word);
+        serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"))
+    };
+    let op = new_operation();
+    let why = ["--reason", "架空の鍵を貼った", "--accept-unread", "wmh"];
+    let first = ask(THIRD, &[&why[..], &["--op", &op]].concat());
+    assert_eq!(brief(&first), "waiting done done", "{first:#}");
+    std::fs::write(house.at("conf/acz.toml"), rest).unwrap();
+    let wrong = ask("fourth-word-00", &["--op", &op, "--count", "wmh=0"]);
+    assert_eq!(brief(&wrong), "waiting done done", "{wrong:#}");
+    assert_eq!(wrong["data"]["products"][0]["unsure"], true, "{wrong:#}");
+    let done = ask(THIRD, &["--op", &op, "--count", "wmh=1"]);
+    assert_eq!(brief(&done), "done done done", "{done:#}");
+    let seen = ask(THIRD, &["--dry-run"]);
+    assert_eq!(seen["data"]["products"][0]["count"], 0, "{seen:#}");
 }
 
 /// 本物のWMHで、画面から起票し、直し、任せ、取り消し、公開範囲を緩め、止まった実行を「不明」にする

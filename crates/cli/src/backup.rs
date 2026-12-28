@@ -50,7 +50,7 @@ const USAGE: &str = "使い方:
 `--as` を省けるのは、利用者の担当が決まっていないACZ（WMHにつないでいない）だけ。
 どれにも [--space main] [--data <データの根元>] [--json] を付けられる。
 `--input <ファイル>` か `--input -` で、`to`、`backup`、`place`、`accept_loss` をJSONで渡すこともできる。
-  --dry-run       戻さずに、何が起きるかを見る
+  --dry-run       戻さずに、何が起きるかを見る。`verify` は、控えが壊れていないかだけを見て、戻せるかまでは試さない
   --accept-loss   控えの後に消したものと、送れなくしたものが、すべては分からないまま戻す
   --only          戻す製品。WMHかKBPの控えも入っている組では、省けない。ほかの場所の控えからは、ACZだけ
 戻すのは、サーバーを止めてから行う。";
@@ -412,7 +412,8 @@ fn stored(error: &StoreError) -> String {
         | E::BackupUnusable(_)
         | E::InUse
         | E::LossNotAccepted(_)
-        | E::NotRestored(_) => error.to_string(),
+        | E::NotRestored(_)
+        | E::Contradicted(_) => error.to_string(),
         _ => match error.code() {
             "unavailable" => "データを開けない。データの根元の指定を確かめる".into(),
             _ => "終えられなかった。データの置き場所の空きと権限を確かめる".into(),
@@ -896,6 +897,14 @@ impl Work<'_> {
                 missing: vec![],
                 next: vec![self.accepting()],
             },
+            StoreError::Contradicted(_) => refused(
+                error.code(),
+                format!(
+                    "{}。ACZのデータは変えていない。操作の番号 {} と、かっこの中を添えて知らせてほしい",
+                    stored(&error),
+                    self.wish.op
+                ),
+            ),
             error => unable(error),
         }
     }
@@ -1268,7 +1277,9 @@ fn words(operation: &str, data: &Value, dry: bool) -> String {
         }
         "verify" => {
             let head = match data["good"].as_bool() {
-                Some(true) => "この控えは使える",
+                Some(true) => {
+                    "この控えは壊れていない。戻せるかと、何が起きるかは、`acz backup restore <番号> --dry-run` で確かめる"
+                }
                 _ => "この控えは使えない",
             };
             let problems = list("problems").iter().map(&text).collect::<Vec<_>>();

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use acz_cli::everywhere::{Looked, Reach, Told, UNREACHABLE, UNREAD};
+use acz_cli::everywhere::{Looked, Reach, Told, UNREACHABLE, UNREAD, skipped};
 use acz_cli::redact::Word;
 use acz_store::{ErasingSide, Everywhere, Guard, OtherAttachment, Reader, Ulid};
 use axum::Router;
@@ -44,6 +44,9 @@ struct Side {
     /// 続きのとき、これまでの様子
     #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<ErasingSide>,
+    /// 続きのとき、初めにあったか、見られなかったものが見つからない。違う文字列かもしれないので、続けても呼ばない
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unsure: bool,
     /// `read` のときだけ
     #[serde(flatten)]
     told: Option<Told>,
@@ -86,7 +89,12 @@ fn named(desk: &Desk, word: &Word, all: Vec<OtherAttachment>) -> Result<Vec<Extr
     all.into_iter().map(extra).collect()
 }
 
-fn side(product: &'static str, one: Reach<Told>, before: Option<&Everywhere>) -> Side {
+fn side(
+    product: &'static str,
+    one: Reach<Told>,
+    before: Option<&Everywhere>,
+    gone: &[&str],
+) -> Side {
     let mut before = before.iter().flat_map(|one| &one.products);
     let (state, why, told) = match one {
         Reach::Read(told) => ("read", None, Some(told)),
@@ -98,11 +106,18 @@ fn side(product: &'static str, one: Reach<Told>, before: Option<&Everywhere>) ->
         state,
         why,
         before: before.find(|one| one.product == product).cloned(),
+        unsure: gone.contains(&product),
         told,
     }
 }
 
-fn shown(all: Looked, seen: Ulid, before: Option<&Everywhere>, files: Vec<Extra>) -> Shown {
+fn shown(
+    all: Looked,
+    seen: Ulid,
+    before: Option<&Everywhere>,
+    gone: &[&str],
+    files: Vec<Extra>,
+) -> Shown {
     Shown {
         seen: seen.to_string(),
         whole: all.is_whole(),
@@ -116,7 +131,7 @@ fn shown(all: Looked, seen: Ulid, before: Option<&Everywhere>, files: Vec<Extra>
         products: all
             .sides
             .into_iter()
-            .map(|(name, one)| side(name, one, before))
+            .map(|(name, one)| side(name, one, before, gone))
             .collect(),
     }
 }
@@ -134,9 +149,13 @@ async fn look(screen: Screen, Quiet(ask): Quiet<Ask>) -> Result<Json<Shown>, Ref
         };
         let mut looked = desk.look_everywhere(&ask.word)?;
         let seen = desk.keep_seen(&looked, &ask.word, of)?;
+        let gone = match (&before, of) {
+            (Some(before), Some(of)) => skipped(desk, of, before, &looked)?,
+            _ => vec![],
+        };
         let files = std::mem::take(&mut looked.attachments);
         let files = named(desk, &ask.word, files)?;
-        Ok(Json(shown(looked, seen, before.as_ref(), files)))
+        Ok(Json(shown(looked, seen, before.as_ref(), &gone, files)))
     };
     blocking(work).await?
 }

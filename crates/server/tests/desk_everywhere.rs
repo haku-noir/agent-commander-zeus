@@ -203,9 +203,29 @@ fn acz_46_what_the_screen_began_is_finished_from_the_terminal() {
     set(&house, &json!({}), &kbp(0));
     let wrong = redact_word(&house, "another-word-88", &["--op", &op]);
     let say = refused(&wrong, "blocked");
+    // 0件でよいかは尋ねない。渡されても、呼ばないため
     assert!(
-        say.contains("文字列が違うかもしれない") && say.contains("--count kbp=0"),
+        say.contains("KBPは、初めは2件あったが、この文字列では見つからない")
+            && !say.contains("--count"),
         "{say}"
+    );
+    assert_eq!(wrong["error"]["missing"][0]["field"], "match", "{wrong}");
+    let tried = redact_word(&house, "another-word-88", &["--dry-run", "--op", &op]);
+    assert_eq!(tried["data"]["products"][1]["unsure"], true, "{tried}");
+    let left = redact_word(
+        &house,
+        "another-word-88",
+        &["--op", &op, "--count", "kbp=0"],
+    );
+    let kbp_ = &left["data"]["products"][1];
+    assert_eq!(
+        (&kbp_["state"], &kbp_["unsure"], &left["data"]["pending"]),
+        (&json!("waiting"), &json!(true), &json!(true)),
+        "{left}"
+    );
+    assert!(
+        left["warnings"].to_string().contains("一覧から閉じる"),
+        "{left}"
     );
     assert_eq!(wrong["error"]["next"], json!(["redact --dry-run"]));
     assert_eq!(
@@ -381,4 +401,45 @@ fn acz_46_nothing_is_erased_until_everything_is_known() {
     assert!(count.contains("wmh=0") && count.contains("acz="), "{say}");
     let done = short(&["--count", &count]);
     assert_eq!(done["ok"], true, "{done}");
+}
+
+/// 端末でも、一つの製品だけが断った後に、違う文字列では、その製品を呼ばず、終わったことにしない。正しい文字列で続ければ消える
+#[test]
+fn acz_46_a_wrong_word_from_the_terminal_calls_nothing() {
+    for (at, name, place) in [(0, "wmh", DOC), (1, "kbp", ENTRY)] {
+        let busy = json!({ "redact --dry-run": told(place, 3), "redact": refuse("busy") });
+        let fine = |place| json!({ "redact --dry-run": told(place, 0), "redact": told(place, 0) });
+        let both = |one: Value| match at {
+            0 => (one, fine(ENTRY)),
+            _ => (fine(DOC), one),
+        };
+        let (wmh, kbp) = both(busy);
+        let (house, live) = talked(&wmh, &kbp);
+        live.kill();
+        let op = new_operation();
+        let first = redact(&house, &[&WHY[..], &["--op", &op]].concat());
+        assert_eq!(first["data"]["products"][at]["state"], "waiting", "{first}");
+        let called = erasing(&house, name).len();
+
+        let (wmh, kbp) = both(fine(place));
+        set(&house, &wmh, &kbp);
+        let count = format!("{name}=0");
+        for more in [&[][..], &["--count", &count]] {
+            let wrong = redact_word(&house, "another-word-88", &[&["--op", &op], more].concat());
+            assert_eq!(wrong["ok"], !more.is_empty(), "{wrong}");
+            assert_eq!(erasing(&house, name).len(), called, "{name} を呼ばない");
+        }
+        assert_eq!(
+            house.one("SELECT group_concat(state, ' ') FROM (SELECT DISTINCT state FROM erasures_elsewhere ORDER BY state)"),
+            "done waiting"
+        );
+
+        let (wmh, kbp) =
+            both(json!({ "redact --dry-run": told(place, 3), "redact": told(place, 3) }));
+        set(&house, &wmh, &kbp);
+        let done = redact(&house, &["--op", &op]);
+        assert_eq!(done["data"]["pending"], false, "{done}");
+        assert_eq!(done["data"]["products"][at].get("unsure"), None);
+        assert_eq!(erasing(&house, name).last().unwrap().1, json!(KEY));
+    }
 }

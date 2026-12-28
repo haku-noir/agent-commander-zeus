@@ -9,7 +9,8 @@ use acz_store::Everywhere;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{ACZ, Home, Job, Looked, ORDER, Reach, Shown, Told, UNREACHABLE, UNREAD};
+use super::run::is_used_up;
+use super::{ACZ, Home, Job, Looked, ORDER, Reach, Shown, Told, UNREACHABLE, UNREAD, skipped};
 use crate::ask::Warning;
 use crate::backup::Missing;
 use crate::peers::Product;
@@ -151,6 +152,11 @@ pub fn carry_out<H: Home>(
         .into_iter()
         .filter(|name| seen.sides.contains_key(name));
     let names = before.as_ref().map_or_else(|| linked.collect(), left);
+    // 違う文字列かもしれないので、呼ばない製品
+    let gone = match &before {
+        Some(before) => skipped(home, op, before, &looked)?,
+        None => vec![],
+    };
     // 読めた製品の、今の件数
     let now: BTreeMap<String, u64> = seen
         .counts(&names)
@@ -173,7 +179,7 @@ pub fn carry_out<H: Home>(
     accept.extend(ask.accept_unreachable.then(|| UNREACHABLE.to_owned()));
     let needs = seen.needs(&names, &accept);
     if ask.dry_run {
-        return Ok(tried(looked, before.as_ref(), needs_count, &needs));
+        return Ok(tried(looked, before.as_ref(), &gone, needs_count, &needs));
     }
     if seen.is_blind(&names) {
         let say = "ACZのデータを、終わりまで読めない。まだ何も消していない";
@@ -193,12 +199,20 @@ pub fn carry_out<H: Home>(
         };
         return Ok(lacking("blocked", field, say));
     }
-    if wanted
-        .counts
-        .as_ref()
-        .map_or(needs_count, |counts| *counts != now)
-    {
-        return Ok(uncounted(&now, wanted.counts.is_some(), seen.short));
+    // 呼ばない製品の件数は、書いても、書かなくてもよい
+    let matches = |counts: &BTreeMap<String, u64>| {
+        let is_gone = |name: &str| gone.contains(&name);
+        let left = |all: &BTreeMap<String, u64>| {
+            let all = all.iter().filter(|(name, _)| !is_gone(name));
+            all.map(|(name, count)| (name.clone(), *count))
+                .collect::<BTreeMap<_, _>>()
+        };
+        left(counts) == left(&now)
+    };
+    let given = wanted.counts.as_ref();
+    if given.map_or(needs_count, |counts| !matches(counts)) {
+        let how = (given.is_some(), seen.short);
+        return Ok(uncounted(&now, before.as_ref(), &gone, how));
     }
     let begun = home.alone(op, || {
         if before.is_none() {
@@ -224,28 +238,57 @@ pub fn carry_out<H: Home>(
     Ok(ended(&done))
 }
 
-/// 件数を確かめないと、消してよいか決められない。
-fn uncounted(now: &BTreeMap<String, u64>, given: bool, short: bool) -> Reply {
-    let all: Vec<_> = now
-        .iter()
+/// 続きで見つからない製品について言うこと。
+fn lost(before: Option<&Everywhere>, name: &str) -> String {
+    let mut all = before.iter().flat_map(|one| &one.products);
+    let side = all.find(|one| one.product == name);
+    if side.is_some_and(is_used_up) {
+        return "前の続きで、何も見つからないまま、この操作IDを使っている。この操作では、もう消せない。残っているかもしれないなら、新しい消去として始める".into();
+    }
+    let first = match side.and_then(|one| one.shown) {
+        Some(count) => format!("初めは{count}件あったが"),
+        None => "初めは見られなかったが".into(),
+    };
+    format!("{first}、この文字列では見つからない。違う文字列かもしれないので、続けても消さない")
+}
+
+/// 件数を確かめないと、消してよいか決められない。`gone` は、件数を渡されても呼ばない製品なので、渡すように勧めない
+fn uncounted(
+    now: &BTreeMap<String, u64>,
+    before: Option<&Everywhere>,
+    gone: &[&str],
+    (given, short): (bool, bool),
+) -> Reply {
+    let is_gone = |name: &String| gone.contains(&name.as_str());
+    let left = now.iter().filter(|(name, _)| !is_gone(name));
+    let left: Vec<_> = left
         .map(|(name, count)| format!("{name}={count}"))
         .collect();
-    let all = all.join(",");
-    let why = match (given, short) {
-        (true, _) => "渡された件数と違う",
-        (_, true) => "短い文字列なので、消す前に件数を確かめる",
-        _ => "初めに見せた件数と違う。先に消した製品の写しが減ったか、文字列が違うかもしれない",
-    };
-    let message = format!(
-        "{why}。`--dry-run` で見直し、合っていれば `--count {all}` を付ける。まだ何も消していない"
-    );
+    let mut says: Vec<_> = gone
+        .iter()
+        .map(|name| format!("{}は、{}", shown_name(name), lost(before, name)))
+        .collect();
+    let field = if left.is_empty() { "match" } else { "count" };
+    if !left.is_empty() {
+        let why = match (given, short) {
+            (true, _) => "渡された件数と違う",
+            (_, true) => "短い文字列なので、消す前に件数を確かめる",
+            _ if !gone.is_empty() => "ほかの製品で続けるなら、消す前に件数を確かめる",
+            _ => "初めに見せた件数と違う。先に消した製品の写しが減ったか、文字列が違うかもしれない",
+        };
+        let left = left.join(",");
+        says.push(format!(
+            "{why}。`--dry-run` で見直し、合っていれば `--count {left}` を付ける"
+        ));
+    }
+    let message = format!("{}。まだ何も消していない", says.join("。"));
     Reply::Refused {
         code: "blocked".into(),
         message: message.clone(),
         rule: Some("ACZ-46".into()),
         look_first: true,
         missing: vec![Missing {
-            field: "count".into(),
+            field: field.into(),
             message,
         }],
     }
@@ -277,7 +320,13 @@ fn named(product: &str, warnings: &Value) -> Vec<Warning> {
 }
 
 /// 見た結果。
-fn tried(looked: Looked, before: Option<&Everywhere>, needs_count: bool, needs: &[&str]) -> Reply {
+fn tried(
+    looked: Looked,
+    before: Option<&Everywhere>,
+    gone: &[&str],
+    needs_count: bool,
+    needs: &[&str],
+) -> Reply {
     let mut warnings = vec![];
     let mut data = own(&Value::Null, &Value::Null);
     data["pending"] = json!(true);
@@ -300,9 +349,17 @@ fn tried(looked: Looked, before: Option<&Everywhere>, needs_count: bool, needs: 
                 add(&mut one, &told);
             }
         }
-        let mut before = before.iter().flat_map(|one| &one.products);
-        if let Some(before) = before.find(|one| one.product == name) {
-            one["before"] = json!({ "state": before.state, "shown": before.shown });
+        let mut sides = before.iter().flat_map(|one| &one.products);
+        if let Some(side) = sides.find(|one| one.product == name) {
+            one["before"] = json!({ "state": side.state, "shown": side.shown });
+        }
+        if gone.contains(&name) {
+            one["unsure"] = json!(true);
+            warnings.push(Warning {
+                code: "not_checked".into(),
+                message: format!("{}：{}", shown_name(name), lost(before, name)),
+                reference: None,
+            });
         }
         products.push(one);
     }
@@ -341,14 +398,15 @@ fn ended(row: &Everywhere) -> Reply {
         let result = side.result.clone().unwrap_or_else(|| json!({}));
         if !side.is_done() {
             let why = result["why"].as_str().map(|why| format!("（{why}）"));
-            say(
-                "erasure_unfinished",
-                format!(
-                    "まだ消し終えていない{}。同じ文字列と `--op {}` で続ける",
-                    why.unwrap_or_default(),
-                    row.op
-                ),
-            );
+            let next = match is_used_up(side) {
+                true => "新しい操作IDで、初めから消す".into(),
+                false => format!("同じ文字列と `--op {}` で続ける", row.op),
+            };
+            let close =
+                "消えたと分かっているなら、画面の「秘密を消す」の「一覧から閉じる」で閉じられる";
+            let why = why.unwrap_or_default();
+            let message = format!("まだ消し終えていない{why}。{next}。{close}");
+            say("erasure_unfinished", message);
         }
         if result["unsure"] == true {
             let say_ = "続きでは、何も見つからなかった。消えたのか、文字列が違うのかは分からない";

@@ -249,7 +249,7 @@ impl RestoreHold {
         source: impl Source + Send + 'static,
         wish: &Restoring<'_>,
     ) -> Result<RestoreDone, StoreError> {
-        carry_out(self, source, wish, false)
+        carry_out(self, source, wish, false).map_err(contradicted)
     }
 
     /// 戻すと何が起きるかを、何も変えずに調べる。分からないことがあっても断らず、`unsure` に示す。
@@ -259,7 +259,19 @@ impl RestoreHold {
         source: impl Source + Send + 'static,
         wish: &Restoring<'_>,
     ) -> Result<RestoreDone, StoreError> {
-        carry_out(self, source, wish, true)
+        carry_out(self, source, wish, true).map_err(contradicted)
+    }
+}
+
+/// 直しているのは控えの写しなので、DBの決まりに反したら、当て直し方の誤り。空きや権限のせいにしない
+fn contradicted(error: StoreError) -> StoreError {
+    match &error {
+        StoreError::Sql(sql)
+            if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) =>
+        {
+            StoreError::Contradicted(error.sort())
+        }
+        _ => error,
     }
 }
 
@@ -495,7 +507,10 @@ fn carry_out(
     if conn.is_some() {
         copy.execute("DETACH now", [])?;
     }
-    if copy.prepare("PRAGMA foreign_key_check")?.exists([])? || !whole(&copy) {
+    if copy.prepare("PRAGMA foreign_key_check")?.exists([])? {
+        return Err(StoreError::Contradicted("foreign_key_check".into()));
+    }
+    if !whole(&copy) {
         return Err(StoreError::NotRestored(
             "直した後の写しが、正しい形にならない",
         ));
