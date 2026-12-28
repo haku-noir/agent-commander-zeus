@@ -937,6 +937,193 @@ fn the_persons_turn_is_read_whole_from_the_real_products() {
     assert_eq!(value, (&json!("allow"), &json!("none")), "{told}");
 }
 
+/// 代理の記録で何を記録したかを、本物の製品の返事から読む。後で決め直していても、行の記録は、そのときの版の答えを出す
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn what_was_recorded_in_my_name_is_read_from_the_real_products() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let _live = real.house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let actor = |name: &str, kind: &str| {
+        let new = json!({ "name": name, "kind": kind });
+        real.made("wmh", &["actor", "add", "--as", &admin], new)
+    };
+    let (agent, index) = (actor("担当", "agent"), actor("索引", "automation"));
+    let other = actor("別の担当", "agent");
+    let data = real.house.root.path().to_string_lossy().into_owned();
+    let people = json!({ "admin": admin, "automation": index });
+    real.run("kbp", &["init", "--data", &data], people);
+    real.post("/api/v1/products/kbp/link", json!({}));
+    let base = |made: String| made.split('@').next().unwrap().to_owned();
+    let source = "acz:thread/00000000000000000000000021#turn=3";
+    let proxy = ["--decided-by", &admin, "--source", source, "--as", &agent];
+    let by_proxy =
+        |words: &[&str], input: Value| real.run("wmh", &[words, &proxy[..]].concat(), input);
+    let show = |reference: &str| {
+        let words = ["show", reference, "--as", &admin, "--for", "human"];
+        real.run("wmh", &words, Value::Null)["items"][0].clone()
+    };
+    let rev = |reference: &str| show(reference)["rev"].to_string();
+    let ask = |title: &str| {
+        let new = json!({ "kind": "decide", "to": admin, "title": title, "text": "どちらにするか",
+            "options": [{ "label": "甲" }, { "label": "乙" }] });
+        base(real.made("wmh", &["question", "ask", "--as", &agent], new))
+    };
+
+    let decided = ask("決め直した問い");
+    let conclude = ["question", "conclude", &decided, "--expect"];
+    by_proxy(
+        &[&conclude[..], &[&rev(&decided)]].concat(),
+        json!({ "choice": 2 }),
+    );
+    by_proxy(
+        &["question", "reopen", &decided],
+        json!({ "reason": "決め直す" }),
+    );
+    by_proxy(
+        &[&conclude[..], &[&rev(&decided)]].concat(),
+        json!({ "choice": 1 }),
+    );
+
+    let answered = ask("聞き返した問い");
+    by_proxy(
+        &["question", "answer", &answered],
+        json!({ "kind": "counter", "text": "何枚ありますか" }),
+    );
+    let later = ask("先送りした問い");
+    by_proxy(
+        &["question", "defer", &later],
+        json!({ "condition": "撮影が終わったら" }),
+    );
+
+    let reported = |title: &str| {
+        let new = json!({ "title": title, "purpose": "目的", "scope": "範囲", "conditions": ["動く"],
+            "assignee": agent, "ready": true });
+        let task = base(real.made("wmh", &["task", "add", "--as", &admin], new));
+        for words in [["task", "take"], ["run", "start"]] {
+            real.run(
+                "wmh",
+                &[&words[..], &[&task, "--as", &agent]].concat(),
+                Value::Null,
+            );
+        }
+        let report = json!({ "result": "succeeded", "summary": format!("{title}の報告"), "body": "本文", "checked": "動かした" });
+        real.run("wmh", &["run", "report", &task, "--as", &agent], report);
+        task
+    };
+    let waiting = |task: &str| show(task)["detail"]["report_in_review"].clone();
+    let taken = reported("受け入れる作業");
+    let new = json!({ "title": "目標", "requester": admin, "assignee": agent, "criteria": [{ "text": "写真が出る" }] });
+    let goal = base(
+        by_proxy(&["goal", "add"], new)["items"][0]["ref"]
+            .as_str()
+            .unwrap()
+            .into(),
+    );
+    by_proxy(&["goal", "start", &goal], json!({}));
+    let criterion = show(&goal)["detail"]["criteria"][0]["id"].clone();
+    let assessed = json!({ "criterion": criterion, "result": "unmet", "evidence": [waiting(&taken)], "note": "見た" });
+    by_proxy(&["goal", "assess", &goal], assessed);
+    by_proxy(&["goal", "edit", &goal], json!({ "title": "直した目標" }));
+
+    let input = json!({ "report": waiting(&taken) });
+    by_proxy(&["task", "accept", &taken, "--expect", &rev(&taken)], input);
+    by_proxy(
+        &["task", "correct", &taken],
+        json!({ "reason": "表示が崩れる" }),
+    );
+    let back = reported("差し戻す作業");
+    by_proxy(
+        &["task", "return", &back, "--expect", &rev(&back)],
+        json!({ "reason": "確かめていない" }),
+    );
+
+    let right = json!({ "right": "plan", "to": other, "may_delegate": false });
+    by_proxy(&["grant", "give", &back], right);
+    let held = [
+        "grant", "list", "--to", &other, "--as", &admin, "--for", "human",
+    ];
+    let held = real.run("wmh", &held, Value::Null)["grants"][0]["id"].clone();
+    by_proxy(
+        &["grant", "revoke"],
+        json!({ "grant": held, "reason": "替える" }),
+    );
+
+    let new = json!({ "action": "new", "about": "変更", "reason": "理由", "kind": "知見", "support": "仮説",
+        "impact": "通常", "title": "架空の知識", "summary": "要点", "applies_when": "架空の場面",
+        "exceptions": ["架空の例外"], "checked_scope": "架空の範囲", "body": "架空の本文",
+        "topics": ["写真"], "cues": ["写真"] });
+    let proposal = real.made("kbp", &["proposal", "add", "--as", &agent], new);
+    let accept = ["proposal", "accept", &proposal, "--expect", "1"];
+    real.run("kbp", &[&accept[..], &proxy[..]].concat(), Value::Null);
+
+    let all = real.house.get("/api/v1/inbox")["products"].clone();
+    let rows = all.as_array().unwrap().iter();
+    let mut told: Vec<(String, String, Value)> = vec![];
+    for turn in rows.flat_map(|one| one["items"].as_array().unwrap()) {
+        if turn["kind"] != "proxy_review" {
+            continue;
+        }
+        let text = |name: &str| turn[name].as_str().unwrap().to_owned();
+        let (reference, record) = (text("ref"), text("record"));
+        let path = format!("/api/v1/outside?ref={reference}&record={record}");
+        let content = real.house.get(&path)["record"]["content"].clone();
+        told.push((text("judgment"), base(reference), content));
+    }
+    let of = |judgment: &str, reference: &str| {
+        let mut all = told
+            .iter()
+            .filter(|one| one.0 == judgment && one.1 == base(reference.into()));
+        let found = all.next().unwrap_or_else(|| panic!("{judgment} {told:?}"));
+        found.2.clone()
+    };
+    // 同じ問いの、前と後の確定。前のものは、前の版の選択肢で出す
+    let both = told.iter().filter(|one| one.1 == decided);
+    let conclusions: Vec<&Value> = both
+        .filter(|one| one.0 == "question conclude")
+        .map(|one| &one.2)
+        .collect();
+    let chosen = |old: bool| {
+        let found = conclusions.iter().find(|one| one["old"] == old);
+        let found = found.unwrap_or_else(|| panic!("{conclusions:?}"));
+        found["choice"]["label"].clone()
+    };
+    assert_eq!((chosen(true), chosen(false)), (json!("乙"), json!("甲")));
+    assert_eq!(of("question reopen", &decided)["kind"], "events");
+    assert_eq!(
+        of("question answer", &answered)["answers"][0]["text"],
+        "何枚ありますか"
+    );
+    assert_eq!(
+        of("question defer", &later)["condition"],
+        "撮影が終わったら"
+    );
+    let made = of("goal add", &goal)["made"].clone();
+    assert_eq!(
+        made["detail"]["criteria"][0]["text"], "写真が出る",
+        "{made}"
+    );
+    assert_eq!(
+        made["detail"]["criteria"][0]["result"],
+        Value::Null,
+        "{made}"
+    );
+    assert_eq!(of("goal start", &goal)["kind"], "events");
+    assert_eq!(of("goal assess", &goal)["criteria"][0]["result"], "unmet");
+    assert_eq!(of("goal edit", &goal)["events"][0]["to"], "直した目標");
+    // 受入は、後で訂正しても、受け入れた報告が分かる
+    let accepted = of("task accept", &taken);
+    assert_eq!(accepted["title"], "受け入れる作業（1回目）", "{accepted}");
+    assert_eq!(of("task correct", &taken)["withdrawn"], true);
+    assert_eq!(of("task return", &back)["reason"], "確かめていない");
+    // 取り消した権利は、WMHの一覧にも履歴にも中身がないので、読めないとする
+    for judgment in ["grant give", "grant revoke"] {
+        assert_eq!(of(judgment, &back)["kind"], "unread", "{judgment}");
+    }
+    assert_eq!(of("proposal accept", &proposal)["result"], "accepted");
+}
+
 /// 画面からの判断が、本物の製品で一度だけ行われる。返事を失って送り直しても増えず、見た後に変わったものには当たらない
 #[test]
 #[ignore = "本物の wmh と kbp の場所が要る"]
