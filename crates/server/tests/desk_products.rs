@@ -308,6 +308,131 @@ fn acz_kbp_alone_is_used_by_name_until_wmh_comes() {
     assert_eq!(told["again"], true, "{told}");
 }
 
+/// KBPがWMHを読む担当の付け替え。利用者がWMHの管理者かを確かめてから呼び、断られたわけは直し方の分かる形にする。
+/// 返事が届かなければ、同じ操作IDと中身で送り直し、担当は二人にならない
+#[test]
+fn acz_the_automation_actor_of_kbp_is_replaced() {
+    let admin = |admin: bool| {
+        items(
+            json!([{ "ref": USER, "state": "active", "detail": { "kind": "person", "admin": admin } }]),
+        )
+    };
+    let show = format!("show {USER}");
+    let mut wmh = json!({ "actor list": people(), show.clone(): admin(true) });
+    let done = items(
+        json!([{ "ref": "wmh:actor/00000000000000000000000009", "state": "active",
+        "version": null, "rev": null, "made": true }]),
+    );
+    let theirs = items(json!([{ "ref": USER, "actor_kind": "person" }]));
+    let mut kbp = json!({ "actor list": theirs, "actor automation": done.clone() });
+    let house = house(&wmh, &kbp);
+    let _live = house.start();
+    let replace = |user: &str, op: &str| {
+        let body = json!({ "operation": op, "user_actor": user });
+        post(&house, "kbp", "automation", body)
+    };
+    let told_by = |told: &Told, status: u16, words: &str| {
+        let said = told.body["message"].as_str().unwrap_or_default();
+        assert!(told.status == status && said.contains(words), "{told:?}");
+    };
+    let link = json!({ "operation": new_operation(), "user_actor": USER });
+    ok(post(&house, "wmh", "link", link));
+    let added = || sent(&house, "wmh", "actor add").len();
+    let called = || sent(&house, "kbp", "actor automation");
+    let before = added();
+
+    told_by(&replace(USER, &new_operation()), 409, "KBPをつないでいない");
+    ok(post(&house, "kbp", "link", json!({})));
+    let other = "wmh:actor/00000000000000000000000002";
+    told_by(&replace(other, &new_operation()), 409, "利用者が替わった");
+    let told = post(&house, "wmh", "automation", json!({ "user_actor": USER }));
+    told_by(&told, 400, "KBPだけ");
+
+    // 管理者でなければ、担当を作らず、KBPも呼ばず、選び直してもらう
+    wmh[&show] = admin(false);
+    script(&house.at("conf"), "wmh", &wmh);
+    let told = replace(USER, &new_operation());
+    told_by(&told, 409, "WMHの管理者ではない");
+    assert_eq!(told.body["needs"], json!(["user_actor"]), "{told:?}");
+    // 読めなければ、管理者でないとは言わない
+    wmh[&show] = json!({ "error": ["unavailable", "混んでいる"] });
+    script(&house.at("conf"), "wmh", &wmh);
+    let told = replace(USER, &new_operation());
+    told_by(&told, 503, "混んでいる");
+    assert!(
+        !told.body["message"].as_str().unwrap().contains("管理者"),
+        "{told:?}"
+    );
+    // 利用者の担当が、戻したWMHにいない
+    wmh["actor list"] = items(json!([]));
+    script(&house.at("conf"), "wmh", &wmh);
+    let told = replace(USER, &new_operation());
+    told_by(&told, 409, "WMHにいないか");
+    assert_eq!(told.body["needs"], json!(["user_actor"]), "{told:?}");
+    assert_eq!((added(), called().len()), (before, 0));
+    wmh = json!({ "actor list": people(), show.clone(): admin(true) });
+    script(&house.at("conf"), "wmh", &wmh);
+
+    for (code, status, words) in [
+        ("unsupported", 409, "KBPを新しくすれば直せる"),
+        ("invalid_input", 409, "使えない担当"),
+        ("not_found", 409, "使えない担当"),
+        ("not_permitted", 409, "有効な管理者と認めなかった"),
+        ("needs_person", 409, "架空のわけ"),
+        ("blocked", 409, "架空のわけ"),
+    ] {
+        kbp["actor automation"] = json!({ "error": [code, "架空のわけ"] });
+        script(&house.at("conf"), "kbp", &kbp);
+        told_by(&replace(USER, &new_operation()), status, words);
+    }
+
+    // 返事が届かない。担当は作れていて、WMHの一覧に出る
+    let first = called().len();
+    kbp["actor automation"] = json!({ "raw": "" });
+    script(&house.at("conf"), "kbp", &kbp);
+    let op = new_operation();
+    let before = added();
+    told_by(&replace(USER, &op), 503, "返事を読めない");
+    assert_eq!(added(), before + 1);
+    let made = format!("wmh:actor/{op}");
+    let mut all = people();
+    all["data"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "ref": made, "title": "KBPの自動処理",
+        "state": "active", "actor_kind": "automation" }));
+    wmh["actor list"] = all;
+    script(&house.at("conf"), "wmh", &wmh);
+    kbp["actor automation"] = done;
+    script(&house.at("conf"), "kbp", &kbp);
+    let told = ok(replace(USER, &op));
+    assert_eq!(told["automation"], json!(made), "{told}");
+    assert_eq!(added(), before + 1, "二人目を作らない");
+    let want = format!(
+        "actor automation --actor {made} --channel screen --as {USER} --for human --op {op} \
+         --space main --json"
+    );
+    assert_eq!(called()[first..], [want.clone(), want]);
+
+    // 同じ控えにもう一度戻すと、作った担当もいなくなる。活動を終えた同じ名前の担当は選ばず、作り直す
+    let mut all = people();
+    all["data"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "ref": made, "title": "KBPの自動処理",
+        "state": "retired", "actor_kind": "automation" }));
+    wmh["actor list"] = all;
+    script(&house.at("conf"), "wmh", &wmh);
+    let again = new_operation();
+    let told = ok(replace(USER, &again));
+    assert_eq!(
+        told["automation"],
+        json!(format!("wmh:actor/{again}")),
+        "{told}"
+    );
+    assert_eq!(added(), before + 2);
+}
+
 /// 自動処理の担当がWMHにいなければ、`products` が知らせる。ACZの分は `wmh`、KBPがWMHを読む分は `kbp`
 #[test]
 fn acz_a_lost_automation_actor_is_told() {

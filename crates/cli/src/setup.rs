@@ -196,6 +196,20 @@ impl Server {
         self.call("GET", path, None)
     }
 
+    /// [`Self::send`] と同じ。行われたか分からない返事なら、同じ操作IDと内容で送り直す
+    fn resend(&self, path: &str, mut body: Value) -> Result<Value, Failed> {
+        body["operation"] = json!(operation()?);
+        for wait in [1, 2, 4] {
+            match self.call("POST", path, Some(&body)) {
+                Err(Failed::Said(said)) if said.code == "unavailable" || said.code == "busy" => {
+                    std::thread::sleep(Duration::from_secs(wait));
+                }
+                done => return done,
+            }
+        }
+        self.call("POST", path, Some(&body))
+    }
+
     /// 変更の口。操作IDを足して送る
     fn send(&self, method: &str, path: &str, mut body: Value) -> Result<Value, Failed> {
         body["operation"] = json!(operation()?);
@@ -476,8 +490,9 @@ impl Flow<'_> {
         let kept = found["kbp_user"].as_str().map(str::to_owned);
         if kbp["automation_lost"] == true {
             println!(
-                "  KBPがWMHを読むときに使う、自動処理の担当がWMHにいないので、KBPの判断を読めない。今は直せない（KBPに、この担当を渡し直す手段がない）"
+                "  KBPがWMHを読むときに使う、自動処理の担当がWMHにいないので、KBPの判断を読めない（WMHを、担当ができる前の控えに戻すと起きる）"
             );
+            self.replace(&found, user.as_deref())?;
         }
         if kbp["linked"] == true {
             // KBPだけで使っていた名前が、まだWMHの担当につながっていない
@@ -517,6 +532,36 @@ impl Flow<'_> {
             Err(why) => return Err(why.into()),
         }
         println!("  KBPをつないだ");
+        Ok(())
+    }
+
+    /// KBPがWMHを読むときに使う担当を、付け替える。できなくても、残りの設定は続ける
+    fn replace(&mut self, found: &Value, user: Option<&str>) -> Result<(), Refused> {
+        // KBPは新しい担当を名乗ってWMHに尋ねるので、WMHの側が先
+        if product(found, "wmh")["automation_lost"] == true {
+            println!("  先に、WMHをつなぎ直す。その後で、もう一度実行する");
+            return Ok(());
+        }
+        let Some(user) = user else {
+            println!("  先にWMHをつなぐ");
+            return Ok(());
+        };
+        if !self.confirm("  つなぎ直して、担当を付け替えますか", true) {
+            return Ok(());
+        }
+        let body = json!({ "user_actor": user });
+        match self.server.resend("/products/kbp/automation", body) {
+            Ok(_) => println!("  KBPをつなぎ直した"),
+            Err(Failed::Said(said)) => {
+                println!("  付け替えられなかった：{}", said.message);
+                if said.needs.iter().any(|one| one == "user_actor") {
+                    println!(
+                        "  端末では、`--person <WMHの担当>` を付けて実行すると、利用者を選び直せる"
+                    );
+                }
+            }
+            Err(why) => return Err(why.into()),
+        }
         Ok(())
     }
 

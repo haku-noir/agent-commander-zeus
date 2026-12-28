@@ -20,21 +20,24 @@ const rejoined = async (found: Found) => {
   if (found.products.some((one) => one.name === "kbp" && one.linked)) await change("POST", "/api/v1/products/kbp/link", {});
 };
 
-/**
- * 自動処理の担当がWMHにいないときの、わけと直し方。`relink` が `null` の製品には、まだ手段がない。
- * KBPは、担当を付け替える操作ができたら、ここに足す。
- */
-const LOST: Record<Product["name"], { why: string; relink: ((found: Found) => Promise<void>) | null }> = {
+const relinkWmh = async (found: Found) => {
+  await change("POST", "/api/v1/products/wmh/link", { user_actor: found.user_actor });
+  await rejoined(found);
+};
+
+/** 自動処理の担当がWMHにいないときの、わけと直し方 */
+const LOST: Record<Product["name"], { why: string; relink: (found: Found) => Promise<void> }> = {
   wmh: {
     why: "WMHに、ACZの自動処理の担当がいません（WMHを、担当ができる前の控えに戻すと起きます）。このため、WMHの判断を読めません。つなぎ直すと、担当を作り直します。",
-    relink: async (found) => {
-      await change("POST", "/api/v1/products/wmh/link", { user_actor: found.user_actor });
-      await rejoined(found);
-    },
+    relink: relinkWmh,
   },
   kbp: {
-    why: "KBPがWMHを読むときに使う、自動処理の担当がWMHにいません（WMHを、担当ができる前の控えに戻すと起きます）。このため、KBPの判断を読めません。これは今は直せません。KBPに、この担当を渡し直す手段がないためです。使わない間は、設定の「WMHとKBP」で外せます。",
-    relink: null,
+    why: "KBPがWMHを読むときに使う、自動処理の担当がWMHにいません（WMHを、担当ができる前の控えに戻すと起きます）。このため、KBPの判断を読めず、WMHで厳しくした公開範囲もKBPに伝わりません。つなぎ直すと、担当を作り直してKBPに渡します。KBPは続けてWMHを読み直します。",
+    // KBPは新しい担当を名乗ってWMHに尋ねるので、WMHの側も失われていれば、先につなぎ直す
+    relink: async (found) => {
+      if (found.products.some((one) => one.name === "wmh" && one.automation_lost)) await relinkWmh(found);
+      await change("POST", "/api/v1/products/kbp/automation", { user_actor: found.user_actor });
+    },
   },
 };
 
@@ -53,7 +56,7 @@ function Broken({ found, name, done }: { found: Found; name: Product["name"]; do
   return (
     <>
       <p className="warn">{why}</p>
-      {relink && <Button label={`${SHOWN[name]}をつなぎ直す`} done={done} work={() => relink(found)} />}
+      <Button label={`${SHOWN[name]}をつなぎ直す`} done={done} work={() => relink(found)} />
     </>
   );
 }

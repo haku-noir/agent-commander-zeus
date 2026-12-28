@@ -60,6 +60,8 @@ target/release/acz open
 2. サーバーを始め直す（`PATH` や `acz.toml` は、始めるときに読む）。
 3. 画面の初めの設定か「設定」の「WMHとKBP」で、データを作り（あれば、そのまま使う）、つないで、利用者の担当を結ぶ。端末の `target/release/acz setup` でも行える。
 
+WMHを、ACZやKBPの自動処理の担当ができる前の控えに戻したときは、同じ画面（か `acz setup`）の「つなぎ直す」で、担当を作り直す。利用者の担当が、戻したWMHの管理者であることが要る。KBPの分には、`kbp actor automation` のある版のKBPが要る。
+
 ## 控えと書き出し
 
 ```sh

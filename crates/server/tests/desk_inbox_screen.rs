@@ -310,24 +310,40 @@ fn a_lost_automation_is_told_with_the_way_to_fix_it() {
         "inbox": inbox(&[]) });
     let theirs = json!([{ "ref": "wmh:actor/00000000000000000000000009", "actor_kind": "automation",
         "automation": true }]);
-    let kbp = json!({ "actor list": inbox(theirs.as_array().unwrap()), "changes": refuse("unavailable"),
-        "inbox": inbox(&[]) });
+    let mut kbp = json!({ "actor list": inbox(theirs.as_array().unwrap()), "changes": refuse("unavailable"),
+        "inbox": inbox(&[]), "actor automation": refuse("unsupported") });
+    let mut wmh = wmh;
+    wmh[format!("show {USER}")] = inbox(&[json!({ "ref": USER, "detail": { "admin": true } })]);
     let mut house = house(&wmh, &kbp);
     let (_live, mut edge) = open(&mut house, web);
     edge.see("WMHを取得できない");
     edge.see("WMHに、ACZの自動処理の担当がいません");
-    // KBPは、ACZからは直せない。直せるようには見せない
-    edge.see("KBPに、この担当を渡し直す手段がないためです");
+    edge.see("WMHで厳しくした公開範囲もKBPに伝わりません");
+    // WMHの側も失われていれば、同じボタンで、WMHを先につなぎ直す。古いKBPは、新しくすれば直せると言う
+    edge.press("KBPをつなぎ直す");
+    edge.see("KBPを新しくすれば直せる");
+    let added = sent(&house, "wmh", "actor add");
+    let names: Vec<_> = added.iter().map(|one| one.1["name"].clone()).collect();
+    assert_eq!(names, [json!("ACZの自動処理"), json!("KBPの自動処理")]);
+    kbp["actor automation"] = inbox(&[json!({ "ref": "wmh:actor/1", "state": "active" })]);
+    set(&house, &wmh, &kbp);
+    edge.press("KBPをつなぎ直す");
+    let end = Instant::now() + LIMIT;
+    while sent(&house, "kbp", "actor automation").len() < 2 {
+        assert!(Instant::now() < end, "{}", edge.shown());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let before = sent(&house, "wmh", "actor add").len();
     edge.press("WMHをつなぎ直す");
     let end = Instant::now() + LIMIT;
-    while sent(&house, "wmh", "actor add").is_empty() {
+    while sent(&house, "wmh", "actor add").len() == before {
         assert!(Instant::now() < end, "{}", edge.shown());
         std::thread::sleep(Duration::from_millis(20));
     }
     edge.press("設定");
     edge.see("つないでいるが、読めない");
     let added = sent(&house, "wmh", "actor add");
-    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(added.len(), before + 1, "{added:?}");
     assert_eq!(added[0].1["kind"], "automation", "{added:?}");
     assert_eq!(edge.wrong, Vec::<String>::new());
 }

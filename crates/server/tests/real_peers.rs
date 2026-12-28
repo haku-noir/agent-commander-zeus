@@ -2470,12 +2470,54 @@ fn a_wmh_restored_to_before_the_automation_actors_is_told_and_relinked() {
     eprintln!("戻した後のKBPの分：{shown}");
     assert_eq!(shown["state"], "unavailable", "{shown}");
 
-    real.post("/api/v1/products/wmh/link", user);
+    real.post("/api/v1/products/wmh/link", user.clone());
     assert_eq!(lost(), [json!(false), json!(true)]);
     let shown = read("wmh");
     assert_eq!(shown["state"], "read", "{shown}");
     // KBPは、つなぎ直しても、担当が戻らない
     real.post("/api/v1/products/kbp/link", json!({}));
     assert_eq!(lost(), [json!(false), json!(true)]);
+
+    // 担当の付け替え。管理者でない人を利用者にしていれば、KBPを呼ばずに断る
+    let replace = |who: &str| {
+        let body = json!({ "operation": new_operation(), "user_actor": who });
+        let told = house.change("POST", "/api/v1/products/kbp/automation", &body);
+        let said = told.body["message"].as_str().unwrap_or_default().to_owned();
+        (told.status, said)
+    };
+    let new = json!({ "name": "架空の管理者でない人", "kind": "person" });
+    let made = real.made("wmh", &[&["actor", "add"], &by[..]].concat(), new);
+    let other = made.split('@').next().unwrap();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": other }));
+    let (status, said) = replace(other);
+    assert!(status == 409 && said.contains("管理者ではない"), "{said}");
+    real.post("/api/v1/products/wmh/link", user);
+    let (status, said) = replace(&admin);
+    if status != 200 {
+        // 付け替える操作を知らないKBPは、新しくすれば直せると言う
+        assert!(
+            status == 409 && said.contains("KBPを新しくすれば直せる"),
+            "{said}"
+        );
+        assert_eq!(lost(), [json!(false), json!(true)]);
+        eprintln!("このKBPは、担当を付け替えられない");
+        drop(live);
+        return;
+    }
+    // WMHで厳しくしたことがKBPに伝わることの確かめは、ここに足す
+    let fixed = |when: &str| {
+        assert_eq!(lost(), [json!(false), json!(false)], "{when}");
+        let shown = read("kbp");
+        assert_eq!(shown["state"], "read", "{when} {shown}");
+    };
+    fixed("付け替えた後");
+    // 同じ控えにもう一度戻すと、作った担当もいなくなる。同じ流れで直る
+    real.run("wmh", &restore, json!({ "backup": number }));
+    assert_eq!(lost(), [json!(true), json!(true)]);
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let (status, said) = replace(&admin);
+    assert_eq!(status, 200, "{said}");
+    fixed("もう一度戻して、付け替えた後");
+    eprintln!("このKBPで、2回とも付け替えられた");
     drop(live);
 }

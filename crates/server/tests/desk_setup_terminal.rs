@@ -107,6 +107,37 @@ fn acz_setup_goes_through_the_steps_and_goes_on_from_where_it_stopped() {
         assert!(!out.contains(words), "{words}\n{out}");
     }
     assert_eq!(sent(&house, "wmh", "init").len(), 1);
+
+    // WMHを控えから戻して、KBPがWMHを読む担当がいなくなった。返事が届かなければ、同じ操作IDと中身で送り直す
+    // ACZの自動処理の担当は、偽の `wmh` が、登録の操作IDを番号にして答えたもの
+    let added = sent(&house, "wmh", "actor add");
+    // 上の2回目の実行は、固定の一覧のせいで作り直しているので、最後のものが今の担当
+    let added = added
+        .iter()
+        .rfind(|call| call["input"]["name"] == "ACZの自動処理");
+    let argv = added.unwrap()["argv"].as_array().unwrap();
+    let at = argv.iter().position(|word| word == "--op").unwrap();
+    let ours = format!("wmh:actor/{}", argv[at + 1].as_str().unwrap());
+    let theirs = "wmh:actor/00000000000000000000000009";
+    let admin = json!({ "ref": USER, "detail": { "admin": true } });
+    let wmh = json!({
+        "actor list": items(json!([
+            { "ref": USER, "title": "架空の利用者", "state": "active", "actor_kind": "person" },
+            { "ref": ours, "title": "ACZの自動処理", "state": "active", "actor_kind": "automation" },
+        ])),
+        format!("show {USER}"): items(json!([admin])),
+    });
+    let kbp = json!({
+        "actor list": items(json!([{ "ref": theirs, "actor_kind": "automation", "automation": true }])),
+        "actor automation": [{ "error": ["unavailable", "混んでいる"] }, items(json!([]))],
+    });
+    script(&house.at("conf"), "wmh", &wmh);
+    script(&house.at("conf"), "kbp", &kbp);
+    let out = done(&house, &[], "\n");
+    assert!(out.contains("KBPをつなぎ直した"), "{out}");
+    let all = sent(&house, "kbp", "actor automation");
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(all[0]["argv"], all[1]["argv"]);
 }
 
 #[test]

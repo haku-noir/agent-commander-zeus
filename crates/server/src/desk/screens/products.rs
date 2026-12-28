@@ -18,6 +18,7 @@ use crate::desk::Desk;
 use crate::desk::actors::Answer;
 use crate::desk::changes::Change;
 use crate::desk::http::{Body, Hub, Json, Refused, Screen, blocking};
+use crate::desk::outside::HUMAN;
 use crate::desk::peers::{AddActor, Call, Failed, Peers, Product, Reply, Version};
 use crate::desk::talks::settled;
 
@@ -37,6 +38,7 @@ pub(super) fn router() -> Router<Hub> {
         .route("/api/v1/products/{product}/init", post(init))
         .route("/api/v1/products/{product}/link", post(link))
         .route("/api/v1/products/{product}/unlink", post(unlink))
+        .route("/api/v1/products/{product}/automation", post(replace))
 }
 
 /// `acz setup` が呼ぶ、同じ処理の口
@@ -46,6 +48,10 @@ pub(super) fn terminal() -> Router<Hub> {
         .route("/terminal/v1/setup/products/wmh/people", get(people))
         .route("/terminal/v1/setup/products/{product}/init", post(init))
         .route("/terminal/v1/setup/products/{product}/link", post(link))
+        .route(
+            "/terminal/v1/setup/products/{product}/automation",
+            post(replace),
+        )
 }
 
 #[derive(Serialize)]
@@ -569,6 +575,130 @@ async fn link(
             }
         }
         save(&screen, op, &input, &change, product, true)
+    };
+    blocking(work).await?
+}
+
+/// 担当を付け替えられないのは、利用者を選び直せば直る、というときの直し方
+const CHOOSE: &str =
+    "設定の「WMHとKBP」で、WMHの管理者を利用者に選び直してから、もう一度付け替える";
+
+/// 利用者が、WMHの活動中の管理者でないと分かれば断る。読めなければ、管理者でないとは言わない
+fn require_admin(peers: &Peers, user: &str) -> Result<(), Refused> {
+    let choose =
+        |why: &str| Refused::needs(&["user_actor"], format!("利用者の担当{why}。{CHOOSE}"));
+    let all = actors(peers, Product::Wmh).map_err(|why| Refused::by_peer(&why))?;
+    let mut mine = all.iter().filter(|one| one.reference == user);
+    if !mine.any(|one| one.is_active("person")) {
+        return Err(choose("が、WMHにいないか、活動中の人ではない"));
+    }
+    // 管理者かどうかは、一覧にはなく、担当を開くと出る
+    let words = ["show", user];
+    let call = Call {
+        words: &words,
+        by: Some(user),
+        reader: Some(HUMAN),
+        op: None,
+        input: None,
+        until: Instant::now() + LONG,
+    };
+    let shown = peers.call(Product::Wmh, call);
+    let shown = shown.map_err(|why| Refused::by_peer(&why))?;
+    if shown.data["items"][0]["detail"]["admin"] == false {
+        return Err(choose(
+            "は、WMHの管理者ではないので、担当を付け替えられない",
+        ));
+    }
+    Ok(())
+}
+
+/// KBPが付け替えを断ったわけを、直し方の分かる形にする
+fn not_replaced(failed: Failed) -> Refused {
+    let Failed::Refused { code, message } = &failed else {
+        return Refused::by_peer(&failed);
+    };
+    match code.as_str() {
+        // この操作を知らない版は、こう答える
+        "unsupported" => Refused::blocked(format!(
+            "このKBPは、担当を付け替えられないので、今は直せない。KBPを新しくすれば直せる（KBPの答え：{message}）"
+        )),
+        // 自動処理でないのと、活動を終えたのは、記号では分かれない
+        "invalid_input" | "not_found" => {
+            Refused::blocked(format!("使えない担当なので、KBPが断った（{message}）"))
+        }
+        "not_permitted" => Refused::needs(
+            &["user_actor"],
+            format!("KBPが、利用者をWMHの有効な管理者と認めなかった（{message}）。{CHOOSE}"),
+        ),
+        _ => Refused::by_peer(&failed),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Replace {
+    operation: String,
+    /// 今、利用者として結んでいる担当。選び直した後は、別の操作になる
+    user_actor: String,
+}
+
+#[derive(Serialize)]
+struct Replaced {
+    /// KBPがWMHを読むときに使う、新しい担当
+    automation: String,
+}
+
+/// KBPがWMHを読むときに使う担当を、付け替える。WMHを、担当ができる前の控えに戻すと、要る。
+///
+/// 担当は、同じ名前の活動中の自動処理がWMHにあれば使い、なければ作る。2つの呼び出しの間で止まっても、同じ操作IDで
+/// 送り直せば、二人にはならない
+async fn replace(
+    screen: Screen,
+    Path(name): Path<String>,
+    Body(ask): Body<Replace>,
+) -> Result<Json<Replaced>, Refused> {
+    let (product, op) = (product(&name)?, number(&ask.operation, "操作")?);
+    if product != Product::Kbp {
+        let say = "担当を付け替えるのは、KBPだけ。WMHは、つなぎ直す";
+        return Err(Refused::invalid(say));
+    }
+    let work = move || {
+        let desk = &screen.desk;
+        let peers = peers(desk)?;
+        let linked = desk.read(|reader| reader.linked_products())?;
+        if !linked.iter().any(|one| one == product.name()) {
+            return Err(Refused::blocked("KBPをつないでいない"));
+        }
+        let user = desk.read_apart(|reader| reader.user_actor())?;
+        let user = user.ok_or_else(|| Refused::needs(&["wmh"], "先にWMHをつなぐ"))?;
+        if user != ask.user_actor {
+            return Err(Refused::blocked("利用者が替わった。読み直して、もう一度"));
+        }
+        require_admin(peers, &user)?;
+        let automatic = automation(peers, &user, (KBP_AUTOMATION, None), op)?;
+        let words = [
+            "actor",
+            "automation",
+            "--actor",
+            &automatic,
+            "--channel",
+            "screen",
+        ];
+        let call = Call {
+            words: &words,
+            by: Some(&user),
+            reader: Some(HUMAN),
+            op: Some(op),
+            input: None,
+            until: Instant::now() + LONG,
+        };
+        // KBPは、返事の前にWMHを読み直すので、長くかかり得る
+        peers.call_long(product, call).map_err(not_replaced)?;
+        desk.feeds.wake();
+        desk.changes.tell(Change::Settings);
+        Ok(Json(Replaced {
+            automation: automatic,
+        }))
     };
     blocking(work).await?
 }
