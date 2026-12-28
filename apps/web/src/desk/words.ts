@@ -166,10 +166,21 @@ function noticeSaid(kind: string, body: unknown): string | null {
     case "source_lost":
       return `${text("ref") ?? ""}。渡したか開いた応答が${of.count ?? ""}件ある。会話の中の写しは残る。`;
     case "restored":
-      return `${text("backup_at") ? time(text("backup_at")!) : "前"}の控えから戻した。${of.unsure ? "控えの後に消したものと送れなくしたものが、すべては分からない。" : ""}${Array.isArray(of.changed) && of.changed.includes("path_rules") ? "送らない場所の、控えの後に厳しくしたものが失われた。会話を続ける前に登録し直す。登録し直せば、前に読んだ会話にも効く。" : ""}`;
+      return `${text("backup_at") ? time(text("backup_at")!) : "前"}の控えから戻した。${restoreLost(of)}${of.unsure ? "控えの後に消したものと送れなくしたものが、すべては分からない。" : ""}${Array.isArray(of.changed) && of.changed.includes("path_rules") ? "送らない場所の、控えの後に厳しくしたものが失われた。会話を続ける前に登録し直す。登録し直せば、前に読んだ会話にも効く。" : ""}`;
     default:
       return null;
   }
+}
+
+/** 戻して失われたACZの分と、ここには出ない分 */
+function restoreLost(of: Record<string, unknown>): string {
+  const count = (name: string) => (of[name] as { count?: number } | undefined)?.count ?? 0;
+  const lost = [
+    count("lost_threads") && `会話${count("lost_threads")}件`,
+    count("lost_turns") && `会話の中の番号の抜け${count("lost_turns")}か所（その場所に印がある）`,
+    count("lost_results") && `操作の結果${count("lost_results")}件`,
+  ].filter(Boolean).join("、");
+  return `${lost ? `ACZで失われたもの：${lost}。` : ""}WMHとKBPも一緒に戻したときに失われる分は、ここにも \`acz backup restore --dry-run\` にも出ない。`;
 }
 
 export const workWords = table({ look: "凍結の前の調べ", freeze: "凍結", thaw: "解除", check: "凍結の確かめ", push: "pushの確かめ直し" });

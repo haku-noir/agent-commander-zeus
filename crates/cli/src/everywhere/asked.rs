@@ -308,13 +308,23 @@ fn own(found: &Value, outside: &Value) -> Value {
     json!({ "found": found, "outside": outside })
 }
 
+/// KBPの `index_unavailable`
+const UNSEARCHED: &str = "索引を開けないか、まだ読んでいないものがあるので、取り込み元の文書と、WMHの報告と文書に、同じ文字列があるかを調べきれていない。端末で `kbp sync` を実行してから、もう一度、消す文字列を探す（画面の「秘密を消す」か、`acz redact --everywhere --match - --dry-run`）。`kbp search <語>` でも確かめられるが、語は端末の履歴に残る";
+
 fn named(product: &str, warnings: &Value) -> Vec<Warning> {
     let all: Vec<Warning> = serde_json::from_value(warnings.clone()).unwrap_or_default();
     let name = shown_name(product);
     all.into_iter()
-        .map(|one| Warning {
-            message: format!("{name}：{}", one.message),
-            ..one
+        .map(|one| {
+            // KBPの文は、KBPのコマンドを語だけで言う。ACZだけを使う人にも、何をするかが分かるように言い直す
+            let message = match (product, one.code.as_str()) {
+                ("kbp", "index_unavailable") => UNSEARCHED,
+                _ => &one.message,
+            };
+            Warning {
+                message: format!("{name}：{message}"),
+                ..one
+            }
         })
         .collect()
 }

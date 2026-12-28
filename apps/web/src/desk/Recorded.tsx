@@ -74,7 +74,10 @@ export function Recorded({ content }: { content: Content }) {
       return (
         <>
           {content.grants.map((one, n) => (
-            <p key={n}>任せた権利：{RIGHT_WORDS[one.right] ?? visible(one.right)}　相手：{visible(one.name)}{one.may_delegate && "（さらに任せられる）"}</p>
+            <div key={n}>
+              <p>{one.revoked ? "取り消した権利" : "任せた権利"}：{RIGHT_WORDS[one.right] ?? visible(one.right)}　相手：{visible(one.name)}{one.may_delegate && "（さらに任せられる）"}{one.on_behalf_of && `　${visible(one.on_behalf_of)}宛ての問いについて`}</p>
+              {one.revoked && one.reason && <><p className="muted">取り消した理由</p><Text of={one.reason} /></>}
+            </div>
           ))}
         </>
       );

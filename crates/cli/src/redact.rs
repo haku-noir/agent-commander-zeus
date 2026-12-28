@@ -24,6 +24,8 @@ use crate::everywhere::{self, Alone, Wanted};
 use crate::reply::{Denied, SPACE, denied, done, no_more};
 use crate::terminal::{Refused, Unanswered, person_only, places, post};
 
+mod words;
+
 /// 消すことを頼む口。`sky/local.key` の鍵で呼ぶ。
 pub const REDACT_PATH: &str = "/terminal/v1/redact";
 /// 控えの全部を直し終えるまで待つ。
@@ -708,7 +710,7 @@ fn show(args: &Args<'_>, op: Option<Ulid>, reply: Reply) -> ExitCode {
                 println!("{}", done(op, &data, &warnings, &no_more()));
                 return ExitCode::SUCCESS;
             }
-            println!("{data:#}");
+            println!("{}", words::words(&data, args.has("--dry-run")));
             for one in &warnings {
                 let of = one.reference.as_deref().unwrap_or_default();
                 eprintln!("{}: {} {of}", one.code, one.message);

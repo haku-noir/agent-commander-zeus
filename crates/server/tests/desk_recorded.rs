@@ -255,6 +255,22 @@ fn each_kind_of_record_is_read_from_its_own_place() {
     let revoked = world.row(&goal, "grant revoke", 34);
     world.event(&goal, 34, json!({ "type": "rights", "to": id(52) }));
     let grants = json!([{ "id": holder, "right": "plan", "to": kept, "target": goal, "may_delegate": true }]);
+    // 出来事に権利が付いていれば、一覧にないもの（取り消した後）も読める
+    let behalf = wmh("actor", 9);
+    let carried = json!({ "id": id(53), "right": "answer", "to": kept, "may_delegate": false, "on_behalf_of": behalf });
+    let given = world.row(&goal, "grant give", 39);
+    world.event(
+        &goal,
+        39,
+        json!({ "type": "rights", "to": id(53), "grant": carried }),
+    );
+    let taken = world.row(&goal, "grant revoke", 40);
+    world.event(
+        &goal,
+        40,
+        json!({ "type": "rights", "from": id(53), "to": null, "reason": "担当を替えた", "grant": carried }),
+    );
+    world.show(&behalf, &[item(&behalf, 1, "架空の依頼主", json!({}))]);
     world
         .script
         .insert("grant list".into(), data(json!({ "grants": grants })));
@@ -325,7 +341,20 @@ fn each_kind_of_record_is_read_from_its_own_place() {
     );
     assert_eq!(
         content(&house, &granted)["grants"],
-        json!([{ "right": "plan", "to": kept, "name": "実装担当", "target": goal, "may_delegate": true }])
+        json!([{ "right": "plan", "to": kept, "name": "実装担当", "target": goal, "may_delegate": true,
+            "on_behalf_of": null, "revoked": false, "reason": null }])
+    );
+    let answer = |revoked: bool, reason: Value| {
+        json!([{ "right": "answer", "to": kept, "name": "実装担当", "target": goal, "may_delegate": false,
+            "on_behalf_of": "架空の依頼主", "revoked": revoked, "reason": reason }])
+    };
+    assert_eq!(
+        content(&house, &given)["grants"],
+        answer(false, Value::Null)
+    );
+    assert_eq!(
+        content(&house, &taken)["grants"],
+        answer(true, json!("担当を替えた"))
     );
     unread(&house, &revoked, "今の一覧にない");
     let told = content(&house, &deferred);

@@ -105,6 +105,12 @@ fn a_running_server_makes_backups_and_exports() {
     assert_eq!(house.one(STATES), "completed", "{}", house.picture());
     // 止めたわけを、画面に渡す
     let talk = house.get("/api/v1/threads")["threads"][0].clone();
+    // 失われた番号も、応答の一覧と一緒に渡す
+    let turns = house.get(&format!(
+        "/api/v1/threads/{}/turns",
+        talk["id"].as_str().unwrap()
+    ));
+    assert_eq!(turns["lost"][0]["first"], 2, "{turns}");
     assert_eq!(
         (&talk["holds"][0]["reason"], &talk["holds"][0]["why"]),
         (&"recovery".into(), &"restored".into()),

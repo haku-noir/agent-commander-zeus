@@ -169,7 +169,7 @@ impl Desk {
             Read::Criteria => self.criteria(reference, op),
             Read::Acceptance => self.acceptance(reference, op),
             Read::Returned => self.returned(reference, op),
-            Read::Grant => self.granted(&mine),
+            Read::Grant => self.granted(reference, &mine),
             Read::Events => Ok(happened(&mine, Value::Null, Value::Null)),
             Read::Deferred => self.deferred(reference, op, events, &mine),
             Read::Made => self.made(&mine),
@@ -402,23 +402,31 @@ impl Desk {
         }))
     }
 
-    /// 任せた権利は、履歴の指す番号を、今ある権利の一覧で引く。取り消したものは、一覧にない
-    fn granted(&self, mine: &[&Value]) -> Result<Found, Refused> {
+    /// 任せた権利。履歴の出来事に `grant` があれば、そこから読むので、取り消した後も読める。なければ、出来事の指す番号を、
+    /// 今ある権利の一覧で引く（取り消したものは、一覧にない）
+    fn granted(&self, reference: &str, mine: &[&Value]) -> Result<Found, Refused> {
         let rights = mine.iter().filter(|one| one["type"] == "rights");
-        let ids: Vec<&str> = rights.filter_map(|one| one["to"].as_str()).collect();
-        if ids.is_empty() {
-            return Ok(unread("WMHの履歴からは、どの権利かを読めない"));
-        }
-        let all = match self.grants(None)? {
-            Reach::Read(all) => all,
-            Reach::Unavailable(why) => return Ok(Err(why)),
-            Reach::Unlinked => return Ok(unread("つないでいない")),
-        };
+        let mut all = None;
         let mut grants = vec![];
-        for id in ids {
-            let Some(found) = all.iter().find(|one| one["id"] == id) else {
-                return Ok(unread("任せた権利が、今の一覧にない"));
-            };
+        for event in rights {
+            let mut found = event["grant"].clone();
+            if !found.is_object() {
+                let Some(id) = event["to"].as_str() else {
+                    continue;
+                };
+                if all.is_none() {
+                    all = Some(match self.grants(None)? {
+                        Reach::Read(all) => all,
+                        Reach::Unavailable(why) => return Ok(Err(why)),
+                        Reach::Unlinked => return Ok(unread("つないでいない")),
+                    });
+                }
+                let mut listed = all.iter().flatten();
+                let Some(one) = listed.find(|one| one["id"] == id) else {
+                    return Ok(unread("任せた権利が、今の一覧にない"));
+                };
+                found = one.clone();
+            }
             let Some(to) = found["to"].as_str() else {
                 return Ok(unread("WMHの返事を読めない"));
             };
@@ -426,8 +434,24 @@ impl Desk {
                 Ok(actor) => actor["title"].clone(),
                 Err(why) => return Ok(Err(why)),
             };
-            grants.push(json!({ "right": found["right"], "to": to, "name": name,
-                "target": found["target"], "may_delegate": found["may_delegate"] }));
+            // `answer` の権利で、誰宛ての問いか
+            let behalf = match found["on_behalf_of"].as_str() {
+                Some(behalf) => match self.show(behalf)? {
+                    Ok(actor) => actor["title"].clone(),
+                    Err(why) => return Ok(Err(why)),
+                },
+                None => Value::Null,
+            };
+            // 取り消した出来事は、後の番号を持たない
+            let revoked = event["to"].is_null();
+            grants.push(
+                json!({ "right": found["right"], "to": to, "name": name, "target": reference,
+                "may_delegate": found["may_delegate"], "on_behalf_of": behalf,
+                "revoked": revoked, "reason": event["reason"] }),
+            );
+        }
+        if grants.is_empty() {
+            return Ok(unread("WMHの履歴からは、どの権利かを読めない"));
         }
         Ok(Ok(json!({ "kind": "grant", "grants": grants })))
     }

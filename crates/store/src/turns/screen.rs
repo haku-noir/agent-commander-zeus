@@ -530,6 +530,14 @@ impl Reader {
         held(&self.conn, &id(who.0))
     }
 
+    /// 控えから戻して失われた番号の範囲。番号の順。初めと終わりを含む
+    pub fn lost_numbers(&self, who: ThreadId) -> Result<Vec<(u64, u64)>, TurnError> {
+        let sql = "SELECT first, last FROM lost_turns WHERE thread_id = ?1 ORDER BY first";
+        rows(&self.conn, sql, [id(who.0)], |row| {
+            Ok((count(row, 0)?, count(row, 1)?))
+        })
+    }
+
     /// 番号の順に返す。まだ先（終わりの方から読むなら、前）があれば真
     pub fn turn_rows(
         &self,
