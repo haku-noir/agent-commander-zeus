@@ -206,14 +206,18 @@ function Reported({ from, title, conditions }: { from: string; title: string; co
 function Given({ target, rev, position, reload }: { target: string; rev: number; position: string | null; reload: () => unknown }) {
   const { outside } = useView();
   const read = useList<Read & { grants: Grant[] | null }>(`/api/v1/outside/grants?target=${encodeURIComponent(target)}`, outside);
-  const grants = read.found?.grants;
+  const now = read.found?.grants;
+  const failed = read.failed ?? (read.found && !now ? unread(read.found.why) : null);
+  /** 終わりに読めた一覧。読み直せなくても出し続ける（取り消した結果の言葉が消えないように）。空なら、出さない */
+  const last = useRef<Grant[]>(undefined);
+  if (!failed && now) last.current = now;
+  const grants = !failed ? now : last.current?.length ? last.current : undefined;
   const name = useNames((grants ?? []).flatMap((one) => [one.to, one.on_behalf_of]));
-  const failed = read.failed ?? (read.found && !grants ? unread(read.found.why) : null);
   return (
     <section aria-label="今任せているもの">
       <h3>今任せているもの</h3>
-      {failed ? <Trouble what="任せているもの" why={failed} again={read.reload} />
-        : !grants ? <p className="muted">読んでいる。</p>
+      {failed && <Trouble what="任せているもの" why={grants ? `${failed}（出しているのは、前に読んだもの）` : failed} again={read.reload} />}
+      {!grants ? !failed && <p className="muted">読んでいる。</p>
           : !grants.length ? <p className="muted">この{KIND_NAMES[kindOf(target)]}に任せたものはありません。</p>
             : (
               <ul className="given">
@@ -345,17 +349,23 @@ function Shown({ item, show, filter, children }: { item: Item; show: Show; filte
 function Opening({ refer, show, filter }: { refer: string; show: Show; filter: () => void }) {
   const { outside } = useView();
   const read = useList<Opened>(`/api/v1/outside?ref=${encodeURIComponent(refer)}`, outside);
-  const item = read.found?.item;
-  if (read.failed) return <Trouble what="中身" why={read.failed} again={read.reload} />;
-  if (!read.found) return <p className="empty">読んでいます。</p>;
-  if (read.found.state !== "read") return <Trouble what="中身" why={unread(read.found.why)} again={read.reload} />;
-  if (!item) return <p className="warn">この対象は、今はない。</p>;
+  /** 終わりに読めた中身 */
+  const last = useRef<Opened>(undefined);
+  const why = read.failed ?? (read.found && read.found.state !== "read" ? unread(read.found.why) : null);
+  if (!why && read.found) last.current = read.found;
+  // 一度読めていれば、読み直せなくても前の中身を出し続ける。差し替えると、開いた欄と書いた文がなくなる
+  const found = last.current;
+  const trouble = why && <Trouble what="中身" why={found ? `${why}（出しているのは、前に読んだもの）` : why} again={read.reload} />;
+  if (!found) return trouble || <p className="empty">読んでいます。</p>;
+  const item = found.item;
+  if (!item) return trouble || <p className="warn">この対象は、今はない。</p>;
   return (
     <Holding reload={read.reload}>
+      {trouble}
       <Shown item={item} show={show} filter={filter}>
-        <Acts item={item} position={read.found.position} reload={read.reload} />
+        <Acts item={item} position={found.position} reload={read.reload} />
       </Shown>
-      {kindOf(refer) !== "question" && <Given target={refer} rev={item.rev} position={read.found.position} reload={read.reload} />}
+      {kindOf(refer) !== "question" && <Given target={refer} rev={item.rev} position={found.position} reload={read.reload} />}
     </Holding>
   );
 }

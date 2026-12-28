@@ -2330,6 +2330,18 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     // 開いた後に変わったら、送らせない。書いた文は残る
     edge.press("直す…");
     edge.fill("範囲", "書きかけの範囲");
+
+    // 一度読めた後で読み直せなくても、欄と書いた文は残す
+    wmh[format!("show {TASK}")] = outside::refuse("busy");
+    outside::set(&house, &wmh, &json!({}));
+    let again = json!({ "operation": new_operation(), "what": "task.ready", "ref": OTHER, "expect": 1, "position": "試験:1", "input": {} });
+    assert_eq!(
+        house.change("POST", "/api/v1/decisions", &again).status,
+        200
+    );
+    edge.see("中身を取得できない");
+    edge.wait("document.querySelector('[aria-label=範囲]')?.value === '書きかけの範囲'");
+
     wmh[format!("show {TASK}")] = shows(task(5));
     outside::set(&house, &wmh, &json!({}));
     let other = json!({ "operation": new_operation(), "what": "task.ready", "ref": OTHER, "expect": 1, "position": "試験:1", "input": {} });
