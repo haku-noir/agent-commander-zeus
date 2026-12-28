@@ -47,6 +47,7 @@ mod succeed;
 mod switch;
 mod value_file;
 mod values;
+mod waits;
 mod worktrees;
 
 pub(super) use actors::{answer as answer_actor, make as make_actor};

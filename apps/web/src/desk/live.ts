@@ -49,7 +49,7 @@ export interface View {
   beat: number;
 }
 
-export type Page = "talks" | "permits" | "places" | "notices" | "settings";
+export type Page = "talks" | "permits" | "requests" | "places" | "notices" | "settings";
 
 const nothingOpen = { turns: [], events: [], older: { turns: false, events: false }, writing: null };
 let view: View = {
