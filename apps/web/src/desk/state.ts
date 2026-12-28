@@ -164,7 +164,9 @@ export function banner(talk: Talk, hold: Hold, clock: (at: string) => string, to
       const choose: Action = { do: "actor", label: "担当を選び直す" };
       const without = release("担当なしで始める");
       if (refused(talk, hold)) return made(talk.registering?.message ?? "わけは分からない。", choose, without);
-      return made("登録できるまで、最初の応答を始めない。", choose, without);
+      const trouble = talk.registering?.trouble;
+      const why = trouble ? `まだ登録できていない（${trouble}）。送り直している。` : "";
+      return made(`${why}登録できるまで、最初の応答を始めない。`, choose, without);
     }
     default:
       return made("");

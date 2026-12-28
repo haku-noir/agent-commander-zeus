@@ -52,6 +52,8 @@
 | `GET /api/v1/backups` | | 控えの様子。最後に作れた時刻（`last`）、今日の分が作れていないわけ（`failed`。`no_space`、`cannot_read`、`cannot_write`、`damaged`、`busy`、`internal`）、使えない控えの数（`unusable`）、壊れて移したDBの数（`broken`）、つないだ製品ごとの分（`products`。`product`、組に入っている最後の控えの時刻の `last`、今日の組に欠けているわけの `failed`。`unavailable`、`version`、`unknown`、`no_data`、`busy`、`refused`、`no_actor`、`unreadable`、取る前に止まったなら `stopped`） |
 | `POST /api/v1/backups` | | 今すぐ取る。WMHとKBPの分も取り終えてから、同じ形を返す（1つに最長5分）。送り直しても、控えは一つで、欠けた製品の分だけを取り直す |
 | `GET /api/v1/quota` | | プロバイダごとの利用枠（`providers` の `windows`）。枠の名前（`label`）、長さ（`window_mins`。分）、使った割合（`used_percent`）、戻る時刻（`resets_at`）、状態（`status`。`ok`、`warning`、`exhausted`、`unknown`）、知らされた時刻（`seen_at`）。知らされていない値は `null`。プロバイダへは読みに行かず、覚えている値を返すので、サーバーを起動し直すと空になる |
+| `GET /api/v1/requests` | | 終わっていない依頼と質問（`letters`。`kind`、送った側と受けた側の今の会話の `sender`、`receiver`、次に動くべき会話の `holder`、`task_ref`、`task_version`、本文の初め400文字の `body`、`created_at`、`accepted_at`、今の番の `reminded_at`、`silent_at`）と、待ちの輪（`cycles`。輪を作る依頼と質問のIDの並び）。ACZのDBだけから出す |
+| `GET /api/v1/requests/stuck` | | ACZの会話が始めて、担当の会話が自分からは動き出さないのに、WMHで実行中の試行。`state`、`why`、`position`、`runs`（`ref`、`rev`、`title`、`task`、`started_at`、`executor`、担当が今いる会話の `thread`、始めた会話の `from`）、一覧に続きがあれば `more`。「不明」にするのは、`decisions` の `run.settle` |
 | `GET /api/v1/usage` | | 使用量の合計。会話ごと（`threads`。消した会話は入らない）、プロバイダごと（`providers`）、PCの暦の日ごと（`days`）。応答の数（`responses`）、入力か出力の数が分からない応答の数（`unknown`）、`input_tokens`、`cached_tokens`、`output_tokens`。合計には分かる分だけが入り、一つも分からなければ `null` |
 | `GET /api/v1/notices` | `unread`、`limit` | 利用者への知らせ。新しい順 |
 | `POST /api/v1/notices/read` | `notices`（番号の並び） | 読んだことにする。何度行っても同じなので、`operation` は要らない |
