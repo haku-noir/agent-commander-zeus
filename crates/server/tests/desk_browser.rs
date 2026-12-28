@@ -1841,7 +1841,8 @@ fn acz_46_a_word_is_erased_on_the_screen_and_is_left_nowhere() {
     edge.see("の1番・発言 1件");
     edge.see("終わりまで調べられていない製品があるので、ほかにもあるかもしれません");
     edge.miss("ほかにはありません");
-    edge.miss("2件");
+    // 製品の件数を足さない。後ろの画面には、ほかの数（渡していない環境変数など）がある
+    edge.wait("!document.querySelector('dialog[open]').innerText.includes('2件')");
     edge.see("一緒に消えるもの");
     edge.see("写した元");
     edge.see("消えずに残るもの");
