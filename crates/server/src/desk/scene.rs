@@ -341,7 +341,7 @@ impl TalkScene {
         own_folder(&scratch)
             .map_err(|why| cannot(&format!("一時フォルダを用意できない: {why}")))?;
         let profile = row.profile.parse();
-        let profile: Ulid = profile.map_err(|_| cannot("Profileの番号を読めない"))?;
+        let profile: Ulid = profile.map_err(|_| cannot("役割の番号を読めない"))?;
         let found = self.read(|reader| {
             let now = reader.profile(profile)?.map(|profile| {
                 Ok::<_, TurnError>(Now {
@@ -357,7 +357,7 @@ impl TalkScene {
             Ok((now.transpose()?, told.transpose()?.flatten(), size))
         });
         let (now, told, (own, unreflected)) = found.map_err(PrepareError::Materials)?;
-        let now = now.ok_or_else(|| cannot("この会話のProfileを読めない"))?;
+        let now = now.ok_or_else(|| cannot("この会話の役割を読めない"))?;
         let run = &now.profile.content.run;
         let (model, effort) = run.on(&provider);
         names.extend(run.env.iter().cloned());

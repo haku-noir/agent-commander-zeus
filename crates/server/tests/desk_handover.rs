@@ -124,7 +124,10 @@ fn a_refused_resume_goes_on_in_a_new_session() {
         house.until(STATES, "completed completed");
         assert_carried(kind, &house);
         let why = house.one(WHY);
-        assert!(why.starts_with("2:新しいSessionで始めた。わけ："), "{why}");
+        assert!(
+            why.starts_with("2:AIの側の会話を、新しく始めた。わけ："),
+            "{why}"
+        );
         let ends = house.one(ENDS);
         assert!(
             ends.ends_with("|-") && ends.contains("終了コード"),
@@ -445,7 +448,7 @@ fn a_waiting_question_is_answered_in_a_new_session() {
         let told = house.change("POST", &reply, &json!({ "text": "乙の案" }));
         assert_eq!(told.status, 200, "{told:?}");
         house.until(STATES, "completed completed");
-        assert!(house.one(WHY).starts_with("2:新しいSessionで始めた"));
+        assert!(house.one(WHY).starts_with("2:AIの側の会話を、新しく始めた"));
         let input = last_input(&house);
         for words in [
             "[Turn 1 利用者]\n一番の依頼",

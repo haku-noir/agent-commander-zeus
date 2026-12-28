@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { clock, noticeText, noticeTitle, noticeWords, readable, sourceWords, toolWords, unconfirmedWords } from "./words.ts";
+import { clock, noticeText, noticeTitle, noticeWords, readable, sourceWords, toolWords, unconfirmedWords, actorWords } from "./words.ts";
 
 test("知らせは、内部の名前を出さず、知らない種類でも壊れない", () => {
   const kinds = [
@@ -66,4 +66,10 @@ test("送れないと分かって止めた知らせは、確かめられない�
   assert.equal(noticeTitle("confirm_send", { known: true }), "送れないものがあるので、止めた");
   assert.equal(noticeTitle("confirm_send", { known: false }), "送ってよいか確かめられない");
   assert.equal(noticeTitle("turn_ended", { known: true }), "応答が途中で終わった");
+});
+
+test("名前のない担当は、見分けられるものを添える", () => {
+  assert.equal(actorWords({ ref: "wmh:actor/000000000000000000000000A1", name: "実装担当2" }), "実装担当2");
+  const nameless = actorWords({ ref: "wmh:actor/000000000000000000000000A1", name: null, last: "2030-01-01T10:00:00.000Z" });
+  assert.match(nameless, /^名前は取得できない（末尾 0000A1、最後に使った .+）$/);
 });

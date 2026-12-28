@@ -307,3 +307,52 @@ fn acz_kbp_alone_is_used_by_name_until_wmh_comes() {
     let told = ok(post(&house, "kbp", "link", json!({ "operation": op })));
     assert_eq!(told["again"], true, "{told}");
 }
+
+/// 自動処理の担当がWMHにいなければ、`products` が知らせる。ACZの分は `wmh`、KBPがWMHを読む分は `kbp`
+#[test]
+fn acz_a_lost_automation_actor_is_told() {
+    let theirs = "wmh:actor/00000000000000000000000009";
+    // 名前の担当は、WMHを読まないので、WMHにいなくてよい
+    let reads = json!([{ "ref": theirs, "actor_kind": "automation", "automation": true },
+        { "ref": "name:架空の自動処理", "actor_kind": "automation", "automation": true }]);
+    let house = house(
+        &json!({ "actor list": people() }),
+        &json!({ "actor list": items(reads) }),
+    );
+    let _live = house.start();
+    let lost = || {
+        let all = house.get("/api/v1/products");
+        [0, 1].map(|at| all["products"][at]["automation_lost"].clone())
+    };
+    let op = new_operation();
+    let body = json!({ "operation": op, "user_actor": USER });
+    ok(post(&house, "wmh", "link", body));
+    // つないでいないKBPは、言わない
+    assert_eq!(lost(), [json!(true), json!(false)]);
+    ok(post(&house, "kbp", "link", json!({})));
+    assert_eq!(lost(), [json!(true), json!(true)]);
+
+    let automation = |reference: &str, state: &str| json!({ "ref": reference, "title": "自動処理", "state": state, "actor_kind": "automation" });
+    let mut all = people();
+    let list = all["data"]["items"].as_array_mut().unwrap();
+    list.push(automation(&format!("wmh:actor/{op}"), "active"));
+    list.push(automation(theirs, "active"));
+    script(&house.at("conf"), "wmh", &json!({ "actor list": all }));
+    assert_eq!(lost(), [json!(false), json!(false)]);
+
+    // 活動を終えた担当は、いないのと同じ
+    all["data"]["items"][2]["state"] = json!("retired");
+    script(&house.at("conf"), "wmh", &json!({ "actor list": all }));
+    assert_eq!(lost(), [json!(false), json!(true)]);
+
+    // 読めなければ、いないとは言わない
+    let broken = json!({ "actor list": { "error": ["unavailable", "混んでいる"] } });
+    script(&house.at("conf"), "wmh", &broken);
+    assert_eq!(lost(), [json!(false), json!(false)]);
+    // データの有無は読めて、次の一覧が読めないときも同じ
+    let so_far = sent(&house, "wmh", "actor list").len();
+    let mut answers = vec![people(); so_far + 1];
+    answers.push(json!({ "error": ["unavailable", "混んでいる"] }));
+    script(&house.at("conf"), "wmh", &json!({ "actor list": answers }));
+    assert_eq!(lost(), [json!(false), json!(false)]);
+}

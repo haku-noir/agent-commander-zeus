@@ -176,10 +176,10 @@ fn check(
     let forked = acz_rules::fork(&turns, at).map_err(|why| match why {
         ForkRefusal::Answering => ChangeError::Blocked("応答している間は、分岐できない"),
         ForkRefusal::Undecided => {
-            ChangeError::Blocked("届いたか分からないTurnを決めてから、分岐する")
+            ChangeError::Blocked("届いたか分からないやり取りを決めてから、分岐する")
         }
         ForkRefusal::NoSuchTurn => ChangeError::NotThere("Turn"),
-        ForkRefusal::CannotForkAt => ChangeError::Blocked("そのTurnからは分岐できない"),
+        ForkRefusal::CannotForkAt => ChangeError::Blocked("そのやり取りからは分岐できない"),
     })?;
     turns.retain(|turn| forked.turns.contains(&turn.no));
     turns.sort_by_key(|turn| turn.sending.as_ref().map(|s| s.order));

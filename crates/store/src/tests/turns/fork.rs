@@ -566,12 +566,12 @@ fn what_cannot_be_forked_is_refused() {
     let refused = |done: Result<ThreadId, ChangeError>| done.unwrap_err().to_string();
     assert_eq!(
         refused(fork(&mut writer, A, Some(3))),
-        "そのTurnからは分岐できない"
+        "そのやり取りからは分岐できない"
     );
     assert_eq!(refused(fork(&mut writer, A, Some(99))), "Turnがない");
     assert_eq!(
         refused(fork(&mut writer, B, None)),
-        "そのTurnからは分岐できない"
+        "そのやり取りからは分岐できない"
     );
     send(&mut writer, A);
     assert_eq!(
@@ -581,7 +581,7 @@ fn what_cannot_be_forked_is_refused() {
     writer.restart(RestartKind::Normal).unwrap();
     assert_eq!(
         refused(fork(&mut writer, A, None)),
-        "届いたか分からないTurnを決めてから、分岐する"
+        "届いたか分からないやり取りを決めてから、分岐する"
     );
     assert_eq!(threads(), before);
     let target = ResolveTarget::Turn(TurnNo(6));

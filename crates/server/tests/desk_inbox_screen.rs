@@ -7,6 +7,7 @@ mod common;
 mod edge;
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -297,5 +298,60 @@ fn what_cannot_be_read_or_has_changed_is_not_decided() {
     );
     edge.see("KBPで、決めることはありません。");
     edge.see("WMHで、決めることはありません。");
+    assert_eq!(edge.wrong, Vec::<String>::new());
+}
+
+/// 自動処理の担当がWMHからいなくなると、取得できないわけの下に、足りないものと直し方を出す
+#[test]
+fn a_lost_automation_is_told_with_the_way_to_fix_it() {
+    let Some(web) = web() else { return };
+    let people = json!([{ "ref": USER, "title": "架空の利用者", "state": "active", "actor_kind": "person" }]);
+    let wmh = json!({ "actor list": inbox(people.as_array().unwrap()), "changes": refuse("not_found"),
+        "inbox": inbox(&[]) });
+    let theirs = json!([{ "ref": "wmh:actor/00000000000000000000000009", "actor_kind": "automation",
+        "automation": true }]);
+    let kbp = json!({ "actor list": inbox(theirs.as_array().unwrap()), "changes": refuse("unavailable"),
+        "inbox": inbox(&[]) });
+    let mut house = house(&wmh, &kbp);
+    let (_live, mut edge) = open(&mut house, web);
+    edge.see("WMHを取得できない");
+    edge.see("WMHに、ACZの自動処理の担当がいません");
+    // KBPは、ACZからは直せない。直せるようには見せない
+    edge.see("KBPに、この担当を渡し直す手段がないためです");
+    edge.press("WMHをつなぎ直す");
+    let end = Instant::now() + LIMIT;
+    while sent(&house, "wmh", "actor add").is_empty() {
+        assert!(Instant::now() < end, "{}", edge.shown());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    edge.press("設定");
+    edge.see("つないでいるが、読めない");
+    let added = sent(&house, "wmh", "actor add");
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(added[0].1["kind"], "automation", "{added:?}");
+    assert_eq!(edge.wrong, Vec::<String>::new());
+}
+
+/// つないだ製品の実行ファイルがないときは、「このままで構いません」と言わず、何が止まるかと直し方を出す
+#[test]
+fn a_linked_product_without_its_program_says_what_stops() {
+    let Some(web) = web() else { return };
+    let mut house = house(&wmh(1), &kbp());
+    let rest = std::fs::read_to_string(house.at("conf/rest.toml")).unwrap();
+    let gone = house.at("nothing/wmh.exe");
+    let lines = rest.lines().map(|line| match line.starts_with("wmh = ") {
+        true => format!("wmh = '{}'", gone.display()),
+        false => line.to_owned(),
+    });
+    let changed = lines.collect::<Vec<_>>().join("\n") + "\n";
+    std::fs::write(house.at("conf/rest.toml"), changed).unwrap();
+    let (_live, mut edge) = open(&mut house, web);
+    edge.see("WMHを取得できない");
+    edge.see("毎日の控えにも、WMHの分が欠けます");
+    edge.press("設定");
+    edge.see("つないでいるが、使えない");
+    edge.see("毎日の控えにも、WMHの分が欠けます");
+    edge.miss("使わないなら、このままで構いません");
+    edge.press("外す…");
     assert_eq!(edge.wrong, Vec::<String>::new());
 }

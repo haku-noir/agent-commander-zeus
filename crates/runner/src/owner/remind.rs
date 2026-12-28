@@ -153,7 +153,7 @@ impl Owner {
     /// 印は残っているので、次のTurnで渡る。
     fn not_reminded(&mut self, turn: TurnNo, why: &str) -> Result<(), End> {
         let why = self.env.redact(why);
-        let text = format!("圧縮の後の差し込みはできなかった。次のTurnで渡す：{why}");
+        let text = format!("圧縮の後の差し込みはできなかった。次に送るときに渡す：{why}");
         let records = Records {
             events: vec![said("reinjected", Some(text), None)],
             ..Records::default()

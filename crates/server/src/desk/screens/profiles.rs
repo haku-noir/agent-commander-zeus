@@ -107,7 +107,7 @@ async fn show(
             Ok((found, reader.profile_versions(id)?))
         });
         let (found, versions) = found?;
-        let profile = found.ok_or_else(|| Refused::not_found("そのProfileか版はない"))?;
+        let profile = found.ok_or_else(|| Refused::not_found("その役割か版はない"))?;
         Ok(Json(Shown { profile, versions }))
     };
     blocking(work).await?
@@ -422,7 +422,7 @@ async fn rules_now(screen: Screen, Params(ask): Params<For>) -> Result<Json<Rule
                 local.transpose()?.unwrap_or_else(SharedRow::unwritten),
             ))
         })?;
-        let profile = profile.ok_or_else(|| Refused::not_found("そのProfileはない"))?;
+        let profile = profile.ok_or_else(|| Refused::not_found("その役割はない"))?;
         let content = &profile.content;
         let provider = asked.or(content.run.provider.clone());
         let limit = content.context.limits.get(LIMIT_NAME).copied();

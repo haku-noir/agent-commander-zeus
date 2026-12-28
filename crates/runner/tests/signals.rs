@@ -814,7 +814,11 @@ fn a_refused_resume_opens_a_new_session_once() {
         .one("SELECT end_reason FROM sessions WHERE ended_at NOTNULL");
     assert!(why.contains("架空の断り"), "{why}");
     let told = "SELECT turn || text FROM events WHERE kind = 'new_session'";
-    assert!(play.place.one(told).starts_with("2新しいSessionで始めた"));
+    assert!(
+        play.place
+            .one(told)
+            .starts_with("2AIの側の会話を、新しく始めた")
+    );
     play.finish();
 }
 

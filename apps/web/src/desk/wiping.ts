@@ -175,7 +175,7 @@ export function placeWords(ref: string | null, named: (id: string) => string): s
 const FIELDS: Record<string, string> = {
   title: "題", input: "入力", utterance: "発言", tool_call: "道具の呼び出し", tool_result: "道具の結果", file_name: "ファイル名",
   note: "現在地", message: "依頼と返信", handover: "引き継ぎ文", attachment: "添付", approval: "許可の記録", outside: "ほかの製品へ送った内容",
-  notice: "知らせ", instructions: "指示とProfile", setting: "設定", reason: "理由", body: "本文",
+  notice: "知らせ", instructions: "指示と役割", setting: "設定", reason: "理由", body: "本文",
 };
 /** ほかの製品の言葉は、知らないものもある */
 export const fieldWords = (field: string) => FIELDS[field] ?? visible(field);
@@ -208,7 +208,7 @@ export const ALWAYS_LEFT =
   "base64やURLの形に書き換えたもの、エージェントの一時ファイル、ほかの場所へ写した控えと書き出し";
 
 const GUARDS: Record<string, string> = {
-  scan_words: "検査で探す語", tool_classes: "道具の分類", path_rules: "送らない場所", profile_versions: "Profileの権限", settings: "設定",
+  scan_words: "検査で探す語", tool_classes: "道具の分類", path_rules: "送らない場所", profile_versions: "役割の権限", settings: "設定",
 };
 
 /** 消すと変わる守り */

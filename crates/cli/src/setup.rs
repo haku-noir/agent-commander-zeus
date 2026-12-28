@@ -226,6 +226,14 @@ fn list(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
 
+/// 役割の、初めのプロバイダ
+fn role_provider(role: &Value) -> &str {
+    match text(&role["run"]["provider"]) {
+        "" => "プロバイダは決めていない",
+        provider => provider,
+    }
+}
+
 /// 製品一つの様子
 fn product<'a>(found: &'a Value, name: &str) -> &'a Value {
     list(&found["products"])
@@ -343,8 +351,14 @@ impl Flow<'_> {
         };
         println!("{shown} {}：{linked}", text(&one["version"]));
         if one["state"] != "fits" {
+            let left = match one["linked"] == true {
+                true => {
+                    "つないだままでは、判断を読めず、毎日の控えにもこの製品の分が欠ける。使わないなら、設定の画面で外す"
+                }
+                false => "使わないなら、このままでよい",
+            };
             println!(
-                "  使えない（{}）。使わないなら、このままでよい。場所が違うときは、acz.toml の [programs] の {name} に書いて、ACZを始め直す",
+                "  使えない（{}）。{left}。場所が違うときは、acz.toml の [programs] の {name} に書いて、ACZを始め直す",
                 text(&one["why"])
             );
             return false;
@@ -378,6 +392,19 @@ impl Flow<'_> {
         let linked = wmh["linked"] == true;
         let now = found["user_actor"].as_str();
         let wanted = self.wish.person.as_deref();
+        if wmh["automation_lost"] == true && wanted.is_none() {
+            println!(
+                "  WMHに、ACZの自動処理の担当がいない（WMHを、担当ができる前の控えに戻すと起きる）。このため、WMHの判断を読めない"
+            );
+            if let Some(user) = now
+                && self.confirm("  つなぎ直して、担当を作り直しますか", true)
+            {
+                let body = json!({ "user_actor": user });
+                self.server.send("POST", "/products/wmh/link", body)?;
+                println!("  WMHをつなぎ直した");
+            }
+            return Ok(());
+        }
         if linked && wanted.is_none_or(|one| now == Some(one)) {
             return Ok(());
         }
@@ -447,6 +474,11 @@ impl Flow<'_> {
             println!("  KBPのデータを作った");
         }
         let kept = found["kbp_user"].as_str().map(str::to_owned);
+        if kbp["automation_lost"] == true {
+            println!(
+                "  KBPがWMHを読むときに使う、自動処理の担当がWMHにいないので、KBPの判断を読めない。今は直せない（KBPに、この担当を渡し直す手段がない）"
+            );
+        }
         if kbp["linked"] == true {
             // KBPだけで使っていた名前が、まだWMHの担当につながっていない
             if user.is_some() && kept.is_some() {
@@ -512,7 +544,7 @@ impl Flow<'_> {
         let roles: Vec<&Value> = list(&profiles["profiles"])
             .filter(|one| one["archived"] != true)
             .collect();
-        let Some(current) = roles.first().map(|one| text(&one["run"]["provider"])) else {
+        let Some(current) = roles.first().map(|one| role_provider(one)) else {
             return Ok(());
         };
         let chosen = match self.wish.provider.clone() {
@@ -570,11 +602,7 @@ impl Flow<'_> {
         let profiles = self.server.get("/profiles")?;
         println!("役割：");
         for one in list(&profiles["profiles"]).filter(|one| one["archived"] != true) {
-            println!(
-                "  {}（{}）",
-                text(&one["name"]),
-                text(&one["run"]["provider"])
-            );
+            println!("  {}（{}）", text(&one["name"]), role_provider(one));
         }
         println!("  直すのは、画面の「設定」（`acz open`）");
         let workspaces = self.server.get("/workspaces")?;

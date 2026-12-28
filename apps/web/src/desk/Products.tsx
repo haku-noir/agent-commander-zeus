@@ -4,10 +4,53 @@ import { type ReactNode, useState } from "react";
 import { Refused, change } from "./api.ts";
 import { Confirm, useList } from "./opsParts.tsx";
 import { useAct } from "./parts.tsx";
-import { type Found, type Product, kbpCanStart, needsRejoin, productState } from "./products.ts";
+import { type Found, type Product, kbpCanStart, linkWords, needsRejoin, productState } from "./products.ts";
 import { UserActor } from "./UserActor.tsx";
 
 const SHOWN = { wmh: "WMH", kbp: "KBP" };
+
+/** つないだまま使えないと、何が止まるか */
+const STOPS = {
+  wmh: "つないだままでは、WMHの判断を読めず、会話に仕事の中身を渡せず、新しい担当も登録できません。毎日の控えにも、WMHの分が欠けます。",
+  kbp: "つないだままでは、KBPの判断を読めず、会話にKBPの知識を渡せません。毎日の控えにも、KBPの分が欠けます。",
+};
+
+/** WMHをつないだら、つないであるKBPもつなぎ直す。KBPが、利用者を担当として知るように */
+const rejoined = async (found: Found) => {
+  if (found.products.some((one) => one.name === "kbp" && one.linked)) await change("POST", "/api/v1/products/kbp/link", {});
+};
+
+/** つないでいるのに使えない製品の、何が足りないかと直し方。設定と「あなたの番」で、同じものを出す */
+function Broken({ found, name, done }: { found: Found; name: Product["name"]; done: () => Promise<unknown> }) {
+  const product = found.products.find((one) => one.name === name);
+  if (!product?.linked) return null;
+  if (productState(product) === "absent") return (
+    <>
+      <p className="warn">{STOPS[name]}</p>
+      <p className="muted">入れてある場所が違うときは、<code>acz.toml</code> の <code>[programs]</code> の <code>{name}</code> に実行ファイルの場所を書いて、ACZを始め直してください。使わないなら、設定の「WMHとKBP」の「外す…」で外せます。</p>
+    </>
+  );
+  if (!product.automation_lost) return null;
+  if (name === "kbp") return (
+    <p className="warn">KBPがWMHを読むときに使う、自動処理の担当がWMHにいません（WMHを、担当ができる前の控えに戻すと起きます）。このため、KBPの判断を読めません。これは今は直せません。KBPに、この担当を渡し直す手段がないためです。使わない間は、設定の「WMHとKBP」で外せます。</p>
+  );
+  const relink = async () => {
+    await change("POST", "/api/v1/products/wmh/link", { user_actor: found.user_actor });
+    await rejoined(found);
+  };
+  return (
+    <>
+      <p className="warn">WMHに、ACZの自動処理の担当がいません（WMHを、担当ができる前の控えに戻すと起きます）。このため、WMHの判断を読めません。つなぎ直すと、担当を作り直します。</p>
+      <Button label="WMHをつなぎ直す" done={done} work={relink} />
+    </>
+  );
+}
+
+/** 「あなたの番」で、製品を取得できないときに、足りないものを出す。直したら `after` */
+export function Cause({ name, after }: { name: Product["name"]; after: () => unknown }) {
+  const { found, reload } = useList<Found>("/api/v1/products");
+  return found ? <Broken found={found} name={name} done={async () => { await reload(); after(); }} /> : null;
+}
 
 export function Products() {
   const { found, failed, reload } = useList<Found>("/api/v1/products");
@@ -16,10 +59,9 @@ export function Products() {
   if (!found) return <p className={failed ? "warn" : "empty"}>{failed ?? "WMHとKBPを探しています。"}</p>;
   const of = (name: Product["name"]) => found.products.find((one) => one.name === name)!;
   const [wmh, kbp] = [of("wmh"), of("kbp")];
-  /** WMHをつないだら、つないであるKBPもつなぎ直す。KBPが、利用者を担当として知るように */
   const rejoin = async () => {
     try {
-      if (kbp.linked) await change("POST", "/api/v1/products/kbp/link", {});
+      await rejoined(found);
     } finally {
       await reload();
     }
@@ -28,11 +70,11 @@ export function Products() {
     <>
       <h2>WMHとKBP</h2>
       {needsRejoin(found) && <Rejoin done={reload} />}
-      <Card product={wmh} done={reload}>
+      <Card product={wmh} found={found} done={reload}>
         {productState(wmh) === "missing" && <Begin done={reload} path="wmh" label="WMHで使う、あなたの名前" />}
         {productState(wmh) === "ready" && <UserActor now={found.user_actor} linked={wmh.linked} after={rejoin} />}
       </Card>
-      <Card product={kbp} done={reload}>
+      <Card product={kbp} found={found} done={reload}>
         {productState(kbp) === "missing" && (kbpCanStart(found) === "actor"
           ? <Button label="KBPのデータを作る" done={reload} work={() => change("POST", "/api/v1/products/kbp/init", { user_actor: found.user_actor })} />
           : kbpCanStart(found) === "wmh_first"
@@ -45,24 +87,25 @@ export function Products() {
 }
 
 /** 見つかったかと、つないだか。中身は、次にできること */
-function Card({ product, done, children }: { product: Product; done: () => Promise<unknown>; children: ReactNode }) {
+function Card({ product, found, done, children }: { product: Product; found: Found; done: () => Promise<unknown>; children: ReactNode }) {
   const [asked, setAsked] = useState(false);
   const name = SHOWN[product.name];
   const state = productState(product);
   return (
     <div className="card" role="group" aria-label={name}>
       <p>
-        <b>{name}</b> {product.version}　{product.linked ? "つないでいる" : "つないでいない"}
+        <b>{name}</b> {product.version}　{linkWords(product)}
         {product.linked && <button onClick={() => setAsked(true)}>外す…</button>}
       </p>
       {state === "absent" && (
         <>
           <p className="warn">{product.why ?? `${name}を使えない`}</p>
-          <p className="muted">入れてある場所が違うときは、<code>acz.toml</code> の <code>[programs]</code> の <code>{product.name}</code> に実行ファイルの場所を書いて、ACZを始め直してください。使わないなら、このままで構いません。</p>
+          {!product.linked && <p className="muted">入れてある場所が違うときは、<code>acz.toml</code> の <code>[programs]</code> の <code>{product.name}</code> に実行ファイルの場所を書いて、ACZを始め直してください。使わないなら、このままで構いません。</p>}
         </>
       )}
       {state === "unclear" && <p className="warn">データの様子を確かめられない。少し待って、開き直してください。</p>}
       {state === "missing" && <p>データがまだありません。</p>}
+      <Broken found={found} name={product.name} done={done} />
       {children}
       {asked && (
         <Confirm title={`${name}を外す`} ok="外す" onClose={() => setAsked(false)}
