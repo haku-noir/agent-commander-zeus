@@ -4,6 +4,8 @@ mod common;
 #[path = "common/edge.rs"]
 mod edge;
 
+use std::time::{Duration, Instant};
+
 use acz_fake_provider::harness::Script;
 use acz_os_platform::lift_write_ban;
 use acz_server::desk::actors::Answer;
@@ -229,6 +231,12 @@ fn a_push_and_a_freeze_are_decided_on_the_screen() {
     edge.fill("入力", "割り込み");
     edge.press("今の応答に差し込む");
     edge.see("（差し込み）");
+    // 画面に出るのは、CLIへ書くより前。届いてから、台本を進める
+    let end = Instant::now() + LIMIT;
+    while house.arrivals("割り込み") == 0 {
+        assert!(Instant::now() < end, "差し込みが届かない");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     house.go("go");
     // 混んでいると、受けて調べ終えるまでが長いので、画面に出るのとは分けて待つ
     house.wait_do("complete");
@@ -2211,7 +2219,7 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
         "[...document.querySelectorAll('.jobs h3')].some(one => one.innerText === '架空のリード')",
     );
 
-    // ほかで変わっても合図はないので、いつ読んだかを出し、「読み直す」と、戻ったときに読み直す
+    // ほかで変わっても合図はないので、いつ読んだかを出し、「一覧を読み直す」と、戻ったときに読み直す
     let first = wmh["list task"].clone();
     let listed = |title: &str| {
         paged(
@@ -2228,7 +2236,10 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     edge.see("ほかで直された作業");
     wmh["list task"] = listed("戻る前に直された作業");
     outside::set(&house, &wmh, &json!({}));
-    edge.eval("document.dispatchEvent(new Event('visibilitychange'))");
+    // 短く離れて戻る。長く離れたときは、画面の全体がつなぎ直すので、この読み直しを確かめられない
+    edge.eval(
+        "for (const hidden of [true, false]) { Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); document.dispatchEvent(new Event('visibilitychange')); } delete document.hidden",
+    );
     edge.see("戻る前に直された作業");
     wmh["list task"] = first;
     outside::set(&house, &wmh, &json!({}));

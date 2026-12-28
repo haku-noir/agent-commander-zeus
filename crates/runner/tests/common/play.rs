@@ -20,11 +20,12 @@ pub const NOTICES: &str =
     "SELECT group_concat(kind) FROM (SELECT * FROM notifications ORDER BY id)";
 
 pub struct Play {
-    pub place: Place,
     pub puppet: Puppet,
     pub stages: Receiver<Stage>,
     pub runner: Runner,
     pub seen: Seen,
+    // `place` が持つフォルダは、DBを開いている実行係より後に捨てる
+    pub place: Place,
 }
 
 pub fn play_with(change: impl FnOnce(&mut Setup)) -> Play {
