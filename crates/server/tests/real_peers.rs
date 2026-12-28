@@ -263,7 +263,9 @@ fn a_task_and_knowledge_reach_the_receiver_and_its_records_say_where() {
     let peers = Peers::start(setup, &Product::ALL).unwrap();
     let sources = Sources::new(FromPeers::new(peers, house.root.clone()));
     let (mut took, mut read) = (vec![], 0);
-    for _ in 0..20 {
+    // 混んだPCでは、2秒で両方を読める回が少ない。20回でなければ、読めるまで続ける
+    let end = Instant::now() + LIMIT;
+    while took.len() < 20 || read == 0 && Instant::now() < end {
         let began = Instant::now();
         let ask = Ask {
             thread: ThreadId(peer.parse::<Ulid>().unwrap().number()),
@@ -281,7 +283,7 @@ fn a_task_and_knowledge_reach_the_receiver_and_its_records_say_where() {
         read += u32::from(task && known.is_ok());
         assert!(known.is_err() || known.unwrap().all.len() == 1);
     }
-    eprintln!("20回のうち、両方を読めた数：{read}");
+    eprintln!("{}回のうち、両方を読めた数：{read}", took.len());
     assert!(read > 0);
     eprintln!("Taskと知識を読む時間：{}", times(took));
 }

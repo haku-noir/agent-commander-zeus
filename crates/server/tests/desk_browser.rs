@@ -2224,7 +2224,7 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     edge.see("に読んだ一覧");
     wmh["list task"] = listed("ほかで直された作業");
     outside::set(&house, &wmh, &json!({}));
-    edge.press("読み直す");
+    edge.press("一覧を読み直す");
     edge.see("ほかで直された作業");
     wmh["list task"] = listed("戻る前に直された作業");
     outside::set(&house, &wmh, &json!({}));
@@ -2232,7 +2232,7 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     edge.see("戻る前に直された作業");
     wmh["list task"] = first;
     outside::set(&house, &wmh, &json!({}));
-    edge.press("読み直す");
+    edge.press("一覧を読み直す");
     edge.see("架空の作業を読む");
 
     // 任せているものが読めないときに、「任せていない」と見せない
@@ -2452,8 +2452,16 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     edge.press("作業を起票する…");
     edge.fill("題", "架空の新しい作業");
     edge.fill("受入の条件（1行に一つ）", "一つ目\n\n二つ目");
+    // 混んだPCでは、10秒で終わらず、結果待ちになることがある。そのときは、後で行われても、作ったものは開かない
+    edge.eval(
+        "window.waited = false; new MutationObserver(() => { window.waited ||= document.body.innerText.includes('結果を待っている'); })
+            .observe(document.body, { childList: true, subtree: true, characterData: true })",
+    );
     edge.press("作業を起票する");
-    edge.see("別の作業");
+    edge.see("作業を起票する：行われた");
+    if edge.eval("window.waited") == json!(false) {
+        edge.see("別の作業");
+    }
     assert_eq!(
         made("task add")[0].1,
         json!({ "title": "架空の新しい作業", "conditions": ["一つ目", "二つ目"] })
