@@ -196,6 +196,7 @@ fn save(place: &Place) -> FeedSave {
         key: key(op, Recipient::Thread(A)),
         to: A,
         body: body.into(),
+        read_at: None,
         value: crate::Checked::default(),
     };
     let notice = Notice {
@@ -348,6 +349,7 @@ fn what_a_rewound_turn_sent_out_is_still_asked_about_and_answered_once() {
             key: key(1, Recipient::Thread(B)),
             to: B,
             body: "確定".into(),
+            read_at: None,
             value: crate::Checked::default(),
         };
         let save = FeedSave {

@@ -665,10 +665,10 @@ impl Fix<'_> {
             self.copy.execute(
                 "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, from_thread,
                      message_id, about_turn, approval_id, origin_ref, source_ai, source_checked_at,
-                     enforced_ai, written_turn, written_reads, resent_from, created_at)
+                     enforced_ai, read_at, written_turn, written_reads, resent_from, created_at)
                  SELECT ?1, thread_id, ?2, kind, body, attachments, from_thread, message_id,
                      about_turn, approval_id, origin_ref, source_ai, source_checked_at, enforced_ai,
-                     written_turn, written_reads, id, ?4 FROM turn_inputs WHERE id = ?3",
+                     read_at, written_turn, written_reads, id, ?4 FROM turn_inputs WHERE id = ?3",
                 params![new, turn as i64, from, self.at],
             )?;
         }
@@ -1357,10 +1357,10 @@ pub(crate) fn copy_input(
     conn.execute(
         "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, from_thread,
              message_id, about_turn, approval_id, origin_ref, source_ai, source_checked_at,
-             enforced_ai, written_turn, written_reads, resent_from, moved_from, created_at)
+             enforced_ai, read_at, written_turn, written_reads, resent_from, moved_from, created_at)
          SELECT ?1, ?2, ?3, kind, body, attachments, from_thread, message_id, about_turn,
-             approval_id, origin_ref, source_ai, source_checked_at, enforced_ai, written_turn, written_reads,
-             resent_from, id, created_at FROM turn_inputs WHERE id = ?4",
+             approval_id, origin_ref, source_ai, source_checked_at, enforced_ai, read_at, written_turn,
+             written_reads, resent_from, id, created_at FROM turn_inputs WHERE id = ?4",
         params![new, thread, turn, from],
     )?;
     Ok(())

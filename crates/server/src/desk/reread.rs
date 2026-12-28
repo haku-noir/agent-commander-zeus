@@ -11,13 +11,15 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use acz_rules::ThreadId;
-use acz_store::{Notice, Object, OutsideOrigin, Reader, StoreError, TurnError};
+use acz_store::{AiValue, Notice, Object, OutsideOrigin, Reader, Reread, StoreError, TurnError};
 use serde_json::{Value, json};
 
 use super::changes::{Change, thread};
 use super::peers::{Call, Failed, Mark, Peers, Product, Reply};
 use super::reopen::{Heard, INDEX, Reopener};
 
+/// 相手が控えから戻った後に、初めから読む変化。
+const DONE_BEFORE: &str = "redacted,visibility";
 /// 続けて読むページの上限。
 const PAGES: usize = 1000;
 /// 消されたか失われた対象を渡したTurnを、知らせに並べる数。残りは件数だけ。
@@ -44,11 +46,13 @@ pub struct Caught {
     pub late: Option<Late>,
 }
 
-/// 省いた分がなくなるまで、`changes` を読む。`after` がなければ、今の位置だけを取る。形が読めなければ `Err(None)`
+/// 省いた分がなくなるまで、`changes` を読む。`after` がなければ、今の位置だけを取る。`kinds` で、種類を絞る。形が
+/// 読めなければ `Err(None)`
 pub(super) fn pages(
     product: Product,
     call: &dyn Fn(&[&str]) -> Result<Reply, Failed>,
     after: Option<&str>,
+    kinds: Option<&str>,
 ) -> Result<(Vec<Value>, String), Option<Failed>> {
     let mut all = vec![];
     let mut at = after.map(str::to_owned);
@@ -56,6 +60,7 @@ pub(super) fn pages(
         let mut words = vec!["changes"];
         if let Some(at) = &at {
             words.extend(["--after", at, "--limit", product.page()]);
+            words.extend(kinds.iter().flat_map(|kinds| ["--type", kinds]));
         }
         let mut reply = call(&words).map_err(Some)?;
         let position = reply.data["position"].as_str().ok_or(None)?.to_owned();
@@ -74,6 +79,19 @@ pub(super) fn pages(
     Err(None)
 }
 
+/// 相手が控えから戻った後に、今の位置と、今の世代の初めからの、消したことと、公開範囲を変えたこと。控えの後にしたことは、今の
+/// 位置より手前に書かれている。位置を先に取るので、読む間に変わったものは、次に読む
+fn from_start(
+    product: Product,
+    call: &dyn Fn(&[&str]) -> Result<Reply, Failed>,
+) -> Result<(Vec<Value>, String), Option<Failed>> {
+    let (_, position) = pages(product, call, None, None)?;
+    let (generation, _) = position.rsplit_once(':').ok_or(None)?;
+    let start = format!("{generation}:0");
+    let (items, _) = pages(product, call, Some(&start), Some(DONE_BEFORE))?;
+    Ok((items, position))
+}
+
 /// `code` で断られたか。
 pub(super) fn is_refused(failed: &Failed, code: &str) -> bool {
     matches!(failed, Failed::Refused { code: said, .. } if said == code)
@@ -90,7 +108,7 @@ fn notice(kind: &str, body: Value, once: String) -> Notice {
 
 /// 値か、なくなったことが分かった参照。
 pub(super) fn known(answers: &[(OutsideOrigin, Heard)]) -> Vec<String> {
-    let known = |heard: &Heard| matches!(heard, Heard::Value(_) | Heard::Gone);
+    let known = |heard: &Heard| matches!(heard, Heard::Value(_) | Heard::Gone(_));
     let all = answers.iter().filter(|(_, heard)| known(heard));
     all.map(|(origin, _)| origin.reference.clone()).collect()
 }
@@ -226,14 +244,15 @@ impl Reopener {
         };
         let mark = peers.mark(product);
         let mut heard = match self.can_hear(product, &mark) {
-            true => pages(product, &call, state.position.as_deref()),
+            true => pages(product, &call, state.position.as_deref(), None),
             false => Ok(Default::default()),
         };
-        // 相手が控えから戻った。今の位置から、全部を開き直す
+        // 相手が控えから戻った。消したことを初めから読み、全部を開き直す。どちらかが読めなければ、位置を残さずに、やり直す
         let restored = matches!(&heard, Err(Some(failed)) if is_refused(failed, "resync"));
         if restored {
             self.restored[product as usize].store(true, Ordering::Relaxed);
-            heard = pages(product, &call, None);
+            self.unerased[product as usize].store(true, Ordering::Relaxed);
+            heard = from_start(product, &call);
         }
         let (items, position) = match heard {
             Ok((items, position)) => (items, Some(position).filter(|at| !at.is_empty())),
@@ -245,6 +264,7 @@ impl Reopener {
             Err(_) => return Ok(late(false, None)),
         };
         self.follow_erased(reader, &items, by.as_deref())?;
+        self.unerased[product as usize].store(false, Ordering::Relaxed);
         // 位置を持っていなかった製品も、相手が戻ったときと同じに読む
         let whole = restored || !state.done || (state.position.is_none() && position.is_some());
         let of = |kind: &str| {
@@ -268,13 +288,22 @@ impl Reopener {
         let held: BTreeSet<&str> = all.iter().map(|one| one.reference.as_str()).collect();
         let dropped = unsure.iter().filter(|one| !held.contains(one.as_str()));
         let mut settled: Vec<String> = dropped.cloned().collect();
+        // 公開範囲を変えたことのある対象が、相手になければ、控えの後に厳しくしたのかもしれない。どのAIにも送らない
+        let shut = |reference: &str| restored && moved.contains(&base(reference));
+        // 時間が足りないときに、厳しくしたかもしれないものを、残さないように
+        all.sort_by_key(|one| !shut(&one.reference));
         let answers = self.look(name, all, by.as_deref(), until);
         settled.extend(known(&answers));
         let (mut values, mut gone, mut unheard, mut later) = (vec![], vec![], 0, vec![]);
         for (origin, answer) in answers {
             match answer {
                 Heard::Value(value) => values.push((origin.reference, value)),
-                Heard::Gone => gone.push(origin),
+                Heard::Gone(value) => {
+                    let value = value.or_else(|| shut(&origin.reference).then(AiValue::closed));
+                    let old = value.map(|value| (origin.reference.clone(), Reread::Old(value)));
+                    values.extend(old);
+                    gone.push(origin);
+                }
                 // 控えから戻した後だけ、持つ会話を止めて、先へ進む。ふだんは、位置を進めずに取り直す
                 Heard::Later if !state.done => later.push(origin.reference),
                 Heard::Later => unheard += usize::from(!unsure.contains(&origin.reference)),
@@ -293,10 +322,13 @@ impl Reopener {
         if !lost.is_empty() {
             let shown = lost.iter().take(SHOWN).map(|one| {
                 let title = reader.last_title(&one.reference)?;
-                Ok(json!({ "ref": one.reference, "title": title, "at": one.checked_at }))
+                let shut = shut(&one.reference);
+                Ok(json!({ "ref": one.reference, "title": title, "at": one.checked_at, "shut": shut }))
             });
             let shown = shown.collect::<Result<Vec<_>, TurnError>>()?;
-            let body = json!({ "product": name, "count": lost.len(), "items": shown });
+            let shut = lost.iter().filter(|one| shut(&one.reference)).count();
+            let body =
+                json!({ "product": name, "count": lost.len(), "shut": shut, "items": shown });
             let once = format!(
                 "outside_lost:{name}:{}",
                 position.as_deref().unwrap_or_default()
@@ -350,12 +382,14 @@ impl Reopener {
                 "lost" => "source_lost",
                 _ => continue,
             };
-            let given = reader.given_in(reference)?;
+            // 消した後に渡したものは、消した文を持たない。失われたときは、いつ渡したものも、もう開けない
+            let at = item["at"].as_str().filter(|_| kind == "source_redacted");
+            let given = reader.given_in(reference, at)?;
             if given.is_empty() {
                 continue;
             }
             if kind == "source_redacted"
-                && self.keep(|writer| writer.erase_copies(reference, by))?
+                && self.keep(|writer| writer.erase_copies(reference, at, by))?
             {
                 // 消す前に読んだ準備が、写しを書き戻さないように
                 if let Some(runner) = self.runner.get() {

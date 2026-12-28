@@ -263,7 +263,9 @@ fn a_task_and_knowledge_reach_the_receiver_and_its_records_say_where() {
     let peers = Peers::start(setup, &Product::ALL).unwrap();
     let sources = Sources::new(FromPeers::new(peers, house.root.clone()));
     let (mut took, mut read) = (vec![], 0);
-    for _ in 0..20 {
+    // 混んだPCでは、2秒で両方を読める回が少ない。20回でなければ、読めるまで続ける
+    let end = Instant::now() + LIMIT;
+    while took.len() < 20 || read == 0 && Instant::now() < end {
         let began = Instant::now();
         let ask = Ask {
             thread: ThreadId(peer.parse::<Ulid>().unwrap().number()),
@@ -281,7 +283,7 @@ fn a_task_and_knowledge_reach_the_receiver_and_its_records_say_where() {
         read += u32::from(task && known.is_ok());
         assert!(known.is_err() || known.unwrap().all.len() == 1);
     }
-    eprintln!("20回のうち、両方を読めた数：{read}");
+    eprintln!("{}回のうち、両方を読めた数：{read}", took.len());
     assert!(read > 0);
     eprintln!("Taskと知識を読む時間：{}", times(took));
 }
@@ -567,6 +569,89 @@ fn acz_30_what_the_user_decides_in_wmh_reaches_the_talk_that_asked() {
     assert_eq!(all.map(having), [1; 4], "{got:?}");
     let told = "SELECT count(*) FROM notifications WHERE kind = 'ruling_vanished'";
     assert_eq!(house.one(told), "1");
+    drop(live);
+}
+
+/// WMHの控えの後に作った作業を、会話が読んでから、WMHで消し、送れなくし、控えに戻す。作業はどれもなくなるが、消した題は伏せ、送れ
+/// なくしたものは、どのAIにも送らない。失われただけのものは、そのまま
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn acz_46_what_the_real_wmh_did_after_its_backup_reaches_the_copies() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let live = house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let create = ["backup", "create", "--as", &admin];
+    let backup = real.run("wmh", &create, Value::Null);
+    let word = "架空の合言葉71";
+    let open = json!({ "all": "allow" });
+    let tasks = [word, "送れなくする作業", "失われる作業"].map(|title| {
+        let task =
+            json!({ "title": title, "purpose": "並べる", "conditions": ["並ぶ"], "ai": open });
+        let made = real.made("wmh", &["task", "add", "--as", &admin], task);
+        made.split('@').next().unwrap().to_owned()
+    });
+    let script = tasks
+        .iter()
+        .fold(Kind::Claude.begin(Script::new()), |script, task| {
+            script.with(json!({ "do": "run", "argv": ["wmh", "show", task, "--json"] }))
+        });
+    let script = Kind::Claude.begin(script.then("complete")).then("complete");
+    house.set_script(&script);
+    let new = json!({ "workspace": house.one("SELECT id FROM workspaces"), "actor": "new",
+        "actor_name": "担当1", "provider": "claude" });
+    let made = real.post("/api/v1/threads", new);
+    let thread = made["items"][0]["ref"].as_str().unwrap();
+    let thread = thread.rsplit('/').next().unwrap();
+    house.until("SELECT count(*) FROM thread_actors", "1");
+    let say = |words: &str| {
+        let path = format!("/api/v1/threads/{thread}/inputs");
+        real.post(&path, json!({ "text": words }));
+    };
+    say("読んで");
+    house.until("SELECT state FROM turns WHERE number = 1", "completed");
+    let opened = "SELECT count(*) FROM given_items WHERE how = 'opened'";
+    assert_eq!(house.one(opened), "3");
+    // 開いたものには、題を残さない。渡したものの題と同じ所に置いて、伏せられるかを見る
+    for (task, title) in tasks.iter().zip([word, "題2", "題3"]) {
+        house.sql(&format!(
+            "UPDATE given_items SET title = '{title}' WHERE ref GLOB '{task}*'"
+        ));
+    }
+
+    let shared = ["--as", &admin, "--for", "human"];
+    let erase = ["redact", "--match", "-", "--reason", "架空のわけ"];
+    real.run_with("wmh", &[&erase, &shared[..]].concat(), word);
+    let shut = ["visibility", &tasks[1], "--expect", "1"];
+    real.run(
+        "wmh",
+        &[&shut, &shared[..]].concat(),
+        json!({ "ai": { "all": "allow", "except": { "codex": "deny" } } }),
+    );
+    let restore = ["backup", "restore", "--as", &admin];
+    real.run("wmh", &restore, json!({ "backup": backup["backup"]["id"] }));
+    say("続けて");
+    house.until(
+        "SELECT count(*) FROM notifications WHERE kind = 'outside_lost'",
+        "1",
+    );
+    let read = |what: &str| {
+        let all = tasks.iter().map(|task| {
+            house.one(&format!(
+                "SELECT {what} FROM given_items WHERE how = 'opened' AND ref GLOB '{task}*'"
+            ))
+        });
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(read("title"), ["［消去］", "題2", "題3"]);
+    assert_eq!(read("enforced_ai ->> '$.all'"), ["allow", "deny", "allow"]);
+    // 送れないものが入ったので、次は送らずに、利用者に確かめる
+    house.until(
+        "SELECT group_concat(reason) FROM thread_holds",
+        "confirm_send",
+    );
+    assert_eq!(house.arrivals("続けて"), 0);
     drop(live);
 }
 

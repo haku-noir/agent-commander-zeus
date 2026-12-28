@@ -68,7 +68,7 @@ impl AiValue {
     }
 
     /// どのプロバイダにも送れない
-    pub(crate) fn closed() -> Self {
+    pub fn closed() -> Self {
         Self {
             all: Access::Deny,
             except: BTreeMap::new(),

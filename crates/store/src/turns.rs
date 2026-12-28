@@ -123,8 +123,8 @@ pub use push::{Asked, Found, KnownRepository, NewPush, PushFrom, ScanSettings, U
 pub use pushed::{
     Allowing, SendEnd, StoredRef, ToSend, UnsettledPush, push_step_name, send_why_words,
 };
+pub(crate) use reread::{GIVEN_LATER, READ_LATER, Unsure, comparable, spellings};
 pub use reread::{Object, Rereading};
-pub(crate) use reread::{Unsure, spellings};
 pub use restart::Started;
 pub use resume::Resumable;
 pub use rewind::{Moved, RewindRehearsal, RewindSeen};

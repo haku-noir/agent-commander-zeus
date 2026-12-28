@@ -684,11 +684,7 @@ fn the_work_is_kept_put_back_and_cleared() {
     assert_eq!(counts, [Some(0); 3], "{left}");
     assert!(!kept(secret));
     assert!(!captured().contains(secret), "{}", captured());
-    // 端末で消した分は、開いたままの画面には届かないので、読み直す
-    edge.eval("location.reload()");
-    edge.see("つながっている");
-    edge.press("会話");
-    edge.press("架空の準備をしてください");
+    // 端末で消しても、開いたままの画面が、自分で読み直す
     edge.see("合言葉は［消去］です");
     assert!(!edge.shown().contains(secret));
 

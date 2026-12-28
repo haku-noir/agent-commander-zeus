@@ -89,15 +89,24 @@ impl Real {
 
     /// 端末から呼ぶ。
     pub fn run(&self, product: &str, args: &[&str], input: Value) -> Value {
+        match input.is_null() {
+            true => self.run_with(product, args, "null"),
+            false => self.run_with(
+                product,
+                &[args, &["--input", "-"]].concat(),
+                &input.to_string(),
+            ),
+        }
+    }
+
+    /// 標準入力に、文字列をそのまま渡す。
+    pub fn run_with(&self, product: &str, args: &[&str], text: &str) -> Value {
         let program = match product {
             "wmh" => &self.programs.wmh,
             _ => &self.programs.kbp,
         };
         let mut command = Command::new(program.as_ref().unwrap());
         command.args(args).args(["--space", "main", "--json"]);
-        if !input.is_null() {
-            command.args(["--input", "-"]);
-        }
         for ours in ["WMH", "KBP", "ACZ"] {
             for name in ["ACTOR", "FOR", "AI", "SOURCE"] {
                 command.env_remove(format!("{ours}_{name}"));
@@ -122,7 +131,6 @@ impl Real {
             .stderr(Stdio::piped());
         configure_background(&mut command);
         let mut child = command.spawn().unwrap();
-        let text = input.to_string();
         child
             .stdin
             .take()

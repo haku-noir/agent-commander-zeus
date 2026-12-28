@@ -324,10 +324,10 @@ fn inputs(tx: &mut WriteTx<'_>, from: &str, to: &str, numbers: &str) -> Result<(
             .execute(
                 "INSERT INTO turn_inputs (id, thread_id, turn, kind, body, attachments, from_thread,
                      message_id, approval_id, origin_ref, source_ai, source_checked_at,
-                     enforced_ai, written_turn, written_reads, created_at)
+                     enforced_ai, read_at, written_turn, written_reads, created_at)
                  SELECT ?1, ?2, turn, kind, body, attachments, from_thread, message_id,
                      iif(?5, ?4, approval_id), origin_ref, source_ai, source_checked_at,
-                     enforced_ai, written_turn, written_reads, created_at
+                     enforced_ai, read_at, written_turn, written_reads, created_at
                  FROM turn_inputs WHERE id = ?3",
                 params![new, to, input, approval, own],
             )

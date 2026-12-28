@@ -106,6 +106,7 @@ impl Stage {
             attachments: vec![],
             about: None,
             question: None,
+            origin: None,
         };
         self.scene.prepare(&ToPrepare {
             thread: self.desk.who,

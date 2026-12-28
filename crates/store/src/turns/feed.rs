@@ -57,6 +57,8 @@ pub struct Arrival {
     pub key: DeliveredKey,
     pub to: ThreadId,
     pub body: String,
+    /// 文を読み始めた時刻。対象の中身が入っていなければ `None`
+    pub read_at: Option<String>,
     pub value: Checked,
 }
 
@@ -381,13 +383,14 @@ fn arrive(
     tx: &mut WriteTx<'_>,
     to: ThreadId,
     target: Target,
-    body: &str,
+    (body, read_at): (&str, Option<&str>),
     value: &Checked,
 ) -> Result<(), TurnError> {
     let with = With {
         input: Some(Content {
             body: Some(body.into()),
             origin: Some(target_ref(target)),
+            read_at: read_at.map(str::to_owned),
             value: value.clone(),
             ..Content::default()
         }),
@@ -443,7 +446,7 @@ impl Writer {
             let mut told = BTreeSet::new();
             for one in &save.arrivals {
                 if deliver(tx, &one.key, &now)? {
-                    arrive(tx, one.to, one.key.target, &one.body, &one.value)?;
+                    arrive(tx, one.to, one.key.target, (&one.body, one.read_at.as_deref()), &one.value)?;
                     told.insert(one.to);
                 }
             }
@@ -456,7 +459,7 @@ impl Writer {
                 }
                 with::notify(tx, &one.notice)?;
                 if let Some((body, value)) = &one.say {
-                    arrive(tx, one.who, one.target, body, value)?;
+                    arrive(tx, one.who, one.target, (body, None), value)?;
                     told.insert(one.who);
                 }
             }

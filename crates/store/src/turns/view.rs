@@ -22,6 +22,8 @@ pub struct InputText {
     pub about: Option<About>,
     /// 利用者の発言が、`acz ask` への答えなら、尋ねた文
     pub question: Option<String>,
+    /// WMHかKBPからの知らせなら、その対象
+    pub origin: Option<String>,
 }
 
 /// 入力の元になった、依頼、質問、連絡
@@ -125,7 +127,7 @@ fn inputs(
              i.attachments, iif(i.kind = 'push', i.approval_id, NULL), o.id, o.kind, i.from_thread,
              m.reply_as, o.confirm = 1 AND o.confirmed_at IS NULL, o.ending, i.about_turn,
              o.to_thread = i.thread_id, q.subject ->> '$.question', o.task_ref, o.task_version,
-             iif(m.reply_to IS NULL, NULL, m.task_version)
+             iif(m.reply_to IS NULL, NULL, m.task_version), i.origin_ref
          FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
          LEFT JOIN approvals AS q ON q.id = i.approval_id AND q.kind = 'ask'
          LEFT JOIN messages AS o ON o.id = ifnull(m.reply_to, m.id)
@@ -173,6 +175,7 @@ fn inputs(
         found.push(InputText {
             about,
             question: row.get(13)?,
+            origin: row.get(17)?,
             id: InputId(number(&row.get::<_, String>(0)?)?),
             kind: row.get(1)?,
             body,

@@ -7,7 +7,7 @@
 //! - 呼び出しの間は、DBの鍵も、会話の持ち主も待たせない。
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
@@ -15,7 +15,7 @@ use acz_rules::ThreadId;
 use acz_store::{
     AiValue, DataRoot, Notice, OutsideOrigin, Reader, Reread, StoreError, TurnError, Unconfirmed,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::peers::{Call, Failed, Mark, Peers, Product, Reply};
 use super::reread::known;
@@ -38,6 +38,8 @@ pub struct Reopener {
     pub(super) unable: Arc<Mutex<BTreeMap<&'static str, Option<Mark>>>>,
     /// 相手が控えから戻ったと、値を読んで気付いた。決まったことも読み直すまで真
     pub(super) restored: Arc<[AtomicBool; 2]>,
+    /// 相手が控えから戻ったと分かってから、消したことを読み、写しを消し終えるまで真
+    pub(super) unerased: Arc<[AtomicBool; 2]>,
     /// 変化を読むか、変わった対象を開き直すのが、時間までに終わらなかった。読む係が、終わるまで続ける
     pub(super) behind: Arc<[AtomicBool; 2]>,
 }
@@ -55,8 +57,9 @@ pub struct Reopened {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Heard {
     Value(Reread),
-    /// なくなっていたか、相手が扱えない参照。待っても値は決まらないので、最後に確かめた値を使う
-    Gone,
+    /// なくなっていたか、相手が扱えない参照。待っても値は決まらないので、最後に確かめた値を使う。値が付いていれば、その値と
+    /// 厳しい方
+    Gone(Option<AiValue>),
     /// 製品は答えたが、この対象は、今は確かめられない
     Later,
     /// 答えがない
@@ -80,6 +83,19 @@ impl Reopener {
         if let Some(runner) = self.runner.get() {
             let _ = runner.ask(|runner| runner.save(|writer| writer.tell_user(notice)));
         }
+    }
+
+    /// 消したことをまだ読めていないので、写しを渡せない製品
+    pub fn held(&self) -> Vec<Product> {
+        let linked = |product: &Product| {
+            let peers = self.peers.as_ref();
+            peers.is_some_and(|peers| peers.connected().is_linked(product.name()))
+        };
+        let held = |product: &Product| self.unerased[*product as usize].load(Ordering::Relaxed);
+        Product::ALL
+            .into_iter()
+            .filter(|one| held(one) && linked(one))
+            .collect()
     }
 
     /// つないだ製品があるか。なければ、準備のたびに元を集めなくてよい
@@ -165,8 +181,12 @@ impl Reopener {
                         (a, b) => a.or(b),
                     };
                 }
-                if let Heard::Value(now) = now {
-                    values.push((origin.reference, now));
+                match now {
+                    Heard::Value(now) => values.push((origin.reference, now)),
+                    Heard::Gone(Some(value)) => {
+                        values.push((origin.reference, Reread::Old(value)));
+                    }
+                    _ => {}
                 }
             }
             if unknown.count > 0 {
@@ -264,7 +284,7 @@ fn resolve(
         {
             return some
                 .iter()
-                .map(|one| ((*one).to_owned(), Heard::Gone))
+                .map(|one| ((*one).to_owned(), Heard::Gone(None)))
                 .collect();
         }
         Err(_) => return vec![],
@@ -286,14 +306,10 @@ fn resolve(
         let value = item["ai"].to_string().parse::<AiValue>().ok();
         let now = match item["status"].as_str()? {
             // どこにも送れない
-            "withheld" => json!({ "all": "deny" })
-                .to_string()
-                .parse()
-                .ok()
-                .map(Reread::Now),
+            "withheld" => Some(Reread::Now(AiValue::closed())),
             "ok" if is_stale(reference) => value.map(Reread::Old),
             "ok" => value.map(Reread::Now),
-            "not_found" | "lost" => return Some((reference.to_owned(), Heard::Gone)),
+            "not_found" | "lost" => return Some((reference.to_owned(), Heard::Gone(value))),
             _ => None,
         };
         let now = now.map_or(Heard::Later, Heard::Value);

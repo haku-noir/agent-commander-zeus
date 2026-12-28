@@ -16,6 +16,11 @@ fn reading(place: &Place, product: &str) -> Rereading {
 
 /// Aが、二つの版の文書を渡され、問いの答えが届いている
 fn told() -> (Place, Writer) {
+    told_at(None)
+}
+
+/// 問いの答えを、`read_at` に読み始めた
+fn told_at(read_at: Option<&str>) -> (Place, Writer) {
     let place = talk();
     let mut writer = place.open().unwrap();
     say(&mut writer, A, "始めて");
@@ -41,6 +46,7 @@ fn told() -> (Place, Writer) {
         input: Some(Content {
             body: Some("秘密の答え".into()),
             origin: Some("wmh:question/00000000000000000000000003".into()),
+            read_at: read_at.map(str::to_owned),
             ..Content::default()
         }),
         ..With::default()
@@ -105,10 +111,16 @@ fn acz_46_copies_of_what_a_product_erased_are_erased_for_good() {
         "SELECT group_concat(title, ' ') FROM (SELECT * FROM given_items ORDER BY position)";
     let erased = || Reader::open(&place.root).unwrap().erased().unwrap();
     let before = erased();
-    assert!(writer.erase_copies(&format!("{DOC}@1"), None).unwrap());
+    assert!(
+        writer
+            .erase_copies(&format!("{DOC}@1"), None, None)
+            .unwrap()
+    );
     assert_eq!(place.one(titles), "［消去］ 後の題 ［消去］ ほかの題");
     assert!(
-        !writer.erase_copies(&format!("{DOC}@1"), None).unwrap(),
+        !writer
+            .erase_copies(&format!("{DOC}@1"), None, None)
+            .unwrap(),
         "二度は消さない"
     );
     // 開いている画面は、この回数で気付く。利用者が消した回数は、変わらない
@@ -118,7 +130,11 @@ fn acz_46_copies_of_what_a_product_erased_are_erased_for_good() {
         (before.words, before.places + 1)
     );
     let question = "wmh:question/00000000000000000000000003";
-    assert!(writer.erase_copies(&format!("{question}@1"), None).unwrap());
+    assert!(
+        writer
+            .erase_copies(&format!("{question}@1"), None, None)
+            .unwrap()
+    );
     let body = "SELECT body FROM turn_inputs WHERE origin_ref NOT NULL";
     assert_eq!(place.one(body), "［消去］");
     let changes =
@@ -131,8 +147,100 @@ fn acz_46_copies_of_what_a_product_erased_are_erased_for_good() {
     assert_eq!(place.one(lost), "0");
     // 版を付けずに知らされたら、どの版も
     let mut writer = place.open().unwrap();
-    assert!(writer.erase_copies(DOC, None).unwrap());
+    assert!(writer.erase_copies(DOC, None, None).unwrap());
     assert_eq!(place.one(titles), "［消去］ ［消去］ ［消去］ ほかの題");
+}
+
+/// 消した後に写したと言えるものだけを残す。渡したものはTurnができた時刻、届いた文は読み始めた時刻、知らせの題は、残した題と同じか
+/// で決める。時刻が分からないか、比べられなければ、消す
+#[test]
+fn acz_46_only_copies_surely_made_after_the_erasure_are_kept() {
+    let (past, future) = ("2000-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z");
+    let question = "wmh:question/00000000000000000000000003";
+    for (read_at, at, given, input) in [
+        (Some("2999-01-01T00:00:00.000Z"), past, true, true),
+        (None, past, true, false),
+        (Some(past), past, true, false),
+        (Some("2999-01-01T00:00:00.001Z"), future, false, true),
+        (Some("2999-01-01T00:00:00.000Z"), "1999年", false, false),
+    ] {
+        let (place, mut writer) = told_at(read_at);
+        for (n, title) in ["秘密の題", "前の題"].iter().enumerate() {
+            place.raw(&format!(
+                r#"INSERT INTO notifications (id, kind, body, at) VALUES (printf('%026d', {n}), 'x', '{{"ref":"{DOC}@1","title":"{title}"}}', '2999-01-01T00:00:00.000Z')"#
+            ));
+        }
+        let reader = Reader::open(&place.root).unwrap();
+        let count = |of: &str| reader.given_in(of, Some(at)).unwrap().len();
+        let doc = format!("{DOC}@1");
+        assert_eq!(
+            (count(&doc), count(question)),
+            (usize::from(!given), usize::from(!input)),
+            "{read_at:?} {at}"
+        );
+        writer.erase_copies(&doc, Some(at), None).unwrap();
+        assert_eq!(
+            writer.erase_copies(question, Some(at), None).unwrap(),
+            !input
+        );
+        let titles =
+            "SELECT group_concat(title, ' ') FROM (SELECT * FROM given_items ORDER BY position)";
+        let shown = "SELECT group_concat(body ->> '$.title', ' ') FROM (SELECT * FROM notifications ORDER BY id)";
+        let want = match given {
+            true => ("秘密の題 後の題 秘密の節 ほかの題", "秘密の題 ［消去］"),
+            false => ("［消去］ 後の題 ［消去］ ほかの題", "［消去］ ［消去］"),
+        };
+        assert_eq!(
+            (place.one(titles).as_str(), place.one(shown).as_str()),
+            want,
+            "{at}"
+        );
+        let body = place.one("SELECT body FROM turn_inputs WHERE origin_ref NOT NULL");
+        assert_eq!(
+            body,
+            if input {
+                "秘密の答え"
+            } else {
+                "［消去］"
+            },
+            "{read_at:?} {at}"
+        );
+        // もう一度読んでも、同じ
+        assert!(!writer.erase_copies(&doc, Some(at), None).unwrap());
+    }
+}
+
+/// Taskを読めなければ、前に渡した題を、新しいTurnにも写す。後のTurnでも、消すものと同じ題なら消す。違う題は残す
+#[test]
+fn acz_46_an_old_title_given_again_is_erased_too() {
+    let (place, mut writer) = told();
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(5));
+    wait();
+    let at = place.one("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')");
+    wait();
+    say(&mut writer, B, "続けて");
+    answering(&mut writer, B);
+    let given = |title: &str| {
+        let mut item = GivenItem::new(How::Given);
+        item.reference = Some(format!("{DOC}@1"));
+        item.title = Some(title.into());
+        item.value.enforced = Some(r#"{"all":"allow"}"#.parse().unwrap());
+        item
+    };
+    let records = Records {
+        given: vec![given("秘密の題"), given("直した題")],
+        ..Records::default()
+    };
+    writer.record(B, TurnNo(1), &records).unwrap();
+    let titles = format!(
+        "SELECT group_concat(title, ' ') FROM (SELECT * FROM given_items WHERE ref = '{DOC}@1' ORDER BY thread_id, position)"
+    );
+    for _ in 0..2 {
+        writer
+            .erase_copies(&format!("{DOC}@1"), Some(&at), None)
+            .unwrap();
+        assert_eq!(place.one(&titles), "［消去］ ［消去］ 直した題");
+    }
 }
 
 /// 戻す前のDBが壊れていても、印から当て直す。`redacted` の変化も、続きに書く
@@ -140,7 +248,11 @@ fn acz_46_copies_of_what_a_product_erased_are_erased_for_good() {
 fn acz_46_the_marks_alone_keep_the_copies_erased() {
     let (place, mut writer) = told();
     let info = take(&mut writer);
-    assert!(writer.erase_copies(&format!("{DOC}@1"), None).unwrap());
+    assert!(
+        writer
+            .erase_copies(&format!("{DOC}@1"), None, None)
+            .unwrap()
+    );
     drop(writer);
     break_db(&place);
     back(&place, &info).unwrap();

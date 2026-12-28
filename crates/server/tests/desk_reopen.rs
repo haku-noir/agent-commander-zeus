@@ -722,6 +722,68 @@ const INPUTS: &str =
     "SELECT position FROM feed_positions WHERE purpose = 'inputs' AND product = 'wmh'";
 
 /// まだ終わっていない問いと、その答え
+/// 相手が控えから戻った後の、消したことの読み取り
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Restored {
+    /// 戻っていない
+    No,
+    /// 戻ったが、まだ読めない
+    Unread,
+    /// 戻って、準備の間に読めた
+    Read,
+}
+
+/// 相手が控えから戻ったのに、消したことをまだ読めなければ、会話は止めずに、その製品から写した文だけを渡さない。準備の間に読めたら、
+/// 伏せた文を渡す
+#[test]
+fn acz_46_a_copy_is_not_given_until_what_was_erased_is_read() {
+    const OLD: &str = "消したはずの文";
+    let at = |position: &str, items: Value| data(json!({ "position": position, "items": items }));
+    for restored in [Restored::No, Restored::Unread, Restored::Read] {
+        let house = house(&answers(&[], &[(Kind::Claude, &["受け取った"])]));
+        let erased = json!([{ "ref": DOC, "type": "redacted", "op": new_operation(), "source": null, "actor": USER, "at": "2999-01-01T00:00:00.000Z" }]);
+        let erased = at("新:5", erased);
+        let mut says = json!({ "changes": at("新:7", json!([])), "changes --after 新:0": refuse("busy"),
+            "changes --after 旧:1": refuse("resync"), "resolve": data(json!({ "items": [item(DOC, open())] })) });
+        match restored {
+            Restored::No => says["changes --after 旧:1"] = at("旧:1", json!([])),
+            Restored::Unread => {}
+            Restored::Read => says["changes --after 新:0"] = erased.clone(),
+        }
+        script(&house.at("conf"), "wmh", &says);
+        let ai = open();
+        house.sql(&format!(
+            "INSERT INTO turns (thread_id, number, state, created_at) SELECT id, 1, 'waiting', 'x' FROM threads;
+             INSERT INTO turn_inputs (id, thread_id, turn, kind, body, origin_ref, source_ai, source_checked_at, enforced_ai, created_at)
+                 SELECT '{}', id, 1, 'wmh', '{OLD}', '{DOC}', '{ai}', 'x', '{ai}', 'x' FROM threads;
+             INSERT INTO feed_positions SELECT 'wmh', 'visibility', '旧:1', 'x', generation FROM meta",
+            new_operation()
+        ));
+        let _live = house.start();
+        done(&house, 1);
+        let got = arrived(&house);
+        assert_eq!(got.contains(OLD), restored == Restored::No, "{got}");
+        let unread = restored == Restored::Unread;
+        assert_eq!(
+            got.contains(DOC) && got.contains("取得できない"),
+            unread,
+            "{got}"
+        );
+        let omitted = format!(
+            "SELECT count(*) FROM given_items WHERE how = 'omitted' AND reason = 'unchecked' AND ref = '{DOC}'"
+        );
+        assert_eq!(house.one(&omitted), if unread { "1" } else { "0" });
+        if unread {
+            says["changes --after 新:0"] = erased;
+            script(&house.at("conf"), "wmh", &says);
+        }
+        if restored != Restored::No {
+            let body = "SELECT body FROM turn_inputs WHERE kind = 'wmh'";
+            house.until(body, "［消去］");
+        }
+    }
+}
+
 fn asked(says: &mut Value, reference: &str, all: &[u128]) {
     let op = |number: u128| acz_store::Ulid::from_number(number).to_string();
     let answers = all

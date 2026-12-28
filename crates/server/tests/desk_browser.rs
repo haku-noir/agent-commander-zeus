@@ -4,6 +4,8 @@ mod common;
 #[path = "common/edge.rs"]
 mod edge;
 
+use std::time::{Duration, Instant};
+
 use acz_fake_provider::harness::Script;
 use acz_os_platform::lift_write_ban;
 use acz_server::desk::actors::Answer;
@@ -229,6 +231,12 @@ fn a_push_and_a_freeze_are_decided_on_the_screen() {
     edge.fill("入力", "割り込み");
     edge.press("今の応答に差し込む");
     edge.see("（差し込み）");
+    // 画面に出るのは、CLIへ書くより前。届いてから、台本を進める
+    let end = Instant::now() + LIMIT;
+    while house.arrivals("割り込み") == 0 {
+        assert!(Instant::now() < end, "差し込みが届かない");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     house.go("go");
     // 混んでいると、受けて調べ終えるまでが長いので、画面に出るのとは分けて待つ
     house.wait_do("complete");
@@ -2478,8 +2486,16 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     assert_eq!(edge.eval(&options("担当")), only_the_lead);
     edge.fill("題", "架空の新しい作業");
     edge.fill("受入の条件（1行に一つ）", "一つ目\n\n二つ目");
+    // 混んだPCでは、10秒で終わらず、結果待ちになることがある。そのときは、後で行われても、作ったものは開かない
+    edge.eval(
+        "window.waited = false; new MutationObserver(() => { window.waited ||= document.body.innerText.includes('結果を待っている'); })
+            .observe(document.body, { childList: true, subtree: true, characterData: true })",
+    );
     edge.press("作業を起票する");
-    edge.see("別の作業");
+    edge.see("作業を起票する：行われた");
+    if edge.eval("window.waited") == json!(false) {
+        edge.see("別の作業");
+    }
     assert_eq!(
         made("task add")[0].1,
         json!({ "title": "架空の新しい作業", "conditions": ["一つ目", "二つ目"] })
