@@ -475,7 +475,8 @@ fn acz_43_a_later_refusal_tells_what_was_restored_before() {
     let told = restore(&house, &id, &every);
     let say = refused(&told, "blocked");
     assert!(
-        say.starts_with("KBP：") && say.contains("WMHは、前の回で戻し終えている"),
+        say.starts_with("KBP：")
+            && say.contains("WMHは、前の回で戻し終えている。KBPは、まだ戻していない"),
         "{say}"
     );
     let next = format!("backup restore --only wmh,kbp,acz --accept-loss --op {op}");
