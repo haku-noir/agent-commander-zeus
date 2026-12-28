@@ -226,6 +226,14 @@ fn list(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
 
+/// 役割の、初めのプロバイダ
+fn role_provider(role: &Value) -> &str {
+    match text(&role["run"]["provider"]) {
+        "" => "プロバイダは決めていない",
+        provider => provider,
+    }
+}
+
 /// 製品一つの様子
 fn product<'a>(found: &'a Value, name: &str) -> &'a Value {
     list(&found["products"])
@@ -536,7 +544,7 @@ impl Flow<'_> {
         let roles: Vec<&Value> = list(&profiles["profiles"])
             .filter(|one| one["archived"] != true)
             .collect();
-        let Some(current) = roles.first().map(|one| text(&one["run"]["provider"])) else {
+        let Some(current) = roles.first().map(|one| role_provider(one)) else {
             return Ok(());
         };
         let chosen = match self.wish.provider.clone() {
@@ -594,11 +602,7 @@ impl Flow<'_> {
         let profiles = self.server.get("/profiles")?;
         println!("役割：");
         for one in list(&profiles["profiles"]).filter(|one| one["archived"] != true) {
-            println!(
-                "  {}（{}）",
-                text(&one["name"]),
-                text(&one["run"]["provider"])
-            );
+            println!("  {}（{}）", text(&one["name"]), role_provider(one));
         }
         println!("  直すのは、画面の「設定」（`acz open`）");
         let workspaces = self.server.get("/workspaces")?;

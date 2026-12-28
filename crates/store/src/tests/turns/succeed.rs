@@ -729,7 +729,7 @@ fn acz_16_the_starter_cannot_continue_with_a_wider_profile() {
         ..of_kid.clone()
     };
     let why = go(&mut writer, 901, &wider).unwrap_err();
-    assert!(why.contains("自分より広いProfile"), "{why}");
+    assert!(why.contains("自分より広い役割"), "{why}");
     // 同じProfileのままなら、続けられる
     go(&mut writer, 902, &of_kid).unwrap();
 }

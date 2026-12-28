@@ -550,7 +550,7 @@ fn a_refused_reminder_is_given_with_the_next_turn() {
     let _live = house.start();
     house.say("二番の依頼");
     let refused = "SELECT count(*) FROM events WHERE kind = 'reinjected'
-                   AND text LIKE '%次のTurnで渡す：プロバイダが断った'";
+                   AND text LIKE '%次に送るときに渡す：プロバイダが断った'";
     house.until(refused, "1");
     house.go("go");
     house.until(STATES, "completed completed");

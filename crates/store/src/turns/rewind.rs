@@ -148,7 +148,7 @@ pub(super) fn undo(
                AND send_state = 'sending' AND turn IN (SELECT value FROM json_each(?2))";
     if exists(tx.conn(), sql, [me, &turns])? {
         return Err(ChangeError::Blocked(
-            "取り消すTurnのpushを送っている途中。終わってから巻き戻す",
+            "取り消すやり取りのpushを送っている途中。終わってから巻き戻す",
         ));
     }
 

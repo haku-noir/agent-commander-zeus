@@ -56,7 +56,7 @@ impl TalkScene {
             .parse()
             .map_err(|_| "作業場所の番号を読めない")?;
         let profile = row.profile.parse::<Ulid>();
-        let profile = profile.map_err(|_| "Profileの番号を読めない")?;
+        let profile = profile.map_err(|_| "役割の番号を読めない")?;
         let found = self.read(|reader| {
             let Some(profile) = reader.profile(profile)? else {
                 return Ok(None);
@@ -69,7 +69,7 @@ impl TalkScene {
             let told = reader.told_rules(who, provider, true)?;
             Ok::<_, TurnError>(Some((now, told)))
         })?;
-        let (now, told) = found.ok_or("この会話のProfileを読めない")?;
+        let (now, told) = found.ok_or("この会話の役割を読めない")?;
         let scratch = self.here.scratch(who);
         let rules = rules::parts(
             &now,

@@ -148,7 +148,7 @@ fn create(data: &Located<DataRoot>) -> Result<(), String> {
 /// 初めの共通の指示とProfile。Profileを一度でも作ってあれば、何もしない。
 fn begin_profiles(writer: &mut Writer) -> Result<(), String> {
     let begun = writer.begin_profiles(first::INSTRUCTIONS, &first::profiles());
-    let begun = begun.map_err(|error| format!("初めのProfileを入れられない: {error}"));
+    let begun = begun.map_err(|error| format!("初めの役割を入れられない: {error}"));
     begun.map(|_| ())
 }
 

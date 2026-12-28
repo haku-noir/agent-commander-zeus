@@ -566,7 +566,7 @@ impl Owner {
             .seen
             .is_none_or(|(number, squeezed)| number != live.number || squeezed == live.squeezed);
         let started = live.why_new.clone().map(|why| {
-            let text = format!("新しいSessionで始めた。わけ：{why}");
+            let text = format!("AIの側の会話を、新しく始めた。わけ：{why}");
             said("new_session", Some(text), None)
         });
         let turn = prep.turn;
