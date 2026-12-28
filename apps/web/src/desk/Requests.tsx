@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { ask, change } from "./api.ts";
 import { type Decision, decisionWords, latestFor } from "./inbox.ts";
+import { showGiven } from "./Jobs.tsx";
 import { go, pick, reread, useView } from "./live.ts";
 import { Dialog, useAct } from "./parts.tsx";
 import { marked, visible } from "./permit.ts";
@@ -102,6 +103,7 @@ export function RequestsPage() {
         <>
           <h2>会話ごと</h2>
           {!linked && <p className="muted">WMHにつないでいないので、担当は出ない。</p>}
+          {linked && <p><button onClick={showGiven}>担当に任せたものを見る</button></p>}
           {!rows.length && <p className="empty">依頼も、担当も、止まっている会話もありません。</p>}
           {rows.map(({ talk, received, sent, waitingFor }) => (
             <section key={talk.id} id={`of-${talk.id}`} className="card" aria-label={`${name(talk.id)}の担当と依頼`}>

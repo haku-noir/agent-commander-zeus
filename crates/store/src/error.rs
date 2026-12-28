@@ -54,6 +54,11 @@ pub enum StoreError {
     LossNotAccepted(crate::restore::Unsure),
     #[error("控えから戻せない: {0}")]
     NotRestored(&'static str),
+    /// 控えは読めたが、控えの後のことを当て直す所で、DBの決まりに反した。利用者には直せない。わけの種類だけを持つ
+    #[error(
+        "控えは壊れていないが、控えの後に消したものや厳しくしたものを当て直す所で、ACZの中の決まりに反した（{0}）。ACZの側の誤りで、空きや権限を直しても戻せない"
+    )]
+    Contradicted(String),
     #[error("IDを作れない: {0}")]
     Id(#[from] IdError),
     /// なくなったのでも、壊れたのでもないかもしれない。ほかのプロセスが開いているか、権限がない
@@ -85,6 +90,7 @@ impl StoreError {
             | Self::ResultLost
             | Self::NumbersUsedUp
             | Self::NotRestored(_)
+            | Self::Contradicted(_)
             | Self::BackupUnusable(_)
             | Self::Id(_)
             | Self::Io(_)

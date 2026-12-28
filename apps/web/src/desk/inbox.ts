@@ -1,4 +1,5 @@
 // 「あなたの番」のWMHとKBPの分の決まり（docs/DETAIL.md 12章）。画面の部品から離してあり、単独で試験する。
+import { WAYS, type Way } from "./ways.ts";
 import { aiName } from "./words.ts";
 
 export type Product = "wmh" | "kbp";
@@ -175,7 +176,7 @@ export const latestFor = (decided: Decision[], ref: string, record?: string) =>
 
 export function decisionWords(one: Decision): string {
   const review = one.what.startsWith("review.") ? "代理の記録を" : "";
-  const named = one.what === "run.settle" ? "試行を「不明」にする" : ACTION_WORDS[one.what as Action]?.[0] ?? one.what;
+  const named = one.what === "run.settle" ? "試行を「不明」にする" : ACTION_WORDS[one.what as Action]?.[0] ?? WAYS[one.what as Way]?.[0] ?? one.what;
   const what = review + named;
   const state: Record<string, string> = {
     // 送った直後は、まだ何も失敗していない

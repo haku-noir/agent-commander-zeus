@@ -2,15 +2,17 @@
 import { type ReactNode, createContext, useContext, useEffect, useRef, useState } from "react";
 
 import { ask, change } from "./api.ts";
-import { type Decision, marks } from "./inbox.ts";
+import { Assess } from "./Assess.tsx";
+import { type Decision, decisionWords, marks } from "./inbox.ts";
 import {
-  type Ai, ENDS, EXTERNAL, FIELDS, type Form, LINES_NAME, NEEDS_REASON, type Shown, WAYS, type Way, aiFrom, allows, formOf, givable, heldWords, inputOfEdit, inputOfNew, jobWords, lockedLines, opensWords, presets, visibilityInput, waysOf,
+  type Ai, ENDS, EXTERNAL, FIELDS, type Form, type Judging, LINES_NAME, NEEDS_REASON, NOT_JUDGING, type Shown, WAYS, type Way, aiFrom, allows, formOf, givable, heldWords, inputOfAssess, inputOfEdit, inputOfNew, lineNotes, lockedLines, opensWords, presets, recommendedLine, recommendedOf, recommendedTrouble, unknownAi, visibilityInput, waysOf,
 } from "./jobacts.ts";
 import { type Grant, KIND_NAMES, type Kind, type Page, canWords, kindOf, listPath } from "./jobs.ts";
 import { reread, useView } from "./live.ts";
 import { Confirm, useList, useOp } from "./opsParts.tsx";
 import { visible } from "./permit.ts";
 import { useArmed } from "./steady.tsx";
+import { aiName } from "./words.ts";
 
 export type Item = Shown & { ref: string; rev: number; state: string; ai?: Ai; external?: string };
 type Sent = Decision & { items?: { ref: string; rev?: number }[] | null };
@@ -82,7 +84,7 @@ function useSend(reload: () => unknown, refused?: () => void) {
     return out as Sent | null;
   };
   const rest = left && <p className="warn">{left}</p>;
-  const said = <>{now && <p className={now.state === "done" ? "muted" : "warn"} role="status">{jobWords(now)}</p>}{now?.warnings?.map((one, n) => <p className="warn" key={n}>{visible(one.message)}{one.next && `　直す操作：${visible(one.next)}`}</p>)}{rest}{trouble}</>;
+  const said = <>{now && <p className={now.state === "done" ? "muted" : "warn"} role="status">{decisionWords(now)}</p>}{now?.warnings?.map((one, n) => <p className="warn" key={n}>{visible(one.message)}{one.next && `　直す操作：${visible(one.next)}`}</p>)}{rest}{trouble}</>;
   return { busy, send, said, rest, forget: () => (setSent(null), setLeft(""), clear()) };
 }
 
@@ -115,7 +117,9 @@ function ActorPick({ label, value, pick, none }: { label: string; value: string;
 }
 
 /** 題や本文の欄 */
-function Fields({ kind, form, set, locked }: { kind: Kind; form: Form; set: (part: Partial<Form>) => void; locked: boolean }) {
+function Fields({ kind, form, set, locked, item }: { kind: Kind; form: Form; set: (part: Partial<Form>) => void; locked: boolean; item?: Shown }) {
+  const picked = kind === "question" ? recommendedLine(form, item) : undefined;
+  const trouble = kind === "question" ? recommendedTrouble(form, item) : null;
   return (
     <>
       {FIELDS[kind].map(({ key, name, rows }) => (
@@ -127,7 +131,9 @@ function Fields({ kind, form, set, locked }: { kind: Kind; form: Form; set: (par
       {locked ? <p className="muted">{LINES_NAME[kind].split("（")[0]}に改行を含むものがあるので、ここでは直せない。</p> : (
         <label>{LINES_NAME[kind]}<textarea aria-label={LINES_NAME[kind]} rows={3} value={form.lines} onChange={(e) => set({ lines: e.target.value })} /></label>
       )}
-      {kind === "question" && <label>推奨の番号（なくてもよい）<input aria-label="推奨の番号（なくてもよい）" inputMode="numeric" value={form.recommended} onChange={(e) => set({ recommended: e.target.value })} /></label>}
+      {kind === "question" && <label>推奨の番号（なくてもよい）<input aria-label="推奨の番号（なくてもよい）" inputMode="numeric" value={recommendedOf(form, item)} onChange={(e) => set({ recommended: e.target.value })} /></label>}
+      {picked !== undefined && <p className="muted">推奨する選択肢：「{visible(picked)}」</p>}
+      {trouble && <p className="warn">{visible(trouble)}</p>}
     </>
   );
 }
@@ -157,7 +163,7 @@ export function NewRecord({ kind, picked, made }: { kind: Kind; picked: string |
   const waiting = decided.filter((one) => one.what === way && one.state === "pending");
   return (
     <>
-      {waiting.map((one) => <p className="warn" key={one.op}>{jobWords(one)}。結果が分かるまで、次の起票は送れない。</p>)}
+      {waiting.map((one) => <p className="warn" key={one.op}>{decisionWords(one)}。結果が分かるまで、次の起票は送れない。</p>)}
       <p><button disabled={reading} aria-expanded={!!opened} onClick={() => (opened ? setOpened(null) : open())}>{WAYS[way][0]}…</button></p>
       {trouble}
       {opened && (
@@ -218,7 +224,7 @@ function Visibility({ item, seen, send, busy }: { item: Item; seen: Seen; send: 
   const [reason, setReason] = useState("");
   const [shown, setShown] = useState<{ input: unknown; changes: NonNullable<Tried["changes"]> } | null>(null);
   const { act, said, busy: looking } = useOp();
-  const input = visibilityInput(before, { ai: aiFrom(chosen, other), external }, linked, reason);
+  const input = visibilityInput(before, { ai: aiFrom(chosen, other, before.ai), external }, linked, reason);
   const look = () => act(async () => {
     const changes = passed(await rehearse("visibility", seen, input));
     // 厳しくするのは、すぐ行う。緩むときは、一緒に変わる記録を見せてから
@@ -228,7 +234,8 @@ function Visibility({ item, seen, send, busy }: { item: Item; seen: Seen; send: 
   return (
     <>
     <form className="judge" aria-label="公開範囲" onSubmit={(e) => (e.preventDefault(), input && look())}>
-      {providers.map((name) => <label key={name}><input type="checkbox" checked={chosen[name]!} onChange={(e) => setChosen({ ...chosen, [name]: e.target.checked })} />{name} に送ってよい</label>)}
+      {providers.map((name) => <label key={name}><input type="checkbox" checked={chosen[name]!} onChange={(e) => setChosen({ ...chosen, [name]: e.target.checked })} />{aiName(name)}に送ってよい</label>)}
+      {unknownAi(before.ai, providers).map(([name, value]) => <p className="muted" key={name}>{aiName(name)}：{value === "allow" ? "送ってよい" : "送らない"}（この画面の知らないAIなので、ここでは変えられない）</p>)}
       <label><input type="checkbox" checked={other} onChange={(e) => setOther(e.target.checked)} />これから増えるAIにも送ってよい</label>
       <label>外への公開<select aria-label="外への公開" value={external} onChange={(e) => setExternal(e.target.value)}>{EXTERNAL.map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
       <label><input type="checkbox" checked={linked} onChange={(e) => setLinked(e.target.checked)} />結んだ記録にも当てはめる</label>
@@ -313,10 +320,12 @@ export function Revoke({ grant, who, seen, reload }: { grant: Grant; who: string
   const [asking, setAsking] = useState(false);
   const { send, said } = useSend(reload);
   const { decided } = useView();
+  // 送って読み直す間は押せない。一覧の方が先に読み直されると、版はまだ前のもの
+  const { held } = useContext(Held);
   if (heldWords(decided, seen.ref)) return null;
   return (
     <>
-      <button onClick={() => setAsking(true)}>取り消す…</button>
+      <button disabled={held} onClick={() => setAsking(true)}>取り消す…</button>
       {asking && (
         <Confirm title="任せたものを取り消しますか" ok="取り消す" onClose={() => setAsking(false)} onOk={() => send(body("grant.revoke", seen, { grant: grant.id }))}>
           <p><b>{who}</b> は、次ができなくなります。</p>
@@ -334,7 +343,7 @@ export function RunSettle({ run }: { run: string }) {
   const read = useList<{ state: string; why: string | null; position: string | null; item: Item | null }>(`/api/v1/outside?ref=${encodeURIComponent(run)}`, outside);
   const [reason, setReason] = useState("");
   const [asking, setAsking] = useState<Seen | null>(null);
-  const { reread: again } = useContext(Held);
+  const { reread: again, held } = useContext(Held);
   const { send, said } = useSend(() => Promise.all([read.reload(), again()]));
   const found = read.found;
   const failed = read.failed ?? (found && found.state !== "read" ? found.why ?? "WMHをつないでいない" : null);
@@ -345,7 +354,7 @@ export function RunSettle({ run }: { run: string }) {
   return (
     <>
       <p>実行中のまま残っている実行がある：{visible(item.title)}</p>
-      {stop ? <p className="warn">{stop}</p> : <button onClick={() => setAsking({ ref: run, rev: item.rev, position: found!.position })}>{WAYS["run.settle"][0]}…</button>}
+      {stop ? <p className="warn">{stop}</p> : <button disabled={held} onClick={() => setAsking({ ref: run, rev: item.rev, position: found!.position })}>{WAYS["run.settle"][0]}…</button>}
       {asking && (
         <Confirm title="この実行を「不明」にしますか" ok="不明にする" onClose={() => setAsking(null)}
           onOk={async () => {
@@ -362,11 +371,13 @@ export function RunSettle({ run }: { run: string }) {
 }
 
 /** 一つの対象に行える操作。開いたときの版と位置のまま送る。書いた文は、読み直しても残す */
-export function Acts({ item, position, reload }: { item: Item; position: string | null; reload: () => unknown }) {
+/** `name` は、結んだ記録の名前 */
+export function Acts({ item, position, reload, name }: { item: Item; position: string | null; reload: () => unknown; name: (ref: string) => string }) {
   const { decided } = useView();
   const kind = kindOf(item.ref) as Kind;
   const [open, setOpen] = useState<{ way: string; seen: Seen } | null>(null);
   const [typed, setTyped] = useState<Partial<Form>>({});
+  const [judging, setJudging] = useState<Judging>(NOT_JUDGING);
   const [reason, setReason] = useState("");
   const [endRuns, setEndRuns] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -377,13 +388,13 @@ export function Acts({ item, position, reload }: { item: Item; position: string 
   const { held } = useContext(Held);
   const armed = useArmed(`${item.ref} ${item.rev}`);
   /** 行われたら、送った欄はすぐ閉じる。後で閉じると、その間に開いた欄を閉じてしまう */
-  const send: Send = (sending, next) => post(sending, () => (setOpen(null), setTyped({}), setReason("")), next);
+  const send: Send = (sending, next) => post(sending, () => (setOpen(null), setTyped({}), setReason(""), setJudging(NOT_JUDGING)), next);
   /** 別の欄を開くときは、前の結果の言葉を消す */
-  const pick = (way: string) => (forget(), setTyped({}), setReason(""), setCarried(false), setOpen(open?.way === way ? null : { way, seen: { ref: item.ref, rev: item.rev, position } }));
+  const pick = (way: string) => (forget(), setTyped({}), setReason(""), setJudging(NOT_JUDGING), setCarried(false), setOpen(open?.way === way ? null : { way, seen: { ref: item.ref, rev: item.rev, position } }));
   const stop = heldWords(decided, item.ref);
   if (stop) return <><p className="warn">{stop}</p>{rest}</>;
   const ways: [string, string][] = [
-    ...waysOf(kind, item.state).map((way) => [way, WAYS[way][0]] as [string, string]),
+    ...waysOf(kind, item.state).filter((way) => way !== "goal.assess" || !!item.detail?.criteria?.length).map((way) => [way, WAYS[way][0]] as [string, string]),
     ...(kind === "question" ? [] : [["grant.give", WAYS["grant.give"][0]] as [string, string]]),
     ["visibility", "公開範囲"],
   ];
@@ -399,10 +410,21 @@ export function Acts({ item, position, reload }: { item: Item; position: string 
     if (way.endsWith(".edit")) {
       fields = (
         <form className="judge" aria-label="直す" onSubmit={(e) => (e.preventDefault(), edit && send(body(way, seen, edit)))}>
-          <Fields kind={kind} form={form} set={(part) => setTyped({ ...typed, ...part })} locked={lockedLines(kind, item)} />
+          <Fields kind={kind} form={form} set={(part) => setTyped({ ...typed, ...part })} locked={lockedLines(kind, item)} item={item} />
           {kind !== "question" && <ActorPick label="担当" value={form.assignee} pick={(assignee) => setTyped({ ...typed, assignee })} none="決めない" />}
           <p className="muted">{WAYS[way][1]}</p>
+          {lineNotes(kind, before, form, item).map((note, n) => <p className="warn" key={n}>{visible(note.words)}{note.refs.length > 0 && `：${note.refs.map(name).join("、")}`}</p>)}
           <button className="main" disabled={busy || !edit}>直す</button>
+        </form>
+      );
+    } else if (way === "goal.assess") {
+      const criteria = item.detail?.criteria ?? [];
+      const input = inputOfAssess(judging, criteria.find((one) => one.id === judging.criterion));
+      fields = (
+        <form className="judge" aria-label={WAYS[way][0]} onSubmit={(e) => (e.preventDefault(), input && send(body(way, seen, input)))}>
+          <Assess goal={item.ref} criteria={criteria} typed={judging} set={setJudging} name={name} />
+          <p className="muted">{WAYS[way][1]}</p>
+          <button className="main" disabled={busy || !input}>評価を記録する</button>
         </form>
       );
     } else if (way === "task.ready" || way === "goal.start") {
@@ -432,7 +454,7 @@ export function Acts({ item, position, reload }: { item: Item; position: string 
       <div role="group" aria-label="操作">
         {ways.map(([name, words]) => <button key={name} aria-pressed={open?.way === name} disabled={!armed || held} onClick={() => pick(name)}>{words}…</button>)}
       </div>
-      {changed && <p className="warn">開いた後に、変わった。読み直すまで、送れない。<button disabled={held} onClick={() => (setCarried(Object.keys(typed).length > 0 || !!reason), setOpen({ way: open!.way, seen: { ref: item.ref, rev: item.rev, position } }))}>読み直す</button></p>}
+      {changed && <p className="warn">開いた後に、変わった。読み直すまで、送れない。<button disabled={held} onClick={() => (setCarried(Object.keys(typed).length > 0 || !!reason || judging.evidence !== undefined || judging.note !== undefined), setOpen({ way: open!.way, seen: { ref: item.ref, rev: item.rev, position } }))}>読み直す</button></p>}
       {open && !changed && carried && <p className="warn">前に読んだ内容を見て書いた文が残っている。送る前に確かめてください。</p>}
       {fields}
       {said}

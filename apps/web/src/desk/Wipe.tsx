@@ -8,7 +8,7 @@ import { useView } from "./live.ts";
 import { Confirm, OpDialog, Part, useList, useOp } from "./opsParts.tsx";
 import { visible } from "./permit.ts";
 import {
-  ALWAYS_LEFT, PRODUCTS, clean, counted, fieldWords, guardWords, isClosed, leftWords, listed, needs, nothing, placeWords, ready,
+  ALWAYS_LEFT, PRODUCTS, clean, counted, fieldWords, guardWords, isClosed, leftWords, listed, missed, missedWords, needs, nothing, placeWords, ready,
   resumeNote, sideHead, stateWords, verdict, type Erasure, type Extra, type Looked, type Product, type Side, type Warning,
 } from "./wiping.ts";
 import { nameOf, time } from "./words.ts";
@@ -148,6 +148,7 @@ function Wipe({ of, onClose }: { of: string | null; onClose: () => void }) {
   const [refused, setRefused] = useState<string[]>([]);
   const [reason, setReason] = useState("");
   const [erasing, setErasing] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [started, setStarted] = useState<Erasure | null>(null);
 
   const op = started?.op ?? of;
@@ -211,6 +212,11 @@ function Wipe({ of, onClose }: { of: string | null; onClose: () => void }) {
           {verdict(seen.look).map((one) => <p key={one}><strong>{one}</strong></p>)}
           {nothing(seen.look, before, picked) && <p>消すものがありません。</p>}
           {seen.look.products.map((one) => <Found key={one.product} side={one} named={named} />)}
+          {/* 本当に消えているなら、続けずに閉じられる */}
+          {row && seen.look.products.some((one) => missed(one)) && (
+            <p>消えていると分かっているなら、この消去を一覧から閉じる。<button onClick={() => setClosing(true)}>一覧から閉じる…</button></p>
+          )}
+          {row && closing && <Closing erasure={row} onDone={list.reload} onClose={() => setClosing(false)} />}
           {/* 前に示して、今の返事にない所も落とさない */}
           <Leftovers named={named} sides={[
             ...seen.look.products,
@@ -270,6 +276,7 @@ function Found({ side, named }: { side: Side; named: (id: string) => string }) {
           {resumeNote(was) && `（${resumeNote(was)}）`}
         </p>
       )}
+      {missed(side) && <p className="bad">{missedWords(side)}この製品は、消さない。</p>}
       <Lines all={(side.found ?? []).map((one) => `${placeWords(one.ref, named)}・${fieldWords(one.field)} ${one.count}件`)} />
       {!!side.remaining?.length && <><p>残っている所</p><Lines all={side.remaining.map(visible)} /></>}
       <Lines all={warned(side.warnings ?? [], named)} />

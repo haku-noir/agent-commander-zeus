@@ -337,9 +337,11 @@ impl Fix<'_> {
         let mut last = None;
         for one in &self.fixed.redactions {
             for (thread, first) in &one.talks {
-                // 控えにある分は、もう知らせてある。消した会話は、失われたことを知らせてある
+                // 控えにある分は、もう知らせてある。消した会話は、失われたことを知らせてある。消したTurnが控えにまだなければ、
+                // 番号を書けないので、会話の全部とする。写しを持つ側が、広く見直すだけで済む
                 let sql = "INSERT INTO main.changes (type, thread_id, first_turn, actor, op_id, at)
-                           SELECT 'redacted', id, ?2, ?3, ?4, ?5 FROM main.threads
+                           SELECT 'redacted', id, (SELECT number FROM main.turns WHERE thread_id = ?1 AND number = ?2),
+                               ?3, ?4, ?5 FROM main.threads
                            WHERE id = ?1 AND deleted_at IS NULL AND NOT EXISTS (
                                SELECT 1 FROM main.changes WHERE type = 'redacted' AND op_id = ?4 AND thread_id = ?1)";
                 let values = params![thread, first, one.by, one.op, one.at];

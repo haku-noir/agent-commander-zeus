@@ -23,7 +23,7 @@ export interface ErasingSide { product: Product; state: string; shown: number | 
 export interface Erasure { op: string; reason: string; at: string; products: ErasingSide[]; now: Product | null }
 
 /** 見たもの。`read` でなければ、件数はない */
-export interface Side extends Partial<Told> { product: Product; state: "read" | "unavailable" | "unlinked"; why?: string; before?: ErasingSide }
+export interface Side extends Partial<Told> { product: Product; state: "read" | "unavailable" | "unlinked"; why?: string; before?: ErasingSide; /** 続けても、サーバーが呼ばない */ unsure?: boolean }
 
 export interface Guard { table: string; row: string; effect: "removed" | "changed" | { widened: { to: string } }; loosens: boolean }
 
@@ -104,8 +104,27 @@ export interface Typed {
   picked?: string[];
 }
 
+/** 続きで、初めはあった（か見られなかった）のに見つからず、続けても呼ばない製品。消えたのか、文字列が違うのかは分からない。
+ *  件数では決めず、サーバーの印を見る。返事の届かなかった製品は、0件でも、呼べば確かめられる */
+export const missed = (side: Side) => side.unsure === true;
+
+/** 前の続きで、見つからないまま操作IDを使った。どの文字列でも、この消去ではもう消せない */
+const usedUp = (side: ErasingSide) => side.state === "unknown" && !!side.result?.unsure;
+
+export function missedWords({ product, before }: Side): string {
+  if (before && usedUp(before)) return `${PRODUCTS[product]}では、この消去は、もう使えない。残っているかもしれないなら、新しく「秘密を消す」から始める。`;
+  const shown = before?.shown ?? null;
+  const first = shown === null ? "は、初めは見られず、" : `では、初めは${shown}件あったが、`;
+  return `${PRODUCTS[product]}${first}この文字列では見つからない。違う文字列かもしれない。`;
+}
+
+/** 続きで、消すか確かめられる製品があるか */
+export const sendable = (look: Looked, before: ErasingSide[]) =>
+  look.products.some((one) => one.state === "read" && left(one.product, before) && !missed(one));
+
 export function ready(look: Looked, before: ErasingSide[] | undefined, typed: Typed): boolean {
   return !nothing(look, before, typed.picked ?? [])
+    && (!before || sendable(look, before))
     && needs(look, typed.refused ?? [], before).every((one) => isAccepted(one, typed.ticked))
     && counted(look, before).every((one) => (typed.counts[one.product] ?? "").normalize("NFKC").trim() === String(one.count))
     && (!!before || !!typed.reason.trim());
@@ -139,8 +158,8 @@ export function stateWords(side: ErasingSide, now: Product | null): string {
   if (state === "pending") return "終わっていません。残っている所があります";
   if (state === "changed") return `見た後に変わったので、消していません${result?.count === undefined ? "" : `（今は${result.count}件）`}`;
   if (state === "refused") return "断られました";
-  if (state === "unknown") return "消えたか分かりません";
-  if (state === "waiting") return "まだ消していません";
+  if (state === "unknown") return usedUp(side) ? "消えたか分かりません。この消去では、もう消せません" : "消えたか分かりません";
+  if (state === "waiting") return result?.unsure ? "消えたか、文字列が違うか、分からないので、まだ消していません" : "まだ消していません";
   return visible(state);
 }
 

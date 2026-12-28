@@ -66,6 +66,13 @@ fn asked(house: &House, name: &str) -> Vec<Value> {
     all.filter(|call| call["operation"] == "redact").collect()
 }
 
+/// 消すように頼まれたもの。見るだけの呼び出しは除く
+fn erasing(house: &House, name: &str) -> Vec<Value> {
+    let all = asked(house, name).into_iter();
+    all.filter(|call| !call["argv"].to_string().contains("--dry-run"))
+        .collect()
+}
+
 /// データのどのファイルにも、文字列がない
 #[track_caller]
 fn assert_nowhere(folder: &Path) {
@@ -442,17 +449,21 @@ fn acz_46_a_crash_between_products_is_told_and_resumed() {
         ),
         (&json!("unknown"), &json!(1), &json!(0))
     );
-    let calls = asked(&house, "wmh").len();
+    assert_eq!(before["unsure"], Value::Null, "呼べば分かる: {seen}");
+    let calls = erasing(&house, "wmh").len();
     assert_eq!(resume(&house, &op, &seen).status, 200);
-    let one = ends(&house, ["done"; 3]);
-    assert_eq!(one["products"][1]["result"]["unsure"], json!(true), "{one}");
+    // 答えにも何もない。行われておらず、違う文字列で操作IDを使ったのかもしれないので、終わったことにしない
+    let one = ends(&house, ["done", "unknown", "done"]);
+    let result = &one["products"][1]["result"];
+    assert_eq!(result["unsure"], json!(true), "{one}");
+    assert!(
+        result["why"].as_str().unwrap().contains("新しい消去"),
+        "{one}"
+    );
     assert_eq!(one["products"][2]["result"]["unsure"], Value::Null, "{one}");
-    assert_eq!(asked(&house, "wmh").len(), calls, "済んだ製品は呼ばない");
-    let last = asked(&house, "kbp");
-    let last = last
-        .iter()
-        .rfind(|call| !call["argv"].to_string().contains("--dry-run"))
-        .unwrap();
+    assert_eq!(erasing(&house, "kbp").len(), 2, "落ちる前と、呼び直し");
+    assert_eq!(erasing(&house, "wmh").len(), calls, "済んだ製品は呼ばない");
+    let last = erasing(&house, "kbp").pop().unwrap();
     assert!(
         last["argv"].to_string().contains("鍵を貼った"),
         "わけは初めのもの: {last}"
@@ -713,10 +724,413 @@ fn acz_46_what_was_shown_as_left_is_never_lost() {
             "kbp",
             &json!({ "redact --dry-run": told(&[], json!([])), "redact": erased(&[(ENTRY, 1)]) }),
         );
+        let called = erasing(&house, "kbp").len();
         assert_eq!(resume(&house, &op, &see_again(&house, &op)).status, 200);
-        assert_eq!(places(&ends(&house, ["done"; 3])), earlier);
+        // 呼び直すと、最初の結果が返るので、消えたと分かる
+        let one = ends(&house, ["done"; 3]);
+        assert_eq!(erasing(&house, "kbp").len(), called + 1);
+        assert_eq!(places(&one), earlier);
         assert_nowhere(house.root.path());
         drop(live);
+    }
+}
+
+const OTHER: &str = "another-word-88";
+
+/// 続きを、`word` で見直してから送る。見た結果を返す
+fn go_on(house: &House, op: &str, word: &str) -> Value {
+    let seen = house.change("POST", LOOK, &json!({ "word": word, "of": op }));
+    assert_eq!(seen.status, 200, "{seen:?}");
+    let body = json!({ "word": word, "seen": seen.body["seen"] });
+    let told = house.change("POST", &format!("{ALL}/{op}/resume"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    seen.body
+}
+
+/// 消し始めて、`states` になる
+fn begin(house: &House, accept: Value, states: [&str; 3]) -> String {
+    let op = new_operation();
+    let mut body = ask(&op, &look(house));
+    body["accept"] = accept;
+    let told = house.change("POST", ALL, &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    ends(house, states);
+    op
+}
+
+/// 一つの製品だけが断った後に、違う文字列で続けても、その製品を呼ばず、終わったことにしない。操作IDを使わないので、正しい文字列で
+/// 続ければ消える
+#[test]
+fn acz_46_a_wrong_word_never_finishes_what_was_not_erased() {
+    let none = told(&[], json!([]));
+    for (at, name, place) in [(0, "wmh", DOC), (1, "kbp", ENTRY)] {
+        let some = told(&[(place, 3)], json!([]));
+        let fine = json!({ "redact --dry-run": none, "redact": erased(&[]) });
+        // 初めの件数が分かっているとき、初めに見られなかったとき
+        for (first, accept, shown) in [
+            (
+                json!({ "redact --dry-run": some, "redact": { "error": ["busy", "架空のわけ"] } }),
+                json!([]),
+                json!(3),
+            ),
+            (
+                dry(json!({ "error": ["busy", "架空のわけ"] })),
+                json!([format!("{name}_unread")]),
+                Value::Null,
+            ),
+        ] {
+            let both = |one: &Value| match at {
+                0 => (one.clone(), fine.clone()),
+                _ => (fine.clone(), one.clone()),
+            };
+            let (wmh, kbp) = both(&first);
+            let (house, _live) = talked(&wmh, &kbp);
+            let mut states = ["done"; 3];
+            states[at] = "waiting";
+            let op = begin(&house, accept, states);
+            let called = erasing(&house, name).len();
+            let set = |one: Value| script(&house.at("conf"), name, &one);
+
+            set(json!({ "redact --dry-run": none, "redact": none }));
+            let seen = go_on(&house, &op, OTHER);
+            let side = &seen["products"][at];
+            assert_eq!(
+                (&side["unsure"], &side["count"], &side["before"]["shown"]),
+                (&json!(true), &json!(0), &shown),
+                "{seen}"
+            );
+            let one = ends(&house, states);
+            let result = &one["products"][at]["result"];
+            assert_eq!(result["unsure"], json!(true), "{one}");
+            assert!(
+                result["why"].as_str().unwrap().contains("違う文字列"),
+                "{one}"
+            );
+            assert_eq!(erasing(&house, name).len(), called, "{name} を呼ばない");
+            house.until(
+                "SELECT count(*) > 1 FROM notifications WHERE kind = 'erasure_unfinished'",
+                "1",
+            );
+
+            set(json!({ "redact --dry-run": some, "redact": erased(&[(place, 3)]) }));
+            let seen = go_on(&house, &op, KEY);
+            assert_eq!(seen["products"][at]["unsure"], Value::Null, "{seen}");
+            let one = ends(&house, ["done"; 3]);
+            assert_eq!(
+                one["products"][at]["result"]["unsure"],
+                Value::Null,
+                "{one}"
+            );
+            assert_eq!(erasing(&house, name).last().unwrap()["input"], json!(KEY));
+        }
+    }
+}
+
+/// 返事だけが届かず、実は消えていた。どの文字列で続けても、最初の結果が返るので、済んだと分かる
+#[test]
+fn acz_46_a_lost_answer_is_settled_by_asking_again() {
+    let none = told(&[], json!([]));
+    let fine = json!({ "redact --dry-run": none, "redact": erased(&[]) });
+    for (at, name, place) in [(0, "wmh", DOC), (1, "kbp", ENTRY)] {
+        for word in [KEY, OTHER] {
+            let lost = json!({ "redact --dry-run": told(&[(place, 2)], json!([])), "redact": { "raw": "" } });
+            let (wmh, kbp) = if at == 0 {
+                (lost, fine.clone())
+            } else {
+                (fine.clone(), lost)
+            };
+            let (house, _live) = talked(&wmh, &kbp);
+            let mut states = ["done"; 3];
+            states[at] = "unknown";
+            let op = begin(&house, json!([]), states);
+            let first = json!({ "redact --dry-run": none, "redact": erased(&[(place, 2)]) });
+            script(&house.at("conf"), name, &first);
+            go_on(&house, &op, word);
+            let one = ends(&house, ["done"; 3]);
+            let result = &one["products"][at]["result"];
+            assert_eq!(
+                (&result["unsure"], &result["count"]),
+                (&Value::Null, &json!(2)),
+                "{one}"
+            );
+        }
+    }
+}
+
+/// 行われておらず、違う文字列で操作IDを使ってしまった。正しい文字列で続けても、呼ばず、消えたことにしない。新しい消去で消える
+#[test]
+fn acz_46_a_used_operation_is_never_taken_for_done() {
+    let none = told(&[], json!([]));
+    let fine = json!({ "redact --dry-run": none, "redact": erased(&[]) });
+    for (at, name, place) in [(0, "wmh", DOC), (1, "kbp", ENTRY)] {
+        let some = told(&[(place, 2)], json!([]));
+        let lost = json!({ "redact --dry-run": some, "redact": { "raw": "" } });
+        let (wmh, kbp) = if at == 0 {
+            (lost, fine.clone())
+        } else {
+            (fine.clone(), lost)
+        };
+        let (house, _live) = talked(&wmh, &kbp);
+        let mut states = ["done"; 3];
+        states[at] = "unknown";
+        let op = begin(&house, json!([]), states);
+        script(
+            &house.at("conf"),
+            name,
+            &json!({ "redact --dry-run": none, "redact": none }),
+        );
+        go_on(&house, &op, OTHER);
+        let one = ends(&house, states);
+        assert_eq!(
+            one["products"][at]["result"]["unsure"],
+            json!(true),
+            "{one}"
+        );
+        let called = erasing(&house, name).len();
+        assert_eq!(called, 2, "一度だけ、呼び直す");
+
+        // 相手は、もう使った操作IDなので断る。前は、これを「消し終えた後に、また書かれた」と読んで、済んだとしていた
+        script(
+            &house.at("conf"),
+            name,
+            &json!({ "redact --dry-run": some, "redact": { "error": ["op_mismatch", "架空のわけ"] } }),
+        );
+        let seen = go_on(&house, &op, KEY);
+        assert_eq!(
+            seen["products"][at]["unsure"],
+            json!(true),
+            "続けても呼ばない: {seen}"
+        );
+        let one = ends(&house, states);
+        let result = &one["products"][at]["result"];
+        assert_eq!(result["unsure"], json!(true), "{one}");
+        assert!(
+            result["why"].as_str().unwrap().contains("新しい消去"),
+            "{one}"
+        );
+        assert_eq!(erasing(&house, name).len(), called, "呼ばない");
+
+        script(
+            &house.at("conf"),
+            name,
+            &json!({ "redact --dry-run": some, "redact": erased(&[(place, 2)]) }),
+        );
+        // 前の操作の、使ってしまった製品だけが残る
+        let new = house.change("POST", ALL, &ask(&new_operation(), &look(&house)));
+        assert_eq!(new.status, 200, "{new:?}");
+        let done = "SELECT count(*) FROM erasures_elsewhere WHERE state = 'done'";
+        house.until(done, "5");
+        assert_eq!(erasing(&house, name).len(), called + 1);
+    }
+}
+
+/// 見てから消すまでに、写しが減った。減っただけなら、数え直して消す。増えていれば消さず、短い文字列では、減っていても止める
+#[test]
+fn acz_46_copies_that_go_away_meanwhile_do_not_stop_the_erasure() {
+    let some = |count| told(&[(ENTRY, count)], json!([]));
+    let none = told(&[], json!([]));
+    let fine = json!({ "redact --dry-run": none, "redact": erased(&[]) });
+    let blocked = json!({ "error": ["blocked", "架空のわけ"] });
+    // 見る、直前に見る、断られる、数え直す、もう一度直前に見る、消す、終わりに見る
+    for (now, word, state, calls) in [
+        (1, KEY, "done", 2),
+        (3, KEY, "changed", 1),
+        (1, "です", "changed", 1),
+        (2, KEY, "changed", 1),
+    ] {
+        let dry = [
+            some(2),
+            some(2),
+            none.clone(),
+            some(now),
+            some(now),
+            none.clone(),
+            none.clone(),
+        ];
+        let gone = &none;
+        let kbp = json!({ "redact --dry-run": dry, "redact": [gone, gone, blocked, gone, gone, erased(&[(ENTRY, now)])] });
+        let (house, _live) = talked(&fine, &kbp);
+        let seen = house.change("POST", LOOK, &json!({ "word": word })).body;
+        let body = json!({ "operation": new_operation(), "word": word, "seen": seen["seen"], "reason": "わけ" });
+        assert_eq!(house.change("POST", ALL, &body).status, 200);
+        ends(&house, ["done", state, "done"]);
+        assert_eq!(erasing(&house, "kbp").len(), calls, "{now} {word}");
+    }
+}
+
+/// ACZの分も同じ。途中で落ちて、まだのものを、違う文字列では終わらせない
+#[test]
+fn acz_46_a_wrong_word_leaves_the_part_of_acz_too() {
+    let some = told(&[(ENTRY, 1)], json!([]));
+    let none = told(&[], json!([]));
+    let fine = json!({ "redact --dry-run": none, "redact": erased(&[]) });
+    let hang = json!({ "redact --dry-run": some, "redact": { "hang": true } });
+    let (house, live) = talked(&fine, &hang);
+    let op = new_operation();
+    assert_eq!(
+        house.change("POST", ALL, &ask(&op, &look(&house))).status,
+        200
+    );
+    house.until(SIDES, "wmh:done kbp:unknown acz:waiting");
+    live.kill();
+    house.sql("UPDATE meta SET crashed_at = NULL");
+    script(
+        &house.at("conf"),
+        "kbp",
+        &json!({ "redact --dry-run": none, "redact": { "error": ["busy", "架空のわけ"] } }),
+    );
+    let _live = house.start();
+    // 呼んだかもしれないと書いて落ちていても、自分のDBに記録がなければ、行っていない。操作IDを使わずに残す
+    for before in ["waiting", "unknown"] {
+        house.sql(&format!(
+            "UPDATE erasures_elsewhere SET state = '{before}', result = NULL WHERE product = 'acz'"
+        ));
+        let seen = go_on(&house, &op, OTHER);
+        assert_eq!(seen["products"][2]["unsure"], json!(true), "{seen}");
+        let one = ends(&house, ["done", "unknown", "waiting"]);
+        assert_eq!(one["products"][2]["result"]["unsure"], json!(true), "{one}");
+    }
+    assert_eq!(
+        house.one("SELECT count(*) FROM erasures"),
+        "0",
+        "ACZも、操作IDを使っていない"
+    );
+    script(
+        &house.at("conf"),
+        "kbp",
+        &json!({ "redact --dry-run": some, "redact": erased(&[(ENTRY, 1)]) }),
+    );
+    go_on(&house, &op, KEY);
+    ends(&house, ["done"; 3]);
+    assert_nowhere(house.root.path());
+}
+
+/// ACZが消し終えて、そう書く前に落ちた。自分のDBに記録があるので、どの文字列で続けても、済んだと分かる
+#[test]
+fn acz_46_what_acz_erased_is_known_from_its_own_record() {
+    let none = told(&[], json!([]));
+    let fine = json!({ "redact --dry-run": none, "redact": erased(&[]) });
+    for word in [OTHER, KEY] {
+        let (house, _live) = talked(&fine, &fine);
+        let op = new_operation();
+        let args = [
+            "redact",
+            "--match",
+            "-",
+            "--as",
+            USER,
+            "--reason",
+            "鍵を貼った",
+            "--op",
+            &op,
+            "--json",
+        ];
+        let (code, out, err) = house.acz_with(&args, &[("ACZ_FOR", "human")], KEY);
+        assert_eq!(code, Some(0), "{out}{err}");
+        house.sql(&format!("INSERT INTO erasures_elsewhere (op_id, product, state, shown, reason, at, updated_at)
+            VALUES ('{op}', 'acz', 'unknown', 1, '鍵を貼った', '2030-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z')"));
+        let seen = go_on(&house, &op, word);
+        assert_eq!(seen["products"][2]["unsure"], Value::Null, "{seen}");
+        house.until(SIDES, "acz:done");
+        let one = house.get(ALL)["erasures"][0].clone();
+        let result = &one["products"][0]["result"];
+        assert_eq!(
+            (&result["count"], &result["unsure"]),
+            (&json!(1), &Value::Null),
+            "{one}"
+        );
+    }
+}
+
+/// 呼ぶかは、見直したときの件数で決める。同じ回で、前の製品を消して写しがなくなったものは、呼んで終わらせる。終わりまで探せて
+/// いなければ呼ぶが、答えにも何もなければ、終わったことにしない
+#[test]
+fn acz_46_what_went_away_with_its_source_is_finished() {
+    let busy = |place| json!({ "redact --dry-run": told(&[(place, 2)], json!([])), "redact": { "error": ["busy", "架空のわけ"] } });
+    let none = told(&[], json!([]));
+    let mut unread = none.clone();
+    unread["data"]["pending"] = json!(true);
+    for (looks, answer, state, unsure) in [
+        // 見直したときはあり、直前にはない
+        (
+            [told(&[(ENTRY, 2)], json!([])), none.clone()],
+            none.clone(),
+            "done",
+            Value::Null,
+        ),
+        (
+            [unread.clone(), unread.clone()],
+            none.clone(),
+            "unknown",
+            json!(true),
+        ),
+        // 違う文字列で使った操作IDと、消し終えた後にまた書かれたのを、区別できない
+        (
+            [
+                told(&[(ENTRY, 2)], json!([])),
+                told(&[(ENTRY, 2)], json!([])),
+            ],
+            json!({ "error": ["op_mismatch", "架空のわけ"] }),
+            "refused",
+            Value::Null,
+        ),
+    ] {
+        let (house, _live) = talked(&busy(DOC), &busy(ENTRY));
+        let op = begin(&house, json!([]), ["waiting", "waiting", "done"]);
+        script(
+            &house.at("conf"),
+            "wmh",
+            &json!({ "redact --dry-run": told(&[(DOC, 2)], json!([])), "redact": erased(&[(DOC, 2)]) }),
+        );
+        // 答えは、前の回も合わせて、呼ばれた順
+        let mut dry = vec![none.clone(); asked(&house, "kbp").len()];
+        dry.extend(looks);
+        script(
+            &house.at("conf"),
+            "kbp",
+            &json!({ "redact --dry-run": dry, "redact": answer }),
+        );
+        go_on(&house, &op, KEY);
+        let one = ends(&house, ["done", state, "done"]);
+        let result = &one["products"][1]["result"];
+        assert_eq!(result["unsure"], unsure, "{one}");
+        assert_eq!(erasing(&house, "kbp").len(), 2, "呼ぶ");
+        if state == "refused" {
+            assert!(
+                result["why"].as_str().unwrap().contains("新しい消去"),
+                "{one}"
+            );
+            assert_eq!(result["again"], Value::Null, "{one}");
+        }
+    }
+}
+
+/// 片付けが残っていた製品は、見つからなくても呼ぶ。最初の結果が返れば終わり、何も返らなければ、残っているままにする
+#[test]
+fn acz_46_a_pending_product_is_asked_even_when_nothing_is_found() {
+    let none = told(&[], json!([]));
+    let fine = json!({ "redact --dry-run": none, "redact": erased(&[]) });
+    let mut pending = erased(&[(ENTRY, 1)]);
+    pending["data"]["pending"] = json!(true);
+    for (answer, state) in [(erased(&[(ENTRY, 1)]), "done"), (none.clone(), "pending")] {
+        let first =
+            json!({ "redact --dry-run": told(&[(ENTRY, 1)], json!([])), "redact": pending });
+        let (house, _live) = talked(&fine, &first);
+        let op = begin(&house, json!([]), ["done", "pending", "done"]);
+        script(
+            &house.at("conf"),
+            "kbp",
+            &json!({ "redact --dry-run": none, "redact": answer }),
+        );
+        let seen = go_on(&house, &op, KEY);
+        assert_eq!(seen["products"][1]["unsure"], Value::Null, "{seen}");
+        let one = ends(&house, ["done", state, "done"]);
+        assert_eq!(
+            one["products"][1]["result"]["unsure"] == true,
+            state == "pending",
+            "{one}"
+        );
+        assert_eq!(erasing(&house, "kbp").len(), 2);
     }
 }
 
