@@ -129,16 +129,32 @@ fn acz_setup_goes_through_the_steps_and_goes_on_from_where_it_stopped() {
     });
     let kbp = json!({
         "actor list": items(json!([{ "ref": theirs, "actor_kind": "automation", "automation": true }])),
-        "actor automation": [{ "error": ["unavailable", "混んでいる"] }, items(json!([]))],
-        "sync WMH": items(json!([{ "name": "WMH", "result": "unchanged" }])),
+        "actor automation": [{ "error": ["unavailable", "混んでいる"] }, items(json!([
+            { "ref": theirs, "state": "active", "version": null, "rev": null, "made": true }]))],
+        "sync WMH": [items(json!([{ "name": "WMH", "result": "busy" }])),
+            items(json!([{ "name": "WMH", "result": "unchanged" }]))],
     });
     script(&house.at("conf"), "wmh", &wmh);
     script(&house.at("conf"), "kbp", &kbp);
     let out = done(&house, &[], "\n");
-    assert!(out.contains("KBPをつなぎ直した"), "{out}");
+    assert!(out.contains("検索に出るまで、もう少しかかる"), "{out}");
     let all = sent(&house, "kbp", "actor automation");
     assert_eq!(all.len(), 2, "{all:?}");
     assert_eq!(all[0]["argv"], all[1]["argv"]);
+
+    // 担当は直ったが、読み直しが残っている。もう一度実行すると、続ける
+    let mut wmh = wmh;
+    let found = wmh["actor list"]["data"]["items"].as_array_mut().unwrap();
+    found.push(
+        json!({ "ref": theirs, "title": "KBPの自動処理", "state": "active",
+        "actor_kind": "automation" }),
+    );
+    script(&house.at("conf"), "wmh", &wmh);
+    let out = done(&house, &[], "\n");
+    assert!(out.contains("読み直しを続けますか"), "{out}");
+    assert!(out.contains("KBPをつなぎ直した"), "{out}");
+    let out = done(&house, &[], "\n");
+    assert!(!out.contains("読み直し"), "{out}");
 }
 
 #[test]

@@ -375,18 +375,40 @@ fn acz_the_automation_actor_of_kbp_is_replaced() {
     wmh = json!({ "actor list": people(), show.clone(): admin(true) });
     script(&house.at("conf"), "wmh", &wmh);
 
-    for (code, status, words) in [
-        ("unsupported", 409, "KBPを新しくすれば直せる"),
-        ("invalid_input", 409, "使えない担当"),
-        ("invalid_input", 409, "`wmh actor list --as"),
-        ("not_found", 409, "使えない担当"),
-        ("not_permitted", 409, "有効な管理者と認めなかった"),
-        ("needs_person", 409, "架空のわけ"),
-        ("blocked", 409, "架空のわけ"),
+    // 読み直しが残っているかは、製品の様子と、全体の様子の両方に出る
+    let left = || {
+        let one = house.get("/api/v1/products")["products"][1]["unsearched"].clone();
+        assert_eq!(house.get("/api/v1/state")["kbp_unsearched"], one);
+        one.as_bool().unwrap()
+    };
+
+    // 断りの文は、本物の `kbp` のもの
+    let unusable = "渡された自動処理の担当では、WMHを読めない。活動中の、自動処理の担当を渡す";
+    for (code, why, words) in [
+        ("unsupported", "知らない操作", "KBPを新しくすれば直せる"),
+        ("invalid_input", unusable, "使えない担当"),
+        ("invalid_input", unusable, "`wmh actor list --as"),
+        ("not_found", "その担当はいない", "使えない担当"),
+        (
+            "not_permitted",
+            "WMHの今の管理者だけができる",
+            "有効な管理者と認めなかった",
+        ),
+        (
+            "needs_person",
+            "人が本人として行うときだけできる",
+            "本人として",
+        ),
+        (
+            "blocked",
+            "WMHにつないでいないので、付け替える自動処理の担当がない",
+            "WMHにつないでいない",
+        ),
     ] {
-        kbp["actor automation"] = json!({ "error": [code, "架空のわけ"] });
+        kbp["actor automation"] = json!({ "error": [code, why] });
         script(&house.at("conf"), "kbp", &kbp);
-        told_by(&replace(USER, &new_operation()), status, words);
+        told_by(&replace(USER, &new_operation()), 409, words);
+        assert!(!left(), "断られたのに、読み直しが残っていると言う：{code}");
     }
 
     // 断られた付け替えの後には、読み直さない
@@ -399,6 +421,8 @@ fn acz_the_automation_actor_of_kbp_is_replaced() {
     let op = new_operation();
     let before = added();
     told_by(&replace(USER, &op), 503, "返事を読めない");
+    // 行われたかは分からないので、押し直せるように覚えておく
+    assert!(left());
     assert_eq!(added(), before + 1);
     let made = format!("wmh:actor/{op}");
     let mut all = people();
@@ -420,7 +444,8 @@ fn acz_the_automation_actor_of_kbp_is_replaced() {
     );
     assert_eq!(called()[first..], [want.clone(), want]);
     // 付け替えた後、WMHの報告と文書を読み直す
-    assert!(told.get("unsearched").is_none(), "{told}");
+    assert_eq!(told["unsearched"], json!(false), "{told}");
+    assert!(!left());
     let index = format!("sync WMH --as {USER} --for human --space main --json");
     assert_eq!(sent(&house, "kbp", "sync WMH"), [index]);
 
@@ -438,18 +463,45 @@ fn acz_the_automation_actor_of_kbp_is_replaced() {
     kbp["sync WMH"] = read("busy");
     script(&house.at("conf"), "kbp", &kbp);
     let told = ok(replace(USER, &again));
-    let left = told["unsearched"].as_str().unwrap_or_default();
-    assert!(left.contains("`kbp sync WMH`"), "{told}");
+    assert_eq!(told["unsearched"], json!(true), "{told}");
+    assert!(left());
     assert_eq!(
         told["automation"],
         json!(format!("wmh:actor/{again}")),
         "{told}"
     );
     assert_eq!(added(), before + 2);
-    kbp["sync WMH"] = json!({ "error": ["unavailable", "混んでいる"] });
+    // 断られた付け替えは、残っている読み直しを消さない
+    kbp["actor automation"] = json!({ "error": ["not_permitted", "WMHの今の管理者だけができる"] });
+    script(&house.at("conf"), "kbp", &kbp);
+    told_by(
+        &replace(USER, &new_operation()),
+        409,
+        "有効な管理者と認めなかった",
+    );
+    assert!(left());
+
+    // 今と同じ担当を渡すと、KBPは読み直しだけをして、`made` が偽で返す。`stale_source` が付いても、失敗ではない
+    kbp["actor automation"] = json!({ "data": { "items": [{ "ref": made, "state": "active",
+        "version": null, "rev": null, "made": false }] },
+        "warnings": [{ "code": "stale_source", "message": "架空の知らせ" }] });
+    // 読み直せない間と、時間が足りずに読み残した間は、残っている
+    for sync in [
+        json!({ "error": ["unavailable", "混んでいる"] }),
+        json!({ "data": { "items": [{ "name": "WMH", "result": "read" }] },
+            "warnings": [{ "code": "index_stale", "message": "架空の知らせ", "next": ["sync"] }] }),
+    ] {
+        kbp["sync WMH"] = sync;
+        script(&house.at("conf"), "kbp", &kbp);
+        let told = ok(replace(USER, &new_operation()));
+        assert_eq!(told["unsearched"], json!(true), "{told}");
+        assert!(left());
+    }
+    kbp["sync WMH"] = read("unchanged");
     script(&house.at("conf"), "kbp", &kbp);
     let told = ok(replace(USER, &new_operation()));
-    assert!(told["unsearched"].is_string(), "{told}");
+    assert_eq!(told["unsearched"], json!(false), "{told}");
+    assert!(!left());
 }
 
 /// 自動処理の担当がWMHにいなければ、`products` が知らせる。ACZの分は `wmh`、KBPがWMHを読む分は `kbp`

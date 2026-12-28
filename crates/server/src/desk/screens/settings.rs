@@ -38,6 +38,8 @@ struct State {
     erased: Erasures,
     /// つないでいる、ほかの製品
     connected: Connected,
+    /// KBPの、WMHの報告と文書の読み直しが残っている
+    kbp_unsearched: bool,
     /// 会話を作るときに選べる名前。CLIが入っているかは、確かめていない
     providers: [&'static str; 3],
     /// `normal`、`crashed_twice`、`restored`。後の二つでは、全部の会話が、利用者の確かめを待つ
@@ -79,6 +81,7 @@ struct Hidden {
 async fn state(screen: Screen) -> Result<Json<State>, Refused> {
     let work = move || {
         let desk = &screen.desk;
+        let unsearched = desk.read(|reader| reader.kbp_unsearched())?;
         let (mode, auto_resume, pass_names, generation, erased) = desk.read(|reader| {
             let mode = reader.approval_mode()?;
             let generation = reader.generation()?;
@@ -99,6 +102,7 @@ async fn state(screen: Screen) -> Result<Json<State>, Refused> {
                 wmh: desk.is_connected("wmh"),
                 kbp: desk.is_connected("kbp"),
             },
+            kbp_unsearched: unsearched && desk.is_connected("kbp"),
             providers: PROVIDERS,
             started: match desk.started {
                 RestartKind::Normal => "normal",

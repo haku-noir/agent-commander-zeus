@@ -84,6 +84,8 @@ struct Row {
     /// つないでいるのに、この製品のWMHを読む自動処理の担当が、WMHで活動中でない（WMHを、担当ができる前の控えに
     /// 戻した後など）。確かめられなければ `false`
     automation_lost: bool,
+    /// KBPの担当を付け替えた後の、WMHの報告と文書の読み直しが残っている。もう一度付け替えると、続きを読む
+    unsearched: bool,
 }
 
 /// 担当の一行。
@@ -163,6 +165,7 @@ fn row(desk: &Desk, peers: &Peers, product: Product) -> Row {
         why,
         data,
         automation_lost: false,
+        unsearched: false,
     }
 }
 
@@ -200,6 +203,7 @@ async fn products(screen: Screen) -> Result<Json<Products>, Refused> {
             desk.read_apart(|reader| reader.user_actor())?,
         );
         let kbp_user = desk.read(|reader| reader.kbp_user())?;
+        let unsearched = desk.read(|reader| reader.kbp_unsearched())?;
         // 応答のない一つが、もう一つを待たせない
         let products = std::thread::scope(|all| {
             let rows = Product::ALL.map(|one| all.spawn(move || row(desk, peers, one)));
@@ -208,6 +212,7 @@ async fn products(screen: Screen) -> Result<Json<Products>, Refused> {
         let mut products = products.into_iter().collect::<Result<Vec<_>, _>>()?;
         if let [wmh, kbp] = &mut products[..] {
             find_lost(peers, wmh, kbp, automation_actor.as_deref());
+            kbp.unsearched = kbp.linked && unsearched;
         }
         Ok(Json(Products {
             products,
@@ -646,14 +651,13 @@ struct Replace {
 struct Replaced {
     /// KBPがWMHを読むときに使う、新しい担当
     automation: String,
-    /// 付け替えたが、WMHの報告と文書を読み直せなかったときの、残ったことと、することの文
-    #[serde(skip_serializing_if = "Option::is_none")]
-    unsearched: Option<String>,
+    /// 付け替えたが、WMHの報告と文書の読み直しが残っている
+    unsearched: bool,
 }
 
-/// WMHの報告と文書を、KBPの索引に読み直す。控えに戻したWMHは世代が変わるので、読み直すまで検索に出ない。付け替えは
-/// 済んでいるので、読み直せなくても断らない
-fn index_wmh(peers: &Peers, user: &str) -> Option<String> {
+/// WMHの報告と文書を、KBPの索引に読み直して、終わったかを返す。控えに戻したWMHは世代が変わるので、読み直すまで検索に
+/// 出ない。付け替えは済んでいるので、読み直せなくても断らない
+fn index_wmh(peers: &Peers, user: &str) -> bool {
     let words = ["sync", "WMH"];
     let call = Call {
         words: &words,
@@ -663,13 +667,19 @@ fn index_wmh(peers: &Peers, user: &str) -> Option<String> {
         input: None,
         until: Instant::now() + LONG,
     };
-    let done = peers.call_long(Product::Kbp, call);
-    let read = done.is_ok_and(|done| {
+    peers.call_long(Product::Kbp, call).is_ok_and(|done| {
         let result = done.data["items"][0]["result"].as_str();
-        matches!(result, Some("read" | "unchanged"))
-    });
-    let say = "付け替えた。ただし、WMHの報告と文書は読み直せなかったので、検索に出ないことがある。端末で `kbp sync WMH` を実行すると出る";
-    (!read).then(|| say.to_owned())
+        // 時間が足りないと、読めた分までで返り、知らせが付く
+        let told = done.warnings.as_array().into_iter().flatten();
+        let mut codes = told.filter_map(|one| one["code"].as_str());
+        let left = [
+            "index_stale",
+            "stale_source",
+            "product_mismatch",
+            "collection_unreadable",
+        ];
+        matches!(result, Some("read" | "unchanged")) && !codes.any(|code| left.contains(&code))
+    })
 }
 
 /// KBPがWMHを読むときに使う担当を、付け替える。WMHを、担当ができる前の控えに戻すと、要る。
@@ -716,11 +726,19 @@ async fn replace(
             input: None,
             until: Instant::now() + LONG,
         };
+        // 返事が届かなくても、押し直せるように、呼ぶ前に、読み直しが残っていると覚える
+        let before = desk.read(|reader| reader.kbp_unsearched())?;
+        desk.save(|writer| writer.set_kbp_unsearched(true))?;
         // KBPは、返事の前にWMHを読み直すので、長くかかり得る
-        peers
-            .call_long(product, call)
-            .map_err(|why| not_replaced(why, &user))?;
-        let unsearched = index_wmh(peers, &user);
+        let done = peers.call_long(product, call);
+        if !matches!(done, Ok(_) | Err(Failed::Unknown(_))) {
+            // 何も行われていない
+            desk.save(|writer| writer.set_kbp_unsearched(before))?;
+        }
+        desk.changes.tell(Change::Settings);
+        done.map_err(|why| not_replaced(why, &user))?;
+        let unsearched = !index_wmh(peers, &user);
+        desk.save(|writer| writer.set_kbp_unsearched(unsearched))?;
         desk.feeds.wake();
         desk.changes.tell(Change::Settings);
         Ok(Json(Replaced {

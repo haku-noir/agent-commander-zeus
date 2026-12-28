@@ -41,6 +41,8 @@ pub(super) const LINKED: &str = "linked_products";
 pub(super) const KBP_USER: &str = "kbp_user";
 /// KBPだけで使うときの、ACZ自身の自動処理の名前。`automation_actor` は、WMHの担当なので、分けて持つ
 pub(super) const KBP_AUTOMATION: &str = "kbp_automation";
+/// KBPの担当を付け替えた後の、WMHの報告と文書の読み直しが残っているか
+pub(super) const KBP_UNSEARCHED: &str = "kbp_unsearched";
 /// 担当の名前の、約束の上限（文字）
 pub const ACTOR_NAME: usize = 120;
 /// 断られたわけの文を残す長さ（文字）
@@ -700,6 +702,12 @@ impl Reader {
     /// 利用者がつないだ製品の名前（`wmh`、`kbp`）
     pub fn linked_products(&self) -> Result<Vec<String>, TurnError> {
         linked(&self.conn)
+    }
+
+    /// KBPの担当を付け替えた後の、WMHの報告と文書の読み直しが残っているか
+    pub fn kbp_unsearched(&self) -> Result<bool, TurnError> {
+        let value = screen::setting(&self.conn, KBP_UNSEARCHED)?;
+        Ok(value.is_some_and(|value| value == "true"))
     }
 
     /// KBPだけで使うときの、利用者の名前

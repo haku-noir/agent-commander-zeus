@@ -361,7 +361,14 @@ fn a_lost_automation_is_told_with_the_way_to_fix_it() {
     edge.see("利用者に選び直してから");
     assert_eq!(sent(&house, "kbp", "actor automation").len(), asked);
     wmh[format!("show {USER}")] = admin(true);
-    kbp["actor automation"] = inbox(&[json!({ "ref": "wmh:actor/1", "state": "active" })]);
+    let done = |made: bool| {
+        inbox(&[
+            json!({ "ref": "wmh:actor/00000000000000000000000009", "state": "active",
+            "version": null, "rev": null, "made": made }),
+        ])
+    };
+    kbp["actor automation"] = done(true);
+    kbp["sync WMH"] = inbox(&[json!({ "name": "WMH", "result": "read" })]);
     set(&house, &wmh, &kbp);
     edge.press("KBPをつなぎ直す");
     let end = Instant::now() + LIMIT;
@@ -381,7 +388,7 @@ fn a_lost_automation_is_told_with_the_way_to_fix_it() {
     let added = sent(&house, "wmh", "actor add");
     assert_eq!(added.len(), before + 1, "{added:?}");
     assert_eq!(added[0].1["kind"], "automation", "{added:?}");
-    // 付け替えた後にWMHの報告と文書を読み直せなければ、残ったことと、することを出し続ける
+    // 付け替えた後にWMHの報告と文書を読み直せなければ、つなぎ直せたことと、もう一度押せば続けられることを出し続ける
     kbp["sync WMH"] = inbox(&[json!({ "name": "WMH", "result": "busy" })]);
     let mut all = people.as_array().unwrap().clone();
     all.push(
@@ -391,7 +398,20 @@ fn a_lost_automation_is_told_with_the_way_to_fix_it() {
     wmh["actor list"] = inbox(&all);
     set(&house, &wmh, &kbp);
     edge.press("KBPをつなぎ直す");
-    edge.see("端末で `kbp sync WMH` を実行すると出る");
+    edge.see("KBPはつなぎ直せました");
+    edge.see("検索に出るまで、もう少しかかります");
+    // KBPの一覧が読めるようになっても、「あなたの番」に残る
+    kbp["changes"] = data(json!({ "position": "kbpg:1", "items": [] }));
+    set(&house, &wmh, &kbp);
+    edge.press("あなたの番");
+    edge.see("KBPで、決めることはありません。");
+    edge.see("KBPはつなぎ直せました");
+    // もう一度押すと、続きを読む。付け替え先は今と同じなので、`made` は偽
+    kbp["actor automation"] = done(false);
+    kbp["sync WMH"] = inbox(&[json!({ "name": "WMH", "result": "unchanged" })]);
+    set(&house, &wmh, &kbp);
+    edge.press("KBPをつなぎ直す");
+    edge.miss("KBPはつなぎ直せました");
     assert_eq!(edge.wrong, Vec::<String>::new());
 }
 

@@ -26,7 +26,7 @@ export function Outside({ held }: { held: boolean }) {
 }
 
 function Turns({ product, inbox, held }: { product: Product; inbox: Inbox; held: boolean }) {
-  const { decided } = useView();
+  const { decided, server } = useView();
   /** 開いている欄。一覧から消えても、閉じるまで残す */
   const [opened, setOpened] = useState<Record<string, Turn>>({});
   const read = inbox[product];
@@ -51,18 +51,15 @@ function Turns({ product, inbox, held }: { product: Product; inbox: Inbox; held:
         <Missing key={one.op} decision={one} onHandle={() => setHandled((all) => [...all, one.op])} onClose={() => setHandled((all) => all.filter((op) => op !== one.op))} />
       ))}
       {read?.state === "read" && !items.length && !lost.length && <p className="muted">{name}で、決めることはありません。</p>}
-      {read?.state === "unavailable" && (
-        <>
-          <p className="warn">{name}を取得できない：{read.why}　<button onClick={() => reread.inbox()}>もう一度読む</button></p>
-          <Cause name={product} after={reread.inbox} />
-          {read.last && (
-            <div className="card old">
-              <p className="muted">{time(read.last.at)}に読めた一覧。古いので、ここからは判断できない。</p>
-              <ul>{read.last.items.map((turn) => <li key={turnKey(turn)}>{turnWords(turn.kind)}：{visible(turn.title)}</li>)}</ul>
-              {!read.last.items.length && <p className="muted">その時は、なかった。</p>}
-            </div>
-          )}
-        </>
+      {read?.state === "unavailable" && <p className="warn">{name}を取得できない：{read.why}　<button onClick={() => reread.inbox()}>もう一度読む</button></p>}
+      {/* 読み直しが残っていれば、一覧が読めても、続きを行う所を出す */}
+      {(read?.state === "unavailable" || (product === "kbp" && server?.kbp_unsearched)) && <Cause name={product} after={reread.inbox} />}
+      {read?.state === "unavailable" && read.last && (
+        <div className="card old">
+          <p className="muted">{time(read.last.at)}に読めた一覧。古いので、ここからは判断できない。</p>
+          <ul>{read.last.items.map((turn) => <li key={turnKey(turn)}>{turnWords(turn.kind)}：{visible(turn.title)}</li>)}</ul>
+          {!read.last.items.length && <p className="muted">その時は、なかった。</p>}
+        </div>
       )}
       <Lingering held={held} of={rows}>
         {(turn, gone) => {

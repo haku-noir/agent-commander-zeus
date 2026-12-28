@@ -493,6 +493,9 @@ impl Flow<'_> {
                 "  KBPがWMHを読むときに使う、自動処理の担当がWMHにいないので、KBPの判断を読めない（WMHを、担当ができる前の控えに戻すと起きる）"
             );
             self.replace(&found, user.as_deref())?;
+        } else if kbp["unsearched"] == true {
+            println!("  WMHの報告と文書の読み直しが残っているので、KBPの検索に出ないものがある");
+            self.replace(&found, user.as_deref())?;
         }
         if kbp["linked"] == true {
             // KBPだけで使っていた名前が、まだWMHの担当につながっていない
@@ -546,15 +549,19 @@ impl Flow<'_> {
             println!("  先にWMHをつなぐ");
             return Ok(());
         };
-        if !self.confirm("  つなぎ直して、担当を付け替えますか", true) {
+        let question = match product(found, "kbp")["automation_lost"] == true {
+            true => "  つなぎ直して、担当を付け替えますか",
+            false => "  もう一度つなぎ直して、読み直しを続けますか",
+        };
+        if !self.confirm(question, true) {
             return Ok(());
         }
         let body = json!({ "user_actor": user });
         match self.server.resend("/products/kbp/automation", body) {
-            Ok(told) => match told["unsearched"].as_str() {
-                Some(left) => println!("  {left}"),
-                None => println!("  KBPをつなぎ直した"),
-            },
+            Ok(told) if told["unsearched"] == true => println!(
+                "  KBPはつなぎ直せた。WMHの報告と文書が検索に出るまで、もう少しかかる。`acz setup` をもう一度実行すると、続ける"
+            ),
+            Ok(_) => println!("  KBPをつなぎ直した"),
             Err(Failed::Said(said)) => {
                 println!("  付け替えられなかった：{}", said.message);
                 if said.needs.iter().any(|one| one == "user_actor") {

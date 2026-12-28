@@ -89,7 +89,7 @@ export interface Server {
   version: string; generation: string;
   /** 消した回数。`words` は、利用者が文字列を消した回数。`places` は、会話を消したときなども */
   erased: { words: number; places: number };
-  connected: { wmh: boolean; kbp: boolean }; providers: string[]; started: string; approval_mode: string; auto_resume: boolean; pass_names: string[];
+  connected: { wmh: boolean; kbp: boolean }; kbp_unsearched: boolean; providers: string[]; started: string; approval_mode: string; auto_resume: boolean; pass_names: string[];
   /** Tailscaleの口の、ブラウザから見た場所。開いていなければ `null` */
   remote: string | null;
   push: { broker: boolean; hook: boolean; grant_seconds: number }; withheld: { name: string; why: string }[];

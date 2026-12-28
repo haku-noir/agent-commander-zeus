@@ -25,8 +25,8 @@ const relinkWmh = async (found: Found) => {
   await rejoined(found);
 };
 
-/** 自動処理の担当がWMHにいないときの、わけと直し方。直した後に残ることがあれば、その文を返す */
-const LOST: Record<Product["name"], { why: string; relink: (found: Found) => Promise<string | void> }> = {
+/** 自動処理の担当がWMHにいないときの、わけと直し方 */
+const LOST: Record<Product["name"], { why: string; relink: (found: Found) => Promise<unknown> }> = {
   wmh: {
     why: "WMHに、ACZの自動処理の担当がいません（WMHを、担当ができる前の控えに戻すと起きます）。このため、WMHの判断を読めません。つなぎ直すと、担当を作り直します。",
     relink: relinkWmh,
@@ -36,16 +36,17 @@ const LOST: Record<Product["name"], { why: string; relink: (found: Found) => Pro
     // KBPは新しい担当を名乗ってWMHに尋ねるので、WMHの側も失われていれば、先につなぎ直す
     relink: async (found) => {
       if (found.products.some((one) => one.name === "wmh" && one.automation_lost)) await relinkWmh(found);
-      const told = await change<{ unsearched?: string }>("POST", "/api/v1/products/kbp/automation", { user_actor: found.user_actor });
-      return told.unsearched;
+      await change("POST", "/api/v1/products/kbp/automation", { user_actor: found.user_actor });
     },
   },
 };
 
+/** 付け替えは済んだが、読み直しが残っているとき */
+const UNSEARCHED = "KBPはつなぎ直せました。WMHの報告と文書がKBPの検索に出るまで、もう少しかかります。もう一度押すと、読み直しを続けます。";
+
 /** つないでいるのに使えない製品の、何が足りないかと直し方。設定と「あなたの番」で、同じものを出す */
 function Broken({ found, name, done }: { found: Found; name: Product["name"]; done: () => Promise<unknown> }) {
   const product = found.products.find((one) => one.name === name);
-  const [left, setLeft] = useState<string>();
   if (!product?.linked) return null;
   if (productState(product) === "absent") return (
     <>
@@ -53,12 +54,12 @@ function Broken({ found, name, done }: { found: Found; name: Product["name"]; do
       <p className="muted">入れてある場所が違うときは、<code>acz.toml</code> の <code>[programs]</code> の <code>{name}</code> に実行ファイルの場所を書いて、ACZを始め直してください。使わないなら、設定の「WMHとKBP」の「外す…」で外せます。</p>
     </>
   );
-  if (!product.automation_lost) return left ? <p className="warn">{left}</p> : null;
+  if (!product.automation_lost && !product.unsearched) return null;
   const { why, relink } = LOST[name];
   return (
     <>
-      <p className="warn">{why}</p>
-      <Button label={`${SHOWN[name]}をつなぎ直す`} done={done} work={async () => setLeft((await relink(found)) || undefined)} />
+      <p className="warn">{product.automation_lost ? why : UNSEARCHED}</p>
+      <Button label={`${SHOWN[name]}をつなぎ直す`} done={done} work={() => relink(found)} />
     </>
   );
 }

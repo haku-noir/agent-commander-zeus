@@ -2604,8 +2604,19 @@ fn a_relinked_kbp_hears_what_the_restored_wmh_tightens() {
         drop(live);
         return;
     }
-    assert!(told.body["unsearched"].is_null(), "{told:?}");
+    assert_eq!(told.body["unsearched"], false, "{told:?}");
     assert_eq!(lost(), [json!(false), json!(false)]);
+    // つなぎ直した直後に、KBPの検索にWMHの文書が出る
+    assert!(shown_to("codex") && shown_to("claude"));
+    // 今と同じ担当で、もう一度つなぎ直しても通る（読み直しを続けるときに使う）
+    let body = json!({ "operation": new_operation(), "user_actor": admin });
+    let told = house.change("POST", "/api/v1/products/kbp/automation", &body);
+    assert_eq!(
+        (told.status, &told.body["unsearched"]),
+        (200, &json!(false)),
+        "{told:?}"
+    );
+    assert_eq!(house.get("/api/v1/state")["kbp_unsearched"], false);
     assert!(shown_to("codex") && shown_to("claude"));
 
     let close =

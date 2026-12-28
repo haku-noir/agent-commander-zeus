@@ -5,6 +5,8 @@ export interface Product {
   state: "fits" | "other" | "unknown"; version: string | null; why: string | null; data: "ready" | "missing" | "unknown";
   /** つないでいるのに、WMHを読む自動処理の担当がWMHにいない */
   automation_lost?: boolean;
+  /** KBPの担当を付け替えた後の、WMHの報告と文書の読み直しが残っている */
+  unsearched?: boolean;
 }
 
 export interface Found { products: Product[]; user_actor: string | null; automation_actor: string | null; kbp_user: string | null }

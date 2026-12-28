@@ -483,6 +483,11 @@ impl Writer {
         self.set(PASS_NAMES, &json!(names))
     }
 
+    /// KBPの、WMHの報告と文書の読み直しが残っているかを覚える
+    pub fn set_kbp_unsearched(&mut self, left: bool) -> Result<(), TurnError> {
+        self.set(actors::KBP_UNSEARCHED, &json!(left))
+    }
+
     fn set(&mut self, key: &str, value: &Value) -> Result<(), TurnError> {
         self.change(|tx| write_setting(tx, key, value))
     }
