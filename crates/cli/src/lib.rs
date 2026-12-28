@@ -12,6 +12,7 @@
 //! - `acz backup`、`export`：利用者が、控えを作り、戻し、書き出す（`backup`）。控えと書き出しの口も、同じ部品。
 //!   引数の読み方は `args`、返す形は `reply` に、一つずつ置く。
 //! - `peers`：WMHとKBPの実行ファイルを呼ぶ部品。サーバーも使う。
+//! - `everywhere`：3製品から、同じ文字列を消す。サーバーも使う。
 //! - `sets`：3製品の控えを、一つの組にする。
 //! - `git-remote-acz`：エージェントの `git push` を受けて、サーバーへ渡す（`push`）。
 
@@ -19,6 +20,7 @@ mod args;
 pub mod ask;
 pub mod asks;
 pub mod backup;
+pub mod everywhere;
 pub mod fault;
 pub mod letters;
 pub mod note;
