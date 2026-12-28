@@ -107,6 +107,17 @@ fn items(data: &Value) -> Value {
     all.map(one).collect()
 }
 
+/// 相手の注意のうち、画面が見せるもの。戻せなかったものと、直す操作
+fn warnings(all: &Value) -> Vec<Value> {
+    let all = all.as_array().into_iter().flatten();
+    let one = |one: &Value| {
+        let said = one["message"].as_str().unwrap_or_default();
+        let said: String = said.chars().take(500).collect();
+        json!({ "code": one["code"], "message": said, "ref": one["ref"], "next": one["next"] })
+    };
+    all.take(50).map(one).collect()
+}
+
 /// 変化を尋ねる。自動処理の担当として読む
 fn changes(
     peers: &Peers,
@@ -214,7 +225,10 @@ impl Calls {
             until: Instant::now() + LONG,
         };
         match self.peers.call(self.product, call) {
-            Ok(reply) => Ok(Decided::Done(items(&reply.data))),
+            Ok(reply) => Ok(Decided::Done {
+                items: items(&reply.data),
+                warnings: warnings(&reply.warnings),
+            }),
             Err(Failed::Refused { code, message }) if code == "conflict" => {
                 Ok(Decided::Conflict { code, message })
             }
@@ -227,6 +241,10 @@ impl Calls {
 
 impl Errand for Calls {
     type One = ToDecide;
+
+    fn troubled(&self) {
+        self.talks.changes.tell(Change::Decisions);
+    }
 
     fn waiting(&self) -> Vec<(Ulid, ToDecide)> {
         let all = self.reader.to_decide(self.product.name());
@@ -268,7 +286,7 @@ impl Errand for Calls {
             None | Some(Err(_)) => None,
             Some(Ok(Ok(_))) => {
                 self.talks.changes.tell(Change::Decisions);
-                if tell && !matches!(answer, Decided::Done(_)) {
+                if tell && !matches!(answer, Decided::Done { .. }) {
                     self.talks.changes.tell(Change::Notices);
                 }
                 Some(Ok(()))

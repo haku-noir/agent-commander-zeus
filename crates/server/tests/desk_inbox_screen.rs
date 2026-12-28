@@ -122,7 +122,6 @@ fn the_turns_of_wmh_and_kbp_are_read_and_decided_on_the_screen() {
     let mut house = house(&wmh(1), &kbp());
     let (_live, mut edge) = open(&mut house, web);
     edge.see("あなたの番 4");
-    edge.see("代理の記録の確認は、まだこの画面でできない");
     assert!(!edge.shown().contains("決めることはありません"));
 
     edge.press("架空の問い");
@@ -276,6 +275,17 @@ fn what_cannot_be_read_or_has_changed_is_not_decided() {
     edge.wait(
         r#"!document.querySelector("[aria-label='架空の作業'] .opened [aria-label='判断']")"#,
     );
+
+    // 画面への返事の後で競合と分かっても、読み直して、決め直せる。5回目の呼び出しは、返事を打ち切った後になる
+    let end = std::time::Instant::now() + acz_fake_provider::harness::LIMIT;
+    while sent(&house, "wmh", "task return").len() < 5 {
+        assert!(std::time::Instant::now() < end, "{}", edge.shown());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    changed["task return"] = refuse("conflict");
+    set(&house, &changed, &json!({ "inbox": refuse("busy") }));
+    edge.see("差し戻す：見た後に変わっていたので、行われなかった");
+    edge.wait(r#"document.querySelector("[aria-label='架空の作業'] .opened [aria-label='判断']")"#);
 
     // 読めて空のときだけ、「ない」と言う
     set(

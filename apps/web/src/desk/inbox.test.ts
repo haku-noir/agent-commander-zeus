@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  type Decision, EMPTY, type Inbox, type Turn, type Turns, actionsOf, changedSince, decisionWords, inputOf, latestFor, look, marks, nothingOutside, oldestTurns, reloaded, turnCount, turnKey, written,
+  type Decision, EMPTY, type Inbox, type Turn, type Turns, actionsOf, changedSince, decisionWords, heldBy, inputOf, latestFor, look, marks, nothingOutside, oldestTurns, reloaded, turnCount, turnKey, written,
 } from "./inbox.ts";
 
 const turn = (part: Partial<Turn> = {}): Turn => ({ kind: "task_review", ref: "wmh:task/A@1", rev: 3, title: "架空の作業", since: "2030-01-01T00:00:00.000Z", ...part });
@@ -33,7 +33,7 @@ test("古い順に並べる。代理の記録は、記録ごと", () => {
   assert.deepEqual(oldestTurns([a, b]), [b, a]);
   assert.equal(turnKey(a), "wmh:task/A");
   assert.equal(turnKey({ ...a, record: "R" }), "wmh:task/A R");
-  assert.deepEqual(actionsOf("proxy_review"), []);
+  assert.deepEqual(actionsOf("proxy_review"), ["review.confirm", "review.cancel"]);
   assert.deepEqual(actionsOf("question_answer"), ["question.answer"]);
 });
 
@@ -66,6 +66,11 @@ test("要るものが足りないと、送らない", () => {
   assert.deepEqual(choose({ choice: 2, text: "残り" }), { choice: 2 });
   assert.deepEqual(choose({ choice: "text", text: "こう" }), { text: "こう" });
   assert.deepEqual(inputOf("goal.achieve", EMPTY, turn(), null), {});
+  // 代理の記録は、記録の番号で指す。取り消すには、わけが要る
+  const proxy = turn({ kind: "proxy_review", record: "R" });
+  assert.deepEqual(inputOf("review.confirm", EMPTY, proxy, null), { record: "R" });
+  assert.equal(inputOf("review.cancel", EMPTY, proxy, null), null);
+  assert.deepEqual(inputOf("review.cancel", form({ reason: "まだ" }), proxy, null), { record: "R", reason: "まだ" });
   // 受入は、見せた報告を指す。古い版の報告は、今の条件も満たすと示すまで送らない
   assert.equal(inputOf("task.accept", EMPTY, turn(), null), null);
   assert.deepEqual(inputOf("task.accept", EMPTY, turn(), "wmh:report/R"), { report: "wmh:report/R" });
@@ -91,10 +96,23 @@ test("読み直した後は、選び直す。書いた文は残る", () => {
   assert.equal(written({ ...EMPTY, choice: 2, note: "  " }), false);
 });
 
+test("終わっていない判断は、同じ対象を止める。結果待ちと、控えから戻ったものは、言い分ける", () => {
+  const lost = decision({ ref: "wmh:task/A@1", state: "missing" });
+  assert.equal(heldBy([lost], "wmh:task/B@1"), null);
+  assert.match(heldBy([lost], "wmh:task/A@2")!, /控えから戻った/);
+  assert.match(heldBy([lost, decision({ ref: "wmh:task/A", state: "pending" })], "wmh:task/A@1")!, /結果がまだ分からない/);
+});
+
 test("対象ごとの、最後の判断", () => {
   const all = [decision({ ref: "wmh:task/A", state: "conflict" }), decision({ ref: "wmh:task/A" })];
   assert.equal(latestFor(all, "wmh:task/A@1")?.state, "conflict");
   assert.equal(latestFor(all, "wmh:task/B@1"), null);
+  // 代理の記録を確かめた結果は、その記録の行にだけ出す
+  const reviewed = [decision({ what: "review.confirm", record: "R" })];
+  assert.equal(latestFor(reviewed, "wmh:task/A@1"), null);
+  assert.equal(latestFor(reviewed, "wmh:task/A@1", "S"), null);
+  assert.equal(latestFor(reviewed, "wmh:task/A@1", "R")?.what, "review.confirm");
+  assert.match(decisionWords(reviewed[0]), /^代理の記録を認める：行われた$/);
   assert.match(decisionWords(decision({ state: "refused", message: "権利がない" })), /差し戻す：断られた（権利がない）/);
   assert.match(decisionWords(decision({ state: "pending", trouble: "返事がない" })), /まだ分からない.*返事がない/);
   assert.match(decisionWords(decision({ state: "pending" })), /結果を待っている/);
