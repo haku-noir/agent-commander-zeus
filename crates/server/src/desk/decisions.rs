@@ -242,7 +242,7 @@ impl Calls {
 impl Errand for Calls {
     type One = ToDecide;
 
-    fn troubled(&self) {
+    fn troubled(&self, _: Ulid) {
         self.talks.changes.tell(Change::Decisions);
     }
 

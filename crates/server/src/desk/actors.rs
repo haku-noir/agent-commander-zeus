@@ -104,6 +104,12 @@ struct Calls {
 impl Errand for Calls {
     type One = Registration;
 
+    fn troubled(&self, op: Ulid) {
+        if let Ok(Some(who)) = self.reader.registering_talk(op) {
+            self.talks.changes.thread(who);
+        }
+    }
+
     fn waiting(&self) -> Vec<(Ulid, Registration)> {
         let all = self.reader.registrations().unwrap_or_default();
         all.into_iter().map(|one| (one.op, one)).collect()

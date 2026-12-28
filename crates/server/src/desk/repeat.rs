@@ -25,7 +25,7 @@ pub(super) trait Errand: Send + 'static {
     fn call(&mut self, op: Ulid, one: &Self::One) -> Option<Result<(), String>>;
 
     /// あるものの、分からないわけが変わった。画面への返事の後に分かることがあるので、知らせたい係が使う
-    fn troubled(&self) {}
+    fn troubled(&self, _op: Ulid) {}
 }
 
 type Troubles = Arc<Mutex<HashMap<Ulid, String>>>;
@@ -88,7 +88,7 @@ fn run<E: Errand>(mut errand: E, waking: &Receiver<()>, troubles: &Troubles) {
                 Some(Err(why)) => {
                     let before = locked(troubles).insert(*op, why.clone());
                     if before.as_ref() != Some(&why) {
-                        errand.troubled();
+                        errand.troubled(*op);
                     }
                     let count = tries.get(op).map_or(0, |(count, _)| *count);
                     let wait = FIRST.saturating_mul(1 << count.min(6)).min(LONGEST);
@@ -124,7 +124,7 @@ mod tests {
             Some(Err(why.into()))
         }
 
-        fn troubled(&self) {
+        fn troubled(&self, _: Ulid) {
             self.2.set(self.2.get() + 1);
             self.1.send(self.2.get()).unwrap();
         }
