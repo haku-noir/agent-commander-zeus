@@ -160,7 +160,7 @@ function noticeSaid(kind: string, body: unknown): string | null {
     case "values_unconfirmed":
       return `${PRODUCT(text("product"))}の${of.count ?? ""}件は、なくなっているか扱えない。${text("oldest") ? `${time(text("oldest")!)}から後の、` : ""}控えの前に確かめた値を使う。`;
     case "values_late":
-      return `${PRODUCT(text("product"))}${typeof of.count === "number" ? `の${of.count}件` : ""}。${text("checked_at") ? `最後に読み終えたのは${time(text("checked_at")!)}。` : "まだ一度も読み終えていない。"}その時の値で送った。送れなくなったものが、渡ったかもしれない。続けて読んでいる。`;
+      return `${PRODUCT(text("product"))}の${typeof of.count === "number" ? `${of.count}件を、まだ確かめ直せていない。` : "分を、まだ確かめ直せていない（残りの数は分からない）。"}${text("checked_at") ? `最後に読み終えたのは${time(text("checked_at")!)}。` : "まだ一度も読み終えていない。"}その時の値で送った。送れなくなったものが、渡ったかもしれない。読み終えるまで、自動で読み直し続ける。相手がいつ答えるかは分からない。`;
     case "source_redacted":
       return `${text("ref") ?? ""}。渡したか開いた応答が${of.count ?? ""}件ある。題と、届けた知らせの文は消した。発言の中の写しは、秘密の消去で消す。`;
     case "source_lost":

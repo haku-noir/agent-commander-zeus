@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use acz_rules::{Stopper, ThreadId};
 use acz_store::{
     EraseError, EraseRehearsal, EraseSeen, Heir, Notice, Once, Operation, Reaching, TurnError,
-    Unsettled, talk_traces,
+    Unsettled, UsedPlace, talk_traces,
 };
 use axum::Router;
 use axum::extract::Path;
@@ -71,6 +71,8 @@ struct Shown {
     sent: Vec<Reaching>,
     /// 写しか続きの残る会話
     heirs: Vec<Heir>,
+    /// 会話が使った作業場所。ファイルは残る
+    places: Vec<UsedPlace>,
     /// WMHとKBPに書いたもの。形は `…/wrote` と同じ
     wrote: Vec<Value>,
     unsettled: Vec<Unsettled>,
@@ -100,8 +102,11 @@ async fn show(screen: Screen, Path(thread): Path<String>) -> Result<Json<Shown>,
         // 先に読む。後に読むと、読む間に増えたものを、見せずに見たことにする
         let seen = desk.read(|reader| reader.erase_seen(who))?;
         let all = all_wrote(desk, who, None)?;
-        let left = desk.read(|reader| Ok((reader.leaving(who)?, reader.heirs(who)?)))?;
-        let (left, heirs) = left;
+        let left = desk.read(|reader| {
+            let places = reader.used_places(who)?;
+            Ok((reader.leaving(who)?, reader.heirs(who)?, places))
+        })?;
+        let (left, heirs, places) = left;
         let id = number(&thread, "会話")?;
         let traces = talk_traces(&desk.here.data, id).map_err(TurnError::from)?;
         let traces = traces.ok_or_else(|| Refused::not_found("その会話はない"))?;
@@ -122,6 +127,7 @@ async fn show(screen: Screen, Path(thread): Path<String>) -> Result<Json<Shown>,
             background: background_words(kept),
             sent: traces.sent,
             heirs,
+            places,
             wrote: all,
             unsettled: traces.unsettled,
             backups: traces

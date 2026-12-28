@@ -510,6 +510,22 @@ fn an_actor_is_retired_when_its_talk_is_archived() {
         assert_eq!(house.one("SELECT count(archived_at) FROM threads"), "1");
         let notices = "SELECT count(*) FROM notifications WHERE kind = 'decision_not_made' AND body ->> 'what' = 'actor.retire'";
         assert_eq!(house.one(notices), told);
+        if told != "0" {
+            continue;
+        }
+        // 終わりにした担当は選べない。WMHで活動中に戻せば、また選べる
+        let workspace = house.one("SELECT workspace_id FROM threads LIMIT 1");
+        for (state, free, status) in [("retired", 0, 409), ("active", 1, 200)] {
+            let listed =
+                json!([{ "ref": LEAD, "title": "架空", "state": state, "actor_kind": "agent" }]);
+            let list = data(json!({ "items": listed }));
+            set(&house, &json!({ "actor list": list }), &json!({}));
+            let shown = house.get("/api/v1/actors")["actors"].clone();
+            assert_eq!(shown.as_array().unwrap().len(), free, "{state} {shown}");
+            let new = json!({ "operation": new_operation(), "workspace": workspace, "provider": "claude", "actor": LEAD });
+            let made = house.change("POST", "/api/v1/threads", &new);
+            assert_eq!(made.status, status, "{state} {made:?}");
+        }
     }
 }
 

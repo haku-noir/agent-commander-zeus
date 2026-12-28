@@ -28,12 +28,12 @@ const ROWS: &str = "SELECT group_concat(name || ':' || ifnull(making, 'ok'), ' '
 
 /// 口だけを動かす。CLIは開かない。
 struct Stage {
-    house: House,
+    // 口を動かすものから捨てる。`house` が持つフォルダは、DBを開いている `desk` より後
+    _runtime: tokio::runtime::Runtime,
     desk: Arc<Desk>,
+    house: House,
     port: u32,
     keys: Vec<String>,
-    // 最後に捨てる
-    _runtime: tokio::runtime::Runtime,
 }
 
 fn root_of(house: &House) -> String {

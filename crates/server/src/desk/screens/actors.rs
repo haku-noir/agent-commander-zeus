@@ -10,7 +10,7 @@ use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::products::name_actors;
+use super::products::{choosing, name_actors, revived};
 use super::{Done, number, provider, short};
 use crate::desk::Desk;
 use crate::desk::actors::wish;
@@ -91,9 +91,10 @@ async fn free(screen: Screen, Params(which): Params<Which>) -> Result<Json<Free>
         if !screen.desk.is_connected("wmh") {
             return Err(Refused::from(acz_store::ActorRefusal::NotConnected));
         }
+        let revived = revived(&screen.desk);
         let read = |reader: &Reader| {
             Ok(Free {
-                actors: reader.free_actors()?,
+                actors: reader.free_actors_with(&revived)?,
                 name: reader.next_actor_name(profile)?,
             })
         };
@@ -131,7 +132,7 @@ async fn attach(
             caller: &caller,
             input: &json!({ "thread": thread, "actor": ask.actor, "actor_name": ask.actor_name }),
         };
-        let choosing = screen.desk.choosing(wish);
+        let choosing = choosing(&screen.desk, wish);
         let done = screen
             .desk
             .save(|writer| writer.attach_actor(&operation, who, &choosing))?;
@@ -203,11 +204,11 @@ async fn follow(
         let id = text.as_deref().map(|id| number(id, what));
         id.transpose()
     };
-    let ask = Succeeding {
+    let mut ask = Succeeding {
         from,
         keep,
         by: Chooser::User,
-        choosing: screen.desk.choosing(wish),
+        choosing: Default::default(),
         title: short(next.title.as_deref(), "題")?,
         workspace: one(&next.workspace, "作業場所")?,
         profile: one(&next.profile, "Profile")?.map(Role::Id),
@@ -231,6 +232,8 @@ async fn follow(
             caller: &caller,
             input: &input,
         };
+        // 製品に尋ねることがあるので、ここで決める
+        ask.choosing = choosing(&screen.desk, wish);
         let done = screen.desk.succeed(&operation, &ask, accept)?;
         Ok(Json(Followed {
             done: done.done,

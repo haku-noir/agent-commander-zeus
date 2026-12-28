@@ -66,6 +66,13 @@ fn a_talk_is_shown_then_erased_once() {
         ((json!("read"), json!(1)), (json!("read"), json!(1)))
     );
     assert_eq!(shown["wrote"][1]["items"][0]["excerpt_bytes"], json!(33));
+    // 消しても、作業場所のファイルは残るので、名前と場所を出す
+    let path = house.one("SELECT path FROM workspaces");
+    assert_eq!(
+        (&shown["places"][0]["path"], &shown["places"][0]["kind"]),
+        (&json!(path), &json!("folder")),
+        "{shown}"
+    );
     assert_eq!(shown["seen"]["wrote"], json!({ "wmh": [Q], "kbp": [K] }));
     assert_eq!(house.one(WORDS), "1");
     let op = new_operation();

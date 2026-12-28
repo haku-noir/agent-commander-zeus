@@ -75,7 +75,7 @@ const Rows = ({ title, all }: { title: string; all: ReactNode[] }) => (all.lengt
 /** 一覧。続きは「もっと読む」。変わったと知らされたら、出していた件数まで読み直す */
 function useListed(path: (after: string | null) => string) {
   const { outside, server } = useView();
-  const [read, setRead] = useState<{ listed?: Listed; failed?: string }>({});
+  const [read, setRead] = useState<{ listed?: Listed; failed?: string; at?: string }>({});
   const [busy, setBusy] = useState(false);
   /** 出したい件数。「もっと読む」で増える */
   const want = useRef(1);
@@ -85,13 +85,19 @@ function useListed(path: (after: string | null) => string) {
     try {
       const listed = await readPages((after) => ask<Page>("GET", path(after)), want.current);
       if (listed.state === "read") want.current = Math.max(want.current, listed.items.length);
-      setRead({ listed });
+      setRead({ listed, at: new Date().toISOString() });
     } catch (error) {
       setRead({ failed: (error as Error).message });
     }
     setBusy(false);
   }));
   useEffect(() => void load(), [outside, server]);
+  // 目標と作業が変わっても、合図はない。ほかから戻ったときに読み直す
+  useEffect(() => {
+    const back = () => void (document.hidden || load());
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, []);
   const more = () => {
     if (read.listed?.state === "read") want.current = read.listed.items.length + 1;
     return load();
@@ -130,6 +136,7 @@ function Records({ kind, state, goal, picked, show }: { kind: Kind; state: strin
   if (listed.state !== "read") return <Trouble what="一覧" why={unread(listed.why)} again={list.again} />;
   return (
     <>
+      <p className="muted">{list.at && `${time(list.at)}に読んだ一覧。`}ほかで変わっても、ひとりでには変わらないことがある。 <button disabled={list.busy} onClick={() => void list.again()}>読み直す</button></p>
       {!listed.items.length && !listed.next && <p className="empty">当てはまる{KIND_NAMES[kind]}はありません。</p>}
       <ul className="records">
         {listed.items.map((one) => (

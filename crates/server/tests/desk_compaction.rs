@@ -86,8 +86,9 @@ fn known(reference: &str, ai: &str) -> Read<Knowledge> {
 
 /// 依頼を送ったところで止めた会話。
 struct Stage {
-    desk: Desk,
+    // `desk` が持つフォルダは、DBを開いている `scene` より後に捨てる
     scene: TalkScene,
+    desk: Desk,
     fake: Fake,
     session: Ulid,
 }

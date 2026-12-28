@@ -60,11 +60,11 @@ async fn who(agent: Agent, Body(claims): Body<Claims>) -> Result<Json<Value>, Re
 // ── 場面 ──
 
 struct Stage {
-    house: House,
-    desk: Arc<Desk>,
-    port: u32,
-    // 最後に捨てる
+    // 口を動かすものから捨てる。`house` が持つフォルダは、DBを開いている `desk` より後
     _runtime: tokio::runtime::Runtime,
+    desk: Arc<Desk>,
+    house: House,
+    port: u32,
 }
 
 const LEADING: &str = r#"{"instruct":["same_workspace"],"stop":["same_workspace"]}"#;

@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::hash::BuildHasher;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use acz_cli::everywhere::{Home, Job, Looked, ORDER, Shown, look_everywhere};
 use acz_cli::redact::{Eraser, Memory, Reply, Word, erase_own};
@@ -41,7 +42,7 @@ pub struct Erasures {
     key: RandomState,
     seen: Mutex<VecDeque<Seen>>,
     /// 今、消している操作と製品。同時には一つだけ
-    now: Mutex<Option<(Ulid, &'static str)>>,
+    now: Mutex<Option<(Ulid, &'static str, Instant)>>,
 }
 
 fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -49,8 +50,9 @@ fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Erasures {
-    pub fn now(&self) -> Option<(Ulid, &'static str)> {
-        *locked(&self.now)
+    /// 今消している操作と製品と、その製品を始めてからの時間
+    pub fn now(&self) -> Option<(Ulid, &'static str, Duration)> {
+        locked(&self.now).map(|(op, product, since)| (op, product, since.elapsed()))
     }
 
     /// 消しているものがあれば偽
@@ -58,7 +60,7 @@ impl Erasures {
         let mut now = locked(&self.now);
         let free = now.is_none();
         if free {
-            *now = Some((op, ORDER[0]));
+            *now = Some((op, ORDER[0], Instant::now()));
         }
         free
     }
@@ -187,7 +189,7 @@ impl Home for Desk {
     }
 
     fn now(&self, op: Ulid, product: &'static str) {
-        *locked(&self.erasures.now) = Some((op, product));
+        *locked(&self.erasures.now) = Some((op, product, Instant::now()));
         self.changes.tell(Change::Erasures);
     }
 }
@@ -221,7 +223,8 @@ impl Desk {
     pub(super) fn erase_everywhere(self: &Arc<Self>, ask: Start) -> Result<Everywhere, Refused> {
         let before = self.before(ask.op)?;
         let resumed = ask.reason.is_none();
-        if self.erasures.now().is_some_and(|(op, _)| op == ask.op) || before.is_some() && !resumed {
+        if self.erasures.now().is_some_and(|(op, ..)| op == ask.op) || before.is_some() && !resumed
+        {
             // 送り直し
             return before.ok_or_else(Refused::internal);
         }
@@ -324,7 +327,7 @@ impl Desk {
         };
         // 書き終えるまで、続きを始めさせない
         let now = locked(&self.erasures.now);
-        if now.is_some_and(|(running, _)| running == op) {
+        if now.is_some_and(|(running, ..)| running == op) {
             return Err(Refused::blocked("消している間は、閉じられない"));
         }
         let before = row()?;

@@ -14,7 +14,8 @@ pub const LIMIT: Duration = Duration::from_secs(120);
 /// 捨てると消える、一時フォルダ。
 ///
 /// 止めたCLIと、閉じかけているDBがフォルダをつかんでいる間は、Windowsでは消せない。離れるまで待って消す。
-/// フォルダの中を開いているものより、後に捨てられる所に置く。
+/// フォルダの中を開いているものより、後に捨てられる所に置く。消せないまま終われば、試験を落とす。
+/// 通った試験の出力は表示されないので、知らせるだけでは、残ったことに気付けない。
 #[derive(Debug)]
 pub struct Folder(PathBuf);
 
@@ -38,8 +39,13 @@ impl Drop for Folder {
                 return;
             }
             if Instant::now() >= end {
-                eprintln!("一時フォルダが残った: {}: {error}", self.0.display());
-                return;
+                let say = format!("一時フォルダが残った: {}: {error}", self.0.display());
+                // ほかのわけで落ちている途中なら、そのわけを残す
+                if std::thread::panicking() {
+                    eprintln!("{say}");
+                    return;
+                }
+                panic!("{say}");
             }
             std::thread::sleep(Duration::from_millis(20));
         }

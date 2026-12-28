@@ -2,7 +2,7 @@
 import { useState } from "react";
 
 import { Refused, change } from "./api.ts";
-import { ACCEPT, type EraseShown, isAccepted, needed, refusedNeeds, sentWords, writtenWords } from "./erasing.ts";
+import { ACCEPT, type EraseShown, isAccepted, needed, PLACES_STAY, placeLeft, refusedNeeds, sentWords, writtenWords } from "./erasing.ts";
 import { forget, useView } from "./live.ts";
 import { LETTERS } from "./ops.ts";
 import { OpDialog, Part, useLook, useOp } from "./opsParts.tsx";
@@ -66,7 +66,9 @@ export function EraseDialog({ talk, onClose }: { talk: Talk; onClose: () => void
             ...sentWords(found.sent, named).map((words) => `${words}（相手の会話に残る）`),
             ...found.heirs.map((one) => `${one.kind === "fork" ? "分けて写した会話" : "続きの会話"}「${nameOf(one)}」`),
             found.backups.length > 0 && `控え ${found.backups.length}件（期限まで残る）：${found.backups.map((one) => (one.at ? time(one.at) : "作った時刻は分からない")).join("、")}`,
+            ...found.places.map(placeLeft),
           ]} />
+          {found.places.length > 0 && <p className="muted">{PLACES_STAY}</p>}
           <Part title="WMHとKBPに書いたもの（消しても残る）" all={writtenWords(found.wrote, true)} />
           {needs.length > 0 && (
             <fieldset className="op-part">

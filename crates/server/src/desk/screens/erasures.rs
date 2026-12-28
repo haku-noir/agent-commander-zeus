@@ -185,12 +185,13 @@ struct Resume {
     attachments: Vec<String>,
 }
 
-/// 消去の様子に、今消している製品を足す
+/// 消去の様子に、今消している製品と、始めてからの秒数を足す
 fn told(desk: &Desk, one: &Everywhere) -> Value {
     let now = desk.erasures.now();
-    let now = now.filter(|(op, _)| op.to_string() == one.op);
+    let now = now.filter(|(op, ..)| op.to_string() == one.op);
     let mut told = json!(one);
-    told["now"] = json!(now.map(|(_, product)| product));
+    told["now"] = json!(now.map(|(_, product, _)| product));
+    told["now_seconds"] = json!(now.map(|(.., since)| since.as_secs()));
     told
 }
 

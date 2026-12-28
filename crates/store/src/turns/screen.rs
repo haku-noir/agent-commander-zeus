@@ -36,6 +36,15 @@ pub struct WorkspaceRow {
     pub archived: bool,
 }
 
+/// 会話がCLIを動かした作業場所。消した後も、ファイルは残る
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UsedPlace {
+    pub name: String,
+    /// `folder`、`git`、`worktree`
+    pub kind: String,
+    pub path: String,
+}
+
 /// 公開の区分、pushの方針、凍結を決める相手
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepositoryRow {
@@ -528,6 +537,21 @@ impl Reader {
     /// 次のTurnを始めない理由と、利用者が決めるまで次を送らない、不明のTurnがあるか
     pub fn held(&self, who: ThreadId) -> Result<(Vec<HoldRow>, bool), TurnError> {
         held(&self.conn, &id(who.0))
+    }
+
+    /// 会話が使った作業場所。今のものと、前に使ったもの。登録の順
+    pub fn used_places(&self, who: ThreadId) -> Result<Vec<UsedPlace>, TurnError> {
+        let sql = "SELECT name, kind, path FROM workspaces
+                   WHERE id IN (SELECT workspace_id FROM threads WHERE id = ?1
+                                UNION SELECT workspace_id FROM sessions WHERE thread_id = ?1)
+                   ORDER BY id";
+        rows(&self.conn, sql, [id(who.0)], |row| {
+            Ok(UsedPlace {
+                name: row.get(0)?,
+                kind: row.get(1)?,
+                path: row.get(2)?,
+            })
+        })
     }
 
     /// 控えから戻して失われた番号の範囲。番号の順。初めと終わりを含む

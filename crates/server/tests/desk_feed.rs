@@ -1080,6 +1080,8 @@ fn nothing_is_read_while_nobody_waits() {
         assert!(Instant::now() < end, "読みに行かない");
         std::thread::sleep(Duration::from_millis(10));
     }
+    // 固まった呼び出しは上限で打ち切られる。後は答えるようにして、読む係がDBを早く離すようにする
+    world.wmh(&json!({}));
 }
 
 /// だれも待っていなくても、消えた判断は、それに頼っている会話に知らせる。準備で値を読んだときに気付くか、始めたときに読む

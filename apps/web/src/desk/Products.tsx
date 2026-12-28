@@ -20,6 +20,24 @@ const rejoined = async (found: Found) => {
   if (found.products.some((one) => one.name === "kbp" && one.linked)) await change("POST", "/api/v1/products/kbp/link", {});
 };
 
+/**
+ * 自動処理の担当がWMHにいないときの、わけと直し方。`relink` が `null` の製品には、まだ手段がない。
+ * KBPは、担当を付け替える操作ができたら、ここに足す。
+ */
+const LOST: Record<Product["name"], { why: string; relink: ((found: Found) => Promise<void>) | null }> = {
+  wmh: {
+    why: "WMHに、ACZの自動処理の担当がいません（WMHを、担当ができる前の控えに戻すと起きます）。このため、WMHの判断を読めません。つなぎ直すと、担当を作り直します。",
+    relink: async (found) => {
+      await change("POST", "/api/v1/products/wmh/link", { user_actor: found.user_actor });
+      await rejoined(found);
+    },
+  },
+  kbp: {
+    why: "KBPがWMHを読むときに使う、自動処理の担当がWMHにいません（WMHを、担当ができる前の控えに戻すと起きます）。このため、KBPの判断を読めません。これは今は直せません。KBPに、この担当を渡し直す手段がないためです。使わない間は、設定の「WMHとKBP」で外せます。",
+    relink: null,
+  },
+};
+
 /** つないでいるのに使えない製品の、何が足りないかと直し方。設定と「あなたの番」で、同じものを出す */
 function Broken({ found, name, done }: { found: Found; name: Product["name"]; done: () => Promise<unknown> }) {
   const product = found.products.find((one) => one.name === name);
@@ -31,17 +49,11 @@ function Broken({ found, name, done }: { found: Found; name: Product["name"]; do
     </>
   );
   if (!product.automation_lost) return null;
-  if (name === "kbp") return (
-    <p className="warn">KBPがWMHを読むときに使う、自動処理の担当がWMHにいません（WMHを、担当ができる前の控えに戻すと起きます）。このため、KBPの判断を読めません。これは今は直せません。KBPに、この担当を渡し直す手段がないためです。使わない間は、設定の「WMHとKBP」で外せます。</p>
-  );
-  const relink = async () => {
-    await change("POST", "/api/v1/products/wmh/link", { user_actor: found.user_actor });
-    await rejoined(found);
-  };
+  const { why, relink } = LOST[name];
   return (
     <>
-      <p className="warn">WMHに、ACZの自動処理の担当がいません（WMHを、担当ができる前の控えに戻すと起きます）。このため、WMHの判断を読めません。つなぎ直すと、担当を作り直します。</p>
-      <Button label="WMHをつなぎ直す" done={done} work={relink} />
+      <p className="warn">{why}</p>
+      {relink && <Button label={`${SHOWN[name]}をつなぎ直す`} done={done} work={() => relink(found)} />}
     </>
   );
 }

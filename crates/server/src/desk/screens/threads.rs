@@ -237,7 +237,7 @@ async fn add(screen: Screen, Body(add): Body<Add>) -> Result<Json<Done>, Refused
             caller: &caller,
             input: &input,
         };
-        let choosing = screen.desk.choosing(wish);
+        let choosing = super::products::choosing(&screen.desk, wish);
         let add = |writer: &mut Writer| {
             let new = NewThread {
                 title,
