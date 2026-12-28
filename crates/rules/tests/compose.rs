@@ -279,6 +279,12 @@ fn what_changed_and_what_could_not_be_read_look_like_this() {
 ## 今回の依頼（指示）
 続けて";
     assert_eq!(made(&from).text, expected);
+    // ACZ-18：取得できなかったまとまりも、省いたものの一覧に載る
+    let listed = made(&from).listed;
+    for section in [Section::Knowledge, Section::Folder] {
+        let omitted = |one: &Listed| one.section == section && one.how == Handling::Omitted;
+        assert!(listed.iter().any(omitted), "{section:?}");
+    }
 }
 
 /// 渡せない現在地と、空になった現在地は、黙って落とさない

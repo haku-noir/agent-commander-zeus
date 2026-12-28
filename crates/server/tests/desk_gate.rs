@@ -145,8 +145,10 @@ fn the_data_is_guarded_except_the_talks_own_files() {
         let (_, raw) = files(&db);
         assert_eq!(desk.rule_raw(&ToolAct::Unknown, raw), Deny, "{mode}");
         // 設定ファイルは、読めるが書けない
-        let settings = desk.here().config.join("cosmos.toml");
-        assert_eq!(desk.rule(&write(&settings)), Deny, "{mode}");
+        for name in ["cosmos.toml", "acz.toml", "wmh.toml", "kbp.toml"] {
+            let settings = desk.here().config.join(name);
+            assert_eq!(desk.rule(&write(&settings)), Deny, "{mode} {name}");
+        }
         if mode == "request_review" {
             continue;
         }

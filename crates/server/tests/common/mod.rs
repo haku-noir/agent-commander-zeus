@@ -3,6 +3,7 @@
 
 pub mod live;
 pub mod outside;
+pub mod real;
 pub mod wmh;
 
 use std::path::{Path, PathBuf};

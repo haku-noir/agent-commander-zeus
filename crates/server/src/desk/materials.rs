@@ -515,3 +515,28 @@ fn settled(value: Checked) -> Checked {
         ..value
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ACZ-17：Taskのうち、上限を超えても削らないのは、対象外、受入条件、未決の問い（8章）
+    #[test]
+    fn acz_17_only_these_parts_of_a_task_are_never_cut() {
+        let sections: serde_json::Map<String, Value> = SECTIONS
+            .iter()
+            .map(|(name, _, _)| ((*name).into(), json!({ "text": "架空の文" })))
+            .collect();
+        let data = json!({ "ref": "wmh:task/T-1@1", "sections": sections });
+        let read = brief(&data, "wmh:task/T-1").unwrap();
+        let kept: Vec<&str> = read
+            .what
+            .parts
+            .iter()
+            .filter(|part| part.keep)
+            .map(|part| part.title.as_str())
+            .collect();
+        assert_eq!(kept, ["対象外", "受入条件", "未決の問い"]);
+        assert_eq!(read.what.parts.len(), SECTIONS.len());
+    }
+}
