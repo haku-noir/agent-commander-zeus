@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 
 import { change } from "./api.ts";
 import { ACTION_WORDS, type Action, type Decision, EMPTY, type Form, type Look, type Turn, actionsOf, changedSince, inputOf, look, reloaded, written } from "./inbox.ts";
-import { reread } from "./live.ts";
+import { reread, useView } from "./live.ts";
 import { useAct } from "./parts.tsx";
 import { visible } from "./permit.ts";
 import { ProxyView, open, said as saidAt } from "./Proxy.tsx";
@@ -84,6 +84,11 @@ export function Judge({ turn, now, held }: { turn: Turn; now: Turn | null; held:
     await reread.inbox();
     setAgain((n) => n + 1);
   };
+  const { decided } = useView();
+  /** 返事が結果待ちでも、後で分かった結果を使う */
+  const late = result && (decided.find((one) => one.op === result.op) ?? result);
+  // 返事の後で競合と分かったものも、読み直して見せる
+  useEffect(() => void (late?.state === "conflict" && reload()), [late?.state]);
   const action = picked && actionsOf(row.kind).includes(picked) ? picked : null;
   const { item, report } = read;
   const changed = !!item && !!now && changedSince(item, row, now);
@@ -99,16 +104,16 @@ export function Judge({ turn, now, held }: { turn: Turn; now: Turn | null; held:
     await Promise.all([done.state === "conflict" ? reload() : reread.inbox(), reread.decisions()]);
   });
   // 結果の文は、行の「前に送った判断」に出る
-  const blocked = held !== null || result?.state === "pending" || result?.state === "done";
+  const blocked = held !== null || late?.state === "pending" || late?.state === "done";
   return (
     <div className="opened">
       {!item && !read.failed && !read.gone && <p className="muted">読んでいる。</p>}
       {read.failed && <p className="warn">取得できないので、判断できない：{read.failed} <button onClick={reload}>もう一度読む</button></p>}
       {read.gone && <p className="warn">この対象は、もうない。</p>}
       {item && (item.proxy ? <ProxyView turn={row} proxy={item.proxy} /> : <Shown kind={row.kind} item={item} report={report} />)}
-      {!now && !held && result?.state !== "done" && <p className="warn">この対象は、あなたの番ではなくなった。</p>}
+      {!now && !held && late?.state !== "done" && <p className="warn">この対象は、あなたの番ではなくなった。</p>}
       {changed && <p className="warn">開いた後に、変わった。読み直すまで、決められない。<button onClick={reload}>読み直す</button></p>}
-      {result?.state === "done" && now && <p><button onClick={reload}>今の様子を読む</button></p>}
+      {late?.state === "done" && now && <p><button onClick={reload}>今の様子を読む</button></p>}
       {item && now && !changed && !blocked && (
         <>
           <div role="group" aria-label="判断">

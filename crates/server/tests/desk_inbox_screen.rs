@@ -276,6 +276,17 @@ fn what_cannot_be_read_or_has_changed_is_not_decided() {
         r#"!document.querySelector("[aria-label='架空の作業'] .opened [aria-label='判断']")"#,
     );
 
+    // 画面への返事の後で競合と分かっても、読み直して、決め直せる。5回目の呼び出しは、返事を打ち切った後になる
+    let end = std::time::Instant::now() + acz_fake_provider::harness::LIMIT;
+    while sent(&house, "wmh", "task return").len() < 5 {
+        assert!(std::time::Instant::now() < end, "{}", edge.shown());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    changed["task return"] = refuse("conflict");
+    set(&house, &changed, &json!({ "inbox": refuse("busy") }));
+    edge.see("差し戻す：見た後に変わっていたので、行われなかった");
+    edge.wait(r#"document.querySelector("[aria-label='架空の作業'] .opened [aria-label='判断']")"#);
+
     // 読めて空のときだけ、「ない」と言う
     set(
         &house,
