@@ -162,7 +162,7 @@ fn a_record_made_in_my_name_is_read_and_confirmed_or_cancelled() {
     edge.see(WORDS);
     edge.press("対象の中身を見る");
     edge.see("日付を得る");
-    edge.see("codex に送らない");
+    edge.see("Codexに送らない");
     edge.press("閉じる");
     edge.press("取り消す…");
     edge.wait("document.querySelector('.judge button').disabled");

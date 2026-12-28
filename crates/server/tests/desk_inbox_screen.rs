@@ -129,7 +129,7 @@ fn the_turns_of_wmh_and_kbp_are_read_and_decided_on_the_screen() {
     edge.press("架空の問い");
     edge.see("<img src=x onerror=alert(1)>本文⟨");
     edge.see("下に置く（推奨）");
-    edge.see("codex に送らない");
+    edge.see("Codexに送らない");
     edge.press("答えを確定する…");
     // 初めは、どれも選ばれていない
     not_sendable(&mut edge);
@@ -163,7 +163,7 @@ fn the_turns_of_wmh_and_kbp_are_read_and_decided_on_the_screen() {
     edge.press("架空の変更案");
     edge.see("後の文");
     // 公開範囲は言葉で出し、緩める変更は、目立つ所に書く
-    edge.see("送れる相手が増える：codex");
+    edge.see("送れる相手が増える：Codex");
     edge.see("公開が広がる（外に公開しない → 外に公開してよい）");
     edge.see("どのAIにも送ってよい");
     edge.press("採用する…");

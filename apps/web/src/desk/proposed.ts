@@ -1,5 +1,6 @@
 // 変更案の「変わる所」の出し方（KBPの `proposal show` の `changes`）。画面の部品から離してあり、単独で試験する。
 import { marks } from "./inbox.ts";
+import { aiName } from "./words.ts";
 
 export interface Change { field: string; before: unknown; after: unknown }
 
@@ -71,7 +72,7 @@ export function loosened(changes: Change[]): string[] {
     if (field === "ai" && isAi(before) && isAi(after)) {
       const names = Object.keys({ ...before.except, ...after.except });
       const sent = (of: typeof before, name: string) => (of.except?.[name] ?? of.all) === "allow";
-      const more = names.filter((name) => !sent(before, name) && sent(after, name));
+      const more = names.filter((name) => !sent(before, name) && sent(after, name)).map(aiName);
       // 名前を挙げていないプロバイダ
       if (before.all === "deny" && after.all === "allow") more.push(names.length ? "ほかのAI" : "すべてのAI");
       if (more.length) out.push(`送れる相手が増える：${more.join("、")}`);
