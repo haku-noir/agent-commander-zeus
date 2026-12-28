@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { Decision } from "./inbox.ts";
-import { cannotResend, missingFor, sentLines } from "./missing.ts";
+import type { Decision, Turns } from "./inbox.ts";
+import { cannotResend, lookReview, missingFor, sentLines } from "./missing.ts";
 
 const one = (part: Partial<Decision>): Decision => ({ op: "1", product: "wmh", what: "task.return", ref: "wmh:task/A", state: "missing", code: "lost", message: null, trouble: null, at: "", ...part });
 
@@ -25,4 +25,14 @@ test("送り直す前に、送る中身を言葉で出す", () => {
   assert.deepEqual(sentLines({ items: [{ record: "R", action: "cancel", reason: "まだ" }] }), ["わけ：まだ"]);
   assert.deepEqual(sentLines({ new_field: { a: 1 } }), ['new_field：{"a":1}']);
   assert.deepEqual(sentLines(null), []);
+});
+
+test("消えた代理の確認は、一覧を読み直して記録を探す。読めなければ「ない」と言わない", async () => {
+  const decision = one({ what: "review.cancel", ref: "wmh:task/A@1", record: "R" });
+  const turn = { kind: "proxy_review", ref: "wmh:task/A@2", record: "R", rev: 3, title: "架空", since: "" };
+  const list = (part: Partial<Turns>) => async (): Promise<Turns> => ({ product: "wmh", state: "read", why: null, items: [], last: null, sending: [], ...part });
+  const open = async () => ({ item: { rev: 3 } });
+  assert.deepEqual(await lookReview(list({ state: "unavailable", why: "返事がない", items: null }), decision, open), { failed: "返事がない" });
+  assert.deepEqual(await lookReview(list({ items: [{ ...turn, record: "S" }] }), decision, open), { gone: true });
+  assert.deepEqual(await lookReview(list({ items: [turn] }), decision, open), { item: { rev: 3 }, turn });
 });

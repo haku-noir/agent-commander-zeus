@@ -1,11 +1,11 @@
 // 相手が控えから戻って消えた判断。今の様子を見せてから、送り直すか、送らないかを選ぶ。自動では送り直さない。
 import { useEffect, useState } from "react";
 
-import { change } from "./api.ts";
-import { type Decision, type Look, PRODUCT_NAMES, type Turn, base, decisionWords, look } from "./inbox.ts";
+import { ask, change } from "./api.ts";
+import { type Decision, type Look, PRODUCT_NAMES, type Turn, type Turns, decisionWords, look } from "./inbox.ts";
 import { reread } from "./live.ts";
 import { openable } from "./given.ts";
-import { cannotResend, sentLines } from "./missing.ts";
+import { cannotResend, lookReview, sentLines } from "./missing.ts";
 import { useAct } from "./parts.tsx";
 import { visible } from "./permit.ts";
 import { ProxyView, open, said as saidAt } from "./Proxy.tsx";
@@ -25,21 +25,20 @@ async function lookNow(ref: string): Promise<Look<Item>> {
   return report ? { ...found, report } : found;
 }
 
-/** `items` は、その製品の今の「あなたの番」。代理の記録は、そこにあるものだけを開ける */
-export function Missing({ decision, items, onHandle, onClose }: { decision: Decision; items: Turn[]; onHandle: () => void; onClose: () => void }) {
+export function Missing({ decision, onHandle, onClose }: { decision: Decision; onHandle: () => void; onClose: () => void }) {
   const review = decision.what.startsWith("review.");
-  const turn = review ? items.find((one) => one.record === decision.record && base(one.ref) === base(decision.ref)) : undefined;
   const can = openable(decision.ref);
   const [seen, setSeen] = useState(false);
   const [again, setAgain] = useState(0);
-  const [read, setRead] = useState<Look<Item>>({});
+  const [read, setRead] = useState<Look<Item> & { turn?: Turn }>({});
   const armed = useArmed(read);
   const { busy, act, said } = useAct();
   useEffect(() => {
     let gone = false;
     setRead({});
     if (!seen) return;
-    const load = review ? (turn ? lookProxy(open, saidAt, turn) : Promise.resolve<Look<Item>>({ gone: true })) : lookNow(decision.ref);
+    const list = async () => (await ask<{ products: Turns[] }>("GET", `/api/v1/inbox?product=${decision.product}`)).products[0];
+    const load = review ? lookReview<Item>(list, decision, (turn) => lookProxy(open, saidAt, turn)) : lookNow(decision.ref);
     load.then((found) => gone || setRead(found), (error: Error) => gone || setRead({ failed: error.message }));
     return () => void (gone = true);
   }, [seen, again]);
@@ -80,7 +79,7 @@ export function Missing({ decision, items, onHandle, onClose }: { decision: Deci
           {!loaded && !read.failed && <p className="muted">読んでいる。</p>}
           {read.failed && <p className="warn">{name}を取得できないので、送り直せない：{read.failed} <button onClick={() => setAgain(again + 1)}>もう一度読む</button></p>}
           {read.gone && <p className="warn">{review ? "この記録は、今の「あなたの番」にない。" : "この対象は、もうない。"}</p>}
-          {item && <><p className="muted">今の様子</p>{item.proxy ? <ProxyView turn={turn!} proxy={item.proxy} /> : <Shown kind={read.report ? "task_review" : kindOf(decision.ref)} item={item} report={read.report} />}</>}
+          {item && <><p className="muted">今の様子</p>{item.proxy ? <ProxyView turn={read.turn!} proxy={item.proxy} /> : <Shown kind={read.report ? "task_review" : kindOf(decision.ref)} item={item} report={read.report} />}</>}
           {why && <p className="warn">{why}</p>}
           {item && !why && <p><button className="main" disabled={!armed || busy} onClick={() => send("resend", { position: read.position ?? null, expect: decision.expect === null || decision.expect === undefined ? undefined : item.rev })}>同じ中身で送り直す</button></p>}
         </div>

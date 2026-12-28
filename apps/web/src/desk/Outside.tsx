@@ -47,7 +47,7 @@ function Turns({ product, inbox, held }: { product: Product; inbox: Inbox; held:
       <h2>{name}の判断</h2>
       {!read && <p className="muted">{name}を読んでいる。</p>}
       {lost.map((one) => (
-        <Missing key={one.op} decision={one} items={items} onHandle={() => setHandled((all) => [...all, one.op])} onClose={() => setHandled((all) => all.filter((op) => op !== one.op))} />
+        <Missing key={one.op} decision={one} onHandle={() => setHandled((all) => [...all, one.op])} onClose={() => setHandled((all) => all.filter((op) => op !== one.op))} />
       ))}
       {read?.state === "read" && !items.length && !lost.length && <p className="muted">{name}で、決めることはありません。</p>}
       {read?.state === "unavailable" && (

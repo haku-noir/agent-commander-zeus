@@ -1,5 +1,5 @@
 // 相手が控えから戻って消えた判断の、見せ方の決まり。画面の部品から離してあり、単独で試験する。
-import type { Decision } from "./inbox.ts";
+import { type Decision, type Look, type Turn, type Turns, base } from "./inbox.ts";
 
 export const missingFor = (decided: Decision[], product: string) => decided.filter((one) => one.state === "missing" && one.product === product);
 
@@ -27,4 +27,12 @@ export function cannotResend(expect: number | null | undefined, now: { rev: numb
   // 更新番号を渡さない判断は、番号を比べない
   if (expect !== null && expect !== undefined && now.rev !== expect) return "下した後に版が変わっているので、送り直せない。「送らない」を選んで、決め直してください。";
   return null;
+}
+
+/** 消えた代理の確認の記録を、「あなたの番」から探して開く。一覧は、その時に読み直す。読めなければ、「ない」と言わない */
+export async function lookReview<T>(list: () => Promise<Turns>, decision: Decision, open: (turn: Turn) => Promise<Look<T>>): Promise<Look<T> & { turn?: Turn }> {
+  const now = await list();
+  if (now.state !== "read") return { failed: now.why ?? "つないでいない" };
+  const turn = (now.items ?? []).find((one) => one.record === decision.record && base(one.ref) === base(decision.ref));
+  return turn ? { ...await open(turn), turn } : { gone: true };
 }
