@@ -134,6 +134,11 @@ fn a_long_call_may_take_longer_than_the_usual_limit() {
         input: None,
         until: Instant::now() + LIMIT,
     };
+    // 版を確かめる呼び出しも、いつもの上限で切れる。混んだPCでは間に合わないことがあるので、先に確かめ終えておく
+    let end = Instant::now() + LIMIT;
+    while !matches!(place.peers.version(Product::Wmh, end), Version::Fits(_)) {
+        assert!(Instant::now() < end, "版を確かめられない");
+    }
     let cut = place.peers.call(Product::Wmh, init);
     assert!(matches!(cut, Err(Failed::Unknown(_))), "{cut:?}");
     let done = place.peers.call_long(Product::Wmh, init).unwrap();
