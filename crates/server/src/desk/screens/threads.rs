@@ -106,6 +106,14 @@ struct Turns {
     turns: Vec<TurnRow>,
     /// まだ先（終わりの方から読むなら、前）がある
     more: bool,
+    /// 控えから戻して失われた番号の範囲。読んだ所に限らず、全部
+    lost: Vec<Lost>,
+}
+
+#[derive(Serialize)]
+struct Lost {
+    first: u64,
+    last: u64,
 }
 
 /// `before` と `after` は、Turnの番号。
@@ -117,11 +125,17 @@ async fn turns(
     let (who, (page, limit)) = (talk(&thread)?, range.page()?);
     let work = move || {
         row(&screen, who)?;
-        let read = screen
-            .desk
-            .read(|reader| reader.turn_rows(who, page, limit));
-        let (turns, more) = read?;
-        Ok(Json(Turns { turns, more }))
+        let read = screen.desk.read(|reader| {
+            let rows = reader.turn_rows(who, page, limit)?;
+            Ok((rows, reader.lost_numbers(who)?))
+        });
+        let ((turns, more), lost) = read?;
+        let lost = lost.into_iter().map(|(first, last)| Lost { first, last });
+        Ok(Json(Turns {
+            turns,
+            more,
+            lost: lost.collect(),
+        }))
     };
     blocking(work).await?
 }

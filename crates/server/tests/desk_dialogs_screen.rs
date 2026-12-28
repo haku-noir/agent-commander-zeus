@@ -136,3 +136,29 @@ fn the_driver_waits_for_the_named_button_and_the_value() {
     let done = edge.eval("[window.pressed, document.querySelector('select').value]");
     assert_eq!(done, serde_json::json!([["直す"], "b"]));
 }
+
+/// 控えから戻して失われた番号は、会話のその場所に印が出る
+#[test]
+fn numbers_lost_by_a_restore_are_marked_in_the_talk() {
+    let Some(web) = web() else { return };
+    let script = Kind::Claude.begin(Script::new()).then("complete");
+    let mut house = House::new(Kind::Claude, &script);
+    house.web = Some(web);
+    let _live = house.start();
+    house.say("一番の発言");
+    house.until("SELECT group_concat(state) FROM turns", "completed");
+    // 戻すと残る形（使った番号より後の範囲）を、直に書く
+    house.sql(
+        "INSERT INTO lost_turns SELECT thread_id, 3, 4, '2030-01-01T00:00:00.000Z' FROM turns LIMIT 1",
+    );
+    let mut edge = Edge::open();
+    let (code, link, said) = house.acz(&["open", "--print"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    edge.go(link.trim());
+    edge.see("つながっている");
+    edge.press("会話");
+    // 題のない会話は、初めの発言で呼ぶ
+    edge.press("一番の発言");
+    edge.see("3〜4番は、控えから戻して失われた。");
+    assert_eq!(edge.wrong, Vec::<String>::new());
+}

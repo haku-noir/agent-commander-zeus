@@ -73,3 +73,11 @@ test("名前のない担当は、見分けられるものを添える", () => {
   const nameless = actorWords({ ref: "wmh:actor/000000000000000000000000A1", name: null, last: "2030-01-01T10:00:00.000Z" });
   assert.match(nameless, /^名前は取得できない（末尾 0000A1、最後に使った .+）$/);
 });
+
+test("控えから戻した知らせは、失われた数と、ここには出ない分を言う", () => {
+  const nothing = noticeText("restored", {}) ?? "";
+  assert.doesNotMatch(nothing, /ACZで失われたもの/);
+  assert.match(nothing, /WMHとKBPも一緒に戻したときに失われる分は/);
+  const some = noticeText("restored", { lost_turns: { count: 2 }, lost_threads: { count: 0 }, lost_results: { count: 1 } }) ?? "";
+  assert.match(some, /ACZで失われたもの：会話の中の番号の抜け2か所（その場所に印がある）、操作の結果1件。/);
+});

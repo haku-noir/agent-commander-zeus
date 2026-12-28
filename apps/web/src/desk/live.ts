@@ -5,7 +5,7 @@ import { Refused, ask, hasKey, remember, takeCode } from "./api.ts";
 import { type Decision, type Inbox, PRODUCTS, type Product, type Turns } from "./inbox.ts";
 import { byLast, merged, same, unsaved } from "./merge.ts";
 import { type Seen, loadSeen, read } from "./state.ts";
-import type { Approval, Event, Grant, Link, Notice, Place, Profile, Repository, Server, Talk, Turn, Work } from "./types.ts";
+import type { Approval, Event, Grant, Link, Lost, Notice, Place, Profile, Repository, Server, Talk, Turn, Work } from "./types.ts";
 
 export interface View {
   /** 鍵がなければ `locked`。データがまだなければ `setup`。 */
@@ -44,6 +44,8 @@ export interface View {
   /** 開いている会話。 */
   picked: string | null;
   turns: Turn[];
+  /** 開いた会話の、控えから戻して失われた番号 */
+  lost: Lost[];
   events: Event[];
   /** 前に、まだ読んでいないものがある。 */
   older: { turns: boolean; events: boolean };
@@ -55,7 +57,7 @@ export interface View {
 
 export type Page = "talks" | "permits" | "requests" | "jobs" | "places" | "notices" | "settings";
 
-const nothingOpen = { turns: [], events: [], older: { turns: false, events: false }, writing: null };
+const nothingOpen = { turns: [], lost: [], events: [], older: { turns: false, events: false }, writing: null };
 let view: View = {
   phase: "opening", why: "", joined: false, server: null, places: [], placed: false, profiles: [], devices: 0, wipes: 0, outside: 0, repositories: [], talks: [], approvals: [],
   grants: [], works: [], notices: [], unread: 0, inbox: {}, decided: [], seen: { since: "", talks: {} }, page: "talks", listed: false, picked: null, beat: 0, ...nothingOpen,
@@ -181,7 +183,7 @@ const readPicked = reader(async () => {
   if (!id) return;
   const last = view.events.at(-1)?.seq;
   // 先に応答を読む。後にすると、終わったと分かったのに、終わりの記録がない間ができる
-  const turns = await get<{ turns: Turn[]; more: boolean }>(`threads/${id}/turns`);
+  const turns = await get<{ turns: Turn[]; more: boolean; lost: Lost[] }>(`threads/${id}/turns`);
   const found = await get<{ events: Event[]; more: boolean }>(`threads/${id}/events${last === undefined ? "" : `?after=${last}&limit=500`}`);
   if (view.picked !== id) return void readPicked();
   const events = merged(view.events, found.events, (one) => one.seq);
@@ -191,6 +193,7 @@ const readPicked = reader(async () => {
   const saved = events.filter((one) => one.kind === "agent" && one.turn === writing?.turn).map((one) => one.text).join("");
   set({
     turns: merged(view.turns, turns.turns, (one) => one.number),
+    lost: turns.lost,
     events,
     older: { turns: fresh ? turns.more : view.older.turns, events: last === undefined ? found.more : view.older.events },
     writing: writing && !over ? { ...writing, text: unsaved(saved, writing.text) } : null,
