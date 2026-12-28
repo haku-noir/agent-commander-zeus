@@ -5,8 +5,9 @@ import { change } from "./api.ts";
 import { useView } from "./live.ts";
 import { OpDialog, useList, useOp } from "./opsParts.tsx";
 import { Pick } from "./parts.tsx";
+import { visible } from "./permit.ts";
 import type { Server } from "./types.ts";
-import { kb, providerName } from "./words.ts";
+import { kb, providerName, shownName } from "./words.ts";
 
 interface Shared { workspace: string | null; version: number; text: string; seen: string }
 interface All { instructions: Shared[]; unwritten: string }
@@ -18,7 +19,7 @@ export function Instructions({ server }: { server: Server }) {
   // 指示を直した知らせは、役割と同じなので、役割の読み直しに合わせる
   const { found, failed, reload } = useList<All>("/api/v1/instructions", profiles);
   const [editing, setEditing] = useState<Editing | null>(null);
-  const targets = [{ workspace: null, name: "全体" }, ...places.map((one) => ({ workspace: one.id, name: one.name }))];
+  const targets = [{ workspace: null, name: "全体" }, ...places.map((one) => ({ workspace: one.id, name: visible(one.name) }))];
   return (
     <>
       <h2>共通の指示</h2>
@@ -71,8 +72,8 @@ function Size({ server }: { server: Server }) {
     <details>
       <summary>守ることの分量（共通の指示、役割の指示、使える操作の案内）</summary>
       <p>
-        <Pick label="分量を見る役割" value={role.id} from={roles.map((one) => one.id)} words={(id) => roles.find((one) => one.id === id)!.name} onPick={(profile) => setTo({ ...to, profile })} />
-        <Pick label="分量を見る作業場所" value={workspace ?? ""} from={["", ...places.map((one) => one.id)]} words={(id) => places.find((one) => one.id === id)?.name ?? "作業場所の指示を除く"} onPick={(value) => setTo({ ...to, workspace: value })} />
+        <Pick label="分量を見る役割" value={role.id} from={roles.map((one) => one.id)} words={(id) => visible(roles.find((one) => one.id === id)!.name)} onPick={(profile) => setTo({ ...to, profile })} />
+        <Pick label="分量を見る作業場所" value={workspace ?? ""} from={["", ...places.map((one) => one.id)]} words={(id) => shownName(places.find((one) => one.id === id)?.name, "作業場所の指示を除く")} onPick={(value) => setTo({ ...to, workspace: value })} />
         <Pick label="分量を見るプロバイダ" value={provider} from={server.providers} words={providerName} onPick={(value) => setTo({ ...to, provider: value })} />
       </p>
       <Parts path={`/api/v1/rules?${new URLSearchParams({ profile: role.id, provider, ...(workspace ? { workspace } : {}) })}`} />
@@ -91,7 +92,7 @@ function Parts({ path }: { path: string }) {
       {found.bytes > found.limit && <p className="warn">上限を超えているので、この組み合わせの会話は、送らずに止まります。</p>}
       {found.parts.map((part) => (
         <details key={part.name + part.title}>
-          <summary>{part.title}　{kb(part.bytes)} KB</summary>
+          <summary>{visible(part.title)}　{kb(part.bytes)} KB</summary>
           <pre className="op-quote">{part.text}</pre>
         </details>
       ))}

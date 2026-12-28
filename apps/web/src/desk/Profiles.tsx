@@ -5,6 +5,7 @@ import { change } from "./api.ts";
 import { reread, useView } from "./live.ts";
 import { Confirm, OpDialog, Part, useOp } from "./opsParts.tsx";
 import { Pick } from "./parts.tsx";
+import { visible } from "./permit.ts";
 import type { Profile, Server } from "./types.ts";
 import { nameOf, providerName } from "./words.ts";
 
@@ -30,8 +31,8 @@ export function Profiles({ server }: { server: Server }) {
     <>
       <h2>役割</h2>
       {profiles.filter((one) => !one.archived).map((one) => (
-        <p key={one.id} role="group" aria-label={one.name}>
-          <b>{one.name}</b> <button onClick={() => edit(one)}>直す…</button> <button onClick={() => setArchiving(one)}>片付ける…</button>
+        <p key={one.id} role="group" aria-label={visible(one.name)}>
+          <b>{visible(one.name)}</b> <button onClick={() => edit(one)}>直す…</button> <button onClick={() => setArchiving(one)}>片付ける…</button>
         </p>
       ))}
       <button onClick={() => edit(EMPTY)}>役割を足す…</button>
@@ -46,7 +47,7 @@ function Archive({ profile, onClose }: { profile: Profile; onClose: () => void }
   const using = talks.filter((one) => one.profile === profile.id && !one.archived_at);
   return (
     <Confirm title="役割を片付ける" ok="この役割を片付ける" onClose={onClose} onOk={() => change("POST", `/api/v1/profiles/${profile.id}/archive`, {}).then(reread.profiles)}>
-      <p>「{profile.name}」は、新しい会話で選べなくなります。<span className="bad">元に戻す操作は、ありません。</span></p>
+      <p>「{visible(profile.name)}」は、新しい会話で選べなくなります。<span className="bad">元に戻す操作は、ありません。</span></p>
       <Part title={`使っている会話 ${using.length}件（そのまま続きます）`} all={using.map(nameOf)} />
     </Confirm>
   );

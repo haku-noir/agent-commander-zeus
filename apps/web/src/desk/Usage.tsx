@@ -5,7 +5,7 @@ import { ask } from "./api.ts";
 import { useView } from "./live.ts";
 import { visible } from "./permit.ts";
 import { amount, heavy, leftWords, type Quota, spanWords, type Total, type Usage } from "./usage.ts";
-import { providerName, time } from "./words.ts";
+import { providerName, time, nameOf } from "./words.ts";
 
 /** 日ごとを、初めから出す数 */
 const DAYS = 14;
@@ -27,7 +27,7 @@ export function UsedAmounts() {
   }, [answered, again]);
   const title = (thread: string) => {
     const talk = talks.find((one) => one.id === thread);
-    return talk ? visible(talk.title ?? "題のない会話") : "一覧にない会話";
+    return talk ? nameOf(talk) : "一覧にない会話";
   };
   const days = [...(read?.days ?? [])].reverse().map((one) => ({ ...one, name: one.day }));
   const unknown = read?.providers.reduce((sum, one) => sum + one.unknown, 0) ?? 0;

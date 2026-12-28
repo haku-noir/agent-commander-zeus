@@ -9,7 +9,7 @@ import { Dialog, useAct } from "./parts.tsx";
 import { marked, visible } from "./permit.ts";
 import { actorWords, KIND_WORDS, type Letter, type Requests, seats, stageWords, type Stuck, type StuckRun } from "./requests.ts";
 import { holdName } from "./state.ts";
-import { time } from "./words.ts";
+import { time, nameOf } from "./words.ts";
 
 let wanted: string | null = null;
 
@@ -39,7 +39,7 @@ function useName() {
   const { talks } = useView();
   return (thread: string) => {
     const talk = talks.find((one) => one.id === thread);
-    return talk ? visible(talk.title ?? "題のない会話") : "一覧にない会話";
+    return talk ? nameOf(talk) : "一覧にない会話";
   };
 }
 
@@ -56,7 +56,7 @@ function Letters({ of }: { of: Letter[] }) {
         <li key={one.id} className="letter">
           <p>{KIND_WORDS[one.kind]}：<To thread={one.sender} />から<To thread={one.receiver} />へ</p>
           <p className="muted">{stageWords(one, name)}（{time(one.created_at)}に送った{one.task_ref && `。${one.task_ref}@${one.task_version}`}）</p>
-          <pre>{marked(one.body)}</pre>
+          <pre>{marked(one.body.replace(/\r\n/g, "\n"))}</pre>
         </li>
       ))}
     </ul>

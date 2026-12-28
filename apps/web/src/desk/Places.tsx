@@ -8,6 +8,7 @@ import { reread, useView } from "./live.ts";
 import { Confirm } from "./opsParts.tsx";
 import { Pick, useAct } from "./parts.tsx";
 import { Register } from "./Register.tsx";
+import { visible } from "./permit.ts";
 import type { Place, Repository, Unreached } from "./types.ts";
 import { audienceWords, nameOf, policyWords, time, workStepWords, workWords } from "./words.ts";
 import { Conflicts, WorkspaceDiff } from "./WorkspaceDiff.tsx";
@@ -56,8 +57,8 @@ function PlaceRow({ place, onMade }: { place: Place; onMade: (made: Made) => voi
     await reread.places();
   };
   return (
-    <div role="group" aria-label={`作業場所 ${place.name}`}>
-      <b>{place.name}</b>{place.kind === "worktree" && <span className="muted">　worktree</span>}
+    <div role="group" aria-label={`作業場所 ${visible(place.name)}`}>
+      <b>{visible(place.name)}</b>{place.kind === "worktree" && <span className="muted">　worktree</span>}
       <p className="muted">{place.path}</p>
       <p>
         <button aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "差分を閉じる" : "差分を見る"}</button>
@@ -67,7 +68,7 @@ function PlaceRow({ place, onMade }: { place: Place; onMade: (made: Made) => voi
       {open && <WorkspaceDiff workspace={place.id} />}
       {asked === "worktree" && (
         <Confirm title="worktreeを作る" ok="作る" onClose={() => setAsked(null)} onOk={make}>
-          <p>「{place.name}」のリポジトリから、worktreeと新しいブランチを作り、作業場所に加えます。</p>
+          <p>「{visible(place.name)}」のリポジトリから、worktreeと新しいブランチを作り、作業場所に加えます。</p>
           <input aria-label="worktreeの名前" placeholder="名前（英数字と - _ .）" value={name} onChange={(e) => setName(e.target.value)} />
           <p className="muted">最後のコミットから始まります。保存していない変更は入りません。置く場所は、元のリポジトリの隣の「フォルダの名前-worktrees」です（acz.toml の [worktrees] で替えられます）。</p>
         </Confirm>
@@ -75,7 +76,7 @@ function PlaceRow({ place, onMade }: { place: Place; onMade: (made: Made) => voi
       {asked === "archive" && (
         <Confirm title="作業場所を片付ける" ok="片付ける" onClose={() => setAsked(null)}
           onOk={() => change("POST", `/api/v1/workspaces/${place.id}/archive`, {}).then(reread.places)}>
-          <p>「{place.name}」を、この一覧と、新しい会話の作業場所の選びから外します。</p>
+          <p>「{visible(place.name)}」を、この一覧と、新しい会話の作業場所の選びから外します。</p>
           {!listed && <p className="warn">使っている会話は、取得できていません。</p>}
           {users.length > 0 && <p>使っている会話 {users.length}件：{users.map(nameOf).join("、")}。そのまま続けられますが、分けることはできなくなります。</p>}
           <p>フォルダとブランチは消しません。同じ場所を登録し直すと、戻ります。</p>

@@ -13,7 +13,7 @@ import { Mark, Pick } from "./parts.tsx";
 import { ForkDialog, RewindDialog } from "./TurnOps.tsx";
 import type { Done, Input, Talk, Turn } from "./types.ts";
 import { ValueDialog } from "./ValueDialog.tsx";
-import { clock, nameOf, providerName } from "./words.ts";
+import { clock, nameOf, providerName, shownName } from "./words.ts";
 
 export function TalkOps({ talk }: { talk: Talk }) {
   const { server } = useView();
@@ -106,11 +106,11 @@ function ArchiveDialog({ talk, onClose }: { talk: Talk; onClose: () => void }) {
             body(id) ? <span className="op-quote">{body(id)}</span> : `入力 ${n + 1}`))} />
           <Part title="そのほか" all={[
             found.unrecorded > 0 && `記録先のない「決まったこと」${found.unrecorded}件は、記録されないまま残る`,
-            talk.actor && `担当（${talk.actor.name ?? "名前は取得できない"}）を、この会話から外す`,
+            talk.actor && `担当（${shownName(talk.actor.name, "名前は取得できない")}）を、この会話から外す`,
           ]} />
           {found.retire && (
             <fieldset className="op-part">
-              <legend>担当（{talk.actor?.name ?? "名前は取得できない"}）</legend>
+              <legend>担当（{shownName(talk.actor?.name, "名前は取得できない")}）</legend>
               <label><input type="radio" name="retire" checked={!chosen} onChange={() => setRetire(false)} />残す</label>
               <label><input type="radio" name="retire" checked={chosen} onChange={() => setRetire(true)} />「活動の終わり」にする</label>
               {chosen && <p className="bad">終わりにした担当は、ACZからは、もう選べません。WMHに断られても、会話の保管は戻らず、知らせが出ます。</p>}
@@ -178,7 +178,7 @@ function SucceedDialog({ talk, keep, onClose }: { talk: Talk; keep: boolean; onC
       {failed && <p className="said" role="status">確かめられない：{failed}</p>}
       {ready && (
         <>
-          <p>「{nameOf(talk)}」を止めて、{keep ? `同じ担当（${talk.actor?.name ?? "名前は取得できない"}）` : "別の担当"}が、新しい会話で続けます。会話の中身は渡しません。</p>
+          <p>「{nameOf(talk)}」を止めて、{keep ? `同じ担当（${shownName(talk.actor?.name, "名前は取得できない")}）` : "別の担当"}が、新しい会話で続けます。会話の中身は渡しません。</p>
           {found.answering && <p className="stop">応答中です。止めるので、今の応答は途中で終わります。</p>}
           {background && <p className="bad">{background}。</p>}
           <Part title="続きの会話へ移るもの" all={[
@@ -298,7 +298,7 @@ function HereDialog({ talk, title, onClose, said, ok, says, children }: {
 function ResumeDialog({ talk, reason, peer, onClose }: { talk: Talk; reason: string; peer: string | null; onClose: () => void }) {
   const { server } = useView();
   const { busy, act, said } = useOp();
-  const seat = !server?.connected.wmh ? "" : talk.actor ? `（担当：${talk.actor.name ?? "名前は取得できない"}）` : "（担当なし）";
+  const seat = !server?.connected.wmh ? "" : talk.actor ? `（担当：${shownName(talk.actor.name, "名前は取得できない")}）` : "（担当なし）";
   const release = () => act(async () => {
     await change("POST", `/api/v1/threads/${talk.id}/release`, { reason, peer });
     onClose();
