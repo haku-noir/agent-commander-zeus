@@ -5,10 +5,9 @@ import { change } from "./api.ts";
 import { ACTION_WORDS, type Action, type Decision, EMPTY, type Form, type Look, type Turn, actionsOf, changedSince, inputOf, look, reloaded, written } from "./inbox.ts";
 import { reread, useView } from "./live.ts";
 import { useAct } from "./parts.tsx";
-import { visible } from "./permit.ts";
 import { ProxyView, open, said as saidAt } from "./Proxy.tsx";
 import { lookProxy } from "./proxy.ts";
-import { type Item, Loosened, Shown } from "./Shown.tsx";
+import { Choice, type Item, Loosened, Shown } from "./Shown.tsx";
 import { useArmed } from "./steady.tsx";
 
 /** 一つの操作の入力と、送るボタン */
@@ -27,7 +26,7 @@ function Act({ action, turn, item, form, set, report, armed, busy, send }: {
       {action === "question.conclude" && (
         <>
           {options.map((one) => (
-            <label key={one.no}><input type="radio" name={`choice ${item.ref}`} checked={form.choice === one.no} onChange={() => set({ choice: one.no })} />{visible(one.label)}{item.detail?.recommended === one.no && "（推奨）"}</label>
+            <label key={one.no}><input type="radio" name={`choice ${item.ref}`} checked={form.choice === one.no} onChange={() => set({ choice: one.no })} /><Choice of={one} recommended={item.detail?.recommended} /></label>
           ))}
           {!!options.length && <label><input type="radio" name={`choice ${item.ref}`} checked={form.choice === "text"} onChange={() => set({ choice: "text" })} />選ばずに、文で決める</label>}
           {(!options.length || form.choice === "text") && field("答え", "text")}

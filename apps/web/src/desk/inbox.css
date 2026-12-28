@@ -6,6 +6,7 @@
 .opened h4 { margin: 12px 0 2px; }
 .judge { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .judge label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.describe { display: block; flex-basis: 100%; white-space: pre-wrap; color: var(--muted); }
 .judge textarea { width: 100%; box-sizing: border-box; }
 .judge button { align-self: flex-start; }
 .old { opacity: 0.7; }
