@@ -120,6 +120,9 @@ pub struct HoldRow {
     pub peer: Option<String>,
     pub until: Option<String>,
     pub at: String,
+    /// `recovery` だけ。続けて落ちた（`crashed`）か、控えから戻した（`restored`）か
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -299,14 +302,18 @@ fn count(row: &Row<'_>, at: usize) -> rusqlite::Result<u64> {
 }
 
 fn holds(conn: &Connection, me: &str) -> Result<Vec<HoldRow>, TurnError> {
-    let sql =
-        "SELECT reason, peer, until, at FROM thread_holds WHERE thread_id = ?1 ORDER BY at, reason";
+    // `recovery` を付けるのは、起動し直しと、控えから戻すことだけ。戻すと、知らせが残る
+    let sql = "SELECT reason, peer, until, at, iif(reason <> 'recovery', NULL,
+             iif(EXISTS (SELECT 1 FROM notifications AS told
+                         WHERE told.kind = 'restored' AND told.at >= held.at), 'restored', 'crashed'))
+         FROM thread_holds AS held WHERE thread_id = ?1 ORDER BY at, reason";
     rows(conn, sql, [me], |row| {
         Ok(HoldRow {
             reason: row.get(0)?,
             peer: row.get(1)?,
             until: row.get(2)?,
             at: row.get(3)?,
+            why: row.get(4)?,
         })
     })
 }

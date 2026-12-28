@@ -37,6 +37,7 @@ mod outside;
 pub mod peers;
 mod places;
 pub mod pushes;
+mod recorded;
 mod redact;
 pub mod reopen;
 mod repeat;

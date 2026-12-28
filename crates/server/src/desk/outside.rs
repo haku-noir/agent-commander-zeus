@@ -17,6 +17,7 @@ use super::http::Refused;
 pub(super) use acz_cli::everywhere::Reach;
 
 use super::peers::{Call, Failed, Product, Reply, is_for_now};
+use super::recorded;
 
 /// 読む相手
 pub(super) const HUMAN: &str = "human";
@@ -259,7 +260,7 @@ impl Desk {
         }))
     }
 
-    /// 代理の記録（「あなたの番」の `record`）の、記録した人、判断した人、発端。もうなければ `Read(None)`。
+    /// 代理の記録（「あなたの番」の `record`）の、記録した人、判断した人、発端、記録した中身。もうなければ `Read(None)`。
     /// 発端は「あなたの番」の行から読む。行が `null` なら `null` のまま。項目がなければ、取得できないとする
     pub(super) fn record(
         &self,
@@ -280,37 +281,41 @@ impl Desk {
                 format!("{shown}の「あなたの番」に発端の項目がないので、元の発言を取得できない");
             return Ok(Reach::Unavailable(why));
         };
-        // 判断した人と理由は、行にない。同じ `op` の記録から読む
-        let found = match one.product {
-            Product::Kbp => self.look_at(one)?.map(|item| {
-                let all = item?["decisions"].as_array().cloned().unwrap_or_default();
-                Some(all.into_iter().filter(|one| one["op"] == op).collect())
-            }),
-            Product::Wmh => self.events_of(one, op)?,
+        // 中身は、行の指す対象から読む
+        let Some(target) = turn["ref"].as_str().and_then(|text| pointed(text).ok()) else {
+            return Ok(Reach::Unavailable(format!("{shown}の返事を読めない")));
         };
-        let found: Vec<Value> = match found {
-            Reach::Read(Some(found)) => found,
+        let events = match target.product {
+            Product::Kbp => self.look_at(&target)?.map(|item| {
+                item.map(|item| item["decisions"].as_array().cloned().unwrap_or_default())
+            }),
+            Product::Wmh => self.events_of(&target)?,
+        };
+        // 中身を読めなくても、発端は示して、取り消せるようにする
+        let (events, failed) = match events {
+            Reach::Read(Some(events)) => (events, None),
             Reach::Read(None) => return Ok(Reach::Read(None)),
-            Reach::Unavailable(why) => return Ok(Reach::Unavailable(why)),
+            Reach::Unavailable(why) => (vec![], Some(why)),
             Reach::Unlinked => return Ok(Reach::Unlinked),
         };
-        if found.is_empty() {
-            let why = format!("{shown}の返事に、その操作の記録がない");
-            return Ok(Reach::Unavailable(why));
-        }
+        let content = match failed {
+            Some(why) => Err(why),
+            None => self.recorded(&target, &turn, op, &events)?,
+        };
         // 一つの操作が複数の行になる。順には決まりがない
         let of = |name: &str| {
-            let mut all = found.iter().map(|one| &one[name]);
+            let mine = events.iter().filter(|one| one["op"] == op);
+            let mut all = mine.map(|one| &one[name]);
             all.find(|value| !value.is_null()).cloned()
         };
         Ok(Reach::Read(Some(json!({
             "by": turn["from"], "decided_by": of("decided_by"), "source": source,
-            "at": turn["since"], "reason": of("reason"),
+            "at": turn["since"], "reason": of("reason"), "content": recorded::told(content),
         }))))
     }
 
-    /// WMHの履歴のうち、その操作のもの
-    fn events_of(&self, one: &Pointed, op: &str) -> Result<Reach<Option<Vec<Value>>>, Refused> {
+    /// WMHの履歴の全部
+    pub(super) fn events_of(&self, one: &Pointed) -> Result<Reach<Option<Vec<Value>>>, Refused> {
         // 「あなたの番」の参照には、版が付いている。履歴は、版ごとには分かれていない
         let reference = Object::of(&one.text).base;
         let odd = || Ok(Reach::Unavailable("WMHの履歴を読めない".into()));
@@ -327,7 +332,7 @@ impl Desk {
             let Some(events) = reply.data["events"].as_array() else {
                 return odd();
             };
-            found.extend(events.iter().filter(|event| event["op"] == op).cloned());
+            found.extend(events.iter().cloned());
             match (reply.more["limited"].as_u64(), reply.more["next"].as_str()) {
                 (Some(0), _) => return Ok(Reach::Read(Some(found))),
                 (Some(_), Some(next)) => after = Some(next.into()),

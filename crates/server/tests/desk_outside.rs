@@ -95,8 +95,12 @@ fn the_source_of_a_proxy_record_is_read_from_the_inbox_row() {
     let other = "acz:thread/00000000000000000000000021#turn=9";
     let (op, elsewhere) = ("00000000000000000000000078", "00000000000000000000000077");
     let row = |reference: &str, source: Value, op: &str| {
+        let judgment = match reference.starts_with("kbp:") {
+            true => "proposal accept",
+            false => "question reopen",
+        };
         json!({ "kind": "proxy_review", "ref": format!("{reference}@1"), "record": RECORD, "since": "t2",
-            "from": LEAD, "judgment": "架空", "source": source, "op": op })
+            "from": LEAD, "judgment": judgment, "source": source, "op": op })
     };
     // 一つの操作が二行になる。別の操作の行は、時刻と人が同じでも読まない
     let event = |op: &str, decided_by: &str, reason: Value| {
@@ -108,7 +112,7 @@ fn the_source_of_a_proxy_record_is_read_from_the_inbox_row() {
     ] }));
     let decision = |op: &str, reason: &str| {
         json!({ "record": RECORD, "op": op, "recorded_by": LEAD, "decided_by": USER, "source": other,
-            "at": "t3", "reason": reason })
+            "at": "t3", "reason": reason, "result": "accepted" })
     };
     let proposal = data(json!({ "ref": format!("{P}@1"),
         "decisions": [decision(elsewhere, "別の操作"), decision(op, "採用のわけ")] }));
@@ -123,9 +127,11 @@ fn the_source_of_a_proxy_record_is_read_from_the_inbox_row() {
     let find = |reference: &str, record: &str| {
         house.get(&format!("/api/v1/outside?ref={reference}&record={record}"))
     };
-    for (reference, reason) in [(Q, "わけ"), (P, "採用のわけ")] {
+    for (reference, reason, kind) in [(Q, "わけ", "events"), (P, "採用のわけ", "decision")] {
         // 「あなたの番」の行の参照には、版が付いている
-        let told = find(&format!("{reference}@1"), RECORD);
+        let mut told = find(&format!("{reference}@1"), RECORD);
+        let content = told["record"].as_object_mut().unwrap().remove("content");
+        assert_eq!(content.unwrap()["kind"], json!(kind), "{told}");
         assert_eq!(
             told["record"],
             json!({ "by": LEAD, "decided_by": USER, "source": source, "at": "t2", "reason": reason }),
@@ -177,7 +183,7 @@ fn the_source_of_a_proxy_record_is_read_from_the_inbox_row() {
         }
     }
 
-    // その操作の記録がなければ、理由がないことにしない
+    // その操作の記録がなければ、記録した中身を読めていないとする
     let strange = "00000000000000000000000079";
     set(
         &house,
@@ -186,7 +192,10 @@ fn the_source_of_a_proxy_record_is_read_from_the_inbox_row() {
     );
     for reference in [Q, P] {
         let told = find(reference, RECORD);
-        assert_eq!(told["state"], json!("unavailable"), "{told}");
+        assert_eq!(told["state"], json!("read"), "{told}");
+        let record = &told["record"];
+        assert_eq!(record["content"]["kind"], json!("unread"), "{told}");
+        assert_eq!(record["reason"], Value::Null, "{told}");
     }
 }
 

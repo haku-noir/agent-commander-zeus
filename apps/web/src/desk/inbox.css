@@ -9,4 +9,5 @@
 .describe { display: block; flex-basis: 100%; white-space: pre-wrap; color: var(--muted); }
 .judge textarea { width: 100%; box-sizing: border-box; }
 .judge button { align-self: flex-start; }
+.recorded { border-left: 3px solid var(--line); padding-left: 10px; }
 .old { opacity: 0.7; }

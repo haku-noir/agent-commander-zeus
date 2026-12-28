@@ -62,7 +62,10 @@ export function noticeTitle(kind: string, body: unknown): string {
   return kind === "confirm_send" && known ? "送れないものがあるので、止めた" : noticeWords(kind);
 }
 
-export const providerName = closed({ claude: "Claude", codex: "Codex", agy: "agy" }, "決まっていない");
+const PROVIDERS: Record<string, string> = { claude: "Claude", codex: "Codex", agy: "agy" };
+export const providerName = closed(PROVIDERS, "決まっていない");
+/** 値（`ai`）に書かれたプロバイダの呼び名。知らない名前は、そのまま出す */
+export const aiName = (name: string) => (Object.hasOwn(PROVIDERS, name) ? PROVIDERS[name] : visible(name));
 
 /** サーバーが書いた文の「Turn 12」と、プロバイダの名前を、画面の言い方にする。 */
 export const readable = (text: string) =>

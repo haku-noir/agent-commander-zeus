@@ -124,7 +124,9 @@ test("対象ごとの、最後の判断", () => {
 
 test("送り先に限りがあることを示す", () => {
   assert.deepEqual(marks({ ai: { all: "allow", except: {} }, external: "public" }), []);
-  assert.deepEqual(marks({ ai: { all: "allow", except: { codex: "deny" } }, external: "none" }), ["codex に送らない", "外に公開しない"]);
+  assert.deepEqual(marks({ ai: { all: "allow", except: { codex: "deny" } }, external: "none" }), ["Codexに送らない", "外に公開しない"]);
   assert.deepEqual(marks({ ai: { all: "deny" } }), ["どのAIにも送らない"]);
-  assert.deepEqual(marks({ ai: { all: "deny", except: { claude: "allow" } }, external: "limited" }), ["claude のほかのAIに送らない", "公開は限られる"]);
+  assert.deepEqual(marks({ ai: { all: "deny", except: { claude: "allow" } }, external: "limited" }), ["ClaudeのほかのAIに送らない", "公開は限られる"]);
+  // 知らない名前は、そのまま出す
+  assert.deepEqual(marks({ ai: { all: "allow", except: { newai: "deny" } } }), ["newaiに送らない"]);
 });

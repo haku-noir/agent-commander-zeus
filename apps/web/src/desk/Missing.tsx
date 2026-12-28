@@ -9,7 +9,7 @@ import { cannotResend, lookReview, sentLines } from "./missing.ts";
 import { useAct } from "./parts.tsx";
 import { visible } from "./permit.ts";
 import { ProxyView, open, said as saidAt } from "./Proxy.tsx";
-import { lookProxy } from "./proxy.ts";
+import { lookProxy, unreadWhy } from "./proxy.ts";
 import { type Item, Shown } from "./Shown.tsx";
 import { useArmed } from "./steady.tsx";
 import { time } from "./words.ts";
@@ -54,7 +54,9 @@ export function Missing({ decision, onHandle, onClose }: { decision: Decision; o
     }
   });
   const loaded = !!item || !!read.gone;
-  const why = loaded ? cannotResend(decision.expect, item ?? null) : null;
+  // 認める判断は、何を記録したかを読めなければ、送り直させない
+  const unread = decision.what === "review.confirm" && item?.proxy && unreadWhy(item.proxy.record) !== null;
+  const why = loaded ? (unread ? "何を記録したかを取得できないので、送り直せない。" : cannotResend(decision.expect, item ?? null)) : null;
   const name = PRODUCT_NAMES[decision.product];
   if (decision.state !== "missing") {
     return (

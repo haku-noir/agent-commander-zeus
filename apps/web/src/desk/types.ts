@@ -1,6 +1,6 @@
 // サーバーの答えの形。使う欄だけを書く。一覧は `crates/server/README.md`。
 
-export interface Hold { reason: string; peer: string | null; until: string | null }
+export interface Hold { reason: string; peer: string | null; until: string | null; why?: string }
 export interface Link { now: "idle" | "answering" | "stopping" | "closing"; kept: string | null; running: number | null }
 
 export interface Talk {

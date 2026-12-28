@@ -122,3 +122,10 @@ test("止めるものがないときは、停止を出さない", () => {
   }
   assert.equal(stoppable(talk("a"), [{ state: "waiting", preparing: true }]), true);
 });
+
+test("起動後の確認待ちは、止めたわけを出す", () => {
+  const detail = (why?: string) => banner(talk("a"), { ...hold("recovery"), why }, clock).detail;
+  assert.equal(detail("crashed"), "続けて落ちたので、止めた。何が届いたかを確かめてから、続ける。");
+  assert.equal(detail("restored"), "控えから戻したので、止めた。何が届いたかを確かめてから、続ける。");
+  assert.equal(detail(), "何が届いたかを確かめてから、続ける。");
+});
