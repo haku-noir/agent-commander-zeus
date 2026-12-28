@@ -19,3 +19,7 @@
 @media (max-width: 899px) {
   .jobs.picked > .jobs-list { display: none; }
 }
+/* 変える欄。チェックは説明の横に置き、1行の欄は幅いっぱいにする */
+.jobs .judge label:has(> input[type="checkbox"]) { flex-wrap: nowrap; }
+.jobs .judge label > input:not([type="checkbox"]) { flex: 1; min-width: 12em; }
+.jobs .judge [role="group"] { display: flex; flex-wrap: wrap; gap: 6px; }

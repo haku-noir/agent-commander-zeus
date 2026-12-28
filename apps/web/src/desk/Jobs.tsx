@@ -1,9 +1,10 @@
-// 「仕事」のページ。WMHの目標、問い、作業を読み、任せているものを見る。
+// 「仕事」のページ。WMHの目標、問い、作業を読み、任せているものを見る。変える欄は `JobActs.tsx`。
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { MarkdownBody, MarkdownView } from "../MarkdownView.tsx";
 import { ask } from "./api.ts";
 import { marks } from "./inbox.ts";
+import { Acts, NewRecord, Revoke, RunSettle } from "./JobActs.tsx";
 import {
   type Answered, type Grant, KIND_NAMES, type Kind, type Listed, type Name, type Names, type Page, asked, byActor, canWords, kindOf, listPath, nameNow, oneAtATime, proxyWords, readPages, reviewWords, stateChoices, stateWords,
 } from "./jobs.ts";
@@ -157,8 +158,8 @@ interface Detail {
   deferred_until?: string | null; targets?: { ref: string; changed: boolean | null }[]; links?: string[]; reflected_in?: string[];
 }
 interface Judged { decided_by: string; at: string; proxy?: string | null; note?: string | null }
-interface Item { ref: string; title: string; summary?: string | null; state: string; version?: number | null; updated_at: string; ai?: { all: string; except?: Record<string, string> }; external?: string; detail?: Detail }
-interface Opened extends Read { item: Item | null }
+interface Item { ref: string; rev: number; title: string; summary?: string | null; state: string; version?: number | null; updated_at: string; ai?: { all: string; except?: Record<string, string> }; external?: string; detail?: Detail }
+interface Opened extends Read { item: Item | null; position: string | null }
 
 const RESULTS: Record<string, string> = { met: "満たした", unmet: "満たしていない", unknown: "分からない", succeeded: "成功", failed: "失敗", interrupted: "中断" };
 
@@ -202,7 +203,7 @@ function Reported({ from, title, conditions }: { from: string; title: string; co
 }
 
 /** この目標か作業に、今任せているもの。読めないときは「任せていない」と見せない */
-function Given({ target }: { target: string }) {
+function Given({ target, rev, position, reload }: { target: string; rev: number; position: string | null; reload: () => unknown }) {
   const { outside } = useView();
   const read = useList<Read & { grants: Grant[] | null }>(`/api/v1/outside/grants?target=${encodeURIComponent(target)}`, outside);
   const grants = read.found?.grants;
@@ -214,7 +215,16 @@ function Given({ target }: { target: string }) {
       {failed ? <Trouble what="任せているもの" why={failed} again={read.reload} />
         : !grants ? <p className="muted">読んでいる。</p>
           : !grants.length ? <p className="muted">この{KIND_NAMES[kindOf(target)]}に任せたものはありません。</p>
-            : <ul className="given">{grants.map((one) => <li key={one.id}><b>{name(one.to)}</b><Right of={one} name={name} /></li>)}</ul>}
+            : (
+              <ul className="given">
+                {grants.map((one) => (
+                  <li key={one.id}>
+                    <b>{name(one.to)}</b><Right of={one} name={name} />
+                    <Revoke grant={one} who={name(one.to)} seen={{ ref: target, rev, position }} reload={() => Promise.all([read.reload(), reload()])} />
+                  </li>
+                ))}
+              </ul>
+            )}
       <p className="muted">問いに代わりに答える権利は、上の目標や親の作業に任せたものも効く。ここには出ない。</p>
     </section>
   );
@@ -253,7 +263,7 @@ function ByActor({ show }: { show: Show }) {
   );
 }
 
-function Shown({ item, show, filter }: { item: Item; show: Show; filter: () => void }) {
+function Shown({ item, show, filter, children }: { item: Item; show: Show; filter: () => void; children: ReactNode }) {
   const d = item.detail ?? {};
   const kind = kindOf(item.ref);
   const name = useNames(refsOf(d));
@@ -268,6 +278,7 @@ function Shown({ item, show, filter }: { item: Item; show: Show; filter: () => v
         <span className="tag">{KIND_NAMES[kind]}</span><span className="tag">{stateWords(item.ref, item.state)}</span>
         {!!item.version && <span className="tag">第{item.version}版</span>}{marks(item).map((mark) => <span className="tag" key={mark}>{mark}</span>)}
       </p>
+      {children}
       <Field title="要約" of={item.summary} />
       <Field title="本文" of={d.text} />
       <Rows title="選択肢" all={(d.options ?? []).map((one) => <>{visible(one.label)}{d.recommended === one.no && "（推奨）"}</>)} />
@@ -325,6 +336,7 @@ function Shown({ item, show, filter }: { item: Item; show: Show; filter: () => v
       {links("反映した先", d.reflected_in)}
       {links("Project", d.projects)}
       {links("実行", d.runs)}
+      {kind === "task" && d.runs?.map((run) => <RunSettle key={run} run={run} />)}
       {kind === "goal" && <p><button onClick={filter}>この目標の作業を見る</button></p>}
     </>
   );
@@ -340,8 +352,10 @@ function Opening({ refer, show, filter }: { refer: string; show: Show; filter: (
   if (!item) return <p className="warn">この対象は、今はない。</p>;
   return (
     <>
-      <Shown item={item} show={show} filter={filter} />
-      {kindOf(refer) !== "question" && <Given target={refer} />}
+      <Shown item={item} show={show} filter={filter}>
+        <Acts item={item} position={read.found.position} reload={read.reload} />
+      </Shown>
+      {kindOf(refer) !== "question" && <Given target={refer} rev={item.rev} position={read.found.position} reload={read.reload} />}
     </>
   );
 }
@@ -384,6 +398,7 @@ export function Jobs() {
               </label>
               {where.tab === "task" && <GoalPick goal={where.goal} pick={(goal) => set({ goal })} />}
             </div>
+            <NewRecord key={where.tab} kind={where.tab} made={choose} />
             <Records key={`${where.tab} ${where.state} ${where.tab === "task" ? where.goal : ""}`} kind={where.tab} state={where.state} goal={where.goal} picked={picked} show={choose} />
           </>
         )}

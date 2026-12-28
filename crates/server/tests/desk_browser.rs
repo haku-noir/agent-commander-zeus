@@ -2129,3 +2129,204 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     edge.see("任せているものを取得できない");
     assert_clean(&house, &edge);
 }
+
+/// 「仕事」から変える。直した項目だけを、見た版のまま送る。中止、任せる、緩めるは、先に確かめる。変わったら読み直してもらう
+#[test]
+fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
+    let Some(web) = web() else { return };
+    const TASK: &str = "wmh:task/00000000000000000000000072";
+    const OTHER: &str = "wmh:task/00000000000000000000000073";
+    const RUN: &str = "wmh:run/00000000000000000000000074";
+    const GRANT: &str = "00000000000000000000000076";
+    let task = |rev: u64| {
+        json!({ "ref": TASK, "status": "ok", "title": "架空の作業を変える", "summary": "元の要点", "state": "in_progress", "rev": rev, "version": 1,
+            "updated_at": "2030-04-01T10:00:00.000Z", "ai": { "all": "allow", "except": { "codex": "deny" } }, "external": "none",
+            "detail": { "purpose": "元の目的", "conditions": [{ "id": "01", "text": "元の条件" }], "runs": [RUN] } })
+    };
+    let run =
+        json!({ "ref": RUN, "status": "ok", "title": "架空の実行", "state": "running", "rev": 2 });
+    let shows = |one: Value| outside::data(json!({ "items": [one] }));
+    let done = shows(json!({ "ref": TASK, "state": "in_progress", "rev": 4 }));
+    let grant = json!({ "id": GRANT, "target": TASK, "right": "manage", "to": LEAD, "from": USER,
+        "may_delegate": false, "effective": true, "at": "2030-04-01T10:00:00.000Z" });
+    let named = |reference: &str, title: &str| json!({ "ref": reference, "status": "ok", "title": title, "state": "active" });
+    let mut wmh = json!({
+        "list task": { "data": { "items": [task(3)], "restricted": [] }, "more": { "limited": 0, "withheld": null, "next": null } },
+        "list goal": { "data": { "items": [], "restricted": [] }, "more": { "limited": 0, "withheld": null, "next": null } },
+        "list actor": { "data": { "items": [named(LEAD, "架空のリード")], "restricted": [] }, "more": { "limited": 0, "withheld": null, "next": null } },
+        format!("show {TASK}"): shows(task(3)),
+        format!("show {OTHER}"): shows(json!({ "ref": OTHER, "status": "ok", "title": "別の作業", "state": "ready", "rev": 1, "updated_at": "2030-04-01T10:00:00.000Z" })),
+        format!("show {RUN}"): shows(run),
+        "resolve": outside::data(json!({ "items": [named(LEAD, "架空のリード"), named(RUN, "架空の実行")] })),
+        "grant list": outside::data(json!({ "grants": [grant] })),
+        "task add": shows(json!({ "ref": OTHER, "state": "draft", "rev": 1 })),
+        "task edit": done, "task cancel": done, "task ready": done, "run settle": done,
+        "grant give --dry-run": shows(json!({ "ref": TASK })), "grant give": done, "grant revoke": done,
+        "visibility --dry-run": shows(json!({ "ref": TASK })), "visibility": done,
+    });
+    let mut house = outside::house(&wmh, &json!({}));
+    house.web = Some(web);
+    house.sql("DELETE FROM settings WHERE key = 'automation_actor'");
+    let _live = house.start();
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    // 見るだけの呼び出しを除いた、送った中身
+    let made = |operation: &str| {
+        let all = outside::sent(&house, "wmh", operation).into_iter();
+        all.filter(|(words, _)| !words.iter().any(|word| word == "--dry-run"))
+            .collect::<Vec<_>>()
+    };
+    let focused = "document.activeElement?.textContent";
+    // 欄が隠れていて、ボタンが1つもない間は、当てはまらないことにする
+    let all_ops = |is: &str| {
+        format!(
+            "(all => all.length > 0 && all.every(one => {is}))([...document.querySelectorAll('[aria-label=操作] button')])"
+        )
+    };
+    // 担当の一覧が届く前に選んでも、何も選ばれない
+    let offered = format!("document.querySelector('[aria-label=相手] option[value=\"{LEAD}\"]')");
+
+    edge.press("仕事");
+    edge.press("作業を起票する…");
+    edge.fill("題", "架空の新しい作業");
+    edge.fill("受入の条件（1行に一つ）", "一つ目\n\n二つ目");
+    edge.press("作業を起票する");
+    edge.see("別の作業");
+    assert_eq!(
+        made("task add")[0].1,
+        json!({ "title": "架空の新しい作業", "conditions": ["一つ目", "二つ目"] })
+    );
+
+    edge.press("架空の作業を変える");
+    edge.see("元の目的");
+    edge.press("直す…");
+    edge.fill("目的", "新しい目的");
+    // 読み直している間は、次の欄を開けない。開けると、後から閉じたり、古い版で開いたりする
+    let mut slow = shows(task(3));
+    slow["wait_ms"] = json!(3000);
+    wmh[format!("show {TASK}")] = slow;
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("直す");
+    edge.see("直す：行われた");
+    edge.wait(&all_ops("one.disabled"));
+    wmh[format!("show {TASK}")] = shows(task(3));
+    outside::set(&house, &wmh, &json!({}));
+    assert_eq!(made("task edit")[0].1, json!({ "purpose": "新しい目的" }));
+    assert_eq!(
+        made("task edit")[0].0[..4],
+        ["task", "edit", TASK, "--expect"]
+    );
+
+    // 中止は、確かめてから。初めの焦点は「やめる」
+    edge.press("中止する…");
+    edge.fill("わけ", "架空のわけ");
+    edge.press("内容を確かめる…");
+    edge.wait("document.querySelector('dialog[open]')");
+    assert_eq!(edge.eval(focused), json!("やめる"));
+    edge.press("やめる");
+    edge.wait("!document.querySelector('dialog[open]')");
+    assert!(made("task cancel").is_empty());
+
+    // 任せる前に、もう任せてあるものを出し、残りだけを送る
+    edge.press("任せる…");
+    edge.wait(&offered);
+    edge.fill("相手", LEAD);
+    edge.press("進め方と受入を任せる");
+    // 3つ目は「直す、中止する」。もう任せてある
+    edge.eval(
+        "document.querySelectorAll('form[aria-label=任せる] input[type=checkbox]')[2].click()",
+    );
+    edge.press("内容を確かめる…");
+    edge.see("もう任せてあるもの");
+    assert_eq!(edge.eval(focused), json!("やめる"));
+    assert!(made("grant give").is_empty());
+    edge.press("任せる");
+    edge.see("任せる：行われた");
+    edge.wait(&all_ops("!one.disabled"));
+    // 2つ目は、1つ目の返事の版で送る
+    let (at, given): (Vec<_>, Vec<_>) = made("grant give")
+        .into_iter()
+        .map(|(words, input)| {
+            let at = words.iter().position(|word| word == "--expect").unwrap();
+            (words[at + 1].clone(), input)
+        })
+        .unzip();
+    assert_eq!(at, ["3", "4"]);
+    let to = |right: &str| json!({ "right": right, "to": LEAD });
+    assert_eq!(given, [to("plan"), to("accept")]);
+
+    edge.press("取り消す…");
+    edge.see("は、次ができなくなります");
+    assert_eq!(edge.eval(focused), json!("やめる"));
+    edge.press("取り消す");
+    edge.wait("!document.querySelector('dialog[open]')");
+    edge.see("取り消す：行われた");
+    assert_eq!(made("grant revoke").len(), 1);
+
+    // 緩める前に、一緒に変わる記録を出す
+    edge.press("公開範囲…");
+    edge.wait("(() => { const box = [...document.querySelectorAll('form[aria-label=公開範囲] label')].find(one => one.innerText.startsWith('codex'))?.querySelector('input'); if (!box) return false; if (!box.checked) box.click(); return box.checked })()");
+    edge.press("公開範囲を変える");
+    edge.see("新しく送れるようになる先：codex");
+    assert_eq!(edge.eval(focused), json!("やめる"));
+    assert!(made("visibility").is_empty());
+    edge.press("緩める");
+    edge.see("公開範囲を変える：行われた");
+    assert_eq!(made("visibility").len(), 1);
+
+    edge.press("不明にする…");
+    edge.fill("わけ", "動いていない");
+    edge.press("不明にする");
+    edge.see("不明にする：行われた");
+    assert_eq!(
+        made("run settle")[0].1,
+        json!({ "to": "unknown", "reason": "動いていない" })
+    );
+
+    // 開いた後に変わったら、送らせない。書いた文は残る
+    edge.press("直す…");
+    edge.fill("範囲", "書きかけの範囲");
+    wmh[format!("show {TASK}")] = shows(task(5));
+    outside::set(&house, &wmh, &json!({}));
+    let other = json!({ "operation": new_operation(), "what": "task.ready", "ref": OTHER, "expect": 1, "position": "試験:1", "input": {} });
+    assert_eq!(
+        house.change("POST", "/api/v1/decisions", &other).status,
+        200
+    );
+    edge.see("開いた後に、変わった。");
+    edge.wait("!document.querySelector('form[aria-label=直す]')");
+    edge.press("読み直す");
+    edge.see("前に読んだ内容を見て書いた文が残っている");
+    edge.wait("document.querySelector('[aria-label=範囲]').value === '書きかけの範囲'");
+    wmh["task edit"] = outside::refuse("conflict");
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("直す");
+    edge.see("見た後に変わっていたので、行われなかった");
+
+    // 確かめられなければ、緩めも任せもしない
+    wmh["grant give --dry-run"] = outside::refuse("busy");
+    wmh["visibility --dry-run"] = outside::refuse("busy");
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("任せる…");
+    // 前の操作の結果は、別の欄に持ち越さない
+    edge.miss("見た後に変わっていたので");
+    edge.wait(&offered);
+    edge.fill("相手", LEAD);
+    edge.press("進め方を任せる");
+    edge.press("内容を確かめる…");
+    edge.see("確かめられないので、行わない");
+    edge.miss("もう任せてあるもの");
+
+    // 結果が分からない間は、次の操作を出さない
+    wmh["task edit"] = outside::refuse("busy");
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("直す…");
+    edge.fill("目的", "結果の分からない目的");
+    edge.press("直す");
+    edge.see("結果が分かるまで、次の操作は出さない");
+    edge.wait("!document.querySelector('[aria-label=操作]') && !document.body.innerText.includes('取り消す…')");
+    // 任せられなかった後に、送っていない
+    assert_eq!(made("grant give").len(), 2);
+    assert_clean(&house, &edge);
+}
