@@ -426,6 +426,35 @@ fn changes_are_read_to_the_end() {
     assert_eq!(got["error"]["code"], "resync");
 }
 
+/// 控えから戻ったと知った側は、消したことを、今の世代の初めから読む。続きがあれば、続きまで読める
+#[test]
+fn what_was_erased_is_read_from_the_beginning() {
+    let world = World::new();
+    world.change(58, "redacted", LEAD, Some(7), None, at(10, 41));
+    world.change(59, "redacted", LEAD, None, None, at(10, 42));
+    for reader in ["human", "index"] {
+        let mut from = format!("{GEN}:0");
+        let mut found = vec![];
+        loop {
+            let args = [
+                "changes", "--after", &from, "--type", "redacted", "--limit", "1",
+            ];
+            let got = ask(&world, reader, &args);
+            assert_eq!(got["ok"], true, "{reader} {got}");
+            let items = got["data"]["items"].as_array().unwrap();
+            assert!(items.iter().all(|one| one["type"] == "redacted"), "{got}");
+            found.extend(items.iter().map(|one| one["first_turn"].clone()));
+            let Some(next) = got["more"]["next"].as_str() else {
+                assert_eq!(got["data"]["position"], format!("{GEN}:59"));
+                break;
+            };
+            from = next.into();
+        }
+        // 番号がなければ、会話の全部
+        assert_eq!(found, [json!(7), Value::Null], "{reader}");
+    }
+}
+
 /// 待っている間に書かれた変化を、時間が来る前に返す。書く口が開いていても読める
 #[test]
 fn waiting_ends_when_a_change_is_written() {
