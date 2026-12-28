@@ -1,5 +1,6 @@
 // 「くわしく」で出す、渡したものと省いたものを、言葉にする。内部の記号は、画面に出さない。
 
+import { visible } from "./permit.ts";
 import type { Given } from "./types.ts";
 
 const SECTIONS: Record<string, string> = {
@@ -31,18 +32,28 @@ export interface Line {
   section: string;
   /** 題か、参照か、範囲。なければ空。 */
   what: string;
+  /** 中身を開ける、WMHとKBPの参照。節の指定は除く */
+  open: string | null;
   why: string;
   bytes: number | null;
   count: number;
   text: string | null;
 }
 
+/** 中身を開いて見られる参照。これから作る操作の対象は、番号がない */
+export const openable = (ref: string) => /^(wmh|kbp):[a-z]+\/[0-9A-Z]{26}(@\d+)?$/.test(ref);
+
+/** 文の中の、初めのWMHかKBPの対象を、開ける形（節の指定を除く）で。なければ `null` */
+export const outsideRef = (text: string | null | undefined): string | null =>
+  /\b(wmh|kbp):[a-z]+\/[0-9A-Z]{26}(@\d+)?(?![0-9A-Z@])/.exec(text ?? "")?.[0] ?? null;
+
 /** 渡したもの、省いたもの、エージェントが開いたものに分ける。 */
 export function sorted(items: Given[], here: string, titleOf: (talk: string) => string) {
   const line = ({ section, ref, title, range, reason, bytes, count, text }: Given): Line => ({
     section: sectionName(section),
+    open: outsideRef(ref),
     // 現在地の参照は、書いた所を指すので、版の方を出す
-    what: title ?? (ref && section !== "note" ? refName(ref, here, titleOf) : (range?.match(/^v(\d+)/)?.[1] ?? "").replace(/^\d+$/, "第$&版")),
+    what: title !== null ? visible(title) : ref && section !== "note" ? refName(ref, here, titleOf) : (range?.match(/^v(\d+)/)?.[1] ?? "").replace(/^\d+$/, "第$&版"),
     why: reasonName(reason),
     bytes,
     count,

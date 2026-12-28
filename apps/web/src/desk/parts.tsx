@@ -1,4 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 
 import { Silent } from "./api.ts";
 import { checkKey } from "./live.ts";
@@ -62,6 +63,12 @@ export const useWide = () => useSyncExternalStore(
 /** キーボードを使う広い画面。狭い画面で欄に焦点を移すと、画面のキーボードが出る。 */
 export const atDesk = () => matchMedia("(min-width: 720px) and (pointer: fine)").matches;
 
+/**
+ * 窓は、開いた所ではなく、画面の枠に置く。隠れた欄の中にあると、窓が見えないまま、画面の全部が押せなくなる。
+ * 幅が変わると隠れる欄があるため
+ */
+export const onFrame = (dialog: ReactNode) => createPortal(dialog, document.body);
+
 /** 後ろを押せなくする窓。Escで閉じる。初めの焦点は `data-first` のもの。 */
 export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const box = useRef<HTMLDialogElement>(null);
@@ -72,10 +79,10 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
     // 閉じると、焦点は開く前の所に戻る
     return () => shown.close();
   }, []);
-  return (
+  return onFrame(
     <dialog ref={box} aria-label={title} onCancel={(e) => (e.preventDefault(), onClose())}>
       <h2>{title}</h2>
       {children}
-    </dialog>
+    </dialog>,
   );
 }

@@ -2,13 +2,16 @@
 import { useEffect, useState } from "react";
 
 import { EnterNumber } from "./EnterNumber.tsx";
-import { turnCount } from "./inbox.ts";
+import { PRODUCTS, turnCount } from "./inbox.ts";
+import { missingFor } from "./missing.ts";
 import { type Page, go, useView } from "./live.ts";
 import { Notices } from "./Notices.tsx";
+import { Peeked } from "./Peek.tsx";
 import { DataPlace } from "./setup/DataPlace.tsx";
 import { useWizard, Wizard } from "./setup/Wizard.tsx";
 import { useWide } from "./parts.tsx";
 import { Places } from "./Places.tsx";
+import { RequestsPage } from "./Requests.tsx";
 import { Settings } from "./Settings.tsx";
 import { Side } from "./Side.tsx";
 import { TalkDialogs } from "./TalkOps.tsx";
@@ -16,10 +19,10 @@ import { TalkList, useStatus } from "./TalkList.tsx";
 import { TalkView } from "./TalkView.tsx";
 import { Yours } from "./Yours.tsx";
 
-const PAGES: Record<Page, string> = { talks: "会話", permits: "あなたの番", places: "作業場所", notices: "知らせ", settings: "設定" };
+const PAGES: Record<Page, string> = { talks: "会話", permits: "あなたの番", requests: "担当と依頼", places: "作業場所", notices: "知らせ", settings: "設定" };
 
 export function App() {
-  const { phase, why, joined, unread, server, page, picked, talks, inbox } = useView();
+  const { phase, why, joined, unread, server, page, picked, talks, inbox, decided } = useView();
   const status = useStatus();
   // 狭い画面で右の欄を開いた会話。閉じても残すのは、書きかけを消さないため
   const [side, setSide] = useState<{ id: string; open: boolean } | null>(null);
@@ -27,7 +30,8 @@ export function App() {
   const wizard = useWizard();
   const sided = !!picked && side?.id === picked && side.open;
   const talk = talks.find((one) => one.id === picked);
-  const yours = turnCount(talks.filter((one) => !one.archived_at && status(one).yours).length, inbox, server?.connected ?? {});
+  const lost = PRODUCTS.reduce((sum, product) => sum + (server?.connected[product] ? missingFor(decided, product).length : 0), 0);
+  const yours = turnCount(lost + talks.filter((one) => !one.archived_at && status(one).yours).length, inbox, server?.connected ?? {});
   useEffect(() => {
     document.title = `${yours ? `(${yours}) ` : ""}Agent Commander Zeus`;
   }, [yours]);
@@ -68,12 +72,14 @@ export function App() {
       ) : (
         <main>
           {page === "permits" && <Yours />}
+          {page === "requests" && <RequestsPage />}
           {page === "places" && <Places />}
           {page === "notices" && <Notices />}
           {page === "settings" && <Settings />}
         </main>
       )}
       {page === "talks" && talk && server && <TalkDialogs key={`${server.generation} ${talk.id}`} talk={talk} />}
+      <Peeked />
     </>
   );
 }

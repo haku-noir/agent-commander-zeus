@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 
 import { ask, change } from "./api.ts";
 import type { Choose } from "./Holds.tsx";
-import { nothingOutside } from "./inbox.ts";
+import { PRODUCTS, nothingOutside } from "./inbox.ts";
+import { missingFor } from "./missing.ts";
 import { go, pick, useView } from "./live.ts";
 import { Outside } from "./Outside.tsx";
 import { useAct } from "./parts.tsx";
@@ -31,7 +32,7 @@ function open(talk: string, dialog?: Choose) {
 }
 
 export function Yours() {
-  const { talks, approvals, server, inbox } = useView();
+  const { talks, approvals, server, inbox, decided } = useView();
   const box = useSteady();
   const resume = useResumable();
   // 指している間は、済んだ行を消さない
@@ -42,7 +43,7 @@ export function Yours() {
   const approval = (one: Approval) => (
     <Permit permit={approvals.find((now) => now.id === one.id) ?? one} head={<Head talk={one.thread} at={one.created_at} />} />
   );
-  const empty = !!server && nothingOutside(inbox, server.connected) && !resume.cut.length && !Object.values(asked).some((list) => list.length) && !Object.values(told).some((list) => list.length);
+  const empty = !!server && nothingOutside(inbox, server.connected) && !PRODUCTS.some((product) => server.connected[product] && missingFor(decided, product).length) && !resume.cut.length && !Object.values(asked).some((list) => list.length) && !Object.values(told).some((list) => list.length);
   return (
     <div ref={box} onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)}>
       <section className="page">

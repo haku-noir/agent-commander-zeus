@@ -50,7 +50,7 @@ fn thread(id: &str, turn: &str) -> String {
 fn every_example_of_the_contract_is_answered_as_written() {
     // 読む口の例だけ。ほかの操作は、それぞれの試験で確かめる
     let examples = world::examples(|op| ["resolve", "thread read", "changes"].contains(&op));
-    assert_eq!(examples.len(), 30);
+    assert_eq!(examples.len(), 31);
     let check = |example: &Value| {
         let name = example["name"].as_str().unwrap();
         let world = World::of(name);

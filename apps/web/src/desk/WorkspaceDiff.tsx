@@ -4,7 +4,7 @@ import { useList, useLook } from "./opsParts.tsx";
 import { visible } from "./permit.ts";
 import { Lines } from "./PushDiff.tsx";
 import type { Place, Talk } from "./types.ts";
-import { nameOf } from "./words.ts";
+import { nameOf, shownName } from "./words.ts";
 
 interface File { path: string; code: string; size: number | null; binary: boolean; patch: string | null; cut: boolean }
 
@@ -55,7 +55,7 @@ export function Conflicts({ places, talks }: { places: Place[]; talks: Talk[] })
   const { works } = useView();
   const { found, failed, reload } = useList<{ conflicts: { path: string; threads: string[] }[]; unread: string[] }>("/api/v1/conflicts", works);
   const talk = (id: string) => nameOf(talks.find((one) => one.id === id));
-  const unread = found?.unread.map((id) => places.find((one) => one.id === id)?.name ?? "名前は取得できない") ?? [];
+  const unread = found?.unread.map((id) => shownName(places.find((one) => one.id === id)?.name, "名前は取得できない")) ?? [];
   return (
     <div className="card" role="group" aria-label="編集の衝突">
       <p>

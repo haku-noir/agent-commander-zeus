@@ -48,6 +48,7 @@ mod usage;
 mod value;
 mod value_file;
 mod view;
+mod waits;
 mod with;
 mod work;
 mod worktrees;
@@ -144,6 +145,7 @@ pub use value::ThreadValue;
 pub(crate) use value_file::{ValueFiles, clear_value_files};
 pub use value_file::{source_file, value_file};
 pub use view::{About, AboutTask, InputText, Standing, Watched};
+pub use waits::{LetterRow, Waits};
 pub(crate) use with::ADDED;
 pub use with::{
     Checked, Content, Event, GivenItem, How, Letter, NewSession, Notice, Records, Removal,

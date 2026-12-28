@@ -8,10 +8,14 @@ export const PRODUCT_NAMES: Record<Product, string> = { wmh: "WMH", kbp: "KBP" }
 export interface Turn {
   kind: string; ref: string; rev: number; title: string; summary?: string | null; since: string;
   person_only?: boolean; target_changed?: boolean; own_result?: boolean; old_version?: boolean; why_text?: string;
+  /** 代理の記録だけ */
+  record?: string; judgment?: string; by_author?: boolean;
 }
 
 export interface Decision {
   op: string; product: Product; what: string; ref: string; state: string; code: string | null; message: string | null; trouble: string | null; at: string;
+  record?: string | null; expect?: number | null; input?: Record<string, unknown> | null;
+  warnings?: { code: string; message: string; ref?: string | null; next?: string | null }[] | null;
 }
 
 /** `read` のときだけ `items` がある。空なら、本当にない */
@@ -52,7 +56,8 @@ const KINDS: Record<string, string> = {
 };
 export const turnWords = (kind: string) => KINDS[kind] ?? kind;
 
-export type Action = "question.conclude" | "question.answer" | "question.defer" | "task.accept" | "task.return" | "goal.achieve" | "proposal.accept" | "proposal.return" | "proposal.reject";
+export type Action = "question.conclude" | "question.answer" | "question.defer" | "task.accept" | "task.return" | "goal.achieve" | "proposal.accept" | "proposal.return" | "proposal.reject"
+  | "review.confirm" | "review.cancel";
 
 const ACTIONS: Record<string, Action[]> = {
   question_decide: ["question.conclude", "question.answer", "question.defer"],
@@ -61,6 +66,7 @@ const ACTIONS: Record<string, Action[]> = {
   task_review: ["task.accept", "task.return"],
   goal_judge: ["goal.achieve"],
   proposal: ["proposal.accept", "proposal.return", "proposal.reject"],
+  proxy_review: ["review.confirm", "review.cancel"],
 };
 export const actionsOf = (kind: string): Action[] => ACTIONS[kind] ?? [];
 
@@ -75,6 +81,8 @@ export const ACTION_WORDS: Record<Action, [string, string]> = {
   "proposal.accept": ["採用する", "知識が、この変更案の形に変わります。"],
   "proposal.return": ["差し戻す", "書いた人に、直してもらいます。"],
   "proposal.reject": ["却下する", "この変更案は、採らずに終わります。"],
+  "review.confirm": ["認める", "この記録を、あなたの判断として認めます。"],
+  "review.cancel": ["取り消す", "この記録を取り消します。戻せないものがあれば、そう示します。"],
 };
 
 export interface Form {
@@ -118,6 +126,10 @@ export function inputOf(action: Action, form: Form, turn: Turn, report: string |
     case "goal.achieve":
     case "proposal.accept":
       return extra({ note });
+    case "review.confirm":
+      return turn.record ? { record: turn.record } : null;
+    case "review.cancel":
+      return turn.record && reason ? { record: turn.record, reason } : null;
     default:
       return reason ? { reason } : null;
   }
@@ -149,11 +161,21 @@ export function changedSince(shown: { ref: string; rev: number }, row: Turn, now
     || now.kind !== row.kind || !now.old_version !== !row.old_version || !now.target_changed !== !row.target_changed;
 }
 
-/** その対象の、いちばん新しい判断。`decided` は新しい順 */
-export const latestFor = (decided: Decision[], ref: string) => decided.find((one) => base(one.ref) === base(ref)) ?? null;
+/** 終わっていない判断は、同じ対象の、どの行も止める。止めるわけ。なければ `null` */
+export function heldBy(sending: Decision[], ref: string): string | null {
+  const open = sending.filter((one) => base(one.ref) === base(ref));
+  if (open.some((one) => one.state === "pending")) return "前に送った判断の結果がまだ分からないので、次の判断は送れない";
+  return open.length ? "控えから戻った判断が、まだ残っている。上で送り直すか、送らないかを選ぶと、次の判断を送れる" : null;
+}
+
+/** その行の、いちばん新しい判断。代理の記録は、記録ごと。`decided` は新しい順 */
+export const latestFor = (decided: Decision[], ref: string, record?: string) =>
+  decided.find((one) => base(one.ref) === base(ref) && (one.record ?? undefined) === record) ?? null;
 
 export function decisionWords(one: Decision): string {
-  const what = ACTION_WORDS[one.what as Action]?.[0] ?? (one.what.startsWith("review.") ? "代理の記録の確認" : one.what);
+  const review = one.what.startsWith("review.") ? "代理の記録を" : "";
+  const named = one.what === "run.settle" ? "試行を「不明」にする" : ACTION_WORDS[one.what as Action]?.[0] ?? one.what;
+  const what = review + named;
   const state: Record<string, string> = {
     // 送った直後は、まだ何も失敗していない
     pending: one.trouble ? "結果がまだ分からない。送り直している" : "結果を待っている", done: "行われた", conflict: "見た後に変わっていたので、行われなかった。読み直して、決め直してください",

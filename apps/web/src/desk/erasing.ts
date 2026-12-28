@@ -1,6 +1,7 @@
 // 会話を消す前に見るものの形と言葉（docs/DETAIL.md 11章「会話を消すとき」）。画面の部品から離してあり、単独で試験する。
 // WMHとKBPに書いたものの言葉は、巻き戻しの窓でも使う。
 import { LETTERS, type Leaving } from "./ops.ts";
+import { visible } from "./permit.ts";
 
 export interface Item { ref: string; title?: string | null; excerpt_bytes?: number }
 
@@ -25,7 +26,7 @@ export interface EraseShown {
 const MOST_NAMES = 30;
 
 function names(items: Item[]): string {
-  const all = [...new Map(items.map((one) => [one.ref, one.title ? `「${one.title}」` : one.ref])).values()];
+  const all = [...new Map(items.map((one) => [one.ref, one.title ? `「${visible(one.title)}」` : one.ref])).values()];
   const more = all.length - MOST_NAMES;
   return `${all.slice(0, MOST_NAMES).join("、")}${more > 0 ? `、ほか${more}件` : ""}`;
 }

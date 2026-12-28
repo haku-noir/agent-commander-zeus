@@ -7,7 +7,7 @@ import { arrange, status } from "./state.ts";
 import { NewTalk } from "./NewTalk.tsx";
 import { Archived } from "./TalkOps.tsx";
 import type { Talk } from "./types.ts";
-import { clock, nameOf, providerName } from "./words.ts";
+import { clock, nameOf, providerName, shownName } from "./words.ts";
 
 /** 会話の行の言葉を作る。 */
 export function useStatus() {
@@ -47,7 +47,7 @@ export function TalkList() {
           <ul>
             {group.talks.map((talk) => {
               const { tone, words, unread } = of(talk);
-              const place = places.find((one) => one.id === talk.workspace)?.name ?? "作業場所は取得できない";
+              const place = shownName(places.find((one) => one.id === talk.workspace)?.name, "作業場所は取得できない");
               return (
                 <li key={talk.id}>
                   <button className={unread ? "row unread" : "row"} aria-current={talk.id === picked ? "true" : undefined} onClick={() => pick(talk.id)}>

@@ -23,6 +23,9 @@ pub(super) trait Errand: Send + 'static {
     /// 一度呼んで、答えを保存する。分からなければ、わけ。実行係が終わっていれば `None`。答えは残せないが、次に始めたとき
     /// に、同じ操作IDで呼び直す
     fn call(&mut self, op: Ulid, one: &Self::One) -> Option<Result<(), String>>;
+
+    /// あるものの、分からないわけが変わった。画面への返事の後に分かることがあるので、知らせたい係が使う
+    fn troubled(&self, _op: Ulid) {}
 }
 
 type Troubles = Arc<Mutex<HashMap<Ulid, String>>>;
@@ -83,7 +86,10 @@ fn run<E: Errand>(mut errand: E, waking: &Receiver<()>, troubles: &Troubles) {
                     locked(troubles).remove(op);
                 }
                 Some(Err(why)) => {
-                    locked(troubles).insert(*op, why);
+                    let before = locked(troubles).insert(*op, why.clone());
+                    if before.as_ref() != Some(&why) {
+                        errand.troubled(*op);
+                    }
                     let count = tries.get(op).map_or(0, |(count, _)| *count);
                     let wait = FIRST.saturating_mul(1 << count.min(6)).min(LONGEST);
                     tries.insert(*op, (count + 1, Instant::now() + wait));
@@ -97,5 +103,44 @@ fn run<E: Errand>(mut errand: E, waking: &Receiver<()>, troubles: &Troubles) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
         while waking.try_recv().is_ok() {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Failing(Vec<&'static str>, Sender<usize>, std::cell::Cell<usize>);
+
+    impl Errand for Failing {
+        type One = ();
+
+        fn waiting(&self) -> Vec<(Ulid, ())> {
+            vec![(Ulid::from_number(1), ())]
+        }
+
+        fn call(&mut self, _: Ulid, _: &()) -> Option<Result<(), String>> {
+            let why = self.0.pop()?;
+            Some(Err(why.into()))
+        }
+
+        fn troubled(&self, _: Ulid) {
+            self.2.set(self.2.get() + 1);
+            self.1.send(self.2.get()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_new_reason_is_told_once() {
+        let (told, telling) = channel();
+        let (wake, waking) = channel();
+        // 後ろから使う。同じわけが2回、違うわけが1回で、終わる
+        let errand = Failing(vec!["別のわけ", "わけ", "わけ"], told, Default::default());
+        let troubles = Troubles::default();
+        let said = troubles.clone();
+        let running = std::thread::spawn(move || run(errand, &waking, &said));
+        running.join().unwrap();
+        drop(wake);
+        assert_eq!(telling.iter().collect::<Vec<_>>(), [1, 2]);
     }
 }

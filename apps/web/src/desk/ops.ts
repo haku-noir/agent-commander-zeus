@@ -1,5 +1,6 @@
 // 会話を変える操作（巻き戻し、分岐、続ける、保管）の、答えの形と言葉。画面の部品から離してあり、単独で試験する。
 import type { Input, Turn } from "./types.ts";
+import { shownName } from "./words.ts";
 
 export interface Moved { id: string; kind: string; peer?: string; text?: string }
 
@@ -77,7 +78,7 @@ export function leftWords(left: ForkShown["left"], actor: string | null): string
   ];
   const words = counted.filter(([count]) => count > 0).map(([count, what]) => `${what} ${count}件`);
   // 番号は出さない
-  return left.actor ? [...words, `担当（${actor ?? "名前は取得できない"}）`] : words;
+  return left.actor ? [...words, `担当（${shownName(actor, "名前は取得できない")}）`] : words;
 }
 
 /** 前の会話に残る、まだ送っていない利用者の入力。問いへの答えは、続きの会話へ移る。 */
