@@ -118,11 +118,50 @@ pub(super) fn run(
     let all = all.filter(|all| all.len() as u64 <= MOST);
     let all = all.ok_or_else(|| unknown("が、大きすぎるか、途中で切れた"))?;
     let exit = exit.and_then(|exit| exit.code());
-    parse(product, &all, exit).ok_or_else(|| unknown("を読めない"))?
+    parse(product, call, &all, exit).ok_or_else(|| unknown("を読めない"))?
+}
+
+/// 同じ操作を、端末で打つ形と、そのときの中身の書き方。画面で入れた値は写さない（断った文字列を、残さない）。
+fn by_terminal(product: Product, call: Call<'_>) -> String {
+    let quoted = |word: &str| match word.contains(char::is_whitespace) {
+        true => format!("\"{word}\""),
+        false => word.to_owned(),
+    };
+    let mut line = vec![product.name().to_owned()];
+    let mut words = call.words.iter();
+    while let Some(word) = words.next() {
+        match *word {
+            // 画面から送ったことと、試すだけの指定は、端末で行うものではない
+            "--channel" => drop(words.next()),
+            "--dry-run" => {}
+            word => line.push(quoted(word)),
+        }
+    }
+    line.extend(call.by.map(|by| format!("--as {}", quoted(by))));
+    let input = call.input.and_then(Value::as_object);
+    let keys: Vec<String> = input
+        .into_iter()
+        .flat_map(|input| input.keys().map(|key| format!("\"{key}\": …")))
+        .collect();
+    if !keys.is_empty() {
+        line.push("--input input.json".into());
+    }
+    line.push("--secret-checked".into());
+    let mut said = format!("端末で `{}` として行う", line.join(" "));
+    if !keys.is_empty() {
+        let keys = keys.join(", ");
+        said = format!("{said}。input.json は {{{keys}}} の形で、画面で入れた内容を書く");
+    }
+    said
 }
 
 /// 約束の形でなければ `None`。
-fn parse(product: Product, text: &[u8], exit: Option<i32>) -> Option<Result<Reply, Failed>> {
+fn parse(
+    product: Product,
+    call: Call<'_>,
+    text: &[u8],
+    exit: Option<i32>,
+) -> Option<Result<Reply, Failed>> {
     let mut all = json::read(text)?;
     let contract = all["contract"].as_str()?;
     let own = crate::contract();
@@ -151,9 +190,9 @@ fn parse(product: Product, text: &[u8], exit: Option<i32>) -> Option<Result<Repl
             }
             // 画面には、確かめたと伝える所がない。端末での行い方を足す
             let mut all = next.into_iter().flatten().filter_map(Value::as_str);
-            if let Some(next) = all.find(|one| one.ends_with("--secret-checked")) {
-                let name = product.name();
-                message = format!("{message}（秘密でなければ、端末で `{name} {next}` として行う）");
+            if all.any(|one| one.ends_with("--secret-checked")) {
+                let how = by_terminal(product, call);
+                message = format!("{message}（秘密でなければ、{how}）");
             }
             Some(Err(Failed::Refused { code, message }))
         }

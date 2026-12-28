@@ -983,6 +983,38 @@ fn what_was_recorded_in_my_name_is_read_from_the_real_products() {
     assert_eq!(of("proposal accept", &proposal)["result"], "accepted");
 }
 
+/// 秘密らしい文字列で断ったときに画面が出す形は、本物の製品で、端末からそのまま通る
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn the_shown_way_past_a_secret_like_refusal_works_in_the_real_product() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let _live = real.house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let new =
+        json!({ "title": "作業", "purpose": "目的", "scope": "範囲", "conditions": ["動く"] });
+    let made = real.made("wmh", &["task", "add", "--as", &admin], new);
+    let task = made.split('@').next().unwrap();
+    let input = json!({ "title": format!("鍵 ghp_{}", "a1".repeat(18)) });
+    let position = real.position(task);
+    let body = json!({ "what": "task.edit", "ref": task, "expect": 1, "position": position, "input": input });
+    let told = real.post("/api/v1/decisions", body);
+    assert_eq!(told["state"], json!("refused"), "{told}");
+    let said = told["message"].as_str().unwrap();
+    let shown = said.split('`').nth(1).unwrap_or_else(|| panic!("{said}"));
+    // 利用者がする通り、中身をファイルに書いて、出した形で打つ
+    let file = real.house.at("input.json");
+    std::fs::write(&file, input.to_string()).unwrap();
+    let file = file.to_string_lossy();
+    let words = shown.split(' ').skip(1);
+    let words: Vec<&str> = words
+        .map(|word| if word == "input.json" { &*file } else { word })
+        .collect();
+    real.run("wmh", &words, Value::Null);
+    let after = real.house.get(&format!("/api/v1/outside?ref={task}"));
+    assert_eq!(after["item"]["rev"], json!(2), "{after}");
+}
+
 /// 画面からの判断が、本物の製品で一度だけ行われる。返事を失って送り直しても増えず、見た後に変わったものには当たらない
 #[test]
 #[ignore = "本物の wmh と kbp の場所が要る"]

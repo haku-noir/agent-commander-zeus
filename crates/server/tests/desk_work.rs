@@ -450,8 +450,10 @@ fn a_secret_like_refusal_says_how_to_go_on() {
     )
     .body;
     let said = told["message"].as_str().unwrap();
-    assert!(
-        said.contains("端末で `wmh task edit --secret-checked`"),
-        "{told}"
+    // 打てる形の全部。画面で入れた値は、写さない
+    let how = format!(
+        "端末で `wmh task edit {TASK} --expect 3 --as {USER} --input input.json --secret-checked` として行う。input.json は {{\"summary\": …}} の形"
     );
+    assert!(said.contains(&how), "{told}");
+    assert!(!said.contains("架空"), "{told}");
 }
