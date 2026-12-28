@@ -5,7 +5,7 @@ import { MarkdownBody, MarkdownView } from "../MarkdownView.tsx";
 import { ask } from "./api.ts";
 import { marks } from "./inbox.ts";
 import {
-  type Grant, KIND_NAMES, type Kind, type Listed, type Name, type Names, type Page, asked, byActor, canWords, kindOf, listPath, proxyWords, readPages, reviewWords, stateChoices, stateWords, titleOf,
+  type Grant, KIND_NAMES, type Kind, type Listed, type Name, type Names, type Page, asked, byActor, canWords, kindOf, listPath, oneAtATime, proxyWords, readPages, reviewWords, stateChoices, stateWords, titleOf,
 } from "./jobs.ts";
 import { useView } from "./live.ts";
 import { useList } from "./opsParts.tsx";
@@ -69,31 +69,26 @@ function useListed(path: (after: string | null) => string) {
   const { outside, server } = useView();
   const [read, setRead] = useState<{ listed?: Listed; failed?: string }>({});
   const [busy, setBusy] = useState(false);
-  const last = useRef(0);
-  const now = useRef<Listed | undefined>(undefined);
-  const load = async (more: boolean) => {
-    const turn = ++last.current;
-    const before = now.current?.state === "read" ? now.current : null;
-    const fetch = (after: string | null) => ask<Page>("GET", path(after));
+  /** 出したい件数。「もっと読む」で増える */
+  const want = useRef(1);
+  // `path` は、絞り込みが替わらない間は同じ。絞り込みが替われば、部品ごと作り直す
+  const [load] = useState(() => oneAtATime(async () => {
     setBusy(true);
     try {
-      const listed = more && before
-        ? await readPages(fetch, before.items.length + 1, before.items, before.next)
-        : await readPages(fetch, before?.items.length || 1);
-      if (turn !== last.current) return;
-      now.current = listed;
+      const listed = await readPages((after) => ask<Page>("GET", path(after)), want.current);
+      if (listed.state === "read") want.current = Math.max(want.current, listed.items.length);
       setRead({ listed });
     } catch (error) {
-      if (turn !== last.current) return;
       setRead({ failed: (error as Error).message });
     }
     setBusy(false);
+  }));
+  useEffect(() => void load(), [outside, server]);
+  const more = () => {
+    if (read.listed?.state === "read") want.current = read.listed.items.length + 1;
+    return load();
   };
-  useEffect(() => {
-    void load(false);
-    return () => void last.current++;
-  }, [outside, server]);
-  return { ...read, busy, more: () => load(true), again: () => load(false) };
+  return { ...read, busy, more, again: load };
 }
 
 /** 目標で絞る欄。一覧が読めなければ、選べないと書く */
@@ -258,7 +253,7 @@ function ByActor({ show }: { show: Show }) {
   );
 }
 
-function Shown({ item, show, filter }: { item: Item; show: Show; filter: (kind: Kind) => void }) {
+function Shown({ item, show, filter }: { item: Item; show: Show; filter: () => void }) {
   const d = item.detail ?? {};
   const kind = kindOf(item.ref);
   const name = useNames(refsOf(d));
@@ -330,12 +325,12 @@ function Shown({ item, show, filter }: { item: Item; show: Show; filter: (kind: 
       {links("反映した先", d.reflected_in)}
       {links("Project", d.projects)}
       {links("実行", d.runs)}
-      {kind === "goal" && <p><button onClick={() => filter("task")}>この目標の作業を見る</button><button onClick={() => filter("question")}>この目標の問いを見る</button></p>}
+      {kind === "goal" && <p><button onClick={filter}>この目標の作業を見る</button></p>}
     </>
   );
 }
 
-function Opening({ refer, show, filter }: { refer: string; show: Show; filter: (kind: Kind) => void }) {
+function Opening({ refer, show, filter }: { refer: string; show: Show; filter: () => void }) {
   const { outside } = useView();
   const read = useList<Opened>(`/api/v1/outside?ref=${encodeURIComponent(refer)}`, outside);
   const item = read.found?.item;
@@ -375,16 +370,16 @@ export function Jobs() {
                   {stateChoices(where.tab).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
                 </select>
               </label>
-              {where.tab !== "goal" && <GoalPick goal={where.goal} pick={(goal) => set({ goal })} />}
+              {where.tab === "task" && <GoalPick goal={where.goal} pick={(goal) => set({ goal })} />}
             </div>
-            <Records key={`${where.tab} ${where.state} ${where.tab === "goal" ? "" : where.goal}`} kind={where.tab} state={where.state} goal={where.goal} picked={picked} show={choose} />
+            <Records key={`${where.tab} ${where.state} ${where.tab === "task" ? where.goal : ""}`} kind={where.tab} state={where.state} goal={where.goal} picked={picked} show={choose} />
           </>
         )}
       </section>
       {picked && (
         <section className="jobs-detail" aria-label="詳細">
           <p><button onClick={() => set({ open: where.open.slice(0, -1) })}>{where.open.length > 1 ? "一つ前へ" : "一覧へ戻る"}</button></p>
-          <Opening key={picked} refer={picked} show={follow} filter={(tab) => set({ tab, goal: picked, state: "all", open: [] })} />
+          <Opening key={picked} refer={picked} show={follow} filter={() => set({ tab: "task", goal: picked, state: "all", open: [] })} />
         </section>
       )}
     </div>

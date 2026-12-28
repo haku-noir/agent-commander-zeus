@@ -1622,3 +1622,98 @@ fn acz_46_a_word_is_erased_from_the_real_products_on_the_screen() {
     assert!(all.iter().all(|one| one["count"] == json!(0)), "{found:?}");
     assert!(edge.wrong.is_empty(), "{:?}", edge.wrong);
 }
+
+/// 本物のWMHを相手に、「仕事」の画面で、一覧を続きまで読み、目標で絞り、詳細で条件、報告、つながり、任せたものを読む
+#[cfg(windows)]
+#[test]
+#[ignore = "本物の wmh と kbp の場所と、組み立てた画面と Edge が要る"]
+fn the_work_of_the_real_wmh_is_read_on_the_screen() {
+    let web = edge::web().expect("`apps/web` で `npm run build` を行い、Edgeを使えるようにする");
+    let mut real = Real::new();
+    real.house.web = Some(web);
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let _live = house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let base = |made: String| made.split('@').next().unwrap().to_owned();
+    let make = |words: &[&str], by: &str, input: Value| {
+        base(real.made("wmh", &[words, &["--as", by]].concat(), input))
+    };
+    let agent = make(
+        &["actor", "add"],
+        &admin,
+        json!({ "name": "架空のリード", "kind": "agent" }),
+    );
+    let goal = make(
+        &["goal", "add"],
+        &admin,
+        json!({ "title": "架空の目標", "outcome": "架空の状態", "criteria": [{ "text": "架空の達成の条件" }] }),
+    );
+    let new = |title: &str| {
+        json!({ "title": title, "purpose": "目的", "scope": "範囲", "conditions": ["架空の条件が満ちる"], "goals": [goal], "assignee": agent, "ready": true })
+    };
+    // 初めの1ページは50件まで。いちばん初めと終わりに作ったものが、どちらも読めること
+    for number in 0..51 {
+        make(&["task", "add"], &admin, new(&format!("架空の作業{number:02}")));
+    }
+    let task = make(&["task", "add"], &admin, new("架空の報告ずみの作業"));
+    for words in [["task", "take"], ["run", "start"]] {
+        let words = [&words[..], &[&task, "--as", &agent]].concat();
+        real.run("wmh", &words, Value::Null);
+    }
+    let report = json!({ "result": "succeeded", "summary": "終えた", "body": "架空の報告の本文", "checked": "動かした" });
+    real.run("wmh", &["run", "report", &task, "--as", &agent], report);
+    let ask = json!({ "kind": "decide", "to": admin, "title": "架空の問い", "text": "どちらにするか",
+        "options": [{ "label": "甲" }, { "label": "乙" }], "links": [goal] });
+    make(&["question", "ask"], &agent, ask);
+    real.run(
+        "wmh",
+        &["grant", "give", &goal, "--as", &admin],
+        json!({ "right": "plan", "to": agent }),
+    );
+    real.run(
+        "wmh",
+        &["grant", "give", &task, "--as", &admin],
+        json!({ "right": "accept", "to": agent }),
+    );
+
+    let (code, link, said) = house.acz(&["open", "--print"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    let mut edge = edge::Edge::open();
+    edge.width(1280);
+    edge.go(link.trim());
+    edge.see("つながっている");
+    edge.press("仕事");
+    edge.see("ここまで50件");
+    edge.press("もっと読む");
+    edge.miss("ここまで50件");
+    edge.wait("document.querySelectorAll('.record').length === 52");
+    edge.fill("状態で絞る", "in_review");
+    edge.wait("document.querySelectorAll('.record').length === 1");
+    edge.press("架空の報告ずみの作業");
+    for words in [
+        "架空の条件が満ちる",
+        "受入を待っている報告",
+        "架空の報告の本文",
+        "架空のリード",
+        "結果を受け入れる、差し戻す。",
+    ] {
+        edge.see(words);
+    }
+    edge.miss("名前を取得できない");
+    edge.press("架空の目標");
+    edge.see("架空の達成の条件");
+    edge.see("作業を起票して目標に結ぶ");
+    edge.press("問い");
+    edge.see("架空の問い");
+    edge.press("架空の問い");
+    edge.see("甲");
+    edge.see("結んだもの");
+    edge.press("作業");
+    edge.wait("document.querySelectorAll('.record').length === 50");
+    edge.press("任せたもの");
+    edge.see("架空のリード");
+    edge.see("架空の報告ずみの作業");
+    edge.see("作業を起票して目標に結ぶ");
+    edge.miss("取得できない");
+}

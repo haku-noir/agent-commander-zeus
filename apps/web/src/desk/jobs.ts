@@ -26,9 +26,8 @@ const OPEN: Record<Kind, string> = { goal: "candidate,active", question: "open,d
 export function listPath(kind: Kind, state: string, goal: string, after: string | null): string {
   const words: Record<string, string> = { kind };
   if (state !== "all") words.state = state || OPEN[kind];
-  if (goal && kind !== "goal") words.goal = goal;
-  // 目標で絞るときは、下の目標と子の作業も入れる。隠れたように見せない
-  if (goal && kind === "task") words.depth = "subgoals";
+  // WMHが目標で絞れるのは作業だけ。下の目標と子の作業も入れて、隠れたように見せない
+  if (goal && kind === "task") Object.assign(words, { goal, depth: "subgoals" });
   if (after) words.after = after;
   return `/api/v1/outside/list?${new URLSearchParams(words)}`;
 }
@@ -37,17 +36,35 @@ export interface Row { ref: string; title: string; summary?: string | null; stat
 export interface Page { state: "read" | "unavailable" | "unlinked"; why: string | null; page: { items: Row[]; limited: number; next: string | null } | null }
 export type Listed = { state: "read"; items: Row[]; limited: number; next: string | null } | { state: "unavailable" | "unlinked"; why: string | null };
 
-/** 続きを足して読む。読み直すときは、前に出していた件数まで読み、読んでいる所を動かさない。一つでも読めなければ、全体を読めないとする */
-export async function readPages(fetch: (after: string | null) => Promise<Page>, atLeast: number, from: Row[] = [], after: string | null = null): Promise<Listed> {
-  const items = [...from];
+/** 出したい件数まで、続きを足して読む。読み直すときは、前に出していた件数まで読み、読んでいる所を動かさない。一つでも読めなければ、全体を読めないとする */
+export async function readPages(fetch: (after: string | null) => Promise<Page>, atLeast: number): Promise<Listed> {
+  const items: Row[] = [];
+  let after: string | null = null;
   for (;;) {
-    const read = await fetch(after);
+    const read: Page = await fetch(after);
     if (read.state !== "read" || !read.page) return { state: read.state === "unlinked" ? "unlinked" : "unavailable", why: read.why };
     items.push(...read.page.items);
     const { limited, next } = read.page;
     if (items.length >= atLeast || !next || !limited) return { state: "read", items, limited, next: limited ? next : null };
     after = next;
   }
+}
+
+/** 同時に一つだけ行う。行っている間に呼ばれたら、終わってから、もう一度だけ行う。結果を捨てないので、知らせが続いても、いつまでも出ないことがない */
+export function oneAtATime(work: () => Promise<void>): () => Promise<void> {
+  let running: Promise<void> | null = null;
+  let again = false;
+  return () => {
+    again = true;
+    running ??= (async () => {
+      while (again) {
+        again = false;
+        await work();
+      }
+      running = null;
+    })();
+    return running;
+  };
 }
 
 export interface Grant {
@@ -70,6 +87,10 @@ const RIGHTS: Record<string, Record<string, string>> = {
   answer: {
     goal: "任せた人に宛てた「決める問い」を、代わりに確定する、保留にする、再開する（この目標か、下の作業に結んだもの）",
     task: "任せた人に宛てた「決める問い」を、代わりに確定する、保留にする、再開する（この作業か、下の作業に結んだもの）",
+  },
+  "own-results": {
+    goal: "自分で出した結果を、自分で受け入れる（受け入れることも任せているとき）",
+    task: "自分で出した結果を、自分で受け入れる（受け入れることも任せているとき）",
   },
 };
 /** できることは、記号でなく文で */

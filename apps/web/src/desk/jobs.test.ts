@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { type Page, type Row, asked, byActor, canWords, listPath, readPages, stateWords, titleOf } from "./jobs.ts";
+import { type Page, type Row, asked, byActor, canWords, listPath, oneAtATime, readPages, stateWords, titleOf } from "./jobs.ts";
 
 const row = (ref: string): Row => ({ ref, title: ref, state: "ready", updated_at: "2030-04-01T09:00:00.000Z" });
 const page = (refs: string[], next: string | null): Page => ({ state: "read", why: null, page: { items: refs.map(row), limited: next ? 1 : 0, next } });
 
-test("一覧は、状態と目標で絞る。目標で絞る作業は、下の目標の分も読む", () => {
+test("一覧は状態で絞る。目標で絞れるのは作業だけで、下の目標の分も読む", () => {
   const goal = "wmh:goal/1";
   const words = (path: string) => Object.fromEntries(new URL(path, "http://x").searchParams);
   assert.deepEqual(words(listPath("task", "", goal, null)), { kind: "task", state: "draft,ready,in_progress,in_review", goal, depth: "subgoals" });
-  assert.deepEqual(words(listPath("question", "all", goal, "次")), { kind: "question", goal, after: "次" });
+  assert.deepEqual(words(listPath("question", "all", goal, "次")), { kind: "question", after: "次" });
   assert.deepEqual(words(listPath("goal", "achieved", goal, null)), { kind: "goal", state: "achieved" });
 });
 
-test("読み直しは、前に出していた件数まで読む。途中で読めなければ、読めた分だけを全部のように返さない", async () => {
+test("読み直しは、出したい件数まで読む。途中で読めなければ、読めた分だけを全部のように返さない", async () => {
   const pages: Record<string, Page> = { "": page(["a", "b"], "b"), b: page(["c", "d"], "d"), d: page(["e"], null) };
   const seen: (string | null)[] = [];
   const fetch = async (after: string | null) => (seen.push(after), pages[after ?? ""]!);
@@ -22,15 +22,32 @@ test("読み直しは、前に出していた件数まで読む。途中で読�
   assert.equal(read.state === "read" && read.items.map((one) => one.ref).join(""), "abcd");
   assert.equal(read.state === "read" && read.next, "d");
   assert.deepEqual(seen, [null, "b"]);
-  const more = await readPages(fetch, 5, [row("a"), row("b"), row("c"), row("d")], "d");
+  const more = await readPages(fetch, 5);
   assert.equal(more.state === "read" && `${more.items.length} ${more.next}`, "5 null");
   pages.b = { state: "unavailable", why: "わけ", page: null };
   assert.deepEqual(await readPages(fetch, 3), { state: "unavailable", why: "わけ" });
 });
 
+test("読んでいる間の知らせは、読み終えるのを打ち消さず、終わってから一度だけ読み直す", async () => {
+  const done: (() => void)[] = [];
+  let runs = 0;
+  const load = oneAtATime(() => (runs++, new Promise<void>((end) => done.push(end))));
+  const first = load();
+  void load();
+  void load();
+  assert.equal(runs, 1);
+  done[0]!();
+  await new Promise((next) => setImmediate(next));
+  assert.equal(runs, 2);
+  done[1]!();
+  await first;
+  void load();
+  assert.equal(runs, 3);
+});
+
 test("できることは、記号でなく文で出す。知らない権利は、知らないと書く", () => {
   assert.match(canWords("accept", "wmh:task/1"), /^結果を受け入れる、差し戻す/);
-  for (const [right, target] of [["manage", "wmh:goal/1"], ["manage", "wmh:task/1"], ["manage", "wmh:doc/1"], ["plan", "wmh:goal/1"], ["plan", "wmh:task/1"], ["achieve", "wmh:goal/1"], ["answer", "wmh:task/1"]]) {
+  for (const [right, target] of [["manage", "wmh:goal/1"], ["manage", "wmh:task/1"], ["manage", "wmh:doc/1"], ["plan", "wmh:goal/1"], ["plan", "wmh:task/1"], ["achieve", "wmh:goal/1"], ["answer", "wmh:task/1"], ["own-results", "wmh:task/1"], ["own-results", "wmh:goal/1"]]) {
     assert.doesNotMatch(canWords(right!, target!), /知らない|manage|plan|accept|achieve|answer/);
   }
   assert.match(canWords("shred", "wmh:task/1"), /知らない権利（shred）/);
