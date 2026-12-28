@@ -70,7 +70,7 @@ fn a_lost_decision_is_resent_only_after_it_was_looked_at() {
         set(&house, &script, &empty);
         script
     };
-    restore(wmh(2), "試験:1", "新:1");
+    let restored = restore(wmh(2), "試験:1", "新:1");
     let question = format!("[aria-label=\"控えから戻った判断 {Q}\"]");
     let has = |card: &str, words: &str| {
         format!("document.querySelector('{card}')?.innerText.includes('{words}')")
@@ -87,7 +87,18 @@ fn a_lost_decision_is_resent_only_after_it_was_looked_at() {
     edge.wait(&format!(
         "[...document.querySelectorAll('{question} button')].map(one => one.textContent).join() === '今の様子を見る'"
     ));
+    // 取得できなければ、「ない」とは見せず、どちらも選ばせない
+    let mut away = restored.clone();
+    away[format!("show {Q}")] = refuse("busy");
+    away[format!("show {Q}@1")] = refuse("busy");
+    set(&house, &away, &empty);
     click(&mut edge, &question, "今の様子を見る");
+    edge.wait(&has(&question, "取得できないので、送り直せない"));
+    edge.wait(&format!(
+        "[...document.querySelectorAll('{question} button')].map(one => one.textContent).join() === 'もう一度読む'"
+    ));
+    set(&house, &restored, &empty);
+    click(&mut edge, &question, "もう一度読む");
     edge.wait(&has(
         &question,
         "下した後に版が変わっているので、送り直せない",
