@@ -15,14 +15,22 @@ export interface Item {
   /** 代理の記録を開いたときだけ */
   proxy?: Proxy;
 }
+interface Option { no: number; label: string; text?: string | null }
 interface Detail {
-  text?: string; options?: { no: number; label: string }[]; recommended?: number | null; recommended_reason?: string | null;
+  text?: string; options?: Option[]; recommended?: number | null; recommended_reason?: string | null;
   answers?: { kind: string; text: string; proxy?: string | null }[];
   report_in_review?: string | null; purpose?: string; conditions?: { id: string; text: string | null }[];
   outcome?: string; criteria?: { id: string; text: string | null; result: string | null; note: string | null }[];
   result?: string; body?: string | null; checked?: string | null; unchecked?: string | null;
   checks?: { condition: string; text?: string | null; result: string; how?: string | null }[];
 }
+/** 選択肢の見出しと説明。どちらも、信用しない文字。見出しだけで選ばせないように、説明は全部出す */
+export const Choice = ({ of, recommended }: { of: Option; recommended?: number | null }) => (
+  <>
+    {visible(of.label)}{recommended === of.no && "（推奨）"}
+    {of.text && <span className="describe">{marked(of.text)}</span>}
+  </>
+);
 const RESULTS: Record<string, string> = { met: "満たした", unmet: "満たしていない", unknown: "分からない", succeeded: "成功", failed: "失敗" };
 
 /** 信用しない文章。見えない文字は印にして、Markdownとして出す */
@@ -66,7 +74,7 @@ export function Shown({ kind, item, report }: { kind: string; item: Item; report
       {kind.startsWith("question") && (
         <>
           <Text of={detail.text} />
-          {!!detail.options?.length && <ol>{detail.options.map((one) => <li key={one.no} value={one.no}>{visible(one.label)}{detail.recommended === one.no && "（推奨）"}</li>)}</ol>}
+          {!!detail.options?.length && <ol>{detail.options.map((one) => <li key={one.no} value={one.no}><Choice of={one} recommended={detail.recommended} /></li>)}</ol>}
           {detail.recommended_reason && <p>推奨のわけ：{visible(detail.recommended_reason)}</p>}
           {!!detail.answers?.length && <Part title="届いた回答">{detail.answers.map((one, n) => <div key={n}><p className="muted">{one.kind === "counter" ? "質問返し" : "回答"}{one.proxy && "（代理の記録）"}</p><Text of={one.text} /></div>)}</Part>}
         </>
