@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { transfer } from "./api.ts";
 import { isPicture, sizeWords } from "./attach.ts";
+import { onFrame } from "./parts.tsx";
 import { visible } from "./permit.ts";
 import type { Attachment } from "./types.ts";
 import "./attach.css";
@@ -46,10 +47,12 @@ function Picture({ file }: { file: Attachment }) {
   return (
     <>
       <button className="thumb" title="大きく見る" onClick={() => large.current?.showModal()}><img src={url} alt={visible(file.name)} /></button>
-      <dialog ref={large} className="large" onClick={() => large.current?.close()}>
-        <img src={url} alt={visible(file.name)} />
-        <p><button>閉じる</button></p>
-      </dialog>
+      {onFrame(
+        <dialog ref={large} className="large" onClick={() => large.current?.close()}>
+          <img src={url} alt={visible(file.name)} />
+          <p><button>閉じる</button></p>
+        </dialog>,
+      )}
     </>
   );
 }

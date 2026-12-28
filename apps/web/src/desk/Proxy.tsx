@@ -1,10 +1,8 @@
 // エージェントが利用者の判断として残した記録。元の発言を、書いたまま出す。
-import { useState } from "react";
-
 import { ask } from "./api.ts";
 import { type Opened, type Turn } from "./inbox.ts";
 import { pick, useView } from "./live.ts";
-import { Peek } from "./Peek.tsx";
+import { openPeek } from "./Peek.tsx";
 import { refName } from "./given.ts";
 import { marked, visible } from "./permit.ts";
 import { type Proxy, type Recorded, SAID_WORDS, type Said, judgmentWords, ownWords, sourceTalk } from "./proxy.ts";
@@ -17,7 +15,6 @@ export const said = (source: string) => ask<Said>("GET", `/api/v1/outside/said?s
 
 export function ProxyView({ turn, proxy: { record, said, name } }: { turn: Turn; proxy: Proxy }) {
   const { talks } = useView();
-  const [peek, setPeek] = useState(false);
   const titleOf = (id: string) => nameOf(talks.find((one) => one.id === id));
   const from = record.source ? sourceTalk(record.source) : null;
   return (
@@ -43,8 +40,7 @@ export function ProxyView({ turn, proxy: { record, said, name } }: { turn: Turn;
           {talks.some((one) => one.id === from.talk) && <button onClick={() => pick(from.talk)}>会話を開く</button>}
         </>
       )}
-      <p><button onClick={() => setPeek(true)}>対象の中身を見る</button></p>
-      {peek && <Peek of={turn.ref} onClose={() => setPeek(false)} />}
+      <p><button onClick={() => openPeek(turn.ref)}>対象の中身を見る</button></p>
     </>
   );
 }

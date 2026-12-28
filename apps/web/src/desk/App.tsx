@@ -6,6 +6,7 @@ import { PRODUCTS, turnCount } from "./inbox.ts";
 import { missingFor } from "./missing.ts";
 import { type Page, go, useView } from "./live.ts";
 import { Notices } from "./Notices.tsx";
+import { Peeked } from "./Peek.tsx";
 import { DataPlace } from "./setup/DataPlace.tsx";
 import { useWizard, Wizard } from "./setup/Wizard.tsx";
 import { useWide } from "./parts.tsx";
@@ -76,6 +77,7 @@ export function App() {
         </main>
       )}
       {page === "talks" && talk && server && <TalkDialogs key={`${server.generation} ${talk.id}`} talk={talk} />}
+      <Peeked />
     </>
   );
 }
