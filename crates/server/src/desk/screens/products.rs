@@ -613,19 +613,19 @@ fn require_admin(peers: &Peers, user: &str) -> Result<(), Refused> {
 }
 
 /// KBPが付け替えを断ったわけを、直し方の分かる形にする
-fn not_replaced(failed: Failed) -> Refused {
+fn not_replaced(failed: Failed, user: &str) -> Refused {
     let Failed::Refused { code, message } = &failed else {
         return Refused::by_peer(&failed);
     };
     match code.as_str() {
-        // この操作を知らない版は、こう答える
+        // この操作を知らない版と、WMHと版の合わないときに、こう答える
         "unsupported" => Refused::blocked(format!(
-            "このKBPは、担当を付け替えられないので、今は直せない。KBPを新しくすれば直せる（KBPの答え：{message}）"
+            "このKBPは、担当を付け替えられないので、今は直せない。KBPを新しくすれば直せる。KBPの答えがWMHの版を挙げていれば、新しくするのはWMH（KBPの答え：{message}）"
         )),
         // 自動処理でないのと、活動を終えたのは、記号では分かれない
-        "invalid_input" | "not_found" => {
-            Refused::blocked(format!("使えない担当なので、KBPが断った（{message}）"))
-        }
+        "invalid_input" | "not_found" => Refused::blocked(format!(
+            "使えない担当なので、KBPが断った（{message}）。もう一度つなぎ直す。同じなら、端末で `wmh actor list --as {user}` を実行し、「{KBP_AUTOMATION}」の担当の種類と状態を確かめる"
+        )),
         "not_permitted" => Refused::needs(
             &["user_actor"],
             format!("KBPが、利用者をWMHの有効な管理者と認めなかった（{message}）。{CHOOSE}"),
@@ -717,7 +717,9 @@ async fn replace(
             until: Instant::now() + LONG,
         };
         // KBPは、返事の前にWMHを読み直すので、長くかかり得る
-        peers.call_long(product, call).map_err(not_replaced)?;
+        peers
+            .call_long(product, call)
+            .map_err(|why| not_replaced(why, &user))?;
         let unsearched = index_wmh(peers, &user);
         desk.feeds.wake();
         desk.changes.tell(Change::Settings);

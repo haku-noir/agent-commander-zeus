@@ -378,6 +378,7 @@ fn acz_the_automation_actor_of_kbp_is_replaced() {
     for (code, status, words) in [
         ("unsupported", 409, "KBPを新しくすれば直せる"),
         ("invalid_input", 409, "使えない担当"),
+        ("invalid_input", 409, "`wmh actor list --as"),
         ("not_found", 409, "使えない担当"),
         ("not_permitted", 409, "有効な管理者と認めなかった"),
         ("needs_person", 409, "架空のわけ"),

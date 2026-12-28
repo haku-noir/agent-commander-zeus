@@ -325,11 +325,47 @@ fn a_lost_automation_is_told_with_the_way_to_fix_it() {
     let added = sent(&house, "wmh", "actor add");
     let names: Vec<_> = added.iter().map(|one| one.1["name"].clone()).collect();
     assert_eq!(names, [json!("ACZの自動処理"), json!("KBPの自動処理")]);
+    // KBPの断りは、わけと、次にすることを出す。文は、本物の `kbp` のもの
+    for (code, why, seen) in [
+        (
+            "invalid_input",
+            "渡された自動処理の担当では、WMHを読めない。活動中の、自動処理の担当を渡す",
+            [
+                "使えない担当なので、KBPが断った",
+                "もう一度つなぎ直す。同じなら",
+            ],
+        ),
+        (
+            "not_permitted",
+            "WMHの今の管理者だけができる",
+            [
+                "KBPが、利用者をWMHの有効な管理者と認めなかった",
+                "利用者に選び直してから",
+            ],
+        ),
+    ] {
+        kbp["actor automation"] = json!({ "error": [code, why] });
+        set(&house, &wmh, &kbp);
+        edge.press("KBPをつなぎ直す");
+        for words in seen {
+            edge.see(words);
+        }
+    }
+    // ACZで結んでいる人が管理者でなければ、KBPを呼ばずに、選び直しを求める
+    let asked = sent(&house, "kbp", "actor automation").len();
+    let admin = |admin: bool| inbox(&[json!({ "ref": USER, "detail": { "admin": admin } })]);
+    wmh[format!("show {USER}")] = admin(false);
+    set(&house, &wmh, &kbp);
+    edge.press("KBPをつなぎ直す");
+    edge.see("WMHの管理者ではないので、担当を付け替えられない");
+    edge.see("利用者に選び直してから");
+    assert_eq!(sent(&house, "kbp", "actor automation").len(), asked);
+    wmh[format!("show {USER}")] = admin(true);
     kbp["actor automation"] = inbox(&[json!({ "ref": "wmh:actor/1", "state": "active" })]);
     set(&house, &wmh, &kbp);
     edge.press("KBPをつなぎ直す");
     let end = Instant::now() + LIMIT;
-    while sent(&house, "kbp", "actor automation").len() < 2 {
+    while sent(&house, "kbp", "actor automation").len() == asked {
         assert!(Instant::now() < end, "{}", edge.shown());
         std::thread::sleep(Duration::from_millis(20));
     }

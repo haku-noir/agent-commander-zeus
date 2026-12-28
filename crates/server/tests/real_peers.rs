@@ -2527,7 +2527,6 @@ fn a_wmh_restored_to_before_the_automation_actors_is_told_and_relinked() {
         drop(live);
         return;
     }
-    // WMHで厳しくしたことがKBPに伝わることの確かめは、ここに足す
     let fixed = |when: &str| {
         assert_eq!(lost(), [json!(false), json!(false)], "{when}");
         let shown = read("kbp");
@@ -2544,4 +2543,75 @@ fn a_wmh_restored_to_before_the_automation_actors_is_told_and_relinked() {
     fixed("もう一度戻して、付け替えた後");
     eprintln!("このKBPで、2回とも付け替えられた");
     drop(live);
+}
+
+/// WMHを控えに戻してつなぎ直した後は、WMHで厳しくしたことが、KBPに伝わる。戻す前にKBPが読んだ記録で確かめる
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn a_relinked_kbp_hears_what_the_restored_wmh_tightens() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let by = ["--as", &admin];
+    let shared = ["--as", &admin, "--for", "human"];
+    let new = json!({ "title": "架空の撮影の手順", "body": "架空の本文", "state": "current" });
+    let doc = real.made("wmh", &[&["doc", "add"], &shared[..]].concat(), new);
+    let doc = doc.split('@').next().unwrap();
+    let create = [&["backup", "create"], &by[..]].concat();
+    let backup = real.run("wmh", &create, Value::Null);
+    let live = house.start();
+    let user = json!({ "user_actor": admin });
+    real.post("/api/v1/products/wmh/link", user.clone());
+    real.post("/api/v1/products/kbp/init", user.clone());
+    real.post("/api/v1/products/kbp/link", json!({}));
+    let lost = || {
+        let all = house.get("/api/v1/products");
+        [0, 1].map(|at| all["products"][at]["automation_lost"].clone())
+    };
+    let index = [&["sync", "WMH"], &shared[..]].concat();
+    let reread = || real.run("kbp", &index, Value::Null)["items"][0]["result"].clone();
+    // そのAIに、KBPから記録が出るか
+    let shown_to = |ai: &str| {
+        let reader = format!("ai:{ai}");
+        let words = [
+            "search",
+            "架空の撮影の手順",
+            "--as",
+            &admin,
+            "--for",
+            &reader,
+        ];
+        let found = real.run("kbp", &words, Value::Null);
+        let documents = found["documents"]["items"].as_array().unwrap();
+        !documents.is_empty()
+    };
+    assert_eq!(reread(), "read");
+    assert!(shown_to("codex"));
+
+    let restore = [&["backup", "restore"], &by[..]].concat();
+    real.run("wmh", &restore, json!({ "backup": backup["backup"]["id"] }));
+    assert_eq!(lost(), [json!(true), json!(true)]);
+    // つなぎ直す前は、KBPがWMHに尋ねられない
+    assert_eq!(reread(), "unreadable");
+
+    real.post("/api/v1/products/wmh/link", user);
+    let body = json!({ "operation": new_operation(), "user_actor": admin });
+    let told = house.change("POST", "/api/v1/products/kbp/automation", &body);
+    if told.status != 200 {
+        let said = told.body["message"].as_str().unwrap_or_default();
+        assert!(said.contains("KBPを新しくすれば直せる"), "{told:?}");
+        eprintln!("このKBPは、担当を付け替えられない");
+        drop(live);
+        return;
+    }
+    assert!(told.body["unsearched"].is_null(), "{told:?}");
+    assert_eq!(lost(), [json!(false), json!(false)]);
+    assert!(shown_to("codex") && shown_to("claude"));
+
+    let close =
+        json!({ "ai": serde_json::from_str::<Value>(NO_CODEX).unwrap(), "reason": "架空のわけ" });
+    let hide = [&["visibility", doc, "--expect", "1"], &shared[..]].concat();
+    real.run("wmh", &hide, close);
+    assert!(!shown_to("codex"), "厳しくした相手に出る");
+    assert!(shown_to("claude"), "厳しくしていない相手に出ない");
 }
