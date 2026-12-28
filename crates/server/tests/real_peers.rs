@@ -2190,7 +2190,7 @@ fn the_work_of_the_real_wmh_is_changed_on_the_screen() {
     edge.wait("document.querySelectorAll('.given button').length === 1");
     assert_eq!(grants(), 1);
 
-    let codex = "(() => { const box = [...document.querySelectorAll('form[aria-label=公開範囲] label')].find(one => one.innerText.startsWith('codex'))?.querySelector('input'); return box })()";
+    let codex = "(() => { const box = [...document.querySelectorAll('form[aria-label=公開範囲] label')].find(one => one.innerText.startsWith('Codex'))?.querySelector('input'); return box })()";
     let turn = |on: bool| {
         format!(
             "(() => {{ const box = {codex}; if (!box) return false; if (box.checked !== {on}) box.click(); return box.checked === {on} }})()"
@@ -2205,7 +2205,7 @@ fn the_work_of_the_real_wmh_is_changed_on_the_screen() {
     edge.press("公開範囲…");
     edge.wait(&turn(true));
     edge.press("公開範囲を変える");
-    edge.see("新しく送れるようになる先：codex");
+    edge.see("新しく送れるようになる先：Codex");
     edge.press("緩める");
     edge.miss("Codexに送らない");
 
@@ -2230,7 +2230,7 @@ fn the_work_of_the_real_wmh_is_changed_on_the_screen() {
     edge.press("不明にする…");
     edge.fill("わけ", "動いていない");
     edge.press("不明にする");
-    edge.see("不明にする：行われた");
+    edge.see("試行を「不明」にする：行われた");
     edge.miss("実行中のまま残っている実行がある");
     assert!(edge.wrong.is_empty(), "{:?}", edge.wrong);
 }

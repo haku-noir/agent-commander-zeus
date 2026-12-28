@@ -1955,6 +1955,39 @@ fn acz_46_a_word_is_erased_on_the_screen_and_is_left_nowhere() {
     closed(&mut edge);
     edge.miss("終わっていない消去");
 
+    // 続きで、初めはあった製品に見つからなければ、そう出して送らない。消えていると分かるなら、そこから閉じる
+    let kept =
+        json!({ "redact --dry-run": told(Some(DOC), false), "redact": outside::refuse("busy") });
+    let done = json!({ "redact --dry-run": told(None, false), "redact": told(None, false) });
+    outside::set(&house, &kept, &done);
+    edge.press("秘密を消す…");
+    asked(&mut edge);
+    edge.fill("消す文字列", WORD);
+    edge.press("探す");
+    edge.see("WMH：1件");
+    edge.fill("わけ", "会話に貼った");
+    edge.press("消す");
+    edge.see("済んでいない製品があります");
+    edge.press("閉じる");
+    closed(&mut edge);
+    outside::set(&house, &none, &none);
+    edge.press("続きを消す…");
+    asked(&mut edge);
+    edge.fill("消す文字列", "wrong-word-55");
+    edge.press("探す");
+    edge.see("WMHでは、初めは1件あったが、この文字列では見つからない。違う文字列かもしれない。");
+    edge.wait(off);
+    click(
+        &mut edge,
+        "[...document.querySelectorAll('dialog[open] button')].find((one) => one.textContent === '一覧から閉じる…')",
+    );
+    edge.see("残っているかもしれないことを知って、閉じます");
+    edge.press("残っていると知って閉じる");
+    edge.see("閉じた消去です");
+    edge.press("閉じる");
+    closed(&mut edge);
+    edge.miss("終わっていない消去");
+
     // 見つからないときは、打ち間違いかもしれないことを一緒に出し、押せない
     outside::set(&house, &none, &none);
     edge.press("秘密を消す…");
@@ -2107,6 +2140,31 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     );
     edge.press("問い");
     edge.see("当てはまる問いはありません。");
+
+    // 問いの選択肢は、説明も出す
+    const QUESTION: &str = "wmh:question/00000000000000000000000077";
+    let asked = json!({ "kind": "decide", "text": "どちらにするか", "recommended": 1,
+        "options": [{ "no": 1, "label": "甲の案", "text": "甲にするとどうなるかの説明" }] });
+    wmh["list question"] = paged(
+        json!([item(QUESTION, "架空の問いを読む", "open", json!({}))]),
+        0,
+        Value::Null,
+    );
+    wmh[format!("show {QUESTION}")] = shows(item(QUESTION, "架空の問いを読む", "open", asked));
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("目標");
+    edge.press("問い");
+    edge.press("架空の問いを読む");
+    edge.see("甲の案（推奨）");
+    edge.see("甲にするとどうなるかの説明");
+
+    // 「担当と依頼」から、「任せたもの」を開く
+    edge.press("担当と依頼");
+    edge.press("担当に任せたものを見る");
+    edge.wait("[...document.querySelectorAll('[aria-label=種類] button')].some(one => one.innerText === '任せたもの' && one.ariaPressed === 'true')");
+    edge.wait(
+        "[...document.querySelectorAll('.jobs h3')].some(one => one.innerText === '架空のリード')",
+    );
 
     // 任せているものが読めないときに、「任せていない」と見せない
     wmh["grant list"] = outside::refuse("busy");
@@ -2328,9 +2386,9 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     // 緩める前に、一緒に変わる記録を出す
     edge.press("公開範囲…");
     edge.see("future_ai：送らない（この画面の知らないAIなので、ここでは変えられない）");
-    edge.wait("(() => { const box = [...document.querySelectorAll('form[aria-label=公開範囲] label')].find(one => one.innerText.startsWith('codex'))?.querySelector('input'); if (!box) return false; if (!box.checked) box.click(); return box.checked })()");
+    edge.wait("(() => { const box = [...document.querySelectorAll('form[aria-label=公開範囲] label')].find(one => one.innerText.startsWith('Codex'))?.querySelector('input'); if (!box) return false; if (!box.checked) box.click(); return box.checked })()");
     edge.press("公開範囲を変える");
-    edge.see("新しく送れるようになる先：codex");
+    edge.see("新しく送れるようになる先：Codex");
     assert_eq!(edge.eval(focused), json!("やめる"));
     assert!(made("visibility").is_empty());
     edge.press("緩める");
@@ -2345,7 +2403,7 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     edge.press("不明にする…");
     edge.fill("わけ", "動いていない");
     edge.press("不明にする");
-    edge.see("不明にする：行われた");
+    edge.see("試行を「不明」にする：行われた");
     assert_eq!(
         made("run settle")[0].1,
         json!({ "to": "unknown", "reason": "動いていない" })

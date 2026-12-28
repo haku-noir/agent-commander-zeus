@@ -2,15 +2,16 @@
 import { type ReactNode, createContext, useContext, useEffect, useRef, useState } from "react";
 
 import { ask, change } from "./api.ts";
-import { type Decision, marks } from "./inbox.ts";
+import { type Decision, decisionWords, marks } from "./inbox.ts";
 import {
-  type Ai, ENDS, EXTERNAL, FIELDS, type Form, LINES_NAME, NEEDS_REASON, type Shown, WAYS, type Way, aiFrom, allows, formOf, givable, heldWords, inputOfEdit, inputOfNew, jobWords, lineNotes, lockedLines, opensWords, presets, recommendedLine, recommendedOf, recommendedTrouble, unknownAi, visibilityInput, waysOf,
+  type Ai, ENDS, EXTERNAL, FIELDS, type Form, LINES_NAME, NEEDS_REASON, type Shown, WAYS, type Way, aiFrom, allows, formOf, givable, heldWords, inputOfEdit, inputOfNew, lineNotes, lockedLines, opensWords, presets, recommendedLine, recommendedOf, recommendedTrouble, unknownAi, visibilityInput, waysOf,
 } from "./jobacts.ts";
 import { type Grant, KIND_NAMES, type Kind, type Page, canWords, kindOf, listPath } from "./jobs.ts";
 import { reread, useView } from "./live.ts";
 import { Confirm, useList, useOp } from "./opsParts.tsx";
 import { visible } from "./permit.ts";
 import { useArmed } from "./steady.tsx";
+import { aiName } from "./words.ts";
 
 export type Item = Shown & { ref: string; rev: number; state: string; ai?: Ai; external?: string };
 type Sent = Decision & { items?: { ref: string; rev?: number }[] | null };
@@ -82,7 +83,7 @@ function useSend(reload: () => unknown, refused?: () => void) {
     return out as Sent | null;
   };
   const rest = left && <p className="warn">{left}</p>;
-  const said = <>{now && <p className={now.state === "done" ? "muted" : "warn"} role="status">{jobWords(now)}</p>}{now?.warnings?.map((one, n) => <p className="warn" key={n}>{visible(one.message)}{one.next && `　直す操作：${visible(one.next)}`}</p>)}{rest}{trouble}</>;
+  const said = <>{now && <p className={now.state === "done" ? "muted" : "warn"} role="status">{decisionWords(now)}</p>}{now?.warnings?.map((one, n) => <p className="warn" key={n}>{visible(one.message)}{one.next && `　直す操作：${visible(one.next)}`}</p>)}{rest}{trouble}</>;
   return { busy, send, said, rest, forget: () => (setSent(null), setLeft(""), clear()) };
 }
 
@@ -161,7 +162,7 @@ export function NewRecord({ kind, picked, made }: { kind: Kind; picked: string |
   const waiting = decided.filter((one) => one.what === way && one.state === "pending");
   return (
     <>
-      {waiting.map((one) => <p className="warn" key={one.op}>{jobWords(one)}。結果が分かるまで、次の起票は送れない。</p>)}
+      {waiting.map((one) => <p className="warn" key={one.op}>{decisionWords(one)}。結果が分かるまで、次の起票は送れない。</p>)}
       <p><button disabled={reading} aria-expanded={!!opened} onClick={() => (opened ? setOpened(null) : open())}>{WAYS[way][0]}…</button></p>
       {trouble}
       {opened && (
@@ -232,8 +233,8 @@ function Visibility({ item, seen, send, busy }: { item: Item; seen: Seen; send: 
   return (
     <>
     <form className="judge" aria-label="公開範囲" onSubmit={(e) => (e.preventDefault(), input && look())}>
-      {providers.map((name) => <label key={name}><input type="checkbox" checked={chosen[name]!} onChange={(e) => setChosen({ ...chosen, [name]: e.target.checked })} />{name} に送ってよい</label>)}
-      {unknownAi(before.ai, providers).map(([name, value]) => <p className="muted" key={name}>{visible(name)}：{value === "allow" ? "送ってよい" : "送らない"}（この画面の知らないAIなので、ここでは変えられない）</p>)}
+      {providers.map((name) => <label key={name}><input type="checkbox" checked={chosen[name]!} onChange={(e) => setChosen({ ...chosen, [name]: e.target.checked })} />{aiName(name)}に送ってよい</label>)}
+      {unknownAi(before.ai, providers).map(([name, value]) => <p className="muted" key={name}>{aiName(name)}：{value === "allow" ? "送ってよい" : "送らない"}（この画面の知らないAIなので、ここでは変えられない）</p>)}
       <label><input type="checkbox" checked={other} onChange={(e) => setOther(e.target.checked)} />これから増えるAIにも送ってよい</label>
       <label>外への公開<select aria-label="外への公開" value={external} onChange={(e) => setExternal(e.target.value)}>{EXTERNAL.map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
       <label><input type="checkbox" checked={linked} onChange={(e) => setLinked(e.target.checked)} />結んだ記録にも当てはめる</label>

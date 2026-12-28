@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { Decision } from "./inbox.ts";
-import { WAYS, aiFrom, allows, formOf, givable, inputOfNew, inputOfEdit, jobWords, lockedLines, lineNotes, presets, heldWords, recommendedLine, recommendedOf, recommendedTrouble, sameAi, unknownAi, visibilityInput, waysOf } from "./jobacts.ts";
+import { type Decision, decisionWords } from "./inbox.ts";
+import { WAYS, aiFrom, allows, formOf, givable, inputOfNew, inputOfEdit, lockedLines, lineNotes, opensWords, presets, heldWords, recommendedLine, recommendedOf, recommendedTrouble, sameAi, unknownAi, visibilityInput, waysOf } from "./jobacts.ts";
 
 test("状態ごとに、できる操作だけを置く", () => {
   assert.deepEqual(waysOf("task", "draft"), ["task.edit", "task.ready", "task.cancel"]);
@@ -155,6 +155,10 @@ test("公開範囲は、変えた方だけを送る", () => {
   assert.deepEqual(visibilityInput(before, { ai: { all: "deny" }, external: "none" }, false, "わけ"), { ai: { all: "deny" }, reason: "わけ" });
 });
 
+test("公開が緩む先は、ほかの画面と同じ呼び名で出す", () => {
+  assert.equal(opensWords(["external", "other", "codex"]), "外への公開、これから増えるAI、Codex");
+});
+
 test("画面の知らないAIの指定は、そのまま残す", () => {
   const had = { all: "allow", except: { other_ai: "deny", codex: "deny" } };
   assert.deepEqual(unknownAi(had, ["claude", "codex"]), [["other_ai", "deny"]]);
@@ -168,8 +172,8 @@ test("画面の知らないAIの指定は、そのまま残す", () => {
 
 test("送った操作の結果は、記号でなく言葉で出す", () => {
   const one = (what: string): Decision => ({ op: "1", product: "wmh", what, ref: "wmh:task/1", state: "pending", code: null, message: null, trouble: null, at: "" });
-  for (const what of Object.keys(WAYS)) assert.doesNotMatch(jobWords(one(what)), /[a-z]+\.[a-z]+/);
-  assert.equal(jobWords(one("task.cancel")), "中止する：結果を待っている");
+  for (const what of Object.keys(WAYS)) assert.doesNotMatch(decisionWords(one(what)), /[a-z]+\.[a-z]+/);
+  assert.equal(decisionWords(one("task.cancel")), "中止する：結果を待っている");
 });
 
 test("結果待ちか、控えから戻って消えた判断が残る対象には、次の操作を出さない", () => {

@@ -104,8 +104,24 @@ export interface Typed {
   picked?: string[];
 }
 
+/** 続きで、初めはあった（か見られなかった）のに、この文字列では見つからない製品。消えたのか、文字列が違うのかは分からないので、送る相手に数えない。
+ *  片付けの残っている製品（`pending`）は、相手が同じ文字列かを確かめるので、数える */
+export const missed = ({ state, count, before }: Side) =>
+  state === "read" && !count && !!before && before.shown !== 0 && before.state !== "done" && before.state !== "pending";
+
+export function missedWords(side: Side): string {
+  const shown = side.before!.shown;
+  const first = shown === null ? "は、初めは見られず、" : `では、初めは${shown}件あったが、`;
+  return `${PRODUCTS[side.product]}${first}この文字列では見つからない。違う文字列かもしれない。`;
+}
+
+/** 続きで、消せる製品があるか。添付は、ACZの分 */
+export const sendable = (look: Looked, before: ErasingSide[], picked: string[]) =>
+  look.products.some((one) => one.state === "read" && left(one.product, before) && !missed(one)) || (picked.length > 0 && left("acz", before));
+
 export function ready(look: Looked, before: ErasingSide[] | undefined, typed: Typed): boolean {
   return !nothing(look, before, typed.picked ?? [])
+    && (!before || sendable(look, before, typed.picked ?? []))
     && needs(look, typed.refused ?? [], before).every((one) => isAccepted(one, typed.ticked))
     && counted(look, before).every((one) => (typed.counts[one.product] ?? "").normalize("NFKC").trim() === String(one.count))
     && (!!before || !!typed.reason.trim());
@@ -140,7 +156,7 @@ export function stateWords(side: ErasingSide, now: Product | null): string {
   if (state === "changed") return `見た後に変わったので、消していません${result?.count === undefined ? "" : `（今は${result.count}件）`}`;
   if (state === "refused") return "断られました";
   if (state === "unknown") return "消えたか分かりません";
-  if (state === "waiting") return "まだ消していません";
+  if (state === "waiting") return result?.unsure ? "消えたか、文字列が違うか、分からないので、まだ消していません" : "まだ消していません";
   return visible(state);
 }
 
