@@ -16,11 +16,13 @@ use super::actors;
 use super::agents::{self, LetterTask, written};
 use super::names::{self, id};
 use super::read::{self, Depth};
+use super::reread;
 use super::with::{self, NewSession, Records, SessionChange};
 use super::{Ask, Mismatch, Removal, TurnError, Want, With, step, time};
 use crate::db::{WriteTx, Writer};
+use crate::marks::note_unsure;
 use crate::talk::unsettled;
-use crate::{Applied, Item, Operation, StoreError, Ulid, reapply, redact};
+use crate::{Applied, Item, Operation, StoreError, Ulid, erased, reapply, redact};
 
 #[derive(Debug)]
 pub enum Answer {
@@ -270,6 +272,9 @@ impl Writer {
             }
             // 消すと、渡した先の値を、もう確かめられない
             tx.follow_all()?;
+            let unsure = reread::is_unconfirmed(tx.conn(), who)?;
+            // 片付けは、送っていない入力を外す。外した後では、それを待っていたTurnの値が分からない
+            erased::settle(tx.conn(), &me)?;
             // 題は、口を開ける前に空ける。消した会話の印は、一つで足りる
             let sql = "UPDATE threads SET title = NULL, model = NULL, effort = NULL WHERE id = ?1";
             tx.conn().execute(sql, [&me])?;
@@ -293,6 +298,10 @@ impl Writer {
             let conn = tx.conn();
             conn.execute("INSERT INTO erase_gate DEFAULT VALUES", [])?;
             reapply::erase_talk(conn, &me, &at)?;
+            if unsure {
+                erased::doubt(conn, &me, &at)?;
+                note_unsure(conn, &me)?;
+            }
             conn.execute(
                 "INSERT INTO changes (type, thread_id, actor, op_id, at) VALUES ('lost', ?1, ?2, ?3, ?4)",
                 params![me, by, operation.id.to_string(), at],

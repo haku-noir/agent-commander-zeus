@@ -3,7 +3,9 @@ import { useEffect, useState } from "react";
 
 import { ask, change } from "./api.ts";
 import { useView } from "./live.ts";
+import { outsideRef } from "./given.ts";
 import { Mark, useAct } from "./parts.tsx";
+import { PeekButton } from "./Peek.tsx";
 import type { Note, NoteLine, Talk } from "./types.ts";
 import { NOTE_KINDS, kb, time } from "./words.ts";
 
@@ -90,9 +92,9 @@ export function NotePanel({ talk }: { talk: Talk }) {
                 <li key={line.id}>
                   {draft?.was?.id === line.id ? form(about, label) : (
                     <>
-                      {line.text}
+                      {line.text}{kind === "see" && <PeekButton of={outsideRef(line.text)} />}
                       <div className="x">
-                        <span>{about && (line.about ? `${about}：${line.about}` : kind === "decided" && <span className="stop">未記録</span>)}</span>
+                        <span>{about && (line.about ? <>{about}：{line.about}<PeekButton of={outsideRef(line.about)} /></> : kind === "decided" && <span className="stop">未記録</span>)}</span>
                         {!old && (
                           <span>
                             <button className="link" aria-label={`「${line.text}」を直す`} onClick={() => setDraft({ kind, was: line, text: line.text, about: line.about ?? "" })}>直す</button>

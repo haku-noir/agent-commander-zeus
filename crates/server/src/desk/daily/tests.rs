@@ -3,7 +3,10 @@
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 
-use acz_store::{BackupInfo, IdError, Reader, Ready, Secrets, Source, Wish};
+use acz_cli::peers::Setup;
+use acz_fake_provider::binary;
+use acz_fake_provider::peer::{calls, script};
+use acz_store::{BackupInfo, IdError, Programs, Reader, Ready, Secrets, Source, Wish};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -305,4 +308,177 @@ fn what_cannot_be_read_is_kept_and_told() {
     place.turn();
     assert_eq!(place.notices(), told);
     assert!(body.exists() && folder.exists());
+}
+
+/// WMHとKBPをつないだ場所
+fn linked(place: &Place, wmh: &Value) -> Peers {
+    let config = place.dir.path().join("conf");
+    std::fs::create_dir_all(&config).unwrap();
+    script(&config, "wmh", wmh);
+    let setup = Setup {
+        data: place.root.clone(),
+        config,
+        programs: Programs {
+            wmh: Some(binary("fake-wmh").into()),
+            kbp: Some(binary("fake-kbp").into()),
+            ..Programs::default()
+        },
+        path: std::ffi::OsString::new(),
+        limit: std::time::Duration::from_secs(10),
+    };
+    let peers = Peers::start(setup, &Product::ALL).unwrap();
+    let sql = r#"INSERT INTO settings VALUES ('automation_actor', '"wmh:actor/00000000000000000000000009"', 'x')"#;
+    let db = rusqlite::Connection::open(place.root.path().join("main/sky/acz.sqlite3")).unwrap();
+    db.execute_batch(sql).unwrap();
+    peers
+}
+
+impl Place {
+    /// 組ごとの、製品と、取れたか、欠けたわけ
+    fn sets(&self) -> Vec<String> {
+        let listed = backups(&self.root).unwrap().into_iter();
+        let one = |one: &SetMember| match (&one.backup, &one.missing) {
+            (Some(_), None) => one.product.clone(),
+            (None, Some(why)) => format!("{}:{why}", one.product),
+            odd => panic!("{odd:?}"),
+        };
+        let set = |set: BackupInfo| set.together.iter().map(one).collect::<Vec<_>>().join(" ");
+        listed.map(|one| set(one.info.unwrap())).collect()
+    }
+
+    fn asked(&self, name: &str) -> Vec<Value> {
+        let all = calls(&self.dir.path().join("conf"), name).into_iter();
+        all.filter(|call| call["operation"] == "backup create")
+            .collect()
+    }
+}
+
+/// 組の番号を操作IDにして、自動処理の担当で取る。欠けた分は、時が替わるまで待ち、足りない製品だけを取り直す。そろえば、もう取らない
+#[test]
+fn a_set_is_made_with_the_days_backup_and_completed_later() {
+    let mut place = place(at(5, 1, 0));
+    let refused = json!({ "backup create": { "error": ["busy", "架空の場所を使っている"] } });
+    let peers = linked(&place, &refused);
+    place.daily.join_with(peers, place.root.clone());
+    place.turn();
+    assert_eq!(
+        (place.made(), place.sets()),
+        (vec![EveryDay], vec!["wmh:busy kbp".to_owned()])
+    );
+    let set = backups(&place.root).unwrap()[0].id.to_string();
+    let first = place.asked("kbp").remove(0);
+    let words = first["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one.as_str().unwrap().to_owned());
+    assert_eq!(
+        words.collect::<Vec<_>>()[..8],
+        [
+            "backup",
+            "create",
+            "--as",
+            "wmh:actor/00000000000000000000000009",
+            "--for",
+            "index",
+            "--op",
+            &set
+        ]
+    );
+    let record = place
+        .root
+        .path()
+        .join(format!("main/sky/backup/{set}.json"));
+    assert!(
+        !std::fs::read_to_string(&record)
+            .unwrap()
+            .contains("架空の場所"),
+        "相手の文は残さない"
+    );
+    let status = |place: &mut Place| {
+        let all = place.status().products.into_iter();
+        all.map(|one| (one.product, one.last.is_some(), one.failed))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        status(&mut place),
+        [("wmh", false, Some("busy".into())), ("kbp", true, None)]
+    );
+    let partial = |place: &Place| {
+        place
+            .notices()
+            .iter()
+            .filter(|(kind, _)| kind == PARTIAL)
+            .count()
+    };
+    place.turn();
+    assert_eq!(
+        (partial(&place), place.asked("wmh").len()),
+        (1, 1),
+        "同じ時の間は、取り直さない"
+    );
+
+    place.set(at(5, 2, 0));
+    place.turn();
+    assert_eq!(
+        (partial(&place), place.asked("wmh").len()),
+        (1, 2),
+        "知らせは一日に一度"
+    );
+    script(&place.dir.path().join("conf"), "wmh", &json!({}));
+    place.set(at(5, 3, 0));
+    for _ in 0..2 {
+        place.turn();
+        assert_eq!(
+            (place.made(), place.sets()),
+            (vec![EveryDay], vec!["kbp wmh".to_owned()])
+        );
+        assert_eq!((place.asked("wmh").len(), place.asked("kbp").len()), (3, 1));
+    }
+    assert_eq!(
+        place.asked("wmh")[2]["argv"][7],
+        json!(set),
+        "頼み直しも、同じ操作ID"
+    );
+    assert_eq!(
+        status(&mut place),
+        [("wmh", true, None), ("kbp", true, None)]
+    );
+    // 知らせは、次の準備で書かれる
+    assert_eq!(partial(&place), 1);
+    // 次の日は、新しい組
+    place.set(at(6, 1, 0));
+    place.turn();
+    assert_eq!(place.sets(), ["kbp wmh", "wmh kbp"]);
+}
+
+/// ACZの分だけを写したところで落ちても、始め直した後の準備で、同じ組に足す。ACZの分を作れなければ、組はない
+#[test]
+fn a_set_cut_off_after_its_own_backup_is_completed() {
+    let mut place = place(at(5, 1, 0));
+    let peers = linked(&place, &json!({}));
+    place.take(EveryDay);
+    place.daily.join_with(peers.clone(), place.root.clone());
+    let failed: Vec<_> = place
+        .status()
+        .products
+        .into_iter()
+        .map(|one| one.failed)
+        .collect();
+    assert_eq!(
+        failed,
+        [Some("stopped".to_owned()), Some("stopped".to_owned())]
+    );
+    place.turn();
+    assert_eq!(
+        (place.made(), place.sets()),
+        (vec![EveryDay], vec!["wmh kbp".to_owned()])
+    );
+
+    let mut place = self::place(at(5, 1, 0));
+    let peers = linked(&place, &json!({}));
+    place.daily.join_with(peers, place.root.clone());
+    place.before_finish(|| Err(StoreError::Damaged));
+    place.turn();
+    assert!(place.made().is_empty() && place.asked("wmh").is_empty());
 }

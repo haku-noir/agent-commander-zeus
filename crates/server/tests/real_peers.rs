@@ -935,7 +935,10 @@ fn the_persons_turn_is_read_whole_from_the_real_products() {
         .house
         .acz(&["resolve", &own, "--for", "human", "--json"], &[]);
     let told: Value = serde_json::from_str(&told).unwrap();
-    assert_eq!(told["data"]["items"][0]["status"], json!("lost"), "{told}");
+    let item = &told["data"]["items"][0];
+    assert_eq!(item["status"], json!("lost"), "{told}");
+    let value = (&item["ai"]["all"], &item["external"]);
+    assert_eq!(value, (&json!("allow"), &json!("none")), "{told}");
 }
 
 /// 画面からの判断が、本物の製品で一度だけ行われる。返事を失って送り直しても増えず、見た後に変わったものには当たらない
@@ -1908,4 +1911,60 @@ fn the_work_of_the_real_wmh_is_changed_on_the_screen() {
     edge.see("不明にする：行われた");
     edge.miss("実行中のまま残っている実行がある");
     assert!(edge.wrong.is_empty(), "{:?}", edge.wrong);
+}
+
+/// 本物の3製品の控えを、一つの組にする。送り直しても、どの製品にも二つ目はできない。どれも壊れていない
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn the_backups_of_the_real_products_are_one_set() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let _live = real.house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let index = json!({ "name": "索引", "kind": "automation" });
+    let index = real.made("wmh", &["actor", "add", "--as", &admin], index);
+    let data = real.house.root.path().to_string_lossy().into_owned();
+    let people = json!({ "admin": admin, "automation": index });
+    real.run("kbp", &["init", "--data", &data], people);
+    real.post("/api/v1/products/kbp/link", json!({}));
+    let ids = |product: &str| -> Vec<Value> {
+        let all = real.run(product, &["backup", "list"], Value::Null);
+        let all = all["backups"].as_array().unwrap().iter();
+        all.map(|one| one["id"].clone()).collect()
+    };
+    let before = [ids("wmh").len(), ids("kbp").len()];
+    let body = json!({ "operation": new_operation() });
+    for _ in 0..2 {
+        let told = real.house.change("POST", "/api/v1/backups", &body);
+        assert_eq!(told.status, 200, "{told:?}");
+        let products = told.body["products"].as_array().unwrap();
+        assert!(
+            products
+                .iter()
+                .all(|one| one["last"].is_string() && one["failed"].is_null()),
+            "{told:?}"
+        );
+    }
+    assert_eq!(
+        [ids("wmh").len(), ids("kbp").len()],
+        [before[0] + 1, before[1] + 1]
+    );
+    let sets = acz_store::backups(&real.house.root).unwrap();
+    let [set] = &sets[..] else {
+        panic!("{sets:?}");
+    };
+    let set = set.info.as_ref().unwrap();
+    assert_eq!(set.together.len(), 2);
+    for one in &set.together {
+        let backup = one.backup.as_ref().unwrap();
+        assert!(
+            ids(&one.product).contains(&json!(backup.id)) && !backup.version.is_empty(),
+            "{one:?}"
+        );
+        let checked = real.run(&one.product, &["backup", "verify", &backup.id], Value::Null);
+        assert_eq!(
+            (&checked["good"], &checked["backup"]["position"]),
+            (&json!(true), &json!(backup.position))
+        );
+    }
 }

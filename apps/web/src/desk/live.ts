@@ -110,7 +110,12 @@ const readInbox = Object.fromEntries(PRODUCTS.map((product) => [product, reader(
   set({ inbox: { ...view.inbox, [product]: read } });
 })])) as Record<Product, () => Promise<void>>;
 const readTurns = () => Promise.all(PRODUCTS.map((product) => readInbox[product]())).then(() => undefined);
-const readDecisions = reader(async () => set({ decided: (await get<{ decisions: Decision[] }>("decisions?limit=200")).decisions }));
+const decisions = async (query: string) => (await get<{ decisions: Decision[] }>(`decisions?${query}`)).decisions;
+const readDecisions = reader(async () => {
+  // 控えから戻ったと分かるのは、古い判断のこともある。終わっていないものは、新しい200件の外でも読む
+  const [recent, open] = await Promise.all([decisions("limit=200"), decisions("open=true&limit=200")]);
+  set({ decided: [...recent, ...open.filter((one) => !recent.some((other) => other.op === one.op))] });
+});
 /** 見ていた値を付けて変える画面は、変えた後、読み直しを待つ。知らせを待つと、続けて変えたときに、自分の変更を「ほかで変わった」にする */
 export const reread = { server: () => readServer(), profiles: () => readProfiles(), repositories: () => readRepositories(), places: () => readPlaces(), inbox: () => readTurns(), decisions: () => readDecisions() };
 

@@ -27,6 +27,7 @@ mod clearances;
 mod config;
 mod db;
 mod digest;
+mod erased;
 mod error;
 mod export;
 mod follow;
@@ -57,8 +58,8 @@ mod values;
 pub use ai::{Access, AiValue, AiValueError};
 pub use attachments::{Attached, Attachment, MOST_ATTACHMENT, Staged, stage_attachment};
 pub use backup::{
-    Backup, BackupAsked, BackupFault, BackupInfo, BackupReason, Backups, BrokenDb, Listed, Tidied,
-    backups, backups_apart, broken_dbs,
+    Backup, BackupAsked, BackupFault, BackupInfo, BackupReason, Backups, BrokenDb, Listed,
+    SetMember, TheirBackup, Tidied, backups, backups_apart, broken_dbs,
 };
 pub use config::{
     ConfigError, DataRoot, Deadlines, Given, Held, Intervals, Located, Origin, OsPlaces, Places,

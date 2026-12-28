@@ -274,6 +274,9 @@ impl Desk {
         let sweeper = sweeping::Sweeper::start(talks.users(), here.data.clone());
         let sweeper = sweeper.map_err(|error| format!("添付の片付けを始められない: {error}"))?;
         daily.attach(talks.users());
+        if let Some(peers) = &here.peers {
+            daily.join_with(peers.clone(), here.data.clone());
+        }
         reopener.attach(talks.users());
         // つないでいなければ、待っている登録もない。動いている間につなぐこともある
         let actors = Actors::start(here.registrar.clone(), talks.clone(), read()?)?;

@@ -27,6 +27,10 @@ pub struct Range {
 }
 
 impl Range {
+    pub(crate) fn ends(&self) -> (i64, i64) {
+        (self.first, self.last)
+    }
+
     /// 書き方が違えば `None`
     pub(super) fn parse(place: &str) -> Option<Result<Self, OpenError>> {
         let number = |text: &str| {

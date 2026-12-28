@@ -5,7 +5,8 @@
 //! 会話は続けられる。
 
 use acz_cli::backup::{Ask, DATA_PATH, Holder, Reply, carry_out};
-use acz_store::Writer;
+use acz_cli::sets::Lack;
+use acz_store::{BackupInfo, Writer};
 use axum::Router;
 use axum::routing::post;
 
@@ -21,6 +22,10 @@ struct ByRunner<'a>(&'a Desk);
 impl Holder for ByRunner<'_> {
     fn writer<T>(&mut self, work: impl FnOnce(&mut Writer) -> T) -> Option<T> {
         self.0.talks.ask(|runner| runner.save(work).ok()).flatten()
+    }
+
+    fn join(&mut self, info: BackupInfo) -> (BackupInfo, Vec<Lack>) {
+        self.0.daily.join(info)
     }
 }
 

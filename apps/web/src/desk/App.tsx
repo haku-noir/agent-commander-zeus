@@ -2,7 +2,8 @@
 import { useEffect, useState } from "react";
 
 import { EnterNumber } from "./EnterNumber.tsx";
-import { turnCount } from "./inbox.ts";
+import { PRODUCTS, turnCount } from "./inbox.ts";
+import { missingFor } from "./missing.ts";
 import { type Page, go, useView } from "./live.ts";
 import { Notices } from "./Notices.tsx";
 import { DataPlace } from "./setup/DataPlace.tsx";
@@ -21,7 +22,7 @@ import { Yours } from "./Yours.tsx";
 const PAGES: Record<Page, string> = { talks: "会話", permits: "あなたの番", jobs: "仕事", places: "作業場所", notices: "知らせ", settings: "設定" };
 
 export function App() {
-  const { phase, why, joined, unread, server, page, picked, talks, inbox } = useView();
+  const { phase, why, joined, unread, server, page, picked, talks, inbox, decided } = useView();
   const status = useStatus();
   // 狭い画面で右の欄を開いた会話。閉じても残すのは、書きかけを消さないため
   const [side, setSide] = useState<{ id: string; open: boolean } | null>(null);
@@ -29,7 +30,8 @@ export function App() {
   const wizard = useWizard();
   const sided = !!picked && side?.id === picked && side.open;
   const talk = talks.find((one) => one.id === picked);
-  const yours = turnCount(talks.filter((one) => !one.archived_at && status(one).yours).length, inbox, server?.connected ?? {});
+  const lost = PRODUCTS.reduce((sum, product) => sum + (server?.connected[product] ? missingFor(decided, product).length : 0), 0);
+  const yours = turnCount(lost + talks.filter((one) => !one.archived_at && status(one).yours).length, inbox, server?.connected ?? {});
   useEffect(() => {
     document.title = `${yours ? `(${yours}) ` : ""}Agent Commander Zeus`;
   }, [yours]);
