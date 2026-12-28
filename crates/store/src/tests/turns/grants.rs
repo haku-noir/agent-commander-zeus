@@ -485,3 +485,25 @@ fn a_grant_is_renewed_widened_and_revoked_by_the_person() {
     assert!(not(renew(&mut writer, 5, &fourth, wide)));
     assert!(!writer.revoke_push_grant(id(&fourth)).unwrap());
 }
+
+/// 送るものの根に、登録のないものが一つでもあるとき（根が一つもないときも）は、禁止かどうか分からないので、
+/// 確認を求めずに拒否する（ACZ-25）
+#[test]
+fn acz_25_a_push_with_a_root_that_is_not_known_is_refused() {
+    let (place, mut writer, _) = answering_two();
+    private(&place, "r1");
+    let mut push = push_to("r1", &[(MAIN, "forward")]);
+    for roots in [json!(["r1", "r2"]), json!([])] {
+        push.subject["repositories"] = roots.clone();
+        let asked = writer.ask_push(A, &push, Some(&[])).unwrap();
+        assert_eq!(
+            asked,
+            Asked::Denied(acz_rules::PushDenied::Unreadable),
+            "{roots}"
+        );
+    }
+    private(&place, "r2");
+    push.subject["repositories"] = json!(["r1", "r2"]);
+    let asked = writer.ask_push(A, &push, Some(&[])).unwrap();
+    assert!(matches!(asked, Asked::New(_)), "{asked:?}");
+}
