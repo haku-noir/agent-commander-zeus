@@ -603,7 +603,7 @@ fn an_erasure_is_recorded_apart_from_changes() {
     };
     // 題だけを消したときは、Turnがない
     db.accept(&change("redacted", "NULL"));
-    db.refuse("change_has_turn", &change("visibility", "NULL"));
+    db.refuse("番号がない", &change("visibility", "NULL"));
     db.accept(&change("lost", "NULL"));
 }
 

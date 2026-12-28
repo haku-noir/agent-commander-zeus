@@ -64,6 +64,7 @@ fn acz_46_a_backup_before_the_erased_turn_can_be_restored() {
             "provider": kind.name(), "title": format!("新しい {KEY}") });
         let made = house.change("POST", "/api/v1/threads", &new);
         assert_eq!(made.status, 200, "{made:?}");
+        let second = house.one("SELECT max(id) FROM threads");
 
         let base = ["redact", "--match", "-", "--as", USER, "--reason", "架空"];
         match how {
@@ -92,9 +93,9 @@ fn acz_46_a_backup_before_the_erased_turn_can_be_restored() {
                     "",
                 );
                 assert!(told["position"].is_string(), "{how} {told}");
-                // 消したTurnは、控えにまだないので、会話の全部とする
-                let after = house.one("SELECT group_concat(thread_id || ':' || ifnull(first_turn, '-')) FROM changes WHERE type = 'redacted'");
-                assert_eq!(after, format!("{first}:-"), "{how}");
+                // 消したTurnも、新しい会話も、控えにまだないので、会話の全部とする
+                let after = house.one("SELECT group_concat(thread_id || ':' || ifnull(first_turn, '-')) FROM (SELECT * FROM changes WHERE type = 'redacted' ORDER BY thread_id)");
+                assert_eq!(after, format!("{first}:-,{second}:-"), "{how}");
                 let left = "SELECT count(*) FROM turn_inputs WHERE body LIKE '%hidden-word%'";
                 assert_eq!(house.one(left), "0");
                 // 索引として読む製品には、戻した所からの変化として、一度だけ出る
@@ -102,15 +103,23 @@ fn acz_46_a_backup_before_the_erased_turn_can_be_restored() {
                 let told = ask(
                     &house,
                     &[
-                        "changes", "--after", &start, "--type", "redacted", "--for", "index",
+                        "changes",
+                        "--after",
+                        &start,
+                        "--type",
+                        "redacted,visibility",
+                        "--for",
+                        "index",
                     ],
                     "",
                 );
                 let items = told["items"].as_array().unwrap();
-                assert_eq!(items.len(), 1, "{told}");
-                assert_eq!(
-                    (&items[0]["ref"], &items[0]["first_turn"]),
-                    (&json!(format!("acz:thread/{first}")), &Value::Null)
+                let refs: Vec<_> = items.iter().map(|one| &one["ref"]).collect();
+                let want = [&first, &second].map(|id| json!(format!("acz:thread/{id}")));
+                assert_eq!(refs, want.iter().collect::<Vec<_>>(), "{told}");
+                assert!(
+                    items.iter().all(|one| one["first_turn"].is_null()),
+                    "{told}"
                 );
             }
         }
