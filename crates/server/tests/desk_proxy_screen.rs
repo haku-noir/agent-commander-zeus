@@ -122,7 +122,10 @@ fn a_record_made_in_my_name_is_read_and_confirmed_or_cancelled() {
     edge.see("記録：問いの答えを確定した");
     edge.see("記録した人：実装担当");
     edge.see("元の番は、見つかりません。");
-    // 初めの焦点は、認める・取り消すのどちらにもない
+    // 初めの焦点は、認める・取り消すのどちらにもない。押せるようになってから確かめる
+    edge.wait(
+        "[...document.querySelectorAll('button')].some(one => one.textContent === '認める…' && !one.disabled)",
+    );
     edge.wait("!['認める…', '取り消す…'].includes(document.activeElement?.textContent)");
     edge.press("認める…");
     edge.press("認める");
