@@ -443,3 +443,40 @@ fn acz_46_a_wrong_word_from_the_terminal_calls_nothing() {
         assert_eq!(erasing(&house, name).last().unwrap().1, json!(KEY));
     }
 }
+
+/// `--json` を付けなければ、人向けに出す。KBPが索引を調べきれないときは、流すコマンドを全部の名前で言う
+#[test]
+fn the_terminal_tells_what_was_found_in_words() {
+    let mut kbp = holds(ENTRY, 1, 1);
+    let warned = json!([{ "code": "index_unavailable", "message": "sync の後に search で確かめる", "ref": null }]);
+    for one in kbp["redact --dry-run"].as_array_mut().unwrap() {
+        one["warnings"] = warned.clone();
+    }
+    let (house, _live) = talked(&holds(DOC, 3, 1), &kbp);
+    let run = |more: &[&str]| {
+        let args = [&BASE[..], more].concat();
+        let (code, out, err) = house.acz_with(&args, &PERSON, KEY);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert!(!out.contains(KEY) && !err.contains(KEY), "{out}{err}");
+        (out, err)
+    };
+    let (out, err) = run(&["--dry-run"]);
+    assert!(out.starts_with("調べた。何も消していない。"), "{out}");
+    assert!(
+        out.contains("WMH：3件") && out.contains("KBP：1件"),
+        "{out}"
+    );
+    assert!(out.contains(&format!("  {DOC}　本文　3件")), "{out}");
+    assert!(out.contains("消えないもの："), "{out}");
+    assert!(!out.contains('{'), "{out}");
+    assert!(
+        err.contains("`kbp sync` を実行してから") && err.contains("`kbp search <語>`"),
+        "{err}"
+    );
+    let (out, _) = run(&WHY);
+    assert!(out.starts_with("消した。"), "{out}");
+    assert!(
+        out.contains("WMH：消した") && out.contains("ACZ：消した"),
+        "{out}"
+    );
+}
