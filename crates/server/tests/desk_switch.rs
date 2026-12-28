@@ -351,7 +351,7 @@ fn a_session_that_remembers_what_is_left_out_is_not_continued() {
     );
     let ends = house.one(SESSIONS);
     assert!(
-        ends.starts_with("claude:渡さないと決めたTurn") && ends.ends_with("|claude:-"),
+        ends.starts_with("claude:渡さないと決めたやり取り") && ends.ends_with("|claude:-"),
         "{ends}"
     );
 }
@@ -908,4 +908,45 @@ fn only_the_files_of_the_turns_handed_over_are_named() {
         !input.contains("secret.txt") && !input.contains(&secret),
         "{input}"
     );
+}
+
+/// サーバーは、手元のリポジトリを読む `git` を、組に入れずに起動する。サーバーが落ちたら、待っていた `git` も止まる
+/// のは、サーバーが起動の初めに、自分を子ごと止まる組に入れるため（ACZ-10）。
+///
+/// `git log` が読む mailmap を、何も書いてこないパイプに向けて、止まったままにする。
+#[cfg(windows)]
+#[test]
+fn acz_10_a_git_the_server_waits_for_does_not_outlive_it() {
+    use tokio::io::AsyncReadExt as _;
+    use tokio::net::windows::named_pipe::ServerOptions;
+    use tokio::time::timeout;
+
+    let script = answers(&[(Kind::Claude, &["一つ目"]), (Kind::Codex, &["二つ目"])]);
+    let house = House::new(Kind::Claude, &script);
+    let live = house.start();
+    house.say("一番");
+    done(&house, 1);
+    go(&house, Kind::Codex);
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _inside = runtime.enter();
+    let name = format!("acz10-{}", new_operation());
+    let mut pipe = ServerOptions::new()
+        .create(format!(r"\\.\pipe\{name}"))
+        .unwrap();
+    let mailmap = format!("//./pipe/{name}");
+    git(&house.at("work"), &["config", "mailmap.file", &mailmap]);
+    // 別のプロバイダに渡す材料を作るときに、作業フォルダの状態を読む
+    house.say("二番");
+    runtime.block_on(async {
+        let asked = timeout(LIMIT, pipe.connect()).await;
+        asked.expect("git が mailmap を開かない").unwrap();
+    });
+    live.kill();
+    let left = runtime.block_on(async {
+        let mut byte = [0];
+        timeout(Duration::from_secs(10), pipe.read(&mut byte)).await
+    });
+    // 相手がいなくなると、読みが終わる。残っていれば、待ったままになる。この試験が終われば、パイプが閉じて終わる
+    assert!(left.is_ok(), "サーバーを落としても、git が残る");
 }

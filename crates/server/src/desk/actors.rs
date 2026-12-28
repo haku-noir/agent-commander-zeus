@@ -183,6 +183,7 @@ impl super::Desk {
         Choosing {
             connected: self.is_connected("wmh"),
             wish,
+            revived: Default::default(),
         }
     }
 

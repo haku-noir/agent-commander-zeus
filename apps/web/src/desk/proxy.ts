@@ -13,7 +13,7 @@ export type Content =
   | { kind: "criteria"; criteria: unknown[] }
   | { kind: "acceptance"; report: string; title: string; meets_current?: boolean; note?: string | null }
   | { kind: "returned"; report: string; title: string; reason: string; withdrawn: boolean }
-  | { kind: "grant"; grants: { right: string; name: string; may_delegate?: boolean }[] }
+  | { kind: "grant"; grants: { right: string; name: string; may_delegate?: boolean; on_behalf_of?: string | null; revoked?: boolean; reason?: string | null }[] }
   | { kind: "events"; events: Happened[]; condition: string | null; made: unknown }
   | { kind: "decision"; result: string; proposal: string }
   | { kind: "unread"; why: string };

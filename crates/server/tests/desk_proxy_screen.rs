@@ -266,3 +266,53 @@ fn what_was_recorded_is_shown_beside_the_words_and_unread_records_are_not_confir
     edge.wait(&format!("{confirm}?.disabled === true"));
     assert_eq!(edge.wrong, Vec::<String>::new());
 }
+
+/// 取り消した権利は、今の一覧にない。出来事に付いた権利から読み、「取り消した」と出す
+#[test]
+fn a_revoked_right_is_read_and_shown_as_revoked() {
+    let Some(web) = web() else { return };
+    const G: &str = "wmh:goal/00000000000000000000000081";
+    let row = record(
+        G,
+        OF_TASK,
+        "grant revoke",
+        "架空の目標",
+        "2030-01-01T09:00:00.000Z",
+    );
+    let events = data(
+        json!({ "events": [{ "type": "rights", "op": OP, "at": "2030-01-01T09:00:00.000Z",
+        "actor": LEAD, "decided_by": USER, "proxy": "unreviewed", "source": null,
+        "from": "00000000000000000000000082", "to": null, "reason": "担当を替えた",
+        "grant": { "id": "00000000000000000000000082", "right": "plan", "to": LEAD, "may_delegate": false,
+            "on_behalf_of": null } }] }),
+    );
+    let wmh = json!({
+        "inbox": data(json!({ "items": [row] })),
+        format!("history {G}"): events,
+        format!("show {G}@1"): item(G, "架空の目標", json!({})),
+        format!("show {LEAD}"): item(LEAD, "実装担当", json!({})),
+    });
+    let mut house = house_with(
+        &Script::new(),
+        &wmh,
+        &json!({ "inbox": data(json!({ "items": [] })) }),
+    );
+    house.web = Some(web);
+    let _live = house.start();
+    let mut edge = Edge::open();
+    let (code, link, said) = house.acz(&["open", "--print"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    edge.go(link.trim());
+    edge.see("つながっている");
+    edge.press("あなたの番");
+    edge.press("架空の目標");
+    edge.see("取り消した権利：");
+    edge.see("相手：実装担当");
+    edge.see("取り消した理由");
+    edge.see("担当を替えた");
+    edge.miss("任せた権利：");
+    edge.wait(
+        "[...document.querySelectorAll('button')].some(one => one.textContent === '認める…' && !one.disabled)",
+    );
+    assert_eq!(edge.wrong, Vec::<String>::new());
+}

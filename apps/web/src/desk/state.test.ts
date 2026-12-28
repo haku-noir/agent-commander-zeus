@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { arrange, banner, heldBack, isStale, loadSeen, read, status, stoppable, unread } from "./state.ts";
+import { arrange, banner, heldBack, isStale, loadSeen, lostMarks, read, status, stoppable, unread } from "./state.ts";
 import type { Approval, Hold, Talk } from "./types.ts";
 
 const talk = (id: string, part: Partial<Talk> = {}): Talk => ({
@@ -144,4 +144,16 @@ test("消したか、控えから戻したら、前に読んだものを捨て�
   assert.equal(isStale(before, { ...before, generation: "b" }), true);
   assert.equal(isStale(before, { ...before, erased: { words: 2, places: 2 } }), true);
   assert.equal(isStale(before, { ...before, erased: { words: 1, places: 3 } }), true);
+});
+
+test("失われた番号の印は、次の応答の前に置く。前を読んでいなければ、その分は出さない", () => {
+  const lost = [{ first: 2, last: 2 }, { first: 5, last: 9 }, { first: 12, last: 12 }];
+  assert.deepEqual(lostMarks(lost, [1, 3, 4, 10], false), [
+    { before: 3, words: "2番は、控えから戻して失われた。" },
+    { before: 10, words: "5〜9番は、控えから戻して失われた。" },
+    { before: null, words: "12番は、控えから戻して失われた。" },
+  ]);
+  assert.deepEqual(lostMarks(lost, [4, 10], true).map((one) => one.before), [10, null]);
+  // 失われた番号の行が残っていれば、その前に置く
+  assert.equal(lostMarks([{ first: 2, last: 2 }], [1, 2, 3], false)[0].before, 2);
 });

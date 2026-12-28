@@ -2381,3 +2381,51 @@ fn the_backups_of_the_real_products_are_one_set() {
         "{told:?}"
     );
 }
+
+/// WMHを、自動処理の担当ができる前の控えに戻すと、ACZとKBPの担当がいなくなる。製品の様子で知らせ、WMHはつなぎ直すと
+/// 読める。KBPの担当は戻らない
+#[test]
+#[ignore = "本物の wmh と kbp の場所が要る"]
+fn a_wmh_restored_to_before_the_automation_actors_is_told_and_relinked() {
+    let real = Real::new();
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let by = ["--as", &admin];
+    let create = [&["backup", "create"], &by[..]].concat();
+    let backup = real.run("wmh", &create, Value::Null);
+    let live = house.start();
+    let user = json!({ "user_actor": admin });
+    real.post("/api/v1/products/wmh/link", user.clone());
+    real.post("/api/v1/products/kbp/init", user.clone());
+    real.post("/api/v1/products/kbp/link", json!({}));
+    let lost = || {
+        let all = house.get("/api/v1/products");
+        [0, 1].map(|at| all["products"][at]["automation_lost"].clone())
+    };
+    let read = |product: &str| {
+        let all = house.get(&format!("/api/v1/inbox?product={product}"));
+        all["products"][0].clone()
+    };
+    assert_eq!(lost(), [json!(false), json!(false)]);
+    assert_eq!(read("wmh")["state"], "read");
+
+    let restore = [&["backup", "restore"], &by[..]].concat();
+    let number = &backup["backup"]["id"];
+    real.run("wmh", &restore, json!({ "backup": number }));
+    assert_eq!(lost(), [json!(true), json!(true)]);
+    let shown = read("wmh");
+    eprintln!("戻した後のWMHの分：{shown}");
+    assert_eq!(shown["state"], "unavailable", "{shown}");
+    let shown = read("kbp");
+    eprintln!("戻した後のKBPの分：{shown}");
+    assert_eq!(shown["state"], "unavailable", "{shown}");
+
+    real.post("/api/v1/products/wmh/link", user);
+    assert_eq!(lost(), [json!(false), json!(true)]);
+    let shown = read("wmh");
+    assert_eq!(shown["state"], "read", "{shown}");
+    // KBPは、つなぎ直しても、担当が戻らない
+    real.post("/api/v1/products/kbp/link", json!({}));
+    assert_eq!(lost(), [json!(false), json!(true)]);
+    drop(live);
+}

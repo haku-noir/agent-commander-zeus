@@ -267,6 +267,7 @@ fn succeed(
         false => ask.choosing.clone(),
         true => Choosing {
             connected: ask.choosing.connected,
+            revived: ask.choosing.revived.clone(),
             wish: match actors::current(conn, from)? {
                 Some(actor) => Some(ActorWish::Existing(actor)),
                 None if ask.choosing.connected => return Err(ActorRefusal::NoActor.into()),

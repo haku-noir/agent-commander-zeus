@@ -1,5 +1,5 @@
 // 開いた会話。上に、題と止めている理由。下に、待っている入力と入力欄。
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import { change } from "./api.ts";
 import { Waiting, Write } from "./Composer.tsx";
@@ -13,11 +13,12 @@ import { TalkPermits } from "./Permits.tsx";
 import { Continued } from "./TalkOps.tsx";
 import { TurnView } from "./Turn.tsx";
 import { takeWanted } from "./Yours.tsx";
+import { lostMarks } from "./state.ts";
 import type { Talk } from "./types.ts";
 import { cliWords, nameOf, providerName, shownName } from "./words.ts";
 
 export function TalkView({ id, onSide }: { id: string; onSide: () => void }) {
-  const { talks, listed, turns, events, older, writing, places, profiles } = useView();
+  const { talks, listed, turns, lost, events, older, writing, places, profiles } = useView();
   const talk = talks.find((one) => one.id === id);
   const { busy, act, said } = useAct();
   const end = useRef<HTMLDivElement>(null);
@@ -32,6 +33,8 @@ export function TalkView({ id, onSide }: { id: string; onSide: () => void }) {
   // 記録を読んでいない応答は、まだ出さない
   const from = older.events ? (events[0]?.turn ?? 0) : 0;
   const shown = answered(turns).filter((one) => one.state !== "waiting" && (one.number >= from || one.order === null));
+  const marks = lostMarks(lost, shown.map((one) => one.number), older.turns);
+  const gone = (before: number | null) => marks.filter((one) => one.before === before).map((one) => <p className="warn" key={one.words}>{one.words}</p>);
   const role = profiles.find((one) => one.id === talk.profile);
   // 前の応答の実際のモデルは、替える前のプロバイダのものかもしれないので、ここには出さない
   const model = talk.model ?? (role?.run.provider === talk.provider ? role?.run.model : null);
@@ -49,7 +52,13 @@ export function TalkView({ id, onSide }: { id: string; onSide: () => void }) {
       <Holds talk={talk} turns={turns} choose={setDialog} />
       <div className="log" onScroll={({ currentTarget: log }) => (near.current = log.scrollHeight - log.scrollTop - log.clientHeight < 80)}>
         {(older.events || older.turns) && <button disabled={busy} onClick={() => act(readOlder)}>前を読む</button>}
-        {shown.map((turn) => <TurnView key={turn.number} talk={talk} turn={turn} events={events} writing={writing?.turn === turn.number ? writing.text : ""} />)}
+        {shown.map((turn) => (
+          <Fragment key={turn.number}>
+            {gone(turn.number)}
+            <TurnView talk={talk} turn={turn} events={events} writing={writing?.turn === turn.number ? writing.text : ""} />
+          </Fragment>
+        ))}
+        {gone(null)}
         <TalkPermits talk={id} />
         {said}
         <div ref={end} />

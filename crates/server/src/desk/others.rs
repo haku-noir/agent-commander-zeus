@@ -112,6 +112,7 @@ fn take_over(acting: &Acting<'_>, ask: &Start) -> Result<Told, Refused> {
         choosing: Choosing {
             connected: false,
             wish,
+            revived: Default::default(),
         },
         title: short(ask.title.as_deref(), "題")?.or_else(|| title_of(&ask.body)),
         workspace: workspace.map(|one| number(one, "作業場所")).transpose()?,

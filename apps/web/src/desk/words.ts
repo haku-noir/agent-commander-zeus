@@ -160,16 +160,27 @@ function noticeSaid(kind: string, body: unknown): string | null {
     case "values_unconfirmed":
       return `${PRODUCT(text("product"))}の${of.count ?? ""}件は、なくなっているか扱えない。${text("oldest") ? `${time(text("oldest")!)}から後の、` : ""}控えの前に確かめた値を使う。`;
     case "values_late":
-      return `${PRODUCT(text("product"))}${typeof of.count === "number" ? `の${of.count}件` : ""}。${text("checked_at") ? `最後に読み終えたのは${time(text("checked_at")!)}。` : "まだ一度も読み終えていない。"}その時の値で送った。送れなくなったものが、渡ったかもしれない。続けて読んでいる。`;
+      return `${PRODUCT(text("product"))}の${typeof of.count === "number" ? `${of.count}件を、まだ確かめ直せていない。` : "分を、まだ確かめ直せていない（残りの数は分からない）。"}${text("checked_at") ? `最後に読み終えたのは${time(text("checked_at")!)}。` : "まだ一度も読み終えていない。"}その時の値で送った。送れなくなったものが、渡ったかもしれない。読み終えるまで、自動で読み直し続ける。相手がいつ答えるかは分からない。`;
     case "source_redacted":
       return `${text("ref") ?? ""}。渡したか開いた応答が${of.count ?? ""}件ある。題と、届けた知らせの文は消した。発言の中の写しは、秘密の消去で消す。`;
     case "source_lost":
       return `${text("ref") ?? ""}。渡したか開いた応答が${of.count ?? ""}件ある。会話の中の写しは残る。`;
     case "restored":
-      return `${text("backup_at") ? time(text("backup_at")!) : "前"}の控えから戻した。${of.unsure ? "控えの後に消したものと送れなくしたものが、すべては分からない。" : ""}${Array.isArray(of.changed) && of.changed.includes("path_rules") ? "送らない場所の、控えの後に厳しくしたものが失われた。会話を続ける前に登録し直す。登録し直せば、前に読んだ会話にも効く。" : ""}`;
+      return `${text("backup_at") ? time(text("backup_at")!) : "前"}の控えから戻した。${restoreLost(of)}${of.unsure ? "控えの後に消したものと送れなくしたものが、すべては分からない。" : ""}${Array.isArray(of.changed) && of.changed.includes("path_rules") ? "送らない場所の、控えの後に厳しくしたものが失われた。会話を続ける前に登録し直す。登録し直せば、前に読んだ会話にも効く。" : ""}`;
     default:
       return null;
   }
+}
+
+/** 戻して失われたACZの分と、ここには出ない分 */
+function restoreLost(of: Record<string, unknown>): string {
+  const count = (name: string) => (of[name] as { count?: number } | undefined)?.count ?? 0;
+  const lost = [
+    count("lost_threads") && `会話${count("lost_threads")}件`,
+    count("lost_turns") && `会話の中の番号の抜け${count("lost_turns")}か所（その場所に印がある）`,
+    count("lost_results") && `操作の結果${count("lost_results")}件`,
+  ].filter(Boolean).join("、");
+  return `${lost ? `ACZで失われたもの：${lost}。` : ""}WMHとKBPも一緒に戻したときに失われる分は、ここにも \`acz backup restore --dry-run\` にも出ない。`;
 }
 
 export const workWords = table({ look: "凍結の前の調べ", freeze: "凍結", thaw: "解除", check: "凍結の確かめ", push: "pushの確かめ直し" });

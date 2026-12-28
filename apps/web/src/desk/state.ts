@@ -1,7 +1,7 @@
 // 会話の様子を、言葉と組分けにする。画面の部品から離してあるので、ここだけで試験できる。
 
 import { byLast } from "./merge.ts";
-import type { Approval, Hold, Server, Talk } from "./types.ts";
+import type { Approval, Hold, Lost, Server, Talk } from "./types.ts";
 
 /** `you` はあなたの番、`stop` は止まっている。色はこの二つにだけ付ける。 */
 export type Tone = "you" | "stop" | "run" | "none";
@@ -100,6 +100,18 @@ export function heldBack(talks: Talk[]): string | null {
     return count ? `${words}ので、${count}件の会話を、確かめるまで止めています。` : "";
   };
   return say(true, "控えから戻した") + say(false, "続けて落ちた") || null;
+}
+
+/**
+ * 控えから戻して失われた番号の印を、出ている応答の間に置く。`before` は、その応答の番号。`null` は末尾。
+ * 前をまだ読んでいなければ、読んだ所より前の分は出さない。
+ */
+export function lostMarks(lost: Lost[], shown: number[], older: boolean): { before: number | null; words: string }[] {
+  const read = older ? lost.filter((one) => one.last >= (shown[0] ?? Infinity)) : lost;
+  return read.map(({ first, last }) => ({
+    before: shown.find((number) => number >= first) ?? null,
+    words: `${first === last ? `${first}番` : `${first}〜${last}番`}は、控えから戻して失われた。`,
+  }));
 }
 
 export interface Group { heading: string | null; talks: Talk[] }

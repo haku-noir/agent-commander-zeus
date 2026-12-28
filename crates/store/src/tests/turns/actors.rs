@@ -39,6 +39,7 @@ fn new_thread(profile: u128) -> NewThread {
 
 pub(super) fn choosing(wish: Option<ActorWish>) -> Choosing {
     Choosing {
+        revived: Default::default(),
         connected: true,
         wish,
     }
@@ -454,6 +455,7 @@ fn acz_37_an_agent_chooses_only_from_its_own() {
     assert!(begin(&mut writer, 804, Some(ActorWish::Without)).is_ok());
     let mut off = |wish| {
         let choosing = Choosing {
+            revived: Default::default(),
             connected: false,
             wish,
         };

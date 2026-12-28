@@ -8,7 +8,7 @@ import { useView } from "./live.ts";
 import { Confirm, OpDialog, Part, useList, useOp } from "./opsParts.tsx";
 import { visible } from "./permit.ts";
 import {
-  ALWAYS_LEFT, PRODUCTS, clean, counted, fieldWords, guardWords, isClosed, leftWords, listed, missed, missedWords, needs, nothing, placeWords, ready,
+  ALWAYS_LEFT, PRODUCTS, clean, counted, fieldWords, guardWords, isClosed, leftWords, listed, longWords, missed, missedWords, needs, nothing, placeWords, ready,
   resumeNote, sideHead, stateWords, verdict, type Erasure, type Extra, type Looked, type Product, type Side, type Warning,
 } from "./wiping.ts";
 import { nameOf, time } from "./words.ts";
@@ -61,6 +61,7 @@ function Sides({ erasure, named }: { erasure: Erasure; named?: (id: string) => s
       {erasure.products.map((one) => (
         <li key={one.product}>
           <b>{PRODUCTS[one.product]}</b>：<span className={clean(one) ? undefined : "bad"}>{stateWords(one, erasure.now)}</span>
+          {erasure.now === one.product && one.state !== "done" && erasure.now_seconds != null && <Spent key={`${erasure.op}:${one.product}`} product={one.product} seconds={erasure.now_seconds} />}
           {one.result?.why && <span className="muted">　{visible(one.result.why)}</span>}
           {one.state === "pending" && <Lines all={(one.result?.remaining ?? []).map(visible)} />}
           {named && <Lines all={warned(one.result?.warnings ?? [], named)} />}
@@ -68,6 +69,17 @@ function Sides({ erasure, named }: { erasure: Erasure; named?: (id: string) => s
       ))}
     </ul>
   );
+}
+
+/** 経った時間。読んだ時点の秒数から、画面で数え続ける */
+function Spent({ product, seconds }: { product: Product; seconds: number }) {
+  const [since] = useState(() => Date.now() - seconds * 1000);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const each = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(each);
+  }, []);
+  return <span className="muted">　{longWords(product, Math.max(seconds, Math.floor((now - since) / 1000)))}</span>;
 }
 
 /** 設定の画面の入り口と、終わっていない消去 */

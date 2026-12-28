@@ -1,5 +1,7 @@
 // サーバーの答えの形。使う欄だけを書く。一覧は `crates/server/README.md`。
 
+/** 控えから戻して失われた番号の範囲 */
+export interface Lost { first: number; last: number }
 export interface Hold { reason: string; peer: string | null; until: string | null; why?: string }
 export interface Link { now: "idle" | "answering" | "stopping" | "closing"; kept: string | null; running: number | null }
 

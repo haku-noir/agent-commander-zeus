@@ -340,7 +340,7 @@ fn seen(house: &House) -> (Value, Value) {
 #[test]
 fn a_title_given_by_hand_stays() {
     let kind = Kind::Claude;
-    let house = House::new(kind, &kind.begin(Script::new()).then("complete"));
+    let mut house = House::new(kind, &kind.begin(Script::new()).then("complete"));
     let _live = house.start();
     let (rev, form) = seen(&house);
     let name = |house: &House, what: Value| {
@@ -360,7 +360,7 @@ fn a_title_given_by_hand_stays() {
     assert_eq!(house.get(&house.thread(""))["title"], "手で付けた題");
     let all = house.get("/api/v1/threads");
     assert_eq!(all["threads"][0]["title"], "手で付けた題");
-    let mut house = house;
+    // 束縛し直すと、サーバーより先にフォルダを捨てる
     house.who = ThreadId(1);
     assert_eq!(name(&house, json!({ "title": "x" })), 404);
 }

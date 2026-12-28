@@ -20,7 +20,13 @@ export interface Result extends Partial<Told> { why?: string; again?: number; un
 export interface ErasingSide { product: Product; state: string; shown: number | null; result: Result | null; updated_at: string }
 
 /** 消去の様子。`now` は、今消している製品 */
-export interface Erasure { op: string; reason: string; at: string; products: ErasingSide[]; now: Product | null }
+export interface Erasure { op: string; reason: string; at: string; products: ErasingSide[]; now: Product | null; now_seconds?: number | null }
+
+/** 今の製品を始めてからの時間。WMHとKBPは、返事を60分まで待つ。途中でやめる口はない */
+export function longWords(product: Product, seconds: number): string {
+  const spent = seconds < 60 ? `${seconds}秒` : `${Math.floor(seconds / 60)}分`;
+  return `始めてから${spent}${product === "acz" ? "" : "。返事は最長60分待つ"}`;
+}
 
 /** 見たもの。`read` でなければ、件数はない */
 export interface Side extends Partial<Told> { product: Product; state: "read" | "unavailable" | "unlinked"; why?: string; before?: ErasingSide; /** 続けても、サーバーが呼ばない */ unsure?: boolean }

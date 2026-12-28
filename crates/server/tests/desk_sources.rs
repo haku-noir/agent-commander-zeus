@@ -82,8 +82,9 @@ fn known(reference: &str, impact: Impact, ai: &str) -> Read<Knowledge> {
 
 /// 会話が一つあり、偽物をつないだ所。
 struct Stage {
-    desk: Desk,
+    // `desk` が持つフォルダは、DBを開いている `scene` より後に捨てる
     scene: TalkScene,
+    desk: Desk,
     fake: Fake,
 }
 

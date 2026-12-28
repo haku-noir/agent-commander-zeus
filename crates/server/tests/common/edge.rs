@@ -55,15 +55,19 @@ pub fn web() -> Option<PathBuf> {
     Some(web.join("dist"))
 }
 
-/// 見えているボタンを、書いてある言葉か読み上げの名前で探して押す。同じものがなければ、初めが同じもの。
-const PRESS: &str = "((name) => { const all = [...document.querySelectorAll('button')].filter((one) => !one.disabled);
+/// 見えているボタンを、書いてある言葉か読み上げの名前で探して押す。ぴったりのボタンがあれば、押せるまで待つ。
+/// ぴったりのものがないときだけ、初めが同じものを押す。
+const PRESS: &str = "((name) => { const all = [...document.querySelectorAll('button')];
     const words = (one) => one.textContent.trim();
-    const found = all.find((one) => words(one) === name) ?? all.find((one) => one.ariaLabel === name)
-        ?? all.find((one) => words(one).startsWith(name));
+    let same = all.filter((one) => words(one) === name);
+    if (!same.length) same = all.filter((one) => one.ariaLabel === name);
+    if (!same.length) same = all.filter((one) => !one.disabled && words(one).startsWith(name));
+    const found = same.find((one) => !one.disabled);
     found?.click(); return !!found; })";
-/// 欄に書くか、選ぶ。
+/// 欄に書くか、選ぶ。選ぶ欄は、その値が現れるまで待つ。
 const FILL: &str = "((label, value) => { const found = document.querySelector(`[aria-label='${label}']`);
     if (!found || found.readOnly) return false;
+    if (found.tagName === 'SELECT' && ![...found.options].some((one) => one.value === value)) return false;
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(found), 'value').set.call(found, value);
     found.dispatchEvent(new Event(found.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); return true; })";
 
