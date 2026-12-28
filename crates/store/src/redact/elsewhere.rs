@@ -4,7 +4,7 @@
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::db::{Reader, Writer};
 use crate::{StoreError, TurnError, Ulid};
@@ -55,6 +55,22 @@ impl ErasingSide {
     pub fn is_done(&self) -> bool {
         self.state == SideState::Done.name()
     }
+
+    /// 終わって、疑いもない
+    fn is_clean(&self) -> bool {
+        let doubted = |result: &Value| {
+            let marked = |key| !matches!(result[key], Value::Null | Value::Bool(false));
+            ["again", "unchecked", "unsure"].into_iter().any(marked)
+        };
+        self.is_done() && !self.result.as_ref().is_some_and(doubted)
+    }
+
+    /// 残っているかもしれないと知って、利用者が閉じた
+    pub fn is_closed(&self) -> bool {
+        self.result
+            .as_ref()
+            .is_some_and(|one| one["closed"] == true)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -74,6 +90,18 @@ impl Reader {
 
     pub fn everywhere_of(&self, op: Ulid) -> Result<Option<Everywhere>, TurnError> {
         Ok(self.erasing("WHERE op_id = ?1", op.to_string())?.pop())
+    }
+
+    /// 添付の保存した名前と、置いた会話。消すかを選ぶ利用者に示す
+    pub fn attachment_place(
+        &self,
+        id: &str,
+    ) -> Result<Option<(String, Option<String>)>, TurnError> {
+        let sql = "SELECT name, thread_id FROM attachments WHERE id = ?1";
+        let found = self
+            .conn
+            .query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?)));
+        Ok(found.optional()?)
     }
 
     fn erasing(&self, only: &str, with: String) -> Result<Vec<Everywhere>, TurnError> {
@@ -147,6 +175,19 @@ impl Writer {
         }
         tx.commit()?;
         Ok(true)
+    }
+
+    /// 済んだと言えない製品の `result` に、閉じた印を足す。様子は変えない。後で続ければ、書き直されて印はなくなる
+    pub fn close_everywhere(&mut self, one: &Everywhere) -> Result<(), StoreError> {
+        let tx = self.begin()?;
+        for side in one.products.iter().filter(|side| !side.is_clean()) {
+            let mut result = side.result.clone().unwrap_or_else(|| json!({}));
+            result["closed"] = json!(true);
+            let sql = "UPDATE erasures_elsewhere SET result = ?3 WHERE op_id = ?1 AND product = ?2";
+            let row = params![one.op, side.product, result.to_string()];
+            tx.conn().execute(sql, row)?;
+        }
+        tx.commit()
     }
 
     /// 製品の様子を書く。`result` には、文字列を入れない

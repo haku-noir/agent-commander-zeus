@@ -148,13 +148,15 @@
 | `GET …/wrote` | `from`（応答の番号） | この会話を発端や根拠にした、WMHとKBPの記録（`products`）。`product`、`state`、`why`、対象の数の `count`、結び方ごとの `items`（製品の `links` の形のまま。KBPの `excerpt_bytes` が0より大きければ、写した抜粋がKBPに残る）。`from` を書くと、その番号から後の応答の分だけ。巻き戻す前に見せる |
 | `GET /api/v1/outside/list` | `kind`、`state`（`,` で区切る）、`goal`、`depth`、`project`、`assignee`、`limit`（200まで。初めは50）、`after` | WMHの一覧（目標、問い、作業、実行など）。`state`、`why`、`position`、`page`（`items`、続きがあれば `limited` と `next`）。`next` を `after` に渡して続ける |
 | `GET /api/v1/outside/grants` | `target`、`to` | 任せた権利（`grants`。WMHの `grant list` の形のまま）。全部を読み切ってから返し、読み切れなければ `unavailable` |
+| `GET /api/v1/outside/names` | `ref`（`,` で区切る。200件まで） | WMHの参照の題と状態。`items` の `ref`、`status`（`ok` か、ない・失われた）、`title`、`state`。`wmh resolve` を50件ずつ呼び、一つでも読めなければ全部を `unavailable` にする |
 | `POST /api/v1/decisions/try` | `what`（`visibility` か `grant.give`）、`ref`、`expect`、`input` | 送る前に、何が変わり、何が緩むかを見る。何も保存しない。`changes` に、`items`（`ref`、`title`、今の `ai`・`external`、新しく送れるようになる `opens`）、`loosens`、`hidden`（参照を示せないものの数。`linked` を真にして1以上なら、緩むとみなす）、`seen`（緩める判断に、そのまま渡すもの）、`given`（同じ相手に、もう任せてあるもの）、`refused`（送っても断られるなら、記号とわけ） |
 | `POST /api/v1/decisions` | `what`、`ref`、`expect`、`position`、`input` | 判断を送る。結果を10秒まで待ち、下の行を返す。まだ分からなければ `state` は `pending` で、裏で送り直す。同じ対象に `pending` のものがあれば `blocked` で断り、`detail.pending` にその行を入れる |
 | `POST /api/v1/decisions/{判断}/resend` | `expect`、`position` | 相手が控えから戻って `missing` になった判断を、同じ操作IDと同じ中身で送り直す。`expect` は、今の様子を見せた後の `rev`。下したときと違えば `conflict` で断るので、新しい判断として決め直してもらう。更新番号を渡さない判断では、書かない。返事は `POST /api/v1/decisions` と同じ |
 | `POST /api/v1/decisions/{判断}/drop` | | `missing` の判断を、もう送らないと決める（`abandoned`） |
-| `POST /api/v1/erasures/look` | `word`（消す文字列。操作IDは要らない）、`of`（続ける消去。書くと、製品ごとの `before` に、これまでの様子と初めの件数が付く） | 同じ文字列を、WMH、KBP、ACZで探す。何も変えず、何も残さない。次に渡す番号（`seen`）、製品ごとの分（`products`。消す順）、`whole`、`needs_count`、`needs`、`guards`（消すと変わる守り）、`attachments`（文章ではない添付。`found` なら、入っている）。下の「秘密を消す」 |
+| `POST /api/v1/erasures/look` | `word`（消す文字列。操作IDは要らない）、`of`（続ける消去。書くと、製品ごとの `before` に、これまでの様子と初めの件数が付く） | 同じ文字列を、WMH、KBP、ACZで探す。何も変えず、何も残さない。次に渡す番号（`seen`）、製品ごとの分（`products`。消す順）、`whole`、`needs_count`、`needs`、`guards`（消すと変わる守り）、`attachments`（文章ではない添付。`found` なら、入っている。`name` は保存した名前で、消す文字列は伏せる。`thread` は置いた会話）。下の「秘密を消す」 |
 | `POST /api/v1/erasures` | `word`、`seen`、`reason`（240文字までの1行）、`accept`、`attachments`（消す添付の番号） | WMH、KBP、ACZの順に消し始める。終わりは待たない。返すのは、下の「消去」。見た時と違う文字列なら `conflict`。`needs` にあるもの（`accept_unreachable`、`wmh_unread`、`kbp_unread`）は、承知したら `accept` に入れる。送り直しは、今の様子を返す |
 | `POST /api/v1/erasures/{操作}/resume` | `word`、`seen`（`of` を付けて見たもの）、`accept`、`attachments` | 終わっていない製品だけを続ける |
+| `POST /api/v1/erasures/{操作}/close` | | 終わらない消去を閉じる。済んだと言えない製品の `result` に `closed`（真）を足すだけで、`state` は変えない。閉じた分は、起動時の `erasure_unfinished` に出ない。一覧には残る。消している間は `blocked`。何度行っても同じ |
 | `GET /api/v1/erasures` | | 消去の一覧（`erasures`）。新しい順 |
 | `GET /api/v1/decisions` | `open`、`limit` | 送った判断（`decisions`）。新しい順。`open` なら、終わっていないものだけ |
 | `GET /api/v1/works` | | 長くかかる仕事の様子と結果。新しい順 |

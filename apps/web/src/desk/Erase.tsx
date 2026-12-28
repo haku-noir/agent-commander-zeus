@@ -2,10 +2,11 @@
 import { useState } from "react";
 
 import { Refused, change } from "./api.ts";
-import { ACCEPT, type EraseShown, needed, refusedNeeds, sentWords, writtenWords } from "./erasing.ts";
+import { ACCEPT, type EraseShown, isAccepted, needed, refusedNeeds, sentWords, writtenWords } from "./erasing.ts";
 import { forget, useView } from "./live.ts";
 import { LETTERS } from "./ops.ts";
 import { OpDialog, Part, useLook, useOp } from "./opsParts.tsx";
+import { visible } from "./permit.ts";
 import type { Talk } from "./types.ts";
 import { nameOf, time } from "./words.ts";
 
@@ -14,12 +15,13 @@ export function EraseDialog({ talk, onClose }: { talk: Talk; onClose: () => void
   const path = `/api/v1/threads/${talk.id}/erase`;
   const { found, failed, reload } = useLook<EraseShown>(path);
   const { busy, act, said, clear } = useOp();
-  const [accept, setAccept] = useState<string[]>([]);
+  /** 承知の印。言葉ごとの、印を付けた中身 */
+  const [ticked, setTicked] = useState<Record<string, string | undefined>>({});
   /** 消そうとして、承知が要ると断られたもの */
   const [refused, setRefused] = useState<Record<string, string | null>>({});
   const named = (id: string) => `「${nameOf(talks.find((one) => one.id === id))}」`;
   const needs = found ? needed(found, refused) : [];
-  const again = () => (clear(), setAccept([]), setRefused({}), reload());
+  const again = () => (clear(), setTicked({}), setRefused({}), reload());
   const go = () => act(async () => {
     await change("POST", path, { seen: found!.seen, accept: needs.map((one) => one.word) });
     onClose();
@@ -27,7 +29,7 @@ export function EraseDialog({ talk, onClose }: { talk: Talk; onClose: () => void
   }, (error) => {
     if (!(error instanceof Refused)) return undefined;
     if (error.code === "conflict") {
-      setAccept([]);
+      setTicked({});
       setRefused({});
       reload();
       return "見た後に増えたので、読み直しました。もう一度確かめてください。";
@@ -37,7 +39,7 @@ export function EraseDialog({ talk, onClose }: { talk: Talk; onClose: () => void
     reload();
     return error.message;
   });
-  const ready = needs.every((one) => accept.includes(one.word));
+  const ready = needs.every((one) => isAccepted(one, ticked));
   return (
     <OpDialog title="この会話を消しますか" onClose={onClose}
       // 始めた操作は、窓を閉じても止まらない
@@ -69,12 +71,12 @@ export function EraseDialog({ talk, onClose }: { talk: Talk; onClose: () => void
           {needs.length > 0 && (
             <fieldset className="op-part">
               <legend>消すには、次の承知が要ります</legend>
-              {needs.map(({ word, why }) => (
-                <label key={word}>
-                  <input type="checkbox" disabled={busy} checked={accept.includes(word)}
-                    onChange={(e) => setAccept(e.target.checked ? [...accept, word] : accept.filter((one) => one !== word))} />
-                  {ACCEPT[word]}
-                  {why && <span className="muted">　わけ：{why}</span>}
+              {needs.map((one) => (
+                <label key={one.word}>
+                  <input type="checkbox" disabled={busy} checked={isAccepted(one, ticked)}
+                    onChange={(e) => setTicked({ ...ticked, [one.word]: e.target.checked ? one.of : undefined })} />
+                  {ACCEPT[one.word]}
+                  {one.why && <span className="muted">　わけ：{visible(one.why)}</span>}
                 </label>
               ))}
             </fieldset>

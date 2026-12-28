@@ -14,6 +14,7 @@ pub(super) fn router() -> Router<Hub> {
     Router::new()
         .route("/api/v1/outside/list", get(list))
         .route("/api/v1/outside/grants", get(grants))
+        .route("/api/v1/outside/names", get(names))
 }
 
 const KINDS: [&str; 9] = [
@@ -128,6 +129,36 @@ async fn grants(screen: Screen, Params(whose): Params<Whose>) -> Result<Json<Val
         };
         let read = read.map(|all| json!(all.into_iter().filter(mine).collect::<Vec<_>>()));
         let mut told = read.told("grants");
+        told["position"] = position.into();
+        Ok(Json(told))
+    };
+    blocking(work).await?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    /// `,` で区切る
+    r#ref: String,
+}
+
+/// 参照の題と状態。つながりと担当を、名前で示すためのもの
+async fn names(screen: Screen, Params(named): Params<Named>) -> Result<Json<Value>, Refused> {
+    let fits = |text: &str| {
+        let whole = match text.rsplit_once('@') {
+            Some((base, version)) if version.parse::<u64>().is_ok() => base,
+            _ => text,
+        };
+        KINDS.iter().any(|kind| is_a(kind, whole))
+    };
+    let refs: Vec<String> = named.r#ref.split(',').map(str::to_owned).collect();
+    if refs.len() > 200 || !refs.iter().all(|one| fits(one)) {
+        return Err(Refused::invalid("`ref` は、WMHの参照を200件まで書く"));
+    }
+    let work = move || {
+        let desk = &*screen.desk;
+        let (read, position) = desk.read_at(Product::Wmh, || desk.names(&refs))?;
+        let mut told = read.map(Value::from).told("items");
         told["position"] = position.into();
         Ok(Json(told))
     };

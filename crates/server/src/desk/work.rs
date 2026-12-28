@@ -115,6 +115,27 @@ impl Desk {
         }))
     }
 
+    /// 参照の題と状態。WMHが一度に受けるのは50件まで。一つでも読めなければ、全部を読めないとする
+    pub(super) fn names(&self, refs: &[String]) -> Result<Reach<Vec<Value>>, Refused> {
+        let mut all = vec![];
+        for some in refs.chunks(50) {
+            let words = ["resolve"].into_iter();
+            let words: Vec<&str> = words.chain(some.iter().map(String::as_str)).collect();
+            let reply = match self.as_human(Product::Wmh, &words)? {
+                Reach::Read(Some(reply)) => reply,
+                Reach::Read(None) => return Ok(Self::odd()),
+                Reach::Unavailable(why) => return Ok(Reach::Unavailable(why)),
+                Reach::Unlinked => return Ok(Reach::Unlinked),
+            };
+            let Some(items) = reply.data["items"].as_array() else {
+                return Ok(Self::odd());
+            };
+            let told = |one: &Value| json!({ "ref": one["ref"], "status": one["status"], "title": one["title"], "state": one["state"] });
+            all.extend(items.iter().map(told));
+        }
+        Ok(Reach::Read(all))
+    }
+
     /// 任せた権利の全部。`to` があれば、その相手の分
     pub(super) fn grants(&self, to: Option<&str>) -> Result<Reach<Vec<Value>>, Refused> {
         let (mut all, mut after): (Vec<Value>, Option<String>) = (vec![], None);

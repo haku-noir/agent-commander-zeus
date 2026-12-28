@@ -4,6 +4,7 @@ import { go, pick, useView } from "./live.ts";
 import { bundles } from "./notices.ts";
 import { useAct } from "./parts.tsx";
 import type { Notice } from "./types.ts";
+import { openWipe } from "./Wipe.tsx";
 import { clock, nameOf, noticeText, noticeTitle } from "./words.ts";
 
 const SHOWN = 3;
@@ -20,6 +21,7 @@ export function Notices() {
         <b>{noticeTitle(kind, body)}</b>　<span className="muted">{clock(at)}</span>
         {!seen && <button disabled={busy} onClick={() => read([id])}>読んだ</button>}
         {text && <pre>{text}</pre>}
+        {kind === "erasure_unfinished" && <button onClick={() => openWipe((body as { op: string }).op)}>消去の続きを開く…</button>}
       </div>
     );
   };

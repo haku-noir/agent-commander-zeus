@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { type Wrote, needed, refusedNeeds, sentWords, writtenWords } from "./erasing.ts";
+import { type Wrote, isAccepted, needed, refusedNeeds, sentWords, writtenWords } from "./erasing.ts";
 
 const item = (ref: string, title: string | null, excerpt_bytes?: number) => ({ ref, title, excerpt_bytes });
 const read = (product: string, ...items: ReturnType<typeof item>[]): Wrote =>
@@ -40,14 +40,15 @@ test("名前が多ければ、数は全部、名前は30件まで", () => {
 
 test("ACZ-9：承知が要るのは、調べられない製品と、結果の分からない操作。断られたものも足す", () => {
   const shown = { wrote: [unread("wmh"), read("kbp")], unsettled: [] };
-  assert.deepEqual(needed(shown), [{ word: "wmh_unread", why: "架空のわけ" }]);
+  const words = (needs: ReturnType<typeof needed>) => needs.map(({ word, why }) => ({ word, why }));
+  assert.deepEqual(words(needed(shown)), [{ word: "wmh_unread", why: "架空のわけ" }]);
   const refused = refusedNeeds(["kbp_unread", "unsettled"], { unread: [{ product: "kbp", why: "返事がない" }] });
-  assert.deepEqual(needed({ wrote: [read("wmh"), read("kbp")], unsettled: [] }, refused), [
+  assert.deepEqual(words(needed({ wrote: [read("wmh"), read("kbp")], unsettled: [] }, refused)), [
     { word: "kbp_unread", why: "返事がない" },
     { word: "unsettled", why: null },
   ]);
   const left = { wrote: [], unsettled: [{ op: "1", product: "wmh", command: "question add" }] };
-  assert.deepEqual(needed(left), [{ word: "unsettled", why: "WMHの question add" }]);
+  assert.deepEqual(words(needed(left)), [{ word: "unsettled", why: "WMHの question add" }]);
 });
 
 test("相手の会話に残るものは、会話ごとに、種類の数で出す", () => {
@@ -58,4 +59,27 @@ test("相手の会話に残るものは、会話ごとに、種類の数で出�
     { message: "acz:message/4", kind: "notice", other: "acz:thread/b" },
   ];
   assert.deepEqual(sentWords(sent, (id) => `「${id}」`), ["「a」に送った依頼 1件、返信 2件", "「b」に送った連絡 1件"]);
+});
+
+test("ACZ-9：承知の印は、見せた中身に付く。わけや、結果の分からない操作が替われば、外れる", () => {
+  const one = { op: "1", product: "wmh", command: "question add" };
+  const [first] = needed({ wrote: [], unsettled: [one] });
+  const ticked = { [first.word]: first.of };
+  assert.equal(isAccepted(first, ticked), true);
+  // 同じ名前の操作に入れ替わっても、外れる
+  for (const unsettled of [[{ ...one, op: "2" }], [one, { ...one, op: "2" }]]) {
+    assert.equal(isAccepted(needed({ wrote: [], unsettled })[0], ticked), false);
+  }
+  const [kbp] = needed({ wrote: [unread("kbp")], unsettled: [] });
+  assert.equal(isAccepted(kbp, { kbp_unread: kbp.of }), true);
+  assert.equal(isAccepted({ ...kbp, of: "ほかのわけ" }, { kbp_unread: kbp.of }), false);
+  assert.equal(isAccepted(kbp, {}), false);
+});
+
+test("ACZ-9：WMHとKBPの題とわけは、見えない文字を印にする", () => {
+  const all = [read("wmh", item("wmh:task/1", "請求\u202e書")), { ...unread("kbp"), why: "返事\u200bがない" }];
+  assert.deepEqual(writtenWords(all), [
+    "WMHに書いたもの 1件：「請求⟨U+202E⟩書」",
+    "KBPに書いたものは取得できない（返事⟨U+200B⟩がない）。あるかは分からない",
+  ]);
 });
