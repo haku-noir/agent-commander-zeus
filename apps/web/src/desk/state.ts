@@ -135,8 +135,10 @@ export function banner(talk: Talk, hold: Hold, clock: (at: string) => string, to
       const next = hold.until ? `${clock(hold.until)}に解けたら、続きを送る。` : "戻る時刻が分からないので、自動では続けない。";
       return made(next, { do: "switch", label: "プロバイダを替える", to: "other" }, release("今すぐ試す"));
     }
-    case "recovery":
-      return made("何が届いたかを確かめてから、続ける。", release("確かめた。続ける"));
+    case "recovery": {
+      const why = hold.why === "restored" ? "控えから戻したので、止めた。" : hold.why === "crashed" ? "続けて落ちたので、止めた。" : "";
+      return made(`${why}何が届いたかを確かめてから、続ける。`, release("確かめた。続ける"));
+    }
     case "confirm_send": {
       const range: Action = { do: "switch", label: "送る範囲を選び直す", to: "same" };
       const other: Action = { do: "switch", label: "ほかのプロバイダに替える", to: "other" };

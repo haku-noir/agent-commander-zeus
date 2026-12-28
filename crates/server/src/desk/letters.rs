@@ -596,6 +596,7 @@ mod tests {
                 peer: peer.map(Into::into),
                 until: None,
                 at: String::new(),
+                why: None,
             });
             held_words(hold.as_slice(), unknown, "me")
         };

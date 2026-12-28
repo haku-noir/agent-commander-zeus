@@ -237,6 +237,11 @@ fn acz_7_the_server_starts_again_when_it_cannot_save() {
         "{}",
         house.one(holds)
     );
+    // 止めたわけを、画面に渡す
+    let talk = house.get("/api/v1/threads")["threads"][0].clone();
+    let holds = talk["holds"].as_array().unwrap();
+    let recovery = holds.iter().find(|one| one["reason"] == "recovery");
+    assert_eq!(recovery.unwrap()["why"], "crashed", "{talk}");
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(
         house.one(STATES).ends_with(" waiting"),
