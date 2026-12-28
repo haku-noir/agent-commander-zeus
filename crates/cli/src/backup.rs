@@ -533,7 +533,9 @@ fn asked(args: &Args<'_>, operation: &str, op: &mut Option<Ulid>) -> Result<Repl
                 accept_loss: loss,
             };
             let only = args.value("--only");
-            restore(&places(data)?, &wish, only, dry, args.has("--json"))
+            let resent = args.value("--op").is_some();
+            let screen = !args.has("--json") && std::io::stdin().is_terminal();
+            restore(&places(data)?, &wish, only, resent, (dry, screen))
         }
     }
 }
@@ -668,12 +670,13 @@ fn acting(root: &DataRoot, product: Product) -> Option<String> {
     reader.acting_user(product.name()).ok().flatten()
 }
 
+/// `resent` は、操作IDを渡されたか。渡されたら、前の回の続きかもしれない。`asks` なら、見せて確かめてから戻す。
 fn restore(
     places: &Places,
     wish: &Restoring<'_>,
     only: Option<&str>,
-    dry: bool,
-    json: bool,
+    resent: bool,
+    (dry, asks): (bool, bool),
 ) -> Result<Reply, Refused> {
     let root = &places.data.at;
     // DBが壊れていても戻せるように、`--as` があれば、読めないときは確かめない。省けるのは、決まっていないと
@@ -713,7 +716,11 @@ fn restore(
         };
         callers.nearest(product, &set, together::SOON).ok()
     };
-    let chosen = match chosen(only, &set, placed, &nearest) {
+    let nothing = match resent {
+        true => "この回では、何も戻していない",
+        false => "何も戻していない",
+    };
+    let chosen = match chosen(only, &set, placed, &nearest, nothing) {
         Ok(chosen) => chosen,
         Err(reply) => return Ok(reply),
     };
@@ -729,11 +736,10 @@ fn restore(
         wish,
         chosen: &chosen,
         named: only.is_some(),
+        resent,
         set: &set,
     };
-    Ok(restoring
-        .go(root, dry, !json && std::io::stdin().is_terminal())
-        .unwrap_or_else(|reply| reply))
+    Ok(restoring.go(root, dry, asks).unwrap_or_else(|reply| reply))
 }
 
 fn unable(error: StoreError) -> Reply {
@@ -745,20 +751,6 @@ fn unable(error: StoreError) -> Reply {
         // 選んだ控えが使えないのは、内部の異常ではない
         StoreError::BackupUnusable(_) => refused("blocked", stored(&error)),
         error => refused(error.code(), stored(&error)),
-    }
-}
-
-/// `only` は、選んだ製品。書いて渡されたら、次の指定にも入れる。落とすと、組では、次の一回が断られる
-fn not_accepted(message: String, only: Option<&str>) -> Reply {
-    let only = only.map(|only| format!(" --only {only}"));
-    Reply::Refused {
-        code: "blocked".into(),
-        message,
-        missing: vec![],
-        next: vec![format!(
-            "backup restore{} --accept-loss",
-            only.unwrap_or_default()
-        )],
     }
 }
 
@@ -775,6 +767,13 @@ fn answer(done: &RestoreDone, dry: bool) -> Reply {
     }
 }
 
+/// 前の回までのこと。
+struct SoFar {
+    say: String,
+    /// 戻し終えていると分かった製品がある。
+    known: bool,
+}
+
 /// 戻す仕事。選んだ製品のすべてで試してから、WMH、KBP、ACZの順に戻す。
 struct Work<'a> {
     hold: &'a RestoreHold,
@@ -783,17 +782,120 @@ struct Work<'a> {
     chosen: &'a Chosen,
     /// `--only` を書いて渡されたか。
     named: bool,
+    /// 前の回の続きかもしれない。
+    resent: bool,
     set: &'a BackupInfo,
 }
 
 impl Work<'_> {
-    fn not_accepted(&self, message: String) -> Reply {
-        not_accepted(message, self.named.then(|| self.chosen.text()).as_deref())
+    /// 前の回で戻し終えているか、そうかもしれない製品。どれもまだと言えれば `None`。
+    ///
+    /// 済んだかを試しで言うのは、WMHだけ。戻す順は決まっているので、WMHがまだなら、後もまだ。ACZが済んでいれば、前も済んでいる
+    fn so_far(&self, own: Option<&RestoreDone>, parts: &[Part]) -> Option<SoFar> {
+        if matches!(own, Some(RestoreDone::Again(_))) {
+            let say = "選んだ製品は、前の回で、すべて戻し終えている".into();
+            return Some(SoFar { say, known: true });
+        }
+        // ACZだけなら、済んだ操作には、最初の結果を返している
+        if !self.resent
+            || self.chosen.theirs.is_empty()
+            || parts.first().is_some_and(Part::is_untouched)
+        {
+            return None;
+        }
+        let known = parts.iter().filter(|part| part.was_done()).count();
+        let names = |all: &[Product]| {
+            let all: Vec<_> = all.iter().map(|one| one.shown()).collect();
+            all.join("と")
+        };
+        // 試すのも、戻すのも、選んだ順
+        let (done, rest) = self.chosen.theirs.split_at(known);
+        let mut says = vec![];
+        if !done.is_empty() {
+            says.push(format!("{}は、前の回で戻し終えている", names(done)));
+        }
+        if !rest.is_empty() {
+            let say = "前の回で戻し終えていても、ここでは分からない";
+            says.push(format!("{}は、{say}", names(rest)));
+        }
+        Some(SoFar {
+            say: says.join("。"),
+            known: known > 0,
+        })
+    }
+
+    /// `message` のわけで、この回では何も戻さなかった。`own` と `parts` は、断られるまでに試したもの
+    fn not_tried(
+        &self,
+        code: String,
+        message: &str,
+        own: Option<&RestoreDone>,
+        parts: &[Part],
+    ) -> Reply {
+        const ONLY_ACZ: &str = "backup restore --only acz";
+        let (message, next) = match self.so_far(own, parts) {
+            None => (
+                format!("{message}。何も戻していない。ACZだけなら `--only acz` で戻せる"),
+                vec![ONLY_ACZ.into()],
+            ),
+            Some(so_far) => {
+                let mut next = vec![together::again(
+                    self.chosen,
+                    self.wish.op,
+                    self.wish.accept_loss,
+                )];
+                let mut say = format!(
+                    "{message}。この回では、まだ何も戻していない。{}。同じ指定と同じ `--op` で、もう一度行うと、続きから戻す",
+                    so_far.say
+                );
+                // 済んだ製品があるのにACZだけを戻すと、3製品の時点がずれたまま終わる
+                if !so_far.known {
+                    say += "。初めての回なら、ACZだけを `--only acz` で戻せる";
+                    next.push(ONLY_ACZ.into());
+                }
+                (say, next)
+            }
+        };
+        Reply::Refused {
+            code,
+            message,
+            missing: vec![],
+            next,
+        }
+    }
+
+    /// 承知して始める指定。選んだ製品を落とすと、組では、次の一回が断られる
+    fn accepting(&self) -> String {
+        let only = self
+            .named
+            .then(|| format!(" --only {}", self.chosen.text()));
+        format!("backup restore{} --accept-loss", only.unwrap_or_default())
+    }
+
+    fn not_accepted(&self, doubts: &str, own: Option<&RestoreDone>, parts: &[Part]) -> Reply {
+        let (nothing, next) = match self.so_far(own, parts) {
+            Some(so_far) => (
+                format!("この回では、まだ何も戻していない。{}", so_far.say),
+                together::again(self.chosen, self.wish.op, true),
+            ),
+            None => ("何も戻していない".into(), self.accepting()),
+        };
+        Reply::Refused {
+            code: "blocked".into(),
+            message: format!("{doubts}。{nothing}。承知の上なら続けられる"),
+            missing: vec![],
+            next: vec![next],
+        }
     }
 
     fn unable(&self, error: StoreError) -> Reply {
         match error {
-            StoreError::LossNotAccepted(_) => self.not_accepted(stored(&error)),
+            StoreError::LossNotAccepted(_) => Reply::Refused {
+                code: "blocked".into(),
+                message: stored(&error),
+                missing: vec![],
+                next: vec![self.accepting()],
+            },
             error => unable(error),
         }
     }
@@ -809,11 +911,12 @@ impl Work<'_> {
             ),
             false => None,
         };
-        let mut parts = self.rehearse(root)?;
+        let mut parts = self.rehearse(root, own.as_ref())?;
         if dry {
             return Ok(self.reply(own.as_ref(), &parts, true));
         }
-        if theirs && !self.wish.accept_loss {
+        let again = matches!(own, Some(RestoreDone::Again(_)));
+        if theirs && !again && !self.wish.accept_loss {
             let mut doubts: Vec<String> = parts.iter().filter_map(Part::doubts).collect();
             if let Some(RestoreDone::First(found)) = &own
                 && let Some(unsure) = found.unsure
@@ -821,14 +924,10 @@ impl Work<'_> {
                 doubts.push(format!("ACZ：{unsure}"));
             }
             if !doubts.is_empty() {
-                return Err(self.not_accepted(format!(
-                    "{}。何も戻していない。承知の上なら続けられる",
-                    doubts.join("。")
-                )));
+                return Err(self.not_accepted(&doubts.join("。"), own.as_ref(), &parts));
             }
         }
         // 済んだ操作の送り直しには、聞かない
-        let again = matches!(own, Some(RestoreDone::Again(_)));
         if asks && again && !theirs {
             return Ok(self.reply(own.as_ref(), &parts, true));
         }
@@ -838,7 +937,11 @@ impl Work<'_> {
             }
             eprint!("戻すなら yes と入れる: ");
             if !confirmed(&mut std::io::stdin().lock()) {
-                return Err(refused("blocked", "戻さなかった。何も変えていない"));
+                let say = match self.so_far(own.as_ref(), &parts) {
+                    Some(so_far) => format!("この回では、何も変えていない。{}", so_far.say),
+                    None => "何も変えていない".into(),
+                };
+                return Err(refused("blocked", format!("戻さなかった。{say}")));
             }
         }
         for at in 0..parts.len() {
@@ -867,19 +970,13 @@ impl Work<'_> {
         Ok(self.reply(own.as_ref(), &parts, false))
     }
 
-    fn rehearse(&self, root: &DataRoot) -> Result<Vec<Part>, Reply> {
+    fn rehearse(&self, root: &DataRoot, own: Option<&RestoreDone>) -> Result<Vec<Part>, Reply> {
         if self.chosen.theirs.is_empty() {
             return Ok(vec![]);
         }
-        let only_acz = |code: String, message: String| Reply::Refused {
-            code,
-            message: format!("{message}。何も戻していない。ACZだけなら `--only acz` で戻せる"),
-            missing: vec![],
-            next: vec!["backup restore --only acz".into()],
-        };
         let Some(callers) = self.callers else {
-            let say = "WMHとKBPを呼ぶ部品を始められない".to_owned();
-            return Err(only_acz("unavailable".into(), say));
+            let say = "WMHとKBPを呼ぶ部品を始められない";
+            return Err(self.not_tried("unavailable".into(), say, own, &[]));
         };
         let reader = Reader::open(root).ok();
         let automation = reader.and_then(|reader| reader.acting_automation("wmh").ok().flatten());
@@ -895,10 +992,13 @@ impl Work<'_> {
                     product.shown(),
                     product.name()
                 );
-                return Err(only_acz("invalid_input".into(), say));
+                return Err(self.not_tried("invalid_input".into(), &say, own, &parts));
             }
             let part = callers.rehearse(*product, self.set, &actors, self.wish.op);
-            parts.push(part.map_err(|stop| only_acz(stop.code, stop.message))?);
+            match part {
+                Ok(part) => parts.push(part),
+                Err(stop) => return Err(self.not_tried(stop.code, &stop.message, own, &parts)),
+            }
         }
         Ok(parts)
     }
@@ -1097,7 +1197,7 @@ fn about_restore(data: &Value, dry: bool) -> String {
         lines.push(format!("戻す前の内容: {previous}"));
     }
     let theirs = list("products");
-    lines.extend(theirs.iter().flat_map(together::about));
+    lines.extend(theirs.iter().flat_map(|one| together::about(one, dry)));
     if dry && theirs.iter().any(|one| one["accept_loss"] == true) {
         lines.push("承知の上でWMHかKBPも戻すなら、`--accept-loss` を付ける".into());
     }

@@ -49,7 +49,7 @@
 | `GET /api/v1/browsers` | | 覚えたブラウザの一覧（`me` は呼んだブラウザ）と、呼んだブラウザが出した番号の様子（`number`。`waiting`、`used`（`name`）、`burned`、`expired`。なければ `null`） |
 | `POST /api/v1/browser-numbers` | | 別の端末を足す番号（`number`）を出す。`seconds` の間に一度だけ使える。`url` は新しい端末で開く場所。前の番号は使えなくなる。Tailscaleの口がなければ `blocked` |
 | `POST /api/v1/browsers/{id}/remove` | `operation` | 一覧から外す。接続を切り、札と、出した番号も使えなくする |
-| `GET /api/v1/backups` | | 控えの様子。最後に作れた時刻（`last`）、今日の分が作れていないわけ（`failed`。`no_space`、`cannot_read`、`cannot_write`、`damaged`、`busy`、`internal`）、使えない控えの数（`unusable`）、壊れて移したDBの数（`broken`）、つないだ製品ごとの分（`products`。`product`、組に入っている最後の控えの時刻の `last`、今日の組に欠けているわけの `failed`。`unavailable`、`version`、`unknown`、`no_data`、`busy`、`refused`、`no_actor`、`unreadable`、取る前に止まったなら `stopped`） |
+| `GET /api/v1/backups` | | 控えの様子。最後に作れた時刻（`last`）、今日の分が作れていないわけ（`failed`。`no_space`、`cannot_read`、`cannot_write`、`damaged`、`busy`、`internal`）、使えない控えの数（`unusable`）、壊れて移したDBの数（`broken`）、つないだ製品ごとの分（`products`。`product`、組に入っている最後の控えの時刻の `last`、今日の組に欠けているわけの `failed`。`unavailable`、`product_mismatch`、`unknown`、`no_data`、`busy`、`refused`、`no_actor`、`unreadable`、取る前に止まったなら `stopped`） |
 | `POST /api/v1/backups` | | 今すぐ取る。WMHとKBPの分も取り終えてから、同じ形を返す（1つに最長5分）。送り直しても、控えは一つで、欠けた製品の分だけを取り直す |
 | `GET /api/v1/quota` | | プロバイダごとの利用枠（`providers` の `windows`）。枠の名前（`label`）、長さ（`window_mins`。分）、使った割合（`used_percent`）、戻る時刻（`resets_at`）、状態（`status`。`ok`、`warning`、`exhausted`、`unknown`）、知らされた時刻（`seen_at`）。知らされていない値は `null`。プロバイダへは読みに行かず、覚えている値を返すので、サーバーを起動し直すと空になる |
 | `GET /api/v1/usage` | | 使用量の合計。会話ごと（`threads`。消した会話は入らない）、プロバイダごと（`providers`）、PCの暦の日ごと（`days`）。応答の数（`responses`）、入力か出力の数が分からない応答の数（`unknown`）、`input_tokens`、`cached_tokens`、`output_tokens`。合計には分かる分だけが入り、一つも分からなければ `null` |

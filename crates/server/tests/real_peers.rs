@@ -1680,6 +1680,21 @@ fn the_backups_of_the_real_products_are_one_set() {
         "戻す前の控えは、一度だけ"
     );
 
+    // WMHだけを戻し終えた操作の続き。試しで、WMHは済んだと分かる。KBPの試しは、済んだかを言わない
+    let op = new_operation();
+    let alone = ask(&["restore", "--as", &admin, "--only", "wmh", "--op", &op]);
+    assert_eq!(alone["ok"], true, "{alone}");
+    let tried = ask(&[&every[..], &["--op", &op, "--dry-run"]].concat());
+    let parts = &tried["data"]["products"];
+    let states = [&parts[0]["state"], &parts[1]["state"]];
+    assert_eq!(states, ["restored", "tried"], "{tried}");
+    assert_eq!(
+        parts[0]["position"],
+        alone["data"]["products"][0]["position"]
+    );
+    let done = ask(&[&every[..], &["--op", &op]].concat());
+    assert_eq!(done["ok"], true, "{done}");
+
     // 始め直すと、値を読み直し終え、また組を取れる
     let _live = real.house.start();
     let unread = "SELECT count(*) FROM feed_positions WHERE purpose = 'visibility'

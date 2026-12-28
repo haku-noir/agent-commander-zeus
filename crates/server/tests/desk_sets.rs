@@ -414,6 +414,103 @@ impl Drop for Cut {
     }
 }
 
+/// 続きの回で断られたとき、「何も戻していない」とは言わない。前の回で戻し終えた製品を示し、承知を求めず、続け方だけを勧める。
+/// ACZだけを戻すと、3製品の時点がずれたまま終わる
+#[test]
+fn acz_43_a_later_refusal_tells_what_was_restored_before() {
+    let (house, id) = with_set(&fine(), &fine());
+    let op = new_operation();
+    let every = ["--only", "wmh,kbp,acz", "--op", &op];
+    let busy = but(json!({ "backup restore --dry-run": refuse("busy") }));
+    let forget = || {
+        for name in ["wmh", "kbp"] {
+            std::fs::remove_dir_all(house.at(&format!("conf/fake-{name}.calls"))).unwrap();
+        }
+    };
+    // 初めの回。WMHの試しが通れば、まだと分かる。通らなければ、続きかもしれない
+    set(&house, &fine(), &busy);
+    let told = restore(&house, &id, &every);
+    let say = refused(&told, "busy");
+    assert!(say.contains("。何も戻していない。ACZだけなら"), "{say}");
+    assert_eq!(told["error"]["next"], json!(["backup restore --only acz"]));
+    let go_on = format!("backup restore --only wmh,kbp,acz --op {op}");
+    set(&house, &busy, &fine());
+    let told = restore(&house, &id, &every);
+    let say = refused(&told, "busy");
+    assert!(
+        say.contains("この回では、まだ何も")
+            && say.contains("WMHとKBPは、前の回で戻し終えていても、ここでは分からない"),
+        "{say}"
+    );
+    let next = json!([go_on, "backup restore --only acz"]);
+    assert_eq!(told["error"]["next"], next);
+
+    // 前の回に、承知してWMHを戻し終えてある。WMHは、承知の有無が違うと断り、合えば最初の結果を返す
+    let mut before = back(json!("後:1"));
+    before["data"]["complete"] = json!(false);
+    let done = but(json!({ "backup restore --dry-run": [refuse("op_mismatch"), before] }));
+    set(&house, &done, &busy);
+    forget();
+    let told = restore(&house, &id, &every);
+    let say = refused(&told, "busy");
+    for part in [
+        "この回では、まだ何も戻していない",
+        "WMHは、前の回で戻し終えている",
+        "KBPは、前の回で",
+    ] {
+        assert!(say.contains(part), "{say}");
+    }
+    assert!(!say.contains("--only acz"), "{say}");
+    assert_eq!(told["error"]["next"], json!([go_on]));
+
+    // 承知を求めるのは、まだの製品にだけ
+    let mut unknown = back(Value::Null);
+    unknown["data"]["unknown_count"] = json!(1);
+    set(
+        &house,
+        &done,
+        &but(json!({ "backup restore --dry-run": unknown })),
+    );
+    forget();
+    let told = restore(&house, &id, &every);
+    let say = refused(&told, "blocked");
+    assert!(
+        say.starts_with("KBP：") && say.contains("WMHは、前の回で戻し終えている"),
+        "{say}"
+    );
+    let next = format!("backup restore --only wmh,kbp,acz --accept-loss --op {op}");
+    assert_eq!(told["error"]["next"], json!([next]));
+    forget();
+    let tried = restore(&house, &id, &[&every[..], &["--dry-run"]].concat());
+    let parts = &tried["data"]["products"];
+    assert_eq!(
+        (
+            &parts[0]["state"],
+            &parts[0]["position"],
+            &parts[0]["accept_loss"]
+        ),
+        (&json!("restored"), &json!("後:1"), &json!(false)),
+        "{tried}"
+    );
+    assert_eq!(
+        (&parts[1]["state"], &parts[1]["accept_loss"]),
+        (&json!("tried"), &json!(true))
+    );
+    // 選び方を書き忘れても、同じ
+    let told = restore(&house, &id, &["--op", &op]);
+    assert!(refused(&told, "invalid_input").ends_with("この回では、何も戻していない"));
+
+    // すべて戻し終えた後の送り直しで断られたら、そう言う
+    set(&house, &fine(), &fine());
+    assert_eq!(restore(&house, &id, &every)["ok"], true);
+    set(&house, &fine(), &busy);
+    let say = refused(&restore(&house, &id, &every), "busy");
+    assert!(
+        say.contains("選んだ製品は、前の回で、すべて戻し終えている"),
+        "{say}"
+    );
+}
+
 /// 戻している途中で端末が落ちても、同じ操作IDで続きから戻せる。戻している間は、鍵を放さない
 #[test]
 fn acz_43_the_lock_is_kept_and_a_cut_restore_is_finished() {

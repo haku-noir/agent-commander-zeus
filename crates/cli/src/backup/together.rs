@@ -85,12 +85,14 @@ fn choices(set: &BackupInfo, placed: bool, nearest: &Nearest<'_>) -> (Chosen, St
     (whole, notes)
 }
 
-/// `--only` を読む。組にWMHかKBPの控えがあるのに、書いてなければ断る。`placed` は、ほかの場所の控え。
+/// `--only` を読む。組にWMHかKBPの控えがあるのに、書いてなければ断る。`placed` は、ほかの場所の控え。`nothing` は、何も
+/// 戻していないことを言う文。
 pub(super) fn chosen(
     only: Option<&str>,
     set: &BackupInfo,
     placed: bool,
     nearest: &Nearest<'_>,
+    nothing: &str,
 ) -> Result<Chosen, Reply> {
     let taken = taken(set);
     let refuse = |message: String| {
@@ -103,7 +105,7 @@ pub(super) fn chosen(
         }
         Reply::Refused {
             code: "invalid_input".into(),
-            message: format!("{message}{notes}。何も戻していない"),
+            message: format!("{message}{notes}。{nothing}"),
             missing: vec![Missing {
                 field: "only".into(),
                 message: field,
@@ -137,7 +139,7 @@ pub(super) fn chosen(
         acz: wants("acz"),
     };
     if placed && !chosen.theirs.is_empty() {
-        let say = "ほかの場所の控えから戻せるのは、ACZだけ。何も戻していない";
+        let say = format!("ほかの場所の控えから戻せるのは、ACZだけ。{nothing}");
         return Err(refused("unsupported", say));
     }
     let apart = chosen.theirs.iter();
@@ -299,6 +301,8 @@ pub(super) struct Part {
     relink: bool,
     data: Value,
     done: bool,
+    /// 前の回に、同じ操作IDで戻し終えている。
+    before: bool,
 }
 
 /// 断るか、止まったわけ。
@@ -381,8 +385,10 @@ impl Callers<'_> {
             in_set,
             complete,
             relink,
+            // 済んだ操作を試すと、WMHは最初の結果を返す。KBPは、済んだかを言わない
+            done: data["position"].is_string(),
+            before: data["position"].is_string(),
             data,
-            done: false,
         })
     }
 
@@ -426,8 +432,21 @@ impl Callers<'_> {
 }
 
 impl Part {
-    /// 承知（`--accept-loss`）が要るわけ。要らなければ `None`。
+    /// 前の回で戻し終えていると分かったもの。
+    pub fn was_done(&self) -> bool {
+        self.before
+    }
+
+    /// まだ戻していないと言えるか。
+    pub fn is_untouched(&self) -> bool {
+        self.product == Product::Wmh && !self.before
+    }
+
+    /// 承知（`--accept-loss`）が要るわけ。要らないか、済んでいれば `None`。
     pub fn doubts(&self) -> Option<String> {
+        if self.before {
+            return None;
+        }
         let mut all = vec![];
         if !self.in_set {
             all.push("組の分がなく、それより前の控えを使う");
@@ -459,6 +478,12 @@ impl Part {
     }
 }
 
+/// 同じ操作IDでの、続きの指定。
+pub(super) fn again(chosen: &Chosen, op: Ulid, accept: bool) -> String {
+    let accept = if accept { " --accept-loss" } else { "" };
+    format!("backup restore --only {}{accept} --op {op}", chosen.text())
+}
+
 /// 途中で止まった。済んだ製品と、まだの製品を示し、続け方を書く。
 pub(super) fn stopped(stop: Stop, parts: &[Part], chosen: &Chosen, wish: &Restoring<'_>) -> Reply {
     let names = |done: bool| {
@@ -472,16 +497,6 @@ pub(super) fn stopped(stop: Stop, parts: &[Part], chosen: &Chosen, wish: &Restor
         true => "まだ、どれも戻し終えていない".to_owned(),
         false => format!("{done}は戻し終えた。{}は、まだ", names(false)),
     };
-    let accept = if wish.accept_loss {
-        " --accept-loss"
-    } else {
-        ""
-    };
-    let again = format!(
-        "backup restore --only {}{accept} --op {}",
-        chosen.text(),
-        wish.op
-    );
     Reply::Refused {
         code: stop.code,
         message: format!(
@@ -489,12 +504,12 @@ pub(super) fn stopped(stop: Stop, parts: &[Part], chosen: &Chosen, wish: &Restor
             stop.message
         ),
         missing: vec![],
-        next: vec![again],
+        next: vec![again(chosen, wish.op, wish.accept_loss)],
     }
 }
 
 /// 端末に出す、製品ごとの説明。
-pub(super) fn about(product: &Value) -> Vec<String> {
+pub(super) fn about(product: &Value, dry: bool) -> Vec<String> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let name = Product::named(&text(&product["product"])).map_or("", Product::shown);
     let backup = &product["backup"];
@@ -513,6 +528,10 @@ pub(super) fn about(product: &Value) -> Vec<String> {
             lines.push(format!("  {say}"));
         }
     };
+    add(
+        dry && product["state"] == "restored",
+        "前の回で戻し終えている",
+    );
     add(
         product["in_set"] == false,
         "組の分が相手にないので、それより前の控えを使う",
