@@ -2,9 +2,9 @@
 import { type ReactNode, createContext, useContext, useEffect, useRef, useState } from "react";
 
 import { ask, change } from "./api.ts";
-import { type Decision, latestFor, marks } from "./inbox.ts";
+import { type Decision, marks } from "./inbox.ts";
 import {
-  type Ai, ENDS, EXTERNAL, FIELDS, type Form, LINES_NAME, NEEDS_REASON, type Shown, WAYS, type Way, aiFrom, allows, formOf, givable, inputOfEdit, inputOfNew, jobWords, lockedLines, opensWords, presets, visibilityInput, waysOf,
+  type Ai, ENDS, EXTERNAL, FIELDS, type Form, LINES_NAME, NEEDS_REASON, type Shown, WAYS, type Way, aiFrom, allows, formOf, givable, heldWords, inputOfEdit, inputOfNew, jobWords, lockedLines, opensWords, presets, visibilityInput, waysOf,
 } from "./jobacts.ts";
 import { type Grant, KIND_NAMES, type Kind, type Page, canWords, kindOf, listPath } from "./jobs.ts";
 import { reread, useView } from "./live.ts";
@@ -37,7 +37,7 @@ export function Holding({ reload, children }: { reload: () => unknown; children:
 }
 
 /** 判断を送る。結果の言葉を出し、変わっていれば読み直してもらう */
-function useSend(reload: () => unknown) {
+function useSend(reload: () => unknown, refused?: () => void) {
   const { busy, act, clear, said: trouble } = useOp();
   const [sent, setSent] = useState<Sent | null>(null);
   /** 送らずに残したもの */
@@ -51,6 +51,13 @@ function useSend(reload: () => unknown) {
   useEffect(() => {
     if (late) whenDone.current?.();
   }, [late]);
+  // 競合は、版が同じでも（相手が控えから戻ったなど）、読み直して決め直してもらう
+  const conflict = now?.state === "conflict";
+  useEffect(() => {
+    if (!conflict) return;
+    refused?.();
+    if (sent?.state === "pending") reload();
+  }, [conflict]);
   /** `done` は、行われたと分かった時に呼ぶ。待たされた後では、返事を渡さない。`busy` は、読み直した中身が出るまで */
   const send = async (first: Record<string, unknown>, done?: (out?: Sent) => void, next?: Parameters<Send>[1]) => {
     let out: Sent | null = null;
@@ -75,7 +82,7 @@ function useSend(reload: () => unknown) {
     return out as Sent | null;
   };
   const rest = left && <p className="warn">{left}</p>;
-  const said = <>{now && <p className={now.state === "done" ? "muted" : "warn"} role="status">{jobWords(now)}</p>}{rest}{trouble}</>;
+  const said = <>{now && <p className={now.state === "done" ? "muted" : "warn"} role="status">{jobWords(now)}</p>}{now?.warnings?.map((one, n) => <p className="warn" key={n}>{visible(one.message)}{one.next && `　直す操作：${visible(one.next)}`}</p>)}{rest}{trouble}</>;
   return { busy, send, said, rest, forget: () => (setSent(null), setLeft(""), clear()) };
 }
 
@@ -130,7 +137,7 @@ export function NewRecord({ kind, made }: { kind: Kind; made: (ref: string) => v
   const [opened, setOpened] = useState<{ position: string | null } | null>(null);
   const [form, setForm] = useState(() => formOf(kind));
   const { act, said: trouble, busy: reading } = useOp();
-  const { busy, send, said } = useSend(() => undefined);
+  const { busy, send, said } = useSend(() => undefined, () => setOpened(null));
   const { outside, decided } = useView();
   const goals = useList<Page>(`${listPath("goal", "all", "", null)}&limit=200`, outside);
   const way = (kind === "question" ? "question.ask" : `${kind}.add`) as Way;
@@ -299,7 +306,7 @@ export function Revoke({ grant, who, seen, reload }: { grant: Grant; who: string
   const [asking, setAsking] = useState(false);
   const { send, said } = useSend(reload);
   const { decided } = useView();
-  if (latestFor(decided, seen.ref)?.state === "pending") return null;
+  if (heldWords(decided, seen.ref)) return null;
   return (
     <>
       <button onClick={() => setAsking(true)}>取り消す…</button>
@@ -327,11 +334,11 @@ export function RunSettle({ run }: { run: string }) {
   if (failed) return <p className="warn">実行の様子を取得できない：{failed}</p>;
   const item = found?.item;
   if (!item || item.state !== "running") return <>{said}</>;
-  const pending = latestFor(decided, run)?.state === "pending";
+  const stop = heldWords(decided, run);
   return (
     <>
       <p>実行中のまま残っている実行がある：{visible(item.title)}</p>
-      {pending ? <p className="warn">{jobWords(latestFor(decided, run)!)}</p> : <button onClick={() => setAsking({ ref: run, rev: item.rev, position: found!.position })}>{WAYS["run.settle"][0]}…</button>}
+      {stop ? <p className="warn">{stop}</p> : <button onClick={() => setAsking({ ref: run, rev: item.rev, position: found!.position })}>{WAYS["run.settle"][0]}…</button>}
       {asking && (
         <Confirm title="この実行を「不明」にしますか" ok="不明にする" onClose={() => setAsking(null)}
           onOk={async () => {
@@ -358,15 +365,16 @@ export function Acts({ item, position, reload }: { item: Item; position: string 
   const [ending, setEnding] = useState(false);
   /** 読み直した。残った文は、前に読んだ中身を見て書いたもの */
   const [carried, setCarried] = useState(false);
-  const { busy, send: post, said, rest, forget } = useSend(reload);
+  // 断られた欄は、古くなったものとして扱う
+  const { busy, send: post, said, rest, forget } = useSend(reload, () => setOpen((was) => was && { ...was, seen: { ...was.seen, rev: -1 } }));
   const { held } = useContext(Held);
   const armed = useArmed(`${item.ref} ${item.rev}`);
-  const latest = latestFor(decided, item.ref);
   /** 行われたら、送った欄はすぐ閉じる。後で閉じると、その間に開いた欄を閉じてしまう */
   const send: Send = (sending, next) => post(sending, () => (setOpen(null), setTyped({}), setReason("")), next);
   /** 別の欄を開くときは、前の結果の言葉を消す */
   const pick = (way: string) => (forget(), setTyped({}), setReason(""), setCarried(false), setOpen(open?.way === way ? null : { way, seen: { ref: item.ref, rev: item.rev, position } }));
-  if (latest?.state === "pending") return <><p className="warn">{jobWords(latest)}。結果が分かるまで、次の操作は出さない。</p>{rest}</>;
+  const stop = heldWords(decided, item.ref);
+  if (stop) return <><p className="warn">{stop}</p>{rest}</>;
   const ways: [string, string][] = [
     ...waysOf(kind, item.state).map((way) => [way, WAYS[way][0]] as [string, string]),
     ...(kind === "question" ? [] : [["grant.give", WAYS["grant.give"][0]] as [string, string]]),
@@ -417,7 +425,7 @@ export function Acts({ item, position, reload }: { item: Item; position: string 
       <div role="group" aria-label="操作">
         {ways.map(([name, words]) => <button key={name} aria-pressed={open?.way === name} disabled={!armed || held} onClick={() => pick(name)}>{words}…</button>)}
       </div>
-      {changed && <p className="warn">開いた後に、変わった。読み直すまで、送れない。<button onClick={() => (setCarried(Object.keys(typed).length > 0 || !!reason), setOpen({ way: open!.way, seen: { ref: item.ref, rev: item.rev, position } }))}>読み直す</button></p>}
+      {changed && <p className="warn">開いた後に、変わった。読み直すまで、送れない。<button disabled={held} onClick={() => (setCarried(Object.keys(typed).length > 0 || !!reason), setOpen({ way: open!.way, seen: { ref: item.ref, rev: item.rev, position } }))}>読み直す</button></p>}
       {open && !changed && carried && <p className="warn">前に読んだ内容を見て書いた文が残っている。送る前に確かめてください。</p>}
       {fields}
       {said}

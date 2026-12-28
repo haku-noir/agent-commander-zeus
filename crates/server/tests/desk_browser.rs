@@ -2241,9 +2241,11 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     let mut slow = shows(task(3));
     slow["wait_ms"] = json!(3000);
     wmh[format!("show {TASK}")] = slow;
+    wmh["task edit"]["warnings"] = json!([{ "code": "left", "message": "架空の注意" }]);
     outside::set(&house, &wmh, &json!({}));
     edge.press("直す");
     edge.see("直す：行われた");
+    edge.see("架空の注意");
     edge.wait(&all_ops("one.disabled"));
     wmh[format!("show {TASK}")] = shows(task(3));
     outside::set(&house, &wmh, &json!({}));
@@ -2358,6 +2360,11 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     outside::set(&house, &wmh, &json!({}));
     edge.press("直す");
     edge.see("見た後に変わっていたので、行われなかった");
+    // 版が同じでも（相手が控えから戻ったなど）、読み直すまで送らせない。書いた文は残る
+    edge.see("開いた後に、変わった。");
+    edge.wait("!document.querySelector('form[aria-label=直す]')");
+    edge.press("読み直す");
+    edge.wait("document.querySelector('[aria-label=範囲]')?.value === '書きかけの範囲'");
 
     // 確かめられなければ、緩めも任せもしない
     wmh["grant give --dry-run"] = outside::refuse("busy");
@@ -2395,6 +2402,20 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
         "{again:?}"
     );
 
+    // 控えから戻って消えた判断が残る対象には、次の操作を出さない
+    let trigger = || {
+        let body = json!({ "operation": new_operation(), "what": "task.ready", "ref": OTHER, "expect": 1, "position": "試験:1", "input": {} });
+        assert_eq!(house.change("POST", "/api/v1/decisions", &body).status, 200);
+    };
+    let none = "!document.querySelector('[aria-label=操作]') && !document.body.innerText.includes('取り消す…')";
+    house.sql("UPDATE outbox SET state = 'missing' WHERE state = 'done' AND input ->> '$.what' = 'task.edit'");
+    trigger();
+    edge.see("控えから戻った判断が、まだ残っている");
+    edge.wait(none);
+    house.sql("UPDATE outbox SET state = 'done' WHERE state = 'missing'");
+    trigger();
+    edge.wait("!!document.querySelector('[aria-label=操作]')");
+
     // 結果が分からない間は、次の操作を出さない
     wmh["task edit"] = outside::refuse("busy");
     outside::set(&house, &wmh, &json!({}));
@@ -2408,5 +2429,11 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
         .into_iter()
         .filter(|one| one.1["right"] == json!("accept"));
     assert_eq!(accepts.count(), 1);
+    // 後で競合と分かれば、読み直してもらう
+    wmh["task edit"] = outside::refuse("conflict");
+    outside::set(&house, &wmh, &json!({}));
+    edge.see("開いた後に、変わった。");
+    edge.press("読み直す");
+    edge.wait("document.querySelector('[aria-label=目的]')?.value === '結果の分からない目的'");
     assert_clean(&house, &edge);
 }

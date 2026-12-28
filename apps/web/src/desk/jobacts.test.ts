@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Decision } from "./inbox.ts";
-import { WAYS, aiFrom, allows, formOf, givable, inputOfNew, inputOfEdit, jobWords, lockedLines, presets, sameAi, visibilityInput, waysOf } from "./jobacts.ts";
+import { WAYS, aiFrom, allows, formOf, givable, inputOfNew, inputOfEdit, jobWords, lockedLines, presets, heldWords, sameAi, visibilityInput, waysOf } from "./jobacts.ts";
 
 test("状態ごとに、できる操作だけを置く", () => {
   assert.deepEqual(waysOf("task", "draft"), ["task.edit", "task.ready", "task.cancel"]);
@@ -81,4 +81,14 @@ test("送った操作の結果は、記号でなく言葉で出す", () => {
   const one = (what: string): Decision => ({ op: "1", product: "wmh", what, ref: "wmh:task/1", state: "pending", code: null, message: null, trouble: null, at: "" });
   for (const what of Object.keys(WAYS)) assert.doesNotMatch(jobWords(one(what)), /[a-z]+\.[a-z]+/);
   assert.equal(jobWords(one("task.cancel")), "中止する：結果を待っている");
+});
+
+test("結果待ちか、控えから戻って消えた判断が残る対象には、次の操作を出さない", () => {
+  const one = (state: string, ref = "wmh:task/1", op = "a") => ({ op, product: "wmh" as const, what: "task.edit", ref, state, code: null, message: null, trouble: null, at: "" });
+  assert.equal(heldWords([], "wmh:task/1"), null);
+  assert.equal(heldWords([one("done"), one("refused", "wmh:task/1", "b")], "wmh:task/1"), null);
+  assert.match(heldWords([one("pending")], "wmh:task/1")!, /直す：結果を待っている。結果が分かるまで、次の操作は出さない/);
+  // 新しい判断が済んでいても、消えたものが残れば止める。版の付いた参照は、同じ対象
+  assert.match(heldWords([one("done"), one("missing", "wmh:task/1@2", "b")], "wmh:task/1")!, /控えから戻った判断が、まだ残っている/);
+  assert.equal(heldWords([one("missing", "wmh:task/2")], "wmh:task/1"), null);
 });

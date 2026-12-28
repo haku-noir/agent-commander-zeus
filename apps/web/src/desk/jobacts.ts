@@ -1,5 +1,5 @@
 // 「仕事」から変える操作の決まり。どの様子で何ができるか、何を送るか。画面の部品から離してあり、単独で試験する。
-import { type Decision, decisionWords } from "./inbox.ts";
+import { type Decision, base, decisionWords } from "./inbox.ts";
 import type { Kind } from "./jobs.ts";
 
 export type Way =
@@ -190,3 +190,11 @@ export function visibilityInput(before: Reach, now: Reach, linked: boolean, reas
 
 /** 送った操作の結果の言葉。「あなたの番」の言葉を使い、ここの操作の名前に替える */
 export const jobWords = (one: Decision) => decisionWords(one).replace(one.what, WAYS[one.what as Way]?.[0] ?? one.what);
+
+/** この対象に次の操作を出さないわけ。なければ `null`。`decided` は新しい順 */
+export function heldWords(decided: Decision[], ref: string): string | null {
+  const same = decided.filter((one) => base(one.ref) === base(ref));
+  const pending = same.find((one) => one.state === "pending");
+  if (pending) return `${jobWords(pending)}。結果が分かるまで、次の操作は出さない。`;
+  return same.some((one) => one.state === "missing") ? "控えから戻った判断が、まだ残っている。「あなたの番」で送り直すか、送らないかを選ぶまで、次の操作は出さない。" : null;
+}
