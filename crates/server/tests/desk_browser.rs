@@ -2402,10 +2402,11 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     const OTHER: &str = "wmh:task/00000000000000000000000073";
     const RUN: &str = "wmh:run/00000000000000000000000074";
     const GRANT: &str = "00000000000000000000000076";
+    const AUTOMATIC: &str = "wmh:actor/00000000000000000000000009";
     let task = |rev: u64| {
         json!({ "ref": TASK, "status": "ok", "title": "架空の作業を変える", "summary": "元の要点", "state": "in_progress", "rev": rev, "version": 1,
             "updated_at": "2030-04-01T10:00:00.000Z", "ai": { "all": "allow", "except": { "codex": "deny", "future_ai": "deny" } }, "external": "none",
-            "detail": { "purpose": "元の目的", "conditions": [{ "id": "01", "text": "元の条件" }], "runs": [RUN] } })
+            "detail": { "purpose": "元の目的", "assignee": AUTOMATIC, "conditions": [{ "id": "01", "text": "元の条件" }], "runs": [RUN] } })
     };
     let run =
         json!({ "ref": RUN, "status": "ok", "title": "架空の実行", "state": "running", "rev": 2 });
@@ -2414,10 +2415,19 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     let grant = json!({ "id": GRANT, "target": TASK, "right": "manage", "to": LEAD, "from": USER,
         "may_delegate": false, "effective": true, "at": "2030-04-01T10:00:00.000Z" });
     let named = |reference: &str, title: &str| json!({ "ref": reference, "status": "ok", "title": title, "state": "active" });
+    let actor = |reference: &str, title: &str, kind: &str| {
+        let mut one = named(reference, title);
+        one["actor_kind"] = json!(kind);
+        one
+    };
+    let actors = [
+        actor(LEAD, "架空のリード", "agent"),
+        actor(AUTOMATIC, "ACZの自動処理", "automation"),
+    ];
     let mut wmh = json!({
         "list task": { "data": { "items": [task(3)], "restricted": [] }, "more": { "limited": 0, "withheld": null, "next": null } },
         "list goal": { "data": { "items": [], "restricted": [] }, "more": { "limited": 0, "withheld": null, "next": null } },
-        "list actor": { "data": { "items": [named(LEAD, "架空のリード")], "restricted": [] }, "more": { "limited": 0, "withheld": null, "next": null } },
+        "list actor": { "data": { "items": actors, "restricted": [] }, "more": { "limited": 0, "withheld": null, "next": null } },
         format!("show {TASK}"): shows(task(3)),
         format!("show {OTHER}"): shows(json!({ "ref": OTHER, "status": "ok", "title": "別の作業", "state": "ready", "rev": 1, "updated_at": "2030-04-01T10:00:00.000Z" })),
         format!("show {RUN}"): shows(run),
@@ -2451,8 +2461,21 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     // 担当の一覧が届く前に選んでも、何も選ばれない
     let offered = format!("document.querySelector('[aria-label=相手] option[value=\"{LEAD}\"]')");
 
+    // 選ぶ欄の中身。先頭は、選んでいないこと
+    let options = |label: &str| {
+        format!(
+            "[...document.querySelector('[aria-label={label}]').options].slice(1).map(one => one.value + ' ' + one.textContent).join()"
+        )
+    };
+    let only_the_lead = json!(format!("{LEAD} 架空のリード"));
+
     edge.press("仕事");
     edge.press("作業を起票する…");
+    edge.wait(&format!(
+        "document.querySelector('[aria-label=担当] option[value=\"{LEAD}\"]')"
+    ));
+    // 自動処理の担当は、頼んでも誰も作業しないので、選べない
+    assert_eq!(edge.eval(&options("担当")), only_the_lead);
     edge.fill("題", "架空の新しい作業");
     edge.fill("受入の条件（1行に一つ）", "一つ目\n\n二つ目");
     edge.press("作業を起票する");
@@ -2516,6 +2539,17 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     edge.press("架空の作業を変える");
     edge.see("元の目的");
     edge.press("直す…");
+    // 今の担当が自動処理なら、外れて見えないように出し、ほかを選んだ後で戻せる
+    let both = json!(format!(
+        "{AUTOMATIC} 今の担当：ACZの自動処理,{LEAD} 架空のリード"
+    ));
+    let chosen = "document.querySelector('[aria-label=担当]').value";
+    edge.wait(&format!("{}.includes('架空のリード')", options("担当")));
+    assert_eq!(edge.eval(&options("担当")), both);
+    assert_eq!(edge.eval(chosen), json!(AUTOMATIC));
+    edge.fill("担当", LEAD);
+    assert_eq!(edge.eval(&options("担当")), both);
+    edge.fill("担当", AUTOMATIC);
     edge.fill("目的", "新しい目的");
     // 読み直している間は、次の欄を開けない。開けると、後から閉じたり、古い版で開いたりする
     let mut slow = shows(task(3));
@@ -2548,6 +2582,7 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     // 任せる前に、もう任せてあるものを出し、残りだけを送る
     edge.press("任せる…");
     edge.wait(&offered);
+    assert_eq!(edge.eval(&options("相手")), only_the_lead);
     edge.fill("相手", LEAD);
     edge.press("進め方と受入を任せる");
     // 3つ目は「直す、中止する」。もう任せてある

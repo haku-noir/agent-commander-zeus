@@ -32,7 +32,7 @@ export function listPath(kind: Kind, state: string, goal: string, after: string 
   return `/api/v1/outside/list?${new URLSearchParams(words)}`;
 }
 
-export interface Row { ref: string; title: string; summary?: string | null; state: string; updated_at: string; ai?: { all: string; except?: Record<string, string> }; external?: string }
+export interface Row { ref: string; title: string; summary?: string | null; state: string; updated_at: string; ai?: { all: string; except?: Record<string, string> }; external?: string; actor_kind?: string }
 export interface Page { state: "read" | "unavailable" | "unlinked"; why: string | null; page: { items: Row[]; limited: number; next: string | null } | null }
 export type Listed = { state: "read"; items: Row[]; limited: number; next: string | null } | { state: "unavailable" | "unlinked"; why: string | null };
 

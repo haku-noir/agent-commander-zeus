@@ -98,16 +98,23 @@ function useActors() {
   return { actors: page?.items ?? [], failed, cut: !!page?.limited };
 }
 
-/** 担当を選ぶ欄。読めなければ、選べないと書く */
-function ActorPick({ label, value, pick, none }: { label: string; value: string; pick: (ref: string) => void; none: string }) {
+/** 担当を選ぶ欄。読めなければ、選べないと書く。自動処理の担当は、頼んでも誰も作業しないので、出さない。
+ * `current` は今の担当。選べないものでも、外れて見えないように出し、ほかを選んだ後で戻せるようにする */
+function ActorPick({ label, value, pick, none, current, name }: { label: string; value: string; pick: (ref: string) => void; none: string; current?: string; name?: (ref: string) => string }) {
   const { actors, failed, cut } = useActors();
+  const choosable = actors.filter((one) => one.actor_kind !== "automation");
+  const kept = [...new Set([current, value])].filter((ref): ref is string => !!ref && !choosable.some((one) => one.ref === ref));
+  const called = (ref: string) => {
+    const found = actors.find((one) => one.ref === ref);
+    return found ? visible(found.title) : name?.(ref) ?? "";
+  };
   return (
     <>
       <label>{label}
         <select aria-label={label} value={value} onChange={(e) => pick(e.target.value)}>
           <option value="">{none}</option>
-          {value && !actors.some((one) => one.ref === value) && <option value={value}>（今の担当）</option>}
-          {actors.map((one) => <option key={one.ref} value={one.ref}>{visible(one.title)}</option>)}
+          {kept.map((ref) => <option key={ref} value={ref}>{ref === current ? `今の担当：${called(ref)}` : "（今は選べない担当）"}</option>)}
+          {choosable.map((one) => <option key={one.ref} value={one.ref}>{visible(one.title)}</option>)}
         </select>
       </label>
       {failed && <p className="warn">担当の一覧を取得できない：{failed}</p>}
@@ -411,7 +418,7 @@ export function Acts({ item, position, reload, name }: { item: Item; position: s
       fields = (
         <form className="judge" aria-label="直す" onSubmit={(e) => (e.preventDefault(), edit && send(body(way, seen, edit)))}>
           <Fields kind={kind} form={form} set={(part) => setTyped({ ...typed, ...part })} locked={lockedLines(kind, item)} item={item} />
-          {kind !== "question" && <ActorPick label="担当" value={form.assignee} pick={(assignee) => setTyped({ ...typed, assignee })} none="決めない" />}
+          {kind !== "question" && <ActorPick label="担当" value={form.assignee} pick={(assignee) => setTyped({ ...typed, assignee })} none="決めない" current={before.assignee} name={name} />}
           <p className="muted">{WAYS[way][1]}</p>
           {lineNotes(kind, before, form, item).map((note, n) => <p className="warn" key={n}>{visible(note.words)}{note.refs.length > 0 && `：${note.refs.map(name).join("、")}`}</p>)}
           <button className="main" disabled={busy || !edit}>直す</button>

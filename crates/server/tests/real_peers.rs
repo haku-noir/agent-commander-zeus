@@ -1028,6 +1028,22 @@ fn acz_29_decisions_from_the_screen_are_made_once_in_the_real_products() {
         real.made("wmh", &["actor", "add", "--as", &admin], new)
     };
     let (agent, index) = (actor("担当", "agent"), actor("索引", "automation"));
+    // 画面の担当を選ぶ欄は、一覧の種類で、自動処理を外す
+    let listed = real
+        .house
+        .get("/api/v1/outside/list?kind=actor&state=active");
+    let kind_of = |who: &str| {
+        let all = listed["page"]["items"].as_array().unwrap();
+        let one = all
+            .iter()
+            .find(|one| who.starts_with(one["ref"].as_str().unwrap()));
+        one.map(|one| one["actor_kind"].clone())
+    };
+    assert_eq!(
+        (kind_of(&agent), kind_of(&index)),
+        (Some(json!("agent")), Some(json!("automation"))),
+        "{listed}"
+    );
     let data = real.house.root.path().to_string_lossy().into_owned();
     let people = json!({ "admin": admin, "automation": index });
     real.run("kbp", &["init", "--data", &data], people);
