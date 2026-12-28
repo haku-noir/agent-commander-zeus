@@ -1864,14 +1864,14 @@ DBのファイルだけを差し替えず、SQLiteの控えの機能で、今の
 | `goal assess` | `detail.criteria[]`。今の版になければ、前の版 | 条件の文、結果、根拠、メモ |
 | `task accept` | `detail.acceptance`。後で訂正されていれば、報告の `history` の同じ `op` の受入 | 受け入れた報告の題（中身を開ける） |
 | `task return`、`task correct` | 作業の実行の報告（訂正の元を含む）の `detail.returned` | 報告の題、理由と直す所 |
-| `grant give` | `history` の `rights` が指す番号を、`grant list` で引く | 権利と相手 |
+| `grant give`、`grant revoke` | `history` の `rights` の `grant`。なければ、指す番号を `grant list` で引く | 権利と相手。`answer` の権利は、誰宛ての問いか。取り消しは、理由も |
 | `question defer` | `history`。この後に状態が変わっていなければ、問いの `deferred_until` | 前後の様子、理由、条件 |
 | 起票と編集、版を足した操作 | `history`。版の出来事があれば（目標の起票は初めの版）、その版の `show` | 前後の様子、理由、その版の定義の欄（題は今のもの） |
 | そのほか（達成、保留、取り下げ、担当、公開範囲、結び付きなど） | `history` の、その操作の出来事 | 前後の様子と理由 |
 | KBPの `proposal accept`・`return`・`reject` | `proposal show` の `decisions`（`result` が操作と合うこと） | 採用・差し戻し・却下と理由。変更案の中身を開ける |
 
 - 読めない、`op` の合う判断がない、知らない `judgment`、伏せた所がある、前後の様子も理由もない、のどれかなら、「何を記録したかを取得できない」とわけを出し、認められない。取り消すことはできる。結果の分からない「認める」も、読めなければ送り直させない。
-- 取り消した権利（`grant revoke` と、後で取り消した `grant give`）は読めない。`grant list` は今ある権利だけを返し、`history` は権利の番号だけを持つ。端末の `wmh review` で確かめる。
+- `history` に `grant` を付けないWMHでは、取り消した権利（`grant revoke` と、後で取り消した `grant give`）は読めない。`grant list` は今ある権利だけを返し、出来事は権利の番号だけを持つ。端末の `wmh review` で確かめる。
 - 元の発言は、発端のTurnから、利用者の発言をそのまま出す。要約しない。
 - 自分の結果の受入を、実行した本人か、本人が任せた相手が記録したもの（WMHの `own_result`）と、変更案を書いた本人が採用を記録したもの（KBPの `by_author`）は、上に並べ、本人の記録であることを強く示す。
 - 発端に利用者の発言がなければ、そのことを示す。ACZを通る操作では、記録する前に拒否する（10章）。発言があるかは、どちらも同じ規則で決める。取り消したTurnなら、発言と一緒に、取り消したことを示す。分岐して写したTurnなら、元のTurnも示す。
