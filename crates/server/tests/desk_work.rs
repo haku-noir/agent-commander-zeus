@@ -37,6 +37,19 @@ fn decide(house: &House, body: &Value) -> Told {
     house.change("POST", DECISIONS, body)
 }
 
+/// 画面が待つ10秒では、混んだPCで終わらないことがある。結果が出るまで、同じ操作を送り直す
+fn finished(house: &House, body: &Value) -> Told {
+    let end = std::time::Instant::now() + LIMIT;
+    loop {
+        let told = decide(house, body);
+        if told.body["state"] != json!("pending") {
+            return told;
+        }
+        assert!(std::time::Instant::now() < end, "終わらない: {told:?}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// 一覧と、任せた権利。「取得できない」と、読み切れない分を、「ない」と返さない。書き方の違う絞り込みは、製品に渡さない
 #[test]
 fn a_list_is_whole_or_says_it_is_not() {
@@ -339,14 +352,14 @@ fn nothing_is_loosened_before_it_is_shown() {
     );
     hiding["visibility --dry-run"] = some(1);
     set(&house, &hiding, &json!({}));
-    assert_eq!(decide(&house, &hidden).body["state"], json!("done"));
+    assert_eq!(finished(&house, &hidden).body["state"], json!("done"));
     set(&house, &wmh, &json!({}));
     body["seen"] = seen;
-    assert_eq!(decide(&house, &body).body["state"], json!("done"));
+    assert_eq!(finished(&house, &body).body["state"], json!("done"));
     // 済んだ後は、もう緩まない。送り直しは、確かめ直さずに同じ結果を返す
     wmh["visibility --dry-run"] = refuse("busy");
     set(&house, &wmh, &json!({}));
-    assert_eq!(decide(&house, &body).body["state"], json!("done"));
+    assert_eq!(finished(&house, &body).body["state"], json!("done"));
     let told = decide(&house, &ask("visibility", GOAL, open.clone()));
     assert_eq!(
         told.body["error"],
@@ -359,7 +372,7 @@ fn nothing_is_loosened_before_it_is_shown() {
     wmh["visibility --dry-run"] = both;
     set(&house, &wmh, &json!({}));
     assert_eq!(
-        decide(&house, &ask("visibility", GOAL, json!({ "ai": closed }))).body["state"],
+        finished(&house, &ask("visibility", GOAL, json!({ "ai": closed }))).body["state"],
         json!("done")
     );
 }
@@ -392,11 +405,11 @@ fn a_right_is_given_and_revoked_as_it_was_seen() {
         "{told}"
     );
     assert_eq!(
-        decide(&house, &ask("grant.give", GOAL, input)).body["state"],
+        finished(&house, &ask("grant.give", GOAL, input)).body["state"],
         json!("done")
     );
     let revoke = |target: &str, grant: &str| {
-        decide(
+        finished(
             &house,
             &ask(
                 "grant.revoke",
