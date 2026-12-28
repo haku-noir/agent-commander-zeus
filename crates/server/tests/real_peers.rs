@@ -1719,3 +1719,193 @@ fn the_work_of_the_real_wmh_is_read_on_the_screen() {
     edge.see("作業を起票して目標に結ぶ");
     edge.miss("取得できない");
 }
+
+/// 本物のWMHを相手に、「仕事」の画面から、起票、直し、任せる、取り消し、公開範囲、中止、やり直し、実行の締めを一度ずつ行う
+#[cfg(windows)]
+#[test]
+#[ignore = "本物の wmh と kbp の場所と、組み立てた画面と Edge が要る"]
+fn the_work_of_the_real_wmh_is_changed_on_the_screen() {
+    let web = edge::web().expect("`apps/web` で `npm run build` を行い、Edgeを使えるようにする");
+    let mut real = Real::new();
+    real.house.web = Some(web);
+    let admin = real.init_wmh();
+    let house = &real.house;
+    let _live = house.start();
+    real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
+    let base = |made: String| made.split('@').next().unwrap().to_owned();
+    let make = |words: &[&str], by: &str, input: Value| {
+        base(real.made("wmh", &[words, &["--as", by]].concat(), input))
+    };
+    let agent = make(
+        &["actor", "add"],
+        &admin,
+        json!({ "name": "架空のリード", "kind": "agent" }),
+    );
+    let stuck = make(
+        &["task", "add"],
+        &admin,
+        json!({ "title": "架空の止まった作業", "purpose": "目的", "conditions": ["架空の条件"], "assignee": agent, "ready": true }),
+    );
+    for words in [["task", "take"], ["run", "start"]] {
+        let words = [&words[..], &[&stuck, "--as", &agent]].concat();
+        real.run("wmh", &words, Value::Null);
+    }
+    let showed = |reference: &str| {
+        let told = real.run("wmh", &["show", reference, "--as", &admin], Value::Null);
+        told["items"][0].clone()
+    };
+
+    let (code, link, said) = house.acz(&["open", "--print"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    let mut edge = edge::Edge::open();
+    edge.width(1280);
+    edge.go(link.trim());
+    edge.see("つながっている");
+    let offered = |label: &str| {
+        format!("document.querySelector('[aria-label={label}] option[value=\"{agent}\"]')")
+    };
+    edge.press("仕事");
+
+    // 目標：起票し、始め、条件を足し、取り下げる
+    edge.press("目標");
+    edge.press("目標を起票する…");
+    edge.fill("題", "架空の画面の目標");
+    edge.fill("達成の条件（1行に一つ）", "一つ目の条件");
+    // 担当がないと、始められない
+    edge.wait(&offered("担当"));
+    edge.fill("担当", &agent);
+    edge.press("目標を起票する");
+    edge.see("目標を起票する：行われた");
+    edge.press("始める…");
+    edge.press("始める");
+    edge.see("始める：行われた");
+    edge.press("直す…");
+    edge.fill("達成の条件（1行に一つ）", "一つ目の条件\n二つ目の条件");
+    edge.press("直す");
+    edge.see("直す：行われた");
+    edge.see("二つ目の条件");
+    edge.press("取り下げる…");
+    edge.fill("わけ", "架空のわけ");
+    edge.press("内容を確かめる…");
+    edge.press("取り下げる");
+    edge.see("取り下げる：行われた");
+
+    // 問い：選択肢と推奨つきで起票する
+    edge.press("問い");
+    edge.press("問いを起票する…");
+    edge.fill("題", "架空の画面の問い");
+    edge.fill("本文", "どちらにするか");
+    edge.fill("選択肢（1行に一つ）", "甲\n乙");
+    edge.fill("推奨の番号（なくてもよい）", "2");
+    edge.wait(&offered("宛先"));
+    edge.fill("宛先", &agent);
+    edge.press("問いを起票する");
+    edge.see("問いを起票する：行われた");
+    edge.see("甲");
+    edge.press("直す…");
+    edge.fill("本文", "どちらかを選ぶ");
+    edge.press("直す");
+    edge.see("直す：行われた");
+    edge.press("取り下げる…");
+    edge.fill("わけ", "架空のわけ");
+    edge.press("内容を確かめる…");
+    edge.press("取り下げる");
+    edge.see("取り下げる：行われた");
+    edge.press("開き直す…");
+    edge.fill("わけ", "架空のわけ");
+    edge.press("開き直す");
+    edge.see("開き直す：行われた");
+
+    // 作業：起票、直し、任せる、取り消し、公開範囲、中止、やり直し
+    edge.press("作業");
+    edge.press("作業を起票する…");
+    edge.fill("題", "架空の画面の作業");
+    edge.fill("受入の条件（1行に一つ）", "架空の受入の条件");
+    edge.wait(&offered("担当"));
+    edge.fill("担当", &agent);
+    edge.press("作業を起票する");
+    edge.see("作業を起票する：行われた");
+    edge.see("架空の受入の条件");
+    let listed = real.run("wmh", &["list", "task", "--as", &admin], Value::Null);
+    let task = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["title"] == json!("架空の画面の作業"))
+        .expect("起票した作業がある")["ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let task = base(task);
+    edge.press("直す…");
+    edge.fill("目的", "架空の新しい目的");
+    edge.press("直す");
+    edge.see("直す：行われた");
+    assert_eq!(
+        showed(&task)["detail"]["purpose"],
+        json!("架空の新しい目的")
+    );
+
+    let grants = || {
+        let told = real.run("wmh", &["grant", "list", "--to", &agent], Value::Null);
+        let all = told["grants"].as_array().unwrap().iter();
+        all.filter(|one| one["target"] == json!(task)).count()
+    };
+    edge.press("任せる…");
+    edge.wait(&offered("相手"));
+    edge.fill("相手", &agent);
+    edge.press("進め方と受入を任せる");
+    edge.press("内容を確かめる…");
+    edge.see("もう任せてあるもの");
+    edge.press("任せる");
+    edge.wait("document.querySelectorAll('.given button').length === 2");
+    assert_eq!(grants(), 2);
+    edge.press("取り消す…");
+    edge.press("取り消す");
+    edge.wait("document.querySelectorAll('.given button').length === 1");
+    assert_eq!(grants(), 1);
+
+    let codex = "(() => { const box = [...document.querySelectorAll('form[aria-label=公開範囲] label')].find(one => one.innerText.startsWith('codex'))?.querySelector('input'); return box })()";
+    let turn = |on: bool| {
+        format!(
+            "(() => {{ const box = {codex}; if (!box) return false; if (box.checked !== {on}) box.click(); return box.checked === {on} }})()"
+        )
+    };
+    // 厳しくするのは、確かめずに行う。緩めるのは、確かめてから
+    edge.press("公開範囲…");
+    edge.wait(&turn(false));
+    edge.press("公開範囲を変える");
+    edge.see("公開範囲を変える：行われた");
+    edge.see("codex に送らない");
+    edge.press("公開範囲…");
+    edge.wait(&turn(true));
+    edge.press("公開範囲を変える");
+    edge.see("新しく送れるようになる先：codex");
+    edge.press("緩める");
+    edge.miss("codex に送らない");
+
+    edge.press("中止する…");
+    edge.fill("わけ", "架空のわけ");
+    edge.press("内容を確かめる…");
+    edge.press("中止する");
+    edge.see("中止する：行われた");
+    assert_eq!(showed(&task)["state"], json!("cancelled"));
+    edge.press("やり直す…");
+    edge.fill("わけ", "架空のわけ");
+    edge.press("やり直す");
+    edge.see("やり直す：行われた");
+    assert_eq!(showed(&task)["state"], json!("draft"));
+    edge.press("依頼できるようにする…");
+    edge.press("依頼できるようにする");
+    edge.see("依頼できるようにする：行われた");
+    assert_eq!(showed(&task)["state"], json!("ready"));
+
+    // 実行中のまま残った実行を締める
+    edge.press("架空の止まった作業");
+    edge.press("不明にする…");
+    edge.fill("わけ", "動いていない");
+    edge.press("不明にする");
+    edge.see("不明にする：行われた");
+    edge.miss("実行中のまま残っている実行がある");
+    assert!(edge.wrong.is_empty(), "{:?}", edge.wrong);
+}
