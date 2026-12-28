@@ -1566,10 +1566,16 @@ fn acz_22_what_was_shut_before_the_restore_is_not_sent() {
         assert_eq!(world.one(whole), "allow allow allow");
     }
     assert_eq!(world.called("wmh", "resolve"), 0);
+    // 読み終えるまで、写しを渡さない。外した製品は、読めないままになるので、数えない
+    assert_eq!(world.reopener.held(), [Product::Wmh]);
+    world.peers.link(Product::Wmh, false);
+    assert_eq!(world.reopener.held(), []);
+    world.peers.link(Product::Wmh, true);
     wmh["changes --after 新:3"] = rest;
     world.wmh(&wmh);
     assert_eq!(world.caught(Product::Wmh), (true, true));
     assert_eq!(world.one(READ), "kbp前:11 wmh新:71");
+    assert_eq!(world.reopener.held(), []);
     assert_eq!(world.one(whole), "allow deny allow");
     let told = "SELECT group_concat((body ->> 'count') || ' ' || (body ->> 'shut')) FROM notifications WHERE kind = 'outside_lost'";
     assert_eq!(world.one(told), "2 1");

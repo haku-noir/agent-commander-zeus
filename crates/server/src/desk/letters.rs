@@ -476,6 +476,7 @@ mod tests {
             attachments: vec![],
             about,
             question: None,
+            origin: None,
         }
     }
 

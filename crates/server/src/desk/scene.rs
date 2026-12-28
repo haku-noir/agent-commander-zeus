@@ -25,7 +25,7 @@ use super::reopen::{Reopened, Reopener};
 use super::reread::Late;
 use super::rules::{self, Now, Opened};
 use super::sources::{Ask, LIMIT};
-use super::{Here, Keys, asks, letters, succeed};
+use super::{Here, Keys, asks, held, letters, succeed};
 
 mod remind;
 
@@ -422,7 +422,7 @@ impl TalkScene {
         };
         let knows = context.knowledge != Some(false);
         // 会話に入っているものの元も、同じ時間の中で開き直す（9章）。間に合わなければ、最後に確かめた値を使う
-        let (both, reopened, heard) = std::thread::scope(|scope| {
+        let (mut both, reopened, heard) = std::thread::scope(|scope| {
             let reopen = || {
                 let until = ask.until.checked_sub(MARGIN).unwrap_or(ask.until);
                 self.reopener.reopen(&self.here.data, who, until)
@@ -463,6 +463,21 @@ impl TalkScene {
                 return Err(PrepareError::Materials(why.into()));
             }
             _ => {}
+        }
+        // 消したことをまだ読めていない製品の写しは、渡さない
+        let held = self.reopener.held();
+        let mut omitted = vec![];
+        if !held.is_empty() {
+            let mut inputs = turn.inputs.clone();
+            omitted = held::inputs(&held, &mut inputs);
+            input = letters::text(&inputs);
+            before
+                .talk
+                .iter_mut()
+                .for_each(|talk| held::talk(&held, talk));
+            both.task
+                .iter_mut()
+                .for_each(|task| held::task(&held, task));
         }
         let work = Work::of(both, &own, &|value| value.allows(&provider));
         if work.denied {
@@ -518,6 +533,7 @@ impl TalkScene {
             None => given.extend(rules::given(rules, false)),
         }
         given.extend(guarded.iter().map(GivenItem::place));
+        given.extend(omitted);
         self.look(who, turn.turn, &cwd);
         Ok(Some(Ready {
             open: OpenAs {

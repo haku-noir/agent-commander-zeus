@@ -4,14 +4,14 @@ import { visible } from "./permit.ts";
 import type { Given } from "./types.ts";
 
 const SECTIONS: Record<string, string> = {
-  acz: "添えた文", task: "今の仕事", knowledge: "知識", place: "送らない場所", talk: "続き", note: "現在地", letter: "依頼と返信", ask: "問い",
+  acz: "添えた文", task: "今の仕事", knowledge: "知識", place: "送らない場所", talk: "続き", note: "現在地", letter: "依頼と返信", ask: "問い", outside: "WMHとKBPからの知らせ",
   "rules:shared": "守ること（全体の指示）", "rules:workspace": "守ること（作業場所の指示）",
   "rules:role": "守ること（役割）", "rules:operations": "守ること（使える操作）",
 };
 
 const REASONS: Record<string, string> = {
   limit: "量の上限", unsendable: "このプロバイダに送れない", closes: "開くと、送れる先が減る",
-  field: "指示欄に入れた", changed: "変わったので添えた", note_asked: "現在地の更新の依頼",
+  field: "指示欄に入れた", changed: "変わったので添えた", note_asked: "現在地の更新の依頼", unchecked: "控えから戻った後の確かめが終わっていない",
 };
 
 export const sectionName = (section: string | null) => (section && SECTIONS[section]) || "そのほか";

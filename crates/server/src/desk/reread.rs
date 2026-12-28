@@ -251,6 +251,7 @@ impl Reopener {
         let restored = matches!(&heard, Err(Some(failed)) if is_refused(failed, "resync"));
         if restored {
             self.restored[product as usize].store(true, Ordering::Relaxed);
+            self.unerased[product as usize].store(true, Ordering::Relaxed);
             heard = from_start(product, &call);
         }
         let (items, position) = match heard {
@@ -263,6 +264,7 @@ impl Reopener {
             Err(_) => return Ok(late(false, None)),
         };
         self.follow_erased(reader, &items, by.as_deref())?;
+        self.unerased[product as usize].store(false, Ordering::Relaxed);
         // 位置を持っていなかった製品も、相手が戻ったときと同じに読む
         let whole = restored || !state.done || (state.position.is_none() && position.is_some());
         let of = |kind: &str| {
