@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  type ErasingSide, type Looked, type Side, clean, guardWords, leftWords, needs, placeWords, ready, resumeNote, sideHead, stateWords, verdict,
+  type ErasingSide, type Looked, type Side, ALWAYS_LEFT, clean, isClosed, listed, guardWords, leftWords, needs, placeWords, ready, resumeNote, sideHead, stateWords, verdict,
 } from "./wiping.ts";
 
 const read = (product: Side["product"], count: number, more: Partial<Side> = {}): Side => ({
@@ -126,4 +126,23 @@ test("acz_46 続きで消さない製品は、済んでいなければ、新し�
   }
   const one = { kind: "original", place: "wmh:doc/1", at: null, together: true };
   assert.deepEqual(leftWords([one, one], () => "").together, ["写した元：wmh:doc/1"]);
+});
+
+test("acz_46 ほかの製品の控えの話は、3製品から消す画面には出さない。前に示した所は、今は確かめられていないと添える", () => {
+  assert.ok(!ALWAYS_LEFT.includes("控えの中"), ALWAYS_LEFT);
+  const place = { kind: "original", place: "wmh:doc/1", at: null, together: false };
+  const old = { ...place, place: "wmh:doc/2", earlier: true };
+  // 同じ所が、今も示されていれば、添えない
+  const { stays } = leftWords([{ ...place, earlier: true }, place, old], () => "");
+  assert.deepEqual(stays, ["写した元：wmh:doc/1", "写した元：wmh:doc/2（前に示した。今は確かめられていない）"]);
+});
+
+test("acz_46 閉じた消去は、並びから外す。済んだことにはしない", () => {
+  const erasure = (...products: ErasingSide[]) => ({ op: "01", reason: "鍵", at: "2030-04-01T00:00:00.000Z", now: null, products });
+  const open = erasure(side("done", {}), side("pending", {}, "kbp"));
+  const closed = erasure(side("done", {}), side("pending", { closed: true }, "kbp"));
+  assert.deepEqual([listed(open), listed(closed), isClosed(open), isClosed(closed)], [true, false, false, true]);
+  assert.ok(!clean(closed.products[1]));
+  // 済んだだけの消去は、閉じたとは言わない
+  assert.deepEqual([listed(erasure(side("done", {}))), isClosed(erasure(side("done", {})))], [false, false]);
 });

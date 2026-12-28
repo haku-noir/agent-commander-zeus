@@ -5,11 +5,11 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Refused, ask, newOperation, settle } from "./api.ts";
 import { isAccepted } from "./erasing.ts";
 import { useView } from "./live.ts";
-import { OpDialog, Part, useList, useOp } from "./opsParts.tsx";
+import { Confirm, OpDialog, Part, useList, useOp } from "./opsParts.tsx";
 import { visible } from "./permit.ts";
 import {
-  ALWAYS_LEFT, PRODUCTS, clean, counted, fieldWords, guardWords, leftWords, needs, nothing, placeWords, ready, resumeNote, sideHead,
-  stateWords, verdict, type Erasure, type Extra, type Looked, type Product, type Side, type Warning,
+  ALWAYS_LEFT, PRODUCTS, clean, counted, fieldWords, guardWords, isClosed, leftWords, listed, needs, nothing, placeWords, ready,
+  resumeNote, sideHead, stateWords, verdict, type Erasure, type Extra, type Looked, type Product, type Side, type Warning,
 } from "./wiping.ts";
 import { nameOf, time } from "./words.ts";
 
@@ -72,8 +72,10 @@ function Sides({ erasure, named }: { erasure: Erasure; named?: (id: string) => s
 
 /** 設定の画面の入り口と、終わっていない消去 */
 export function Wipes() {
-  const { found, failed } = useErasures();
-  const unfinished = found?.erasures.filter((one) => !one.products.every(clean)) ?? [];
+  const { found, failed, reload } = useErasures();
+  const [closing, setClosing] = useState<string | null>(null);
+  const unfinished = found?.erasures.filter(listed) ?? [];
+  const ending = unfinished.find((one) => one.op === closing);
   return (
     <>
       <h2>秘密を消す</h2>
@@ -87,9 +89,26 @@ export function Wipes() {
           <button onClick={() => openWipe(one.op)}>
             {one.now || one.products.every((side) => side.state === "done") ? "様子を見る" : "続きを消す…"}
           </button>
+          <button disabled={one.now !== null} onClick={() => setClosing(one.op)}>一覧から閉じる…</button>
         </div>
       ))}
+      {ending && <Closing erasure={ending} onDone={reload} onClose={() => setClosing(null)} />}
     </>
+  );
+}
+
+/** 終わらない消去を閉じる。何が残るかを、もう一度示す */
+function Closing({ erasure, onDone, onClose }: { erasure: Erasure; onDone: () => Promise<unknown>; onClose: () => void }) {
+  const named = useNamed();
+  return (
+    <Confirm title="この消去を閉じますか" ok="残っていると知って閉じる" onClose={onClose}
+      onOk={() => settle(`/api/v1/erasures/${erasure.op}/close`, {}).then(onDone)}>
+      <Revoke />
+      <p><strong>残っているかもしれないことを知って、閉じます。</strong>消した扱いにはなりません。設定の一覧と、起動したときの知らせに、出なくなります。</p>
+      <p className="muted">{time(erasure.at)}に始めた消去。わけ：{visible(erasure.reason)}</p>
+      <Sides erasure={erasure} named={named} />
+      <Leftovers sides={erasure.products.map((one) => ({ outside: one.result?.outside }))} named={named} />
+    </Confirm>
   );
 }
 
@@ -133,7 +152,8 @@ function Wipe({ of, onClose }: { of: string | null; onClose: () => void }) {
 
   const op = started?.op ?? of;
   const row = list.found?.erasures.find((one) => one.op === op) ?? started ?? undefined;
-  const following = started !== null || (row !== undefined && (row.now !== null || row.products.every((side) => side.state === "done")));
+  const following = started !== null
+    || (row !== undefined && (row.now !== null || isClosed(row) || row.products.every((side) => side.state === "done")));
   const forget = () => (setSeen(null), setTicked({}), setCounts({}), setPicked([]), setRefused([]));
   // 進みを見始めたら、入力の形には戻らない。返事を聞けないまま始まっていても、入れた値は捨てる
   useEffect(() => {
@@ -191,7 +211,11 @@ function Wipe({ of, onClose }: { of: string | null; onClose: () => void }) {
           {verdict(seen.look).map((one) => <p key={one}><strong>{one}</strong></p>)}
           {nothing(seen.look, before, picked) && <p>消すものがありません。</p>}
           {seen.look.products.map((one) => <Found key={one.product} side={one} named={named} />)}
-          <Leftovers sides={seen.look.products} named={named} />
+          {/* 前に示して、今の返事にない所も落とさない */}
+          <Leftovers named={named} sides={[
+            ...seen.look.products,
+            ...(before ?? []).map((one) => ({ outside: one.result?.outside?.filter((place) => place.earlier) })),
+          ]} />
           {seen.look.guards.length > 0 && (
             <Part title="消すと変わる守り"
               all={seen.look.guards.map((one) => <span className={one.loosens ? "bad" : undefined}>{guardWords(one)}</span>)} />
@@ -292,9 +316,10 @@ function Following({ erasure, onClose }: { erasure: Erasure; onClose: () => void
       <p role="status">
         {running ? "消しています。WMH、KBP、ACZの順に消すので、会話から消えるのは最後です。この窓を閉じても、続きます。"
           : erasure.products.every(clean) ? "消し終えました。"
+          : isClosed(erasure) ? "閉じた消去です。残っているかもしれない所があります。"
           : "済んでいない製品があります。設定の「秘密を消す」に残ります。"}
       </p>
-      {!running && erasure.products.some((one) => one.state === "done" && !clean(one)) && (
+      {!running && listed(erasure) && erasure.products.some((one) => one.state === "done" && !clean(one)) && (
         <p className="bad">また書かれた所や、確かめられない所は、続きでは消せません。もう一度「秘密を消す…」で探してください。</p>
       )}
       <Sides erasure={erasure} named={running ? undefined : named} />

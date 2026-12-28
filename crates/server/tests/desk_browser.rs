@@ -1926,6 +1926,35 @@ fn acz_46_a_word_is_erased_on_the_screen_and_is_left_nowhere() {
     edge.see("秘密を消す…");
     edge.miss("終わっていない消去");
 
+    // 終わらない消去は、何が残るかを見て、知ったうえで閉じる
+    let wmh = json!({ "redact --dry-run": told(None, false), "redact": told(None, false) });
+    let kbp =
+        json!({ "redact --dry-run": told(Some(ENTRY), false), "redact": told(Some(ENTRY), true) });
+    outside::set(&house, &wmh, &kbp);
+    edge.press("秘密を消す…");
+    asked(&mut edge);
+    edge.fill("消す文字列", WORD);
+    edge.press("探す");
+    edge.see("KBP：1件");
+    edge.fill("わけ", "会話に貼った");
+    edge.press("消す");
+    edge.see("済んでいない製品があります");
+    edge.press("閉じる");
+    closed(&mut edge);
+    edge.press("一覧から閉じる…");
+    asked(&mut edge);
+    edge.see("残っているかもしれないことを知って、閉じます");
+    edge.see("使用中の控え");
+    edge.miss("消し終えました");
+    edge.press("やめる");
+    closed(&mut edge);
+    edge.see("終わっていない消去");
+    edge.press("一覧から閉じる…");
+    asked(&mut edge);
+    edge.press("残っていると知って閉じる");
+    closed(&mut edge);
+    edge.miss("終わっていない消去");
+
     // 見つからないときは、打ち間違いかもしれないことを一緒に出し、押せない
     outside::set(&house, &none, &none);
     edge.press("秘密を消す…");

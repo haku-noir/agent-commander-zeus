@@ -8,13 +8,15 @@ export type Product = "wmh" | "kbp" | "acz";
 export const PRODUCTS: Record<Product, string> = { wmh: "WMH", kbp: "KBP", acz: "ACZ" };
 
 export interface Spot { ref: string | null; field: string; count: number }
-export interface Beyond { kind: string; place: string; at: string | null; together: boolean }
+/** `earlier` は、前に示したが、今の返事にないもの。なくなったとは言えない */
+export interface Beyond { kind: string; place: string; at: string | null; together: boolean; earlier?: boolean }
 export interface Warning { code: string; message: string; ref?: string }
 
 /** 製品が答えたこと */
 export interface Told { found: Spot[]; count: number; pending: boolean; remaining: string[]; outside: Beyond[]; warnings: Warning[] }
 
-export interface Result extends Partial<Told> { why?: string; again?: number; unchecked?: boolean; unsure?: boolean }
+/** `closed` は、残っているかもしれないと知って、利用者が閉じた印 */
+export interface Result extends Partial<Told> { why?: string; again?: number; unchecked?: boolean; unsure?: boolean; closed?: boolean }
 export interface ErasingSide { product: Product; state: string; shown: number | null; result: Result | null; updated_at: string }
 
 /** 消去の様子。`now` は、今消している製品 */
@@ -119,6 +121,12 @@ export function resumeNote(side: ErasingSide): string {
   return clean(side) ? "済んでいるので、消さない" : "この続きでは消さない。確かめて消すには、新しく「秘密を消す」から始める";
 }
 
+/** 設定の画面に並べる消去。済んでも閉じてもいない製品がある */
+export const listed = ({ products }: Erasure) => products.some((one) => !clean(one) && !one.result?.closed);
+
+/** 済んでいないまま、閉じた消去 */
+export const isClosed = (erasure: Erasure) => !listed(erasure) && !erasure.products.every(clean);
+
 export function stateWords(side: ErasingSide, now: Product | null): string {
   const { state, result } = side;
   if (now === side.product && state !== "done") return "消しています";
@@ -164,13 +172,21 @@ export function leftWords(all: Beyond[], named: (id: string) => string) {
   const word = (one: Beyond) =>
     `${KINDS[one.kind] ?? visible(one.kind)}：${placeWords(one.place, named)}${one.at ? `（${time(one.at)}）` : ""}`;
   // いくつかの製品が、同じ所を挙げる
-  const words = (together: boolean) => [...new Set(all.filter((one) => one.together === together).map(word))];
+  const words = (together: boolean) => {
+    // 同じ所が、今も示されていれば、「前に示した」とは添えない
+    const earlier = new Map<string, boolean>();
+    for (const one of all.filter((each) => each.together === together)) {
+      const said = word(one);
+      earlier.set(said, (earlier.get(said) ?? true) && !!one.earlier);
+    }
+    return [...earlier].map(([said, old]) => (old ? `${said}（前に示した。今は確かめられていない）` : said));
+  };
   return { together: words(true), stays: words(false) };
 }
 
 /** どの消去でも、消えずに残り得るもの */
 export const ALWAYS_LEFT =
-  "base64やURLの形に書き換えたもの、エージェントの一時ファイル、ほかの場所へ写した控えと書き出し、WMHとKBPの控えの中の写し（控えの期限まで。戻せば消える）";
+  "base64やURLの形に書き換えたもの、エージェントの一時ファイル、ほかの場所へ写した控えと書き出し";
 
 const GUARDS: Record<string, string> = {
   scan_words: "検査で探す語", tool_classes: "道具の分類", path_rules: "送らない場所", profile_versions: "Profileの権限", settings: "設定",

@@ -307,6 +307,10 @@ fn routes(house: &House) -> Vec<(&'static str, String)> {
             "POST",
             "/api/v1/erasures/00000000000000000000000001/resume".into(),
         ),
+        (
+            "POST",
+            "/api/v1/erasures/00000000000000000000000001/close".into(),
+        ),
         ("GET", "/api/v1/decisions".into()),
         ("POST", "/api/v1/decisions".into()),
         (

@@ -23,6 +23,7 @@ pub(super) fn router() -> Router<Hub> {
         .route("/api/v1/erasures", get(list).post(erase))
         .route("/api/v1/erasures/look", post(look))
         .route("/api/v1/erasures/{op}/resume", post(resume))
+        .route("/api/v1/erasures/{op}/close", post(close))
 }
 
 #[derive(Deserialize)]
@@ -224,6 +225,16 @@ async fn resume(
         attachments: chosen(&ask.attachments)?,
     };
     begun(screen, start).await
+}
+
+/// 終わらない消去を閉じる。何度行っても同じ
+async fn close(screen: Screen, Path(op): Path<String>) -> Result<Json<Value>, Refused> {
+    let op = number(&op, "操作")?;
+    let work = move || {
+        let one = screen.desk.close_erasure(op)?;
+        Ok(Json(told(&screen.desk, &one)))
+    };
+    blocking(work).await?
 }
 
 async fn list(screen: Screen) -> Result<Json<Value>, Refused> {

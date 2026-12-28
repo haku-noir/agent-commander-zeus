@@ -719,3 +719,55 @@ fn acz_46_what_was_shown_as_left_is_never_lost() {
         drop(live);
     }
 }
+
+/// 終わらない消去は、残っているかもしれないと知って閉じられる。様子は変えず、一覧の口には残り、起動しても知らせない。
+/// 消している間は断る
+#[test]
+fn acz_46_an_unfinished_erasure_is_closed_by_the_user() {
+    let some = told(&[(ENTRY, 1)], json!([]));
+    let mut pending = erased(&[(ENTRY, 1)]);
+    pending["data"]["pending"] = json!(true);
+    pending["data"]["remaining"] = json!(["使用中の控え"]);
+    let mut slow = erased(&[(DOC, 1)]);
+    slow["wait_ms"] = json!(5000);
+    // WMHは、終わりにもう一度見たときには、残っていない
+    let found = told(&[(DOC, 1)], json!([]));
+    let dry = json!([found, found, found, told(&[], json!([]))]);
+    let (house, mut live) = talked(
+        &json!({ "redact --dry-run": dry, "redact": slow }),
+        &json!({ "redact --dry-run": some, "redact": pending }),
+    );
+    let op = new_operation();
+    let close = |op: &str| house.change("POST", &format!("{ALL}/{op}/close"), &json!({}));
+    assert_eq!(
+        house.change("POST", ALL, &ask(&op, &look(&house))).status,
+        200
+    );
+    let running = close(&op);
+    assert_eq!(running.body["error"], json!("blocked"), "{running:?}");
+    ends(&house, ["done", "pending", "done"]);
+    assert_eq!(close(&new_operation()).body["error"], json!("not_found"));
+    for _ in 0..2 {
+        let told = close(&op);
+        assert_eq!(told.status, 200, "{told:?}");
+    }
+    let one = ends(&house, ["done", "pending", "done"]);
+    let closed: Vec<_> = (0..3)
+        .map(|at| one["products"][at]["result"]["closed"] == json!(true))
+        .collect();
+    assert_eq!(
+        closed,
+        [false, true, false],
+        "済んだ製品には付けない: {one}"
+    );
+    let kept = &one["products"][1]["result"]["remaining"];
+    assert_eq!(kept, &json!(["使用中の控え"]), "{one}");
+    // 起動しても、知らせない。知らせは様子の時刻ごとに一度なので、時刻を進めて、まだ知らせていない形にする
+    let told = house.one(LEFT);
+    live.kill();
+    house.sql("UPDATE erasures_elsewhere SET updated_at = '2030-04-01T00:00:00.000Z'; UPDATE meta SET crashed_at = NULL");
+    live = house.start();
+    assert_eq!(house.get(ALL)["erasures"].as_array().unwrap().len(), 1);
+    assert_eq!(house.one(LEFT), told);
+    drop(live);
+}

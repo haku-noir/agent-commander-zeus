@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use acz_cli::redact::{self as cli, Word};
 use acz_store::{
-    Everywhere, Notice, Reader, SideState, Source, SystemSource, TurnError, Ulid, Wish,
-    pending_erasures,
+    ErasingSide, Everywhere, Notice, Reader, SideState, Source, SystemSource, TurnError, Ulid,
+    Wish, pending_erasures,
 };
 use serde_json::{Value, json};
 
@@ -266,11 +266,30 @@ impl Desk {
         Ok(told)
     }
 
+    /// 終わらない消去を閉じる。残っているかもしれないと知った利用者だけが呼ぶ。消している間は断る
+    pub(in crate::desk) fn close_erasure(&self, op: Ulid) -> Result<Everywhere, Refused> {
+        let row = || {
+            let row = self.read(|reader| reader.everywhere_of(op))?;
+            row.ok_or_else(|| Refused::not_found("その消去はない"))
+        };
+        // 書き終えるまで、続きを始めさせない
+        let now = locked(&self.erasures.now);
+        if now.is_some_and(|(running, _)| running == op) {
+            return Err(Refused::blocked("消している間は、閉じられない"));
+        }
+        let before = row()?;
+        self.save(|writer| writer.close_everywhere(&before).map_err(TurnError::from))?;
+        drop(now);
+        self.changes.tell(Change::Erasures);
+        row()
+    }
+
     /// 終わっていない消去を、利用者に知らせる。同じ様子のうちは、一度だけ
     pub(in crate::desk) fn tell_unfinished_erasures(&self) {
         let all = self.read(Reader::everywhere).unwrap_or_default();
         for one in &all {
-            let left: Vec<_> = one.products.iter().filter(|one| !one.is_done()).collect();
+            let open = |one: &&ErasingSide| !one.is_done() && !one.is_closed();
+            let left: Vec<_> = one.products.iter().filter(open).collect();
             let Some(at) = left.iter().map(|one| &one.updated_at).max() else {
                 continue;
             };
