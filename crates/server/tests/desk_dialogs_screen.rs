@@ -116,3 +116,23 @@ fn a_dialog_stays_usable_when_the_width_narrows() {
     edge.wait(&reaches("document.querySelector('nav button')"));
     assert_eq!(edge.wrong, Vec::<String>::new());
 }
+
+/// 画面を操る部品：名前がぴったりのボタンが押せない間は、初めが同じ別のボタンを押さずに待つ。選ぶ欄は、値が現れるまで待つ
+#[test]
+fn the_driver_waits_for_the_named_button_and_the_value() {
+    let Some(_) = web() else { return };
+    let mut edge = Edge::open();
+    edge.eval(
+        r#"document.body.innerHTML = '<button disabled>直す</button><button>直す…</button><select aria-label="先"></select>';
+        window.pressed = [];
+        document.querySelectorAll('button').forEach((one) => one.onclick = () => window.pressed.push(one.textContent));
+        setTimeout(() => {
+            document.querySelector('button').disabled = false;
+            document.querySelector('select').innerHTML = '<option value="a">A</option><option value="b">B</option>';
+        }, 500)"#,
+    );
+    edge.press("直す");
+    edge.fill("先", "b");
+    let done = edge.eval("[window.pressed, document.querySelector('select').value]");
+    assert_eq!(done, serde_json::json!([["直す"], "b"]));
+}
