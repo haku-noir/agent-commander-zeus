@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import { Judge } from "./Judge.tsx";
 import { Missing } from "./Missing.tsx";
+import { Cause } from "./Products.tsx";
 import { missingFor } from "./missing.ts";
 import { type Inbox, PRODUCT_NAMES, PRODUCTS, type Product, type Turn, decisionWords, heldBy, latestFor, oldestTurns, turnKey, turnWords } from "./inbox.ts";
 import { reread, useView } from "./live.ts";
@@ -53,6 +54,7 @@ function Turns({ product, inbox, held }: { product: Product; inbox: Inbox; held:
       {read?.state === "unavailable" && (
         <>
           <p className="warn">{name}を取得できない：{read.why}　<button onClick={() => reread.inbox()}>もう一度読む</button></p>
+          <Cause name={product} after={reread.inbox} />
           {read.last && (
             <div className="card old">
               <p className="muted">{time(read.last.at)}に読めた一覧。古いので、ここからは判断できない。</p>

@@ -74,6 +74,9 @@ struct Row {
     why: Option<String>,
     /// `ready`、`missing`（`init` が要る）、`unknown`（使えないか、確かめられない）
     data: &'static str,
+    /// つないでいるのに、この製品のWMHを読む自動処理の担当が、WMHで活動中でない（WMHを、担当ができる前の控えに
+    /// 戻した後など）。確かめられなければ `false`
+    automation_lost: bool,
 }
 
 /// 担当の一行。
@@ -90,6 +93,9 @@ struct Actor {
     /// KBPの名前の担当が、つながっているWMHの担当
     #[serde(skip_serializing)]
     linked_to: Option<String>,
+    /// KBPの担当のうち、KBPがWMHを読むときに使うもの
+    #[serde(default, skip_serializing)]
+    automation: bool,
 }
 
 impl Actor {
@@ -149,6 +155,32 @@ fn row(desk: &Desk, peers: &Peers, product: Product) -> Row {
         version,
         why,
         data,
+        automation_lost: false,
+    }
+}
+
+/// 自動処理の担当がいなくなった製品に、印を付ける。`ours` は、ACZ自身の担当
+fn find_lost(peers: &Peers, wmh: &mut Row, kbp: &mut Row, ours: Option<&str>) {
+    if wmh.data != "ready" || !(wmh.linked || kbp.linked) {
+        return;
+    }
+    let Ok(all) = actors(peers, Product::Wmh) else {
+        return;
+    };
+    let lost = |reference: &str| {
+        let mut same = all.iter().filter(|one| one.reference == reference);
+        !same.any(|one| one.is_active("automation"))
+    };
+    wmh.automation_lost = wmh.linked && ours.is_some_and(lost);
+    if kbp.linked && kbp.data == "ready" {
+        // KBPだけで使う名前の担当は、WMHを読まない
+        let reader = |one: &Actor| one.automation && one.reference.starts_with("wmh:");
+        kbp.automation_lost = actors(peers, Product::Kbp).is_ok_and(|theirs| {
+            theirs
+                .iter()
+                .filter(|one| reader(one))
+                .any(|one| lost(&one.reference))
+        });
     }
 }
 
@@ -166,8 +198,12 @@ async fn products(screen: Screen) -> Result<Json<Products>, Refused> {
             let rows = Product::ALL.map(|one| all.spawn(move || row(desk, peers, one)));
             rows.map(|row| row.join().map_err(|_| Refused::internal()))
         });
+        let mut products = products.into_iter().collect::<Result<Vec<_>, _>>()?;
+        if let [wmh, kbp] = &mut products[..] {
+            find_lost(peers, wmh, kbp, automation_actor.as_deref());
+        }
         Ok(Json(Products {
-            products: products.into_iter().collect::<Result<_, _>>()?,
+            products,
             user_actor,
             automation_actor,
             kbp_user,
