@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { MarkdownBody, MarkdownView } from "../MarkdownView.tsx";
 import { ask } from "./api.ts";
 import { marks } from "./inbox.ts";
-import { Acts, NewRecord, Revoke, RunSettle } from "./JobActs.tsx";
+import { Acts, Holding, NewRecord, Revoke, RunSettle } from "./JobActs.tsx";
 import {
   type Answered, type Grant, KIND_NAMES, type Kind, type Listed, type Name, type Names, type Page, asked, byActor, canWords, kindOf, listPath, nameNow, oneAtATime, proxyWords, readPages, reviewWords, stateChoices, stateWords,
 } from "./jobs.ts";
@@ -351,12 +351,12 @@ function Opening({ refer, show, filter }: { refer: string; show: Show; filter: (
   if (read.found.state !== "read") return <Trouble what="中身" why={unread(read.found.why)} again={read.reload} />;
   if (!item) return <p className="warn">この対象は、今はない。</p>;
   return (
-    <>
+    <Holding reload={read.reload}>
       <Shown item={item} show={show} filter={filter}>
         <Acts item={item} position={read.found.position} reload={read.reload} />
       </Shown>
       {kindOf(refer) !== "question" && <Given target={refer} rev={item.rev} position={read.found.position} reload={read.reload} />}
-    </>
+    </Holding>
   );
 }
 

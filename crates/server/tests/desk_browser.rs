@@ -2198,6 +2198,41 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
         json!({ "title": "架空の新しい作業", "conditions": ["一つ目", "二つ目"] })
     );
 
+    // 起票の結果を待たされ、後で行われたら、欄を閉じる
+    wmh["task add"] = outside::refuse("busy");
+    outside::set(&house, &wmh, &json!({}));
+    let form = "document.querySelector('form[aria-label=作業を起票する]')";
+    edge.press("作業を起票する…");
+    edge.fill("題", "架空の待たされる作業");
+    edge.press("作業を起票する");
+    // 画面の要求が、結果待ちで返ってから
+    edge.wait("!!document.querySelector('.jobs-list [role=status]')");
+    let added = shows(json!({ "ref": OTHER, "state": "draft", "rev": 1 }));
+    wmh["task add"] = added.clone();
+    outside::set(&house, &wmh, &json!({}));
+    edge.wait(&format!("!{form}"));
+    edge.see("作業を起票する：行われた");
+
+    // 待っている間は、別の種類を見て戻っても、もう一度は送れない
+    wmh["task add"] = outside::refuse("busy");
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("作業を起票する…");
+    edge.fill("題", "架空の待たされる作業");
+    edge.press("作業を起票する");
+    edge.see("結果が分かるまで、次の起票は送れない");
+    edge.press("目標");
+    edge.press("作業");
+    edge.press("作業を起票する…");
+    edge.fill("題", "架空のもう一つの作業");
+    assert_eq!(
+        edge.eval(&format!("{form}.querySelector('button.main').disabled")),
+        json!(true)
+    );
+    wmh["task add"] = added;
+    outside::set(&house, &wmh, &json!({}));
+    edge.miss("次の起票は送れない");
+    edge.press("作業を起票する…");
+
     edge.press("架空の作業を変える");
     edge.see("元の目的");
     edge.press("直す…");
@@ -2259,9 +2294,17 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     edge.press("取り消す…");
     edge.see("は、次ができなくなります");
     assert_eq!(edge.eval(focused), json!("やめる"));
+    // 取り消すと対象の版が上がる。読み直すまで、次の欄を開けない
+    let mut slow = shows(task(3));
+    slow["wait_ms"] = json!(3000);
+    wmh[format!("show {TASK}")] = slow;
+    outside::set(&house, &wmh, &json!({}));
     edge.press("取り消す");
     edge.wait("!document.querySelector('dialog[open]')");
     edge.see("取り消す：行われた");
+    edge.wait(&all_ops("one.disabled"));
+    wmh[format!("show {TASK}")] = shows(task(3));
+    outside::set(&house, &wmh, &json!({}));
     assert_eq!(made("grant revoke").len(), 1);
 
     // 緩める前に、一緒に変わる記録を出す
@@ -2318,6 +2361,28 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     edge.see("確かめられないので、行わない");
     edge.miss("もう任せてあるもの");
 
+    // 二つ任せる途中で結果を待たされたら、残りは送らず、そう言う。後で分かった結果も出す
+    wmh["grant give --dry-run"] = shows(json!({ "ref": TASK }));
+    wmh["grant give"] = outside::refuse("busy");
+    outside::set(&house, &wmh, &json!({}));
+    let before = made("grant give").len();
+    edge.press("進め方と受入を任せる");
+    edge.press("内容を確かめる…");
+    edge.see("もう任せてあるもの");
+    edge.press("任せる");
+    edge.see("結果が分かるまで、次の操作は出さない");
+    edge.see("残りの1件は、送っていない");
+    wmh["grant give"] = done.clone();
+    outside::set(&house, &wmh, &json!({}));
+    edge.see("任せる：行われた");
+    edge.see("残りの1件は、送っていない");
+    // 送り直しは、1件目だけ
+    let again = made("grant give").split_off(before);
+    assert!(
+        again.iter().all(|one| one.1["right"] == json!("plan")),
+        "{again:?}"
+    );
+
     // 結果が分からない間は、次の操作を出さない
     wmh["task edit"] = outside::refuse("busy");
     outside::set(&house, &wmh, &json!({}));
@@ -2326,7 +2391,10 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     edge.press("直す");
     edge.see("結果が分かるまで、次の操作は出さない");
     edge.wait("!document.querySelector('[aria-label=操作]') && !document.body.innerText.includes('取り消す…')");
-    // 任せられなかった後に、送っていない
-    assert_eq!(made("grant give").len(), 2);
+    // 待たされた後も、残りを勝手に送っていない
+    let accepts = made("grant give")
+        .into_iter()
+        .filter(|one| one.1["right"] == json!("accept"));
+    assert_eq!(accepts.count(), 1);
     assert_clean(&house, &edge);
 }
