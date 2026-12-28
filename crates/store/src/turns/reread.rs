@@ -88,25 +88,56 @@ pub(crate) fn spellings(conn: &Connection, reference: &str) -> Result<String, Tu
     Ok(json!(all).to_string())
 }
 
+/// 会話 `who` の値の元に、控えから戻した後に、まだ確かめていないものがあるか。外した製品の分は、待たない
+pub(super) fn is_unconfirmed(conn: &Connection, who: ThreadId) -> Result<bool, TurnError> {
+    if let Some(unsure) = Unsure::read(conn)?
+        && !unsure.talk(who)?.is_empty()
+    {
+        return Ok(true);
+    }
+    let mut unread = vec![];
+    for product in actors::linked(conn)? {
+        if !rereading(conn, &product)?.done {
+            unread.push(product);
+        }
+    }
+    if unread.is_empty() {
+        return Ok(false);
+    }
+    let from = Traced::read(conn)?.turns(who, None)?;
+    // WMHのほかの参照（旧い参照とGitの参照も）は、KBPが受ける
+    let of = |one: &OutsideOrigin| match one.reference.starts_with("wmh:") {
+        true => "wmh",
+        false => "kbp",
+    };
+    Ok(from
+        .iter()
+        .any(|one| unread.iter().any(|name| name == of(one))))
+}
+
+fn rereading(conn: &Connection, product: &str) -> Result<Rereading, TurnError> {
+    let sql = "SELECT position, generation IS (SELECT generation FROM meta), updated_at FROM feed_positions
+               WHERE product = ?1 AND purpose = ?2";
+    let mut find = conn.prepare_cached(sql)?;
+    let found = find.query_row([product, VALUES], |row| {
+        Ok(Rereading {
+            position: row.get(0)?,
+            done: row.get(1)?,
+            at: row.get(2)?,
+        })
+    });
+    let none = Rereading {
+        position: None,
+        done: true,
+        at: None,
+    };
+    Ok(found.optional()?.unwrap_or(none))
+}
+
 impl Reader {
     /// 行がなければ、控えから戻したことがない
     pub fn rereading(&self, product: &str) -> Result<Rereading, TurnError> {
-        let sql = "SELECT position, generation IS (SELECT generation FROM meta), updated_at FROM feed_positions
-                   WHERE product = ?1 AND purpose = ?2";
-        let mut find = self.conn.prepare_cached(sql)?;
-        let found = find.query_row([product, VALUES], |row| {
-            Ok(Rereading {
-                position: row.get(0)?,
-                done: row.get(1)?,
-                at: row.get(2)?,
-            })
-        });
-        let none = Rereading {
-            position: None,
-            done: true,
-            at: None,
-        };
-        Ok(found.optional()?.unwrap_or(none))
+        rereading(&self.conn, product)
     }
 
     /// つないである製品のうち、控えから戻した後に、まだ読み終えていないもの

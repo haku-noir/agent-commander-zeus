@@ -348,6 +348,7 @@ fn carry_out(
         seen: now || (matches!(current, Current::Readable(..)) && !covered),
         newest,
         direct,
+        unsure: unsure.is_some(),
         fixed: Default::default(),
         again: Default::default(),
         unfinished: unfinished(root)?,
@@ -712,7 +713,11 @@ impl Numbering<'_> {
             }
             // 新しいTurnのうち、最後のもの
             let mut open = None;
-            for (_, from) in waiting.iter().filter(|(of, _)| *of == thread) {
+            // 消した会話の待ちは、もう閉じてあり、移す入力もない。番号も失われていないので、消した時の値を返せる
+            let gone = "SELECT 1 FROM threads WHERE id = ?1 AND deleted_at IS NOT NULL";
+            let gone = fix.copy.prepare_cached(gone)?.exists([&thread])?;
+            let mine = waiting.iter().filter(|(of, _)| *of == thread && !gone);
+            for (_, from) in mine {
                 if fix.move_waiting(&thread, *from, next)? {
                     open = Some(next);
                     next += 1;

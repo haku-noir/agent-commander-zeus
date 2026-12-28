@@ -16,7 +16,7 @@ use crate::turns::{
     APPROVAL_MODE, APPROVAL_MODES, CheckList, PASS_NAMES, Redo, TurnError, common_names, mode_rank,
     narrowed, rewind_redo,
 };
-use crate::{StoreError, Ulid};
+use crate::{StoreError, Ulid, erased};
 
 /// 消した文の代わりに置く文字
 pub(crate) const SIGN: &str = "［消去］";
@@ -108,6 +108,8 @@ pub(crate) struct Fix<'a> {
     pub(crate) newest: Option<Ulid>,
     /// 控えを取ってから、一度も戻していない。今のDBに行がなければ、消したことになる
     pub(crate) direct: bool,
+    /// 控えの後に厳しくしたことを、すべては知らない
+    pub(crate) unsure: bool,
     pub(crate) fixed: Fixed,
     /// 巻き戻しを当て直した会話で、もう一度届ける入力と、依頼か。番号を決めるときに、新しい待ちのTurnに入れる
     pub(crate) again: BTreeMap<String, Vec<(String, bool)>>,
@@ -520,16 +522,35 @@ impl Fix<'_> {
         if self.seen {
             gone.extend(self.strings("SELECT id FROM now.threads WHERE deleted_at IS NOT NULL")?);
         }
+        let sql = "SELECT 1 FROM threads WHERE id = ?1 AND deleted_at IS NULL";
+        let mut there = self.copy.prepare_cached(sql)?;
+        let mut left = vec![];
         for thread in gone {
-            let sql = "SELECT 1 FROM threads WHERE id = ?1 AND deleted_at IS NULL";
-            if self.copy.prepare_cached(sql)?.exists([&thread])? {
-                self.notices
-                    .extend(erase_talk(self.copy, &thread, self.at)?);
-                self.fixed.marks.push(Mark::Gone {
+            if there.exists([&thread])? {
+                left.push(thread);
+            }
+        }
+        // 先に全部の値を決める。相手の会話を先に消すと、そこから届いた分の値が分からない
+        for thread in &left {
+            erased::settle(self.copy, thread)?;
+        }
+        for thread in left {
+            self.notices
+                .extend(erase_talk(self.copy, &thread, self.at)?);
+            self.fixed.marks.push(Mark::Gone {
+                thread: thread.clone(),
+            });
+            let known = |mark: &Mark| matches!(mark, Mark::Unsure { thread: of } if *of == thread);
+            if self.unsure
+                || marks.iter().any(known)
+                || (self.seen && erased::is_doubted(self.copy, "now", &thread)?)
+            {
+                erased::doubt(self.copy, &thread, self.at)?;
+                self.fixed.marks.push(Mark::Unsure {
                     thread: thread.clone(),
                 });
-                self.fixed.reapplied.insert(Reapplied::Talk { thread });
             }
+            self.fixed.reapplied.insert(Reapplied::Talk { thread });
         }
         Ok(())
     }
@@ -1289,7 +1310,6 @@ impl Fix<'_> {
              WHERE thread_id = ?1 AND turn = ?2 AND withdrawn_at IS NULL",
             params![thread, from as i64, self.at],
         )?;
-        // 会話を消したときは、もう閉じている
         self.copy.execute(
             "UPDATE turns SET state = 'interrupted', why = 'withdrawn', ended_at = ?3, prep_id = NULL
              WHERE thread_id = ?1 AND number = ?2 AND state = 'waiting'",
@@ -1388,6 +1408,7 @@ pub(crate) fn erase_talk(
     thread: &str,
     at: &str,
 ) -> Result<Vec<(String, String)>, StoreError> {
+    erased::settle(conn, thread)?;
     let notices = close_messages(conn, thread, at)?;
     let run = |sql: &str| conn.execute(sql, [thread]);
     // この会話だけが使っていた文も、後で消す

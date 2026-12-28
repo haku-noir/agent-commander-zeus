@@ -38,6 +38,7 @@ fn reapply(db: &Db, marks: &[Mark]) -> Fixed {
         now: false,
         seen: false,
         newest: None,
+        unsure: false,
         direct: false,
         fixed: Fixed::default(),
         again: Default::default(),
