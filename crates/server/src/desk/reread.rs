@@ -14,7 +14,7 @@ use acz_rules::ThreadId;
 use acz_store::{Notice, Object, OutsideOrigin, Reader, StoreError, TurnError};
 use serde_json::{Value, json};
 
-use super::changes::thread;
+use super::changes::{Change, thread};
 use super::peers::{Call, Failed, Mark, Peers, Product, Reply};
 use super::reopen::{Heard, INDEX, Reopener};
 
@@ -358,8 +358,10 @@ impl Reopener {
                 && self.keep(|writer| writer.erase_copies(reference, by))?
             {
                 // 消す前に読んだ準備が、写しを書き戻さないように
-                let runner = self.runner.get();
-                runner.and_then(|runner| runner.ask(|runner| runner.forget_prepared().is_ok()));
+                if let Some(runner) = self.runner.get() {
+                    runner.ask(|runner| runner.forget_prepared().is_ok());
+                    runner.changes.tell(Change::Erased);
+                }
             }
             // ACZが頼んで消したものなら、利用者はもう知っている。写しだけを消す
             let op = item["op"].as_str().unwrap_or_default();

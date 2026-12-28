@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { change } from "./api.ts";
 import { AddFiles, Chips, useAttach } from "./Attach.tsx";
+import { onWipe, wave } from "./live.ts";
 import { answered } from "./merge.ts";
 import { staying } from "./ops.ts";
 import { openOp } from "./opsParts.tsx";
@@ -50,6 +51,7 @@ export function Waiting({ talk, turns }: { talk: Talk; turns: Turn[] }) {
 
 /** 書きかけの文。札と同じで、会話ごとに覚え、切り替えても消さない */
 const drafts = new Map<string, string>();
+onWipe(() => drafts.clear());
 
 export function Write({ talk, turns }: { talk: Talk; turns: Turn[] }) {
   const [text, show] = useState(() => drafts.get(talk.id) ?? "");
@@ -70,9 +72,11 @@ export function Write({ talk, turns }: { talk: Talk; turns: Turn[] }) {
       const ids = files.ids;
       // 送っている間に戻ってきても、送った文は出さない。送れなかったら、書きかけに戻す
       drafts.delete(talk.id);
+      const before = wave();
       const done = await change<{ steer: string | null; why: string | null }>("POST", `${at}/inputs`, { text, now, ...(ids.length && { attachment_ids: ids }) })
         .catch((error: Error) => {
-          if (!drafts.get(talk.id)) drafts.set(talk.id, text);
+          // 送っている間に文字列を消していれば、その文かもしれないので、戻さない
+          if (!drafts.get(talk.id) && wave() === before) drafts.set(talk.id, text);
           throw error;
         });
       setText("");

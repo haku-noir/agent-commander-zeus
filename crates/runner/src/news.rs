@@ -12,6 +12,8 @@ pub enum News {
         thread: ThreadId,
         items: Vec<Item>,
     },
+    /// 利用者が、文字列を消した。DBからは消えていて、控えはまだ直している。
+    Erased,
     /// 応答の文章。鍵は伏せてある。
     Text {
         thread: ThreadId,
