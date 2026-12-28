@@ -1307,7 +1307,7 @@ fn acz_46_a_word_is_erased_from_the_real_products() {
         .begin(Script::new())
         .with(text(&format!("鍵は {KEY} です")));
     house.set_script(&said.then("complete"));
-    let _live = house.start();
+    let live = house.start();
     real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
     let shared = ["--as", &admin];
     let new = json!({ "name": "索引", "kind": "automation" });
@@ -1386,6 +1386,53 @@ fn acz_46_a_word_is_erased_from_the_real_products() {
     let seen = look(None);
     let all = seen["products"].as_array().unwrap();
     assert!(all.iter().all(|one| one["count"] == json!(0)), "{seen}");
+
+    // サーバーを止めて、端末から。途中で止まったら、同じ操作IDで終える
+    const OTHER: &str = "another-word-88";
+    live.kill();
+    let doc = json!({ "title": "架空の文書", "summary": "要点", "body": format!("本文 {OTHER}") });
+    real.made("wmh", &[&["doc", "add"], &shared[..]].concat(), doc);
+    let entry = json!({ "body": format!("投入 {OTHER}") });
+    real.made("kbp", &[&["capture"], &shared[..]].concat(), entry);
+    let backup = [&["backup", "create"], &shared[..]].concat();
+    real.run("kbp", &backup, Value::Null);
+    let base = ["redact", "--everywhere", "--match", "-", "--as", &admin];
+    let ask = |more: &[&str]| -> Value {
+        let args = [&base[..], more, &["--json"]].concat();
+        let (_, out, err) = house.acz_with(&args, &[("ACZ_FOR", "human")], OTHER);
+        assert!(!out.contains(OTHER) && !err.contains(OTHER), "{out}{err}");
+        serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"))
+    };
+    let brief = |told: &Value| {
+        let all = told["data"]["products"].as_array();
+        let all = all.unwrap_or_else(|| panic!("{told:#}")).iter();
+        all.map(|one| one["state"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let seen = ask(&["--dry-run"]);
+    assert_eq!(brief(&seen), "read read read");
+    let held = hold(&house.root.path().join("main/ocean/backups"), ".sqlite3");
+    let op = new_operation();
+    let first = ask(&["--reason", "架空の鍵を貼った", "--op", &op]);
+    assert_eq!(brief(&first), "done pending done", "{first:#}");
+    assert_eq!(first["data"]["pending"], true);
+    drop(held);
+    let mut last = ask(&["--op", &op]);
+    if last["ok"] == false {
+        // 残りは控えの中だけなので、初めの件数と違うことがある。示された件数を確かめて渡す
+        let say = last["error"]["message"].as_str().unwrap().to_owned();
+        let count = say
+            .split("--count ")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{last:#}"));
+        let count = count.split('`').next().unwrap();
+        last = ask(&["--op", &op, "--count", count]);
+    }
+    assert_eq!(brief(&last), "done done done", "{last:#}");
+    let seen = ask(&["--dry-run"]);
+    let all = seen["data"]["products"].as_array().unwrap();
+    assert!(all.iter().all(|one| one["count"] == json!(0)), "{seen:#}");
 }
 
 /// 本物のWMHで、画面から起票し、直し、任せ、取り消し、公開範囲を緩め、止まった実行を「不明」にする
