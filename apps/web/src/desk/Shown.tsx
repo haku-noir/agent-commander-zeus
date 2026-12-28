@@ -2,6 +2,7 @@
 import { type ReactNode } from "react";
 
 import { MarkdownBody, MarkdownView } from "../MarkdownView.tsx";
+import { Criteria, type Criterion, RESULTS } from "./Criteria.tsx";
 import { marks } from "./inbox.ts";
 import type { Proxy } from "./proxy.ts";
 import { marked, visible } from "./permit.ts";
@@ -20,7 +21,7 @@ interface Detail {
   text?: string; options?: Option[]; recommended?: number | null; recommended_reason?: string | null;
   answers?: { kind: string; text: string; proxy?: string | null }[];
   report_in_review?: string | null; purpose?: string; conditions?: { id: string; text: string | null }[];
-  outcome?: string; criteria?: { id: string; text: string | null; result: string | null; note: string | null }[];
+  outcome?: string; criteria?: Criterion[];
   result?: string; body?: string | null; checked?: string | null; unchecked?: string | null;
   checks?: { condition: string; text?: string | null; result: string; how?: string | null }[];
 }
@@ -31,7 +32,6 @@ export const Choice = ({ of, recommended }: { of: Option; recommended?: number |
     {of.text && <span className="describe">{marked(of.text)}</span>}
   </>
 );
-const RESULTS: Record<string, string> = { met: "満たした", unmet: "満たしていない", unknown: "分からない", succeeded: "成功", failed: "失敗" };
 
 /** 信用しない文章。見えない文字は印にして、Markdownとして出す */
 export const Text = ({ of }: { of: unknown }) => {
@@ -99,7 +99,7 @@ export function Shown({ kind, item, report }: { kind: string; item: Item; report
       {kind === "goal_judge" && (
         <>
           {detail.outcome && <p>目標の状態：{visible(detail.outcome)}</p>}
-          <ul>{(detail.criteria ?? []).map((one) => <li key={one.id}>{visible(one.text ?? "（本文なし）")}　<b>{one.result ? RESULTS[one.result] ?? one.result : "まだ評価していない"}</b>{one.note && `　${visible(one.note)}`}</li>)}</ul>
+          <Criteria of={detail.criteria ?? []} />
         </>
       )}
       {kind === "other" && <Fields detail={(item.detail ?? {}) as Record<string, unknown>} />}
