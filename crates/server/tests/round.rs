@@ -1,5 +1,5 @@
 //! 何もない所から、依頼して受け入れるまでと、途中で起きることを、画面と本物の `wmh`、`kbp` で通す。
-//! プロバイダは偽物。起票と委任は、画面がまだないので `wmh` で行う。
+//! プロバイダは偽物。一巡の試験は、起票から目標の達成まで画面だけで行う。ほかの2本の起票は `wmh` で行う。
 //!
 //! 場所を渡したときだけ動く。画面は、先に `apps/web` で `npm run build` を行う：
 //! `ACZ_TEST_WMH=<wmh> ACZ_TEST_KBP=<kbp> cargo test -p acz-server --test round -- --ignored`
@@ -189,6 +189,62 @@ fn decide(edge: &mut Edge, action: &str) {
     edge.see(&format!("{action}：行われた"));
 }
 
+/// 候補が出るのを待ってから選ぶ。ない値を選ぶと、何も選ばれないまま進んでしまう。
+#[track_caller]
+fn pick(edge: &mut Edge, label: &str, value: &str) {
+    edge.wait(&format!(
+        "document.querySelector('[aria-label={label}] option[value=\"{value}\"]')"
+    ));
+    edge.fill(label, value);
+}
+
+/// 「仕事」の一覧の種類を開いて、起票する。`fields` は欄の名前と、書く中身
+#[track_caller]
+fn register_work(
+    edge: &mut Edge,
+    kind: &str,
+    assignee: &str,
+    goal: Option<&str>,
+    fields: &[(&str, &str)],
+) {
+    edge.press("仕事");
+    edge.press(kind);
+    edge.press(&format!("{kind}を起票する…"));
+    for (label, words) in fields {
+        edge.fill(label, words);
+    }
+    pick(edge, "担当", assignee);
+    if let Some(goal) = goal {
+        pick(edge, "結ぶ目標", goal);
+    }
+    if kind == "作業" {
+        tick(edge, "起票する", "すぐ依頼できるようにする");
+    }
+    edge.press(&format!("{kind}を起票する"));
+    edge.see(&format!("{kind}を起票する：行われた"));
+}
+
+/// 欄の中の、`words` が付いたチェックを入れる。
+#[track_caller]
+fn tick(edge: &mut Edge, form: &str, words: &str) {
+    edge.wait(&format!(
+        "(() => {{ const box = [...document.querySelectorAll('form[aria-label$=\"{form}\"] label')]
+            .find((one) => one.innerText.includes('{words}'))?.querySelector('input[type=checkbox]');
+            if (box && !box.checked) box.click();
+            return !!box?.checked; }})()"
+    ));
+}
+
+/// 一覧にある、題が `title` の記録の参照。
+#[track_caller]
+fn listed(real: &Real, kind: &str, title: &str) -> String {
+    let all = real.run("wmh", &["list", kind], Value::Null);
+    let found = all["items"].as_array().unwrap().iter();
+    let mut found = found.filter(|one| one["title"] == title);
+    let one = found.next().unwrap_or_else(|| panic!("{all}"));
+    plain(one["ref"].as_str().unwrap())
+}
+
 /// 依頼して、差し戻して、受け入れて、目標を達成にする
 #[test]
 #[ignore = "本物の wmh と kbp の場所が要る"]
@@ -223,13 +279,41 @@ fn the_first_round_from_nothing() {
 
     let user = named(&real, USER);
     let agent = new_talk(&real, &mut edge, "実装担当1");
-    let goal = json!({ "title": "撮影日で写真を分けられる", "requester": user, "assignee": agent,
-        "criteria": [{ "text": "撮影日のある写真が日付のフォルダに入る" }] });
-    let goal = plain(&real.made("wmh", &["goal", "add", "--as", &user], goal));
-    let task = json!({ "title": "撮影日を読み取る", "purpose": "日付ごとに分けるため",
-        "conditions": ["撮影日が読める"], "goals": [goal], "requester": user, "assignee": agent,
-        "ready": true });
-    let task = plain(&real.made("wmh", &["task", "add", "--as", &user], task));
+    let condition = "撮影日のある写真が日付のフォルダに入る";
+    register_work(
+        &mut edge,
+        "目標",
+        &agent,
+        None,
+        &[
+            ("題", "撮影日で写真を分けられる"),
+            ("達成の条件（1行に一つ）", condition),
+        ],
+    );
+    edge.press("始める…");
+    edge.press("始める");
+    edge.see("始める：行われた");
+    let goal = listed(&real, "goal", "撮影日で写真を分けられる");
+    register_work(
+        &mut edge,
+        "作業",
+        &agent,
+        Some(&goal),
+        &[
+            ("題", "撮影日を読み取る"),
+            ("目的", "日付ごとに分けるため"),
+            ("受入の条件（1行に一つ）", "撮影日が読める"),
+        ],
+    );
+    let task = listed(&real, "task", "撮影日を読み取る");
+    let filed = shown(&real, "wmh", &task);
+    assert_eq!(
+        (&filed["requester"], &filed["assignee"]),
+        (&json!(user), &json!(agent)),
+        "{filed}"
+    );
+    let linked = real.run("wmh", &["list", "task", "--goal", &goal], Value::Null);
+    assert!(linked.to_string().contains(&task), "{linked}");
 
     let kind = Kind::Claude;
     let start = run(&["wmh", "run", "start", &task]);
@@ -247,7 +331,7 @@ fn the_first_round_from_nothing() {
     let script = turn(kind, script, &[start, report("日付のない分も分けた")]);
     let script = turn(kind, script, &[text("受け入れを確かめた")]);
     house.set_script(&script);
-    say(&mut edge, &format!("{task} をお願いします"));
+    say(&mut edge, "作業「撮影日を読み取る」をお願いします");
     answered(house, 1);
 
     choose(&mut edge, "報告の受入", "撮影日を読み取る", "差し戻す");
@@ -261,13 +345,18 @@ fn the_first_round_from_nothing() {
     let accepted = shown(&real, "wmh", &task)["acceptance"].clone();
     assert_eq!(accepted["decided_by"], json!(user), "{accepted}");
 
-    // 条件の評価は、画面にないので `wmh` で行う
-    real.run("wmh", &["goal", "start", &goal, "--as", &user], Value::Null);
+    edge.press("仕事");
+    edge.press("目標");
+    edge.press("撮影日で写真を分けられる");
     let criterion = shown(&real, "wmh", &goal)["criteria"][0]["id"].clone();
-    let assess = ["goal", "assess", &goal, "--result", "met", "--as", &user];
-    let criterion = ["--criterion", criterion.as_str().unwrap()];
-    let evidence = json!({ "evidence": [accepted["report"]] });
-    real.run("wmh", &[&assess[..], &criterion].concat(), evidence);
+    edge.press("条件を評価する…");
+    edge.fill("条件", criterion.as_str().unwrap());
+    edge.fill("評価", "met");
+    tick(&mut edge, "条件を評価する", "受け入れた報告");
+    edge.press("評価を記録する");
+    edge.see("条件を評価する：行われた");
+    let judged = shown(&real, "wmh", &goal)["criteria"][0].clone();
+    assert_eq!(judged["evidence"], json!([accepted["report"]]), "{judged}");
     choose(
         &mut edge,
         "目標の達成",
@@ -472,15 +561,15 @@ fn acz(house: &House, args: &[&str], input: &str) -> String {
     out
 }
 
-/// 利用者が「今すぐ取る」で作った控えの番号。できるまで待つ。
+/// 利用者が「今すぐ取る」で作った控えの番号のうち、`known` でないもの。できるまで待つ。
 #[track_caller]
-fn asked_backup(house: &House) -> String {
+fn asked_backup(house: &House, known: Option<&str>) -> String {
     let end = Instant::now() + LIMIT;
     loop {
         let told = acz(house, &["backup", "list", "--json"], "");
         let told: Value = serde_json::from_str(&told).unwrap();
         let mut all = told["data"]["backups"].as_array().unwrap().iter();
-        let asked = all.find(|one| one["reason"] == "asked");
+        let asked = all.find(|one| one["reason"] == "asked" && one["id"].as_str() != known);
         // 組のWMHとKBPの分は、ACZの控えの後に足される
         if let Some(asked) = asked.filter(|one| one["products"][1]["id"].is_string()) {
             return asked["id"].as_str().unwrap().into();
@@ -490,7 +579,7 @@ fn asked_backup(house: &House) -> String {
     }
 }
 
-/// 3製品の控えを取り、戻して続け、秘密を消し、会話を消し、書き出す
+/// 3製品の控えを取り、戻して続け、秘密を消し、消す前の控えに戻し、会話を消し、書き出す
 #[test]
 #[ignore = "本物の wmh と kbp の場所が要る"]
 fn the_work_is_kept_put_back_and_cleared() {
@@ -515,11 +604,18 @@ fn the_work_is_kept_put_back_and_cleared() {
     let kind = Kind::Claude;
     let body = format!("{secret}を控えた");
     let capture = run(&["kbp", "capture", "--body", &body]);
-    let script = turn(kind, Script::new(), &[capture, text("一つ目の仕事をした")]);
+    let script = turn(kind, Script::new(), &[text("準備した")]);
+    let script = turn(kind, script, &[capture, text("一つ目の仕事をした")]);
     let script = turn(kind, script, &[text("控えの後の返事")]);
     house.set_script(&script);
-    say(&mut edge, &format!("合言葉は{secret}です"));
+    // 秘密を書く前の控え。最初の入力は会話の題になるので、秘密は二つ目の入力にする
+    say(&mut edge, "架空の準備をしてください");
     answered(house, 1);
+    edge.press("設定");
+    edge.press("今すぐ控えを取る");
+    let early = asked_backup(house, None);
+    say(&mut edge, &format!("合言葉は{secret}です"));
+    answered(house, 2);
     task(&format!("{secret}の扱い"));
     // 偽のCLIがKBPに書いたものを、利用者が開く
     let ran = house.records.of("command");
@@ -535,10 +631,10 @@ fn the_work_is_kept_put_back_and_cleared() {
 
     edge.press("設定");
     edge.press("今すぐ控えを取る");
-    let backup = asked_backup(house);
+    let backup = asked_backup(house, Some(&early));
     say(&mut edge, "控えの後の入力");
     edge.see("控えの後の返事");
-    answered(house, 2);
+    answered(house, 3);
     task("控えの後の作業");
     assert!(kept("控えの後の作業"));
 
@@ -592,24 +688,46 @@ fn the_work_is_kept_put_back_and_cleared() {
     edge.eval("location.reload()");
     edge.see("つながっている");
     edge.press("会話");
-    edge.press("合言葉は［消去］です");
-    edge.see("一つ目の仕事をした");
+    edge.press("架空の準備をしてください");
+    edge.see("合言葉は［消去］です");
     assert!(!edge.shown().contains(secret));
 
-    // 消すのは、開いたままのCLIが閉じてから。台本を進めるために長く開いているので、起動し直す
+    // 消す前の控えに戻せて、消した文は戻らない。先に、消したTurnがまだない控えの、ACZだけを戻す
     live.kill();
+    let only = ["backup", "restore", &early, "--only", "acz", "--as", &user];
+    acz(house, &only, "");
+    let restore = [
+        "backup",
+        "restore",
+        &backup,
+        "--only",
+        "wmh,kbp,acz",
+        "--as",
+        &user,
+    ];
+    acz(house, &restore, "");
+    assert!(!kept(secret));
+    assert!(!captured().contains(secret), "{}", captured());
+    // 消すのは、開いたままのCLIが閉じてから。起動し直すと、開いたままのものはない
     let _live = house.start();
-    edge.miss("つなぎ直している");
+    // 開いたままの画面は、戻した後の読み直しで作り直されるので、開き直してから操作する
+    edge.eval("location.reload()");
+    edge.see("つながっている");
+    edge.press("会話");
+    edge.press("架空の準備をしてください");
+    edge.see("合言葉は［消去］です");
+    assert!(!edge.shown().contains(secret));
+
     edge.press("この会話を消す…");
     edge.see("失うもの");
     edge.press("会話を消す");
     edge.see("会話を選ぶか、作ってください");
-    edge.miss("戻した後の返事");
+    edge.miss("一つ目の仕事をした");
 
     let to = house.at("export");
     let export = ["export", "--to", &to.to_string_lossy(), "--as", &user];
     acz(house, &export, "");
     let written = std::fs::read_to_string(to.join("acz.jsonl")).unwrap();
-    assert!(!written.contains(secret) && !written.contains("戻した後の返事"));
+    assert!(!written.contains(secret) && !written.contains("一つ目の仕事をした"));
     assert_eq!(edge.wrong, Vec::<String>::new());
 }
