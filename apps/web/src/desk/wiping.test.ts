@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  type ErasingSide, type Looked, type Side, ALWAYS_LEFT, clean, isClosed, listed, guardWords, leftWords, needs, placeWords, ready, resumeNote, sideHead, stateWords, verdict,
+  type ErasingSide, type Looked, type Side, ALWAYS_LEFT, clean, isClosed, listed, guardWords, leftWords, missed, missedWords, needs, placeWords, ready, resumeNote, sideHead, stateWords, verdict,
 } from "./wiping.ts";
 
 const read = (product: Side["product"], count: number, more: Partial<Side> = {}): Side => ({
@@ -64,16 +64,43 @@ test("acz_46 承知の要るものは一つずつで、印は見せた中身に�
   assert.deepEqual(needs(looked([read("acz", 1)]), ["kbp_unread"]).map((one) => one.word), ["kbp_unread"]);
 });
 
-test("acz_46 消すものがなければ押せない。続きは、何も見つからなくても押せる", () => {
+test("acz_46 消すものがなければ押せない。続きは、片付けの残る製品なら、何も見つからなくても押せる", () => {
   const none = looked([read("wmh", 0), read("acz", 0)]);
   assert.ok(!ready(none, undefined, typed));
-  assert.ok(ready(none, [side("waiting")], typed));
+  const left = looked([read("wmh", 0, { before: side("pending") }), read("acz", 0)]);
+  assert.ok(ready(left, [side("pending")], typed));
   const image = { ...none, attachments: [{ id: "1", found: false, name: "plan.png", thread: null }] };
   assert.ok(!ready(image, undefined, typed));
   assert.ok(ready(image, undefined, { ...typed, picked: ["1"] }));
   // 続きでは、済んだ製品の承知は要らない
   const unread = looked([{ product: "wmh", state: "unavailable", why: "止まっている" }, read("acz", 1)], { whole: false });
   assert.deepEqual(needs(unread, [], [side("done")]), []);
+});
+
+test("acz_46 続けても呼ばない製品は、そう出して、送る相手に数えない", () => {
+  const was = (state: string, shown: number | null = 3, product: ErasingSide["product"] = "wmh", result: ErasingSide["result"] = null): ErasingSide => ({ ...side(state, result, product), shown });
+  const resumed = (...sides: [ErasingSide, number, boolean?][]) => {
+    const all = sides.map(([before, count, unsure]) => read(before.product, count, { before, ...(unsure ? { unsure } : {}) }));
+    return { look: looked(all), before: sides.map(([before]) => before) };
+  };
+  const pressable = ({ look, before }: ReturnType<typeof resumed>) => ready(look, before, typed);
+  const only = resumed([was("waiting"), 0, true], [was("done", 1, "acz"), 0]);
+  assert.ok(missed(only.look.products[0]!) && !pressable(only));
+  assert.equal(missedWords(only.look.products[0]!), "WMHでは、初めは3件あったが、この文字列では見つからない。違う文字列かもしれない。");
+  assert.equal(missedWords(resumed([was("changed", null, "kbp"), 0, true]).look.products[0]!), "KBPは、初めは見られず、この文字列では見つからない。違う文字列かもしれない。");
+  // 返事の届かなかった製品は、0件でも、呼べば確かめられる
+  assert.ok(pressable(resumed([was("unknown"), 0], [was("done", 1, "acz"), 0])));
+  // 見つからないまま使った消去は、正しい文字列で見つかっても、送れない
+  const used = was("unknown", 3, "wmh", { unsure: true });
+  assert.ok(!pressable(resumed([used, 3, true])));
+  assert.match(missedWords(resumed([used, 3, true]).look.products[0]!), /もう使えない。.*新しく「秘密を消す」から/);
+  assert.match(stateWords(used, null), /この消去では、もう消せません/);
+  // ほかに消せる製品があれば、続けられる
+  assert.ok(pressable(resumed([was("waiting"), 0, true], [was("waiting", 1, "acz"), 1])));
+  assert.ok(pressable(resumed([was("pending", 3, "kbp"), 0], [was("done", 1, "acz"), 0])));
+  // 済んだ製品しか読めなければ、押せない
+  assert.ok(!pressable(resumed([was("done", 1, "acz"), 2])));
+  assert.equal(stateWords(side("waiting", { unsure: true }), null), "消えたか、文字列が違うか、分からないので、まだ消していません");
 });
 
 test("acz_46 終わり方は製品ごとに分け、また書かれた・確かめられない・分からないは、済んだにしない", () => {

@@ -8,9 +8,10 @@ import { Acts, Holding, NewRecord, Revoke, RunSettle } from "./JobActs.tsx";
 import {
   type Answered, type Grant, KIND_NAMES, type Kind, type Listed, type Name, type Names, type Page, asked, byActor, canWords, kindOf, listPath, nameNow, oneAtATime, proxyWords, readPages, reviewWords, stateChoices, stateWords,
 } from "./jobs.ts";
-import { useView } from "./live.ts";
+import { go, useView } from "./live.ts";
 import { useList } from "./opsParts.tsx";
 import { marked, visible } from "./permit.ts";
+import { Choice } from "./Shown.tsx";
 import { time } from "./words.ts";
 import "./jobs.css";
 
@@ -20,6 +21,12 @@ interface Where { tab: Tab; state: string; goal: string; open: string[] }
 
 /** ページを離れても、見ていた所を覚える */
 let kept: Where = { tab: "task", state: "", goal: "", open: [] };
+
+/** 「任せたもの」を開いて、このページへ移る */
+export function showGiven() {
+  kept = { ...kept, tab: "given", open: [] };
+  go("jobs");
+}
 
 /** 一覧と詳細で開けるもの。ほかの記録は、題だけを出す */
 const OPENS = ["goal", "question", "task"];
@@ -151,8 +158,8 @@ interface Detail {
   report_in_review?: string | null;
   acceptance?: Judged & { report: string; task_version: number } | null;
   achievement?: Judged | null;
-  criteria?: { id: string; text: string | null; result: string; note: string | null; assessed_by: string | null; evidence: string[]; needs_recheck?: { code: string; ref: string }[] }[];
-  text?: string | null; to?: string | null; options?: { no: number; label: string }[]; recommended?: number | null; recommended_reason?: string | null;
+  criteria?: { id: string; text: string | null; requires?: string[]; result: string; note: string | null; assessed_by: string | null; evidence: string[]; needs_recheck?: { code: string; ref: string }[] }[];
+  text?: string | null; to?: string | null; options?: { no: number; label: string; text?: string | null }[]; recommended?: number | null; recommended_reason?: string | null;
   answers?: { kind: string; text: string; by: string; at: string; proxy?: string | null }[];
   conclusion?: Judged & { choice: number | null; text: string | null; scope: string | null } | null;
   deferred_until?: string | null; targets?: { ref: string; changed: boolean | null }[]; links?: string[]; reflected_in?: string[];
@@ -168,7 +175,7 @@ function refsOf(d: Detail): (string | null | undefined)[] {
   return [
     d.requester, d.assignee, d.to, d.parent, ...(d.children ?? []), ...(d.parents ?? []), ...(d.goals ?? []), ...(d.projects ?? []), ...(d.runs ?? []),
     ...(d.depends_on ?? []).map((one) => one.on), ...(d.waits ?? []).map((one) => one.on), ...(d.needs_review ?? []).map((one) => one.ref),
-    ...(d.criteria ?? []).flatMap((one) => [...one.evidence, ...(one.needs_recheck ?? []).map((check) => check.ref)]),
+    ...(d.criteria ?? []).flatMap((one) => [...(one.requires ?? []), ...one.evidence, one.assessed_by, ...(one.needs_recheck ?? []).map((check) => check.ref)]),
     ...(d.answers ?? []).map((one) => one.by), d.acceptance?.decided_by, d.achievement?.decided_by, d.conclusion?.decided_by,
     ...(d.targets ?? []).map((one) => one.ref), ...(d.links ?? []), ...(d.reflected_in ?? []),
   ];
@@ -267,7 +274,7 @@ function ByActor({ show }: { show: Show }) {
   );
 }
 
-function Shown({ item, show, filter, children }: { item: Item; show: Show; filter: () => void; children: ReactNode }) {
+function Shown({ item, show, filter, acts }: { item: Item; show: Show; filter: () => void; acts: (name: Named) => ReactNode }) {
   const d = item.detail ?? {};
   const kind = kindOf(item.ref);
   const name = useNames(refsOf(d));
@@ -282,10 +289,10 @@ function Shown({ item, show, filter, children }: { item: Item; show: Show; filte
         <span className="tag">{KIND_NAMES[kind]}</span><span className="tag">{stateWords(item.ref, item.state)}</span>
         {!!item.version && <span className="tag">第{item.version}版</span>}{marks(item).map((mark) => <span className="tag" key={mark}>{mark}</span>)}
       </p>
-      {children}
+      {acts(name)}
       <Field title="要約" of={item.summary} />
       <Field title="本文" of={d.text} />
-      <Rows title="選択肢" all={(d.options ?? []).map((one) => <>{visible(one.label)}{d.recommended === one.no && "（推奨）"}</>)} />
+      <Rows title="選択肢" all={(d.options ?? []).map((one) => <Choice of={one} recommended={d.recommended} />)} />
       <Field title="推奨のわけ" of={d.recommended_reason} />
       <Rows title="届いた回答" all={(d.answers ?? []).map((one) => <><span className="muted">{one.kind === "counter" ? "質問返し" : "回答"}　{name(one.by)}　{time(one.at)}　{proxyWords(one.proxy)}</span><Text of={one.text} /></>)} />
       {d.conclusion && <><h4>答え</h4><Text of={chosen ?? d.conclusion.text} />{chosen && d.conclusion.text && <Text of={d.conclusion.text} />}<p className="muted">{judged(d.conclusion, name)}</p></>}
@@ -362,9 +369,7 @@ function Opening({ refer, show, filter }: { refer: string; show: Show; filter: (
   return (
     <Holding reload={read.reload}>
       {trouble}
-      <Shown item={item} show={show} filter={filter}>
-        <Acts item={item} position={found.position} reload={read.reload} />
-      </Shown>
+      <Shown item={item} show={show} filter={filter} acts={(name) => <Acts item={item} position={found.position} reload={read.reload} name={name} />} />
       {kindOf(refer) !== "question" && <Given target={refer} rev={item.rev} position={found.position} reload={read.reload} />}
     </Holding>
   );

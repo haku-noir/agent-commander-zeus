@@ -500,3 +500,27 @@ impl Job {
         let _ = home.note(self.op, name, SideState::Done, Some(&result));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 文章がもうなくても、文字列の入った添付が残っていれば、ACZは見つかっている。残すと、選んだ添付が消えない
+    #[test]
+    fn an_attachment_that_holds_the_word_counts_as_found() {
+        let side = |product: &str| ErasingSide {
+            product: product.into(),
+            state: SideState::Waiting.name().into(),
+            shown: Some(3),
+            result: None,
+            updated_at: String::new(),
+        };
+        for (name, attached, skipped) in
+            [(ACZ, true, false), (ACZ, false, true), ("wmh", true, true)]
+        {
+            let seen = Some(with_attached(name, 0, attached));
+            let told = is_skipped(&side(name), seen, false, false);
+            assert_eq!(told, skipped, "{name} {attached}");
+        }
+    }
+}
