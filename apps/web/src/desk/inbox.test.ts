@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  type Decision, EMPTY, type Inbox, type Turn, type Turns, actionsOf, changedSince, decisionWords, inputOf, latestFor, look, marks, nothingOutside, oldestTurns, reloaded, turnCount, turnKey, written,
+  type Decision, EMPTY, type Inbox, type Turn, type Turns, actionsOf, changedSince, decisionWords, heldBy, inputOf, latestFor, look, marks, nothingOutside, oldestTurns, reloaded, turnCount, turnKey, written,
 } from "./inbox.ts";
 
 const turn = (part: Partial<Turn> = {}): Turn => ({ kind: "task_review", ref: "wmh:task/A@1", rev: 3, title: "架空の作業", since: "2030-01-01T00:00:00.000Z", ...part });
@@ -94,6 +94,13 @@ test("読み直した後は、選び直す。書いた文は残る", () => {
   assert.deepEqual(reloaded(before), { ...EMPTY, text: "こう", reason: "わけ" });
   assert.equal(written(reloaded(before)), true);
   assert.equal(written({ ...EMPTY, choice: 2, note: "  " }), false);
+});
+
+test("終わっていない判断は、同じ対象を止める。結果待ちと、控えから戻ったものは、言い分ける", () => {
+  const lost = decision({ ref: "wmh:task/A@1", state: "missing" });
+  assert.equal(heldBy([lost], "wmh:task/B@1"), null);
+  assert.match(heldBy([lost], "wmh:task/A@2")!, /控えから戻った/);
+  assert.match(heldBy([lost, decision({ ref: "wmh:task/A", state: "pending" })], "wmh:task/A@1")!, /結果がまだ分からない/);
 });
 
 test("対象ごとの、最後の判断", () => {

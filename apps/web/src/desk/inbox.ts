@@ -161,6 +161,13 @@ export function changedSince(shown: { ref: string; rev: number }, row: Turn, now
     || now.kind !== row.kind || !now.old_version !== !row.old_version || !now.target_changed !== !row.target_changed;
 }
 
+/** 終わっていない判断は、同じ対象の、どの行も止める。止めるわけ。なければ `null` */
+export function heldBy(sending: Decision[], ref: string): string | null {
+  const open = sending.filter((one) => base(one.ref) === base(ref));
+  if (open.some((one) => one.state === "pending")) return "前に送った判断の結果がまだ分からないので、次の判断は送れない";
+  return open.length ? "控えから戻った判断が、まだ残っている。上で送り直すか、送らないかを選ぶと、次の判断を送れる" : null;
+}
+
 /** その行の、いちばん新しい判断。代理の記録は、記録ごと。`decided` は新しい順 */
 export const latestFor = (decided: Decision[], ref: string, record?: string) =>
   decided.find((one) => base(one.ref) === base(ref) && (one.record ?? undefined) === record) ?? null;

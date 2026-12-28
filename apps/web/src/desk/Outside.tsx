@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Judge } from "./Judge.tsx";
 import { Missing } from "./Missing.tsx";
 import { missingFor } from "./missing.ts";
-import { type Inbox, PRODUCT_NAMES, PRODUCTS, type Product, type Turn, base, decisionWords, latestFor, oldestTurns, turnKey, turnWords } from "./inbox.ts";
+import { type Inbox, PRODUCT_NAMES, PRODUCTS, type Product, type Turn, decisionWords, heldBy, latestFor, oldestTurns, turnKey, turnWords } from "./inbox.ts";
 import { reread, useView } from "./live.ts";
 import { visible } from "./permit.ts";
 import { ownFirst, ownWords } from "./proxy.ts";
@@ -68,9 +68,7 @@ function Turns({ product, inbox, held }: { product: Product; inbox: Inbox; held:
           const current = now.get(key) ?? null;
           const shown = current ?? turn;
           const last = latestFor(decided, turn.ref, turn.record);
-          // 結果の分からない判断は、同じ対象の、どの行も止める
-          const sending = read?.sending.find((one) => base(one.ref) === base(turn.ref));
-          const why = read?.state !== "read" ? `${name}を取得できないので、今は判断できない` : sending ? "前に送った判断の結果がまだ分からないので、次の判断は送れない" : null;
+          const why = read?.state !== "read" ? `${name}を取得できないので、今は判断できない` : heldBy(read.sending, turn.ref);
           return (
             <div className="card turn" role="group" aria-label={visible(shown.title)}>
               <p className="head">
