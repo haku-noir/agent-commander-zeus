@@ -100,6 +100,10 @@ dialog .foot { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-e
 .page h2 { font-size: 14px; margin: 12px 0 4px; }
 .letter { border-top: 1px solid var(--line); padding: 6px 0; }
 .letter:first-child { border-top: 0; }
+.scroll { overflow-x: auto; }
+.scroll table { border-collapse: collapse; margin: 4px 0; font-size: 12.5px; }
+.scroll th, .scroll td { border: 1px solid var(--line); padding: 2px 8px; text-align: right; white-space: nowrap; }
+.scroll th:first-child { text-align: left; }
 .card, .work { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 8px 0; max-width: 46em; }
 .card input:not([type="checkbox"]), .card textarea { width: 100%; margin: 2px 0; }
 .permit { border-color: var(--you); overflow-wrap: anywhere; }
