@@ -189,7 +189,7 @@ export function visibilityInput(before: Reach, now: Reach, linked: boolean, reas
 }
 
 /** 送った操作の結果の言葉。「あなたの番」の言葉を使い、ここの操作の名前に替える */
-export const jobWords = (one: Decision) => decisionWords(one).replace(one.what, WAYS[one.what as Way]?.[0] ?? one.what);
+export const jobWords = (one: Decision) => decisionWords(one, WAYS[one.what as Way]?.[0]);
 
 /** この対象に次の操作を出さないわけ。なければ `null`。`decided` は新しい順 */
 export function heldWords(decided: Decision[], ref: string): string | null {

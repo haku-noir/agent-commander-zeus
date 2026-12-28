@@ -81,6 +81,8 @@ test("送った操作の結果は、記号でなく言葉で出す", () => {
   const one = (what: string): Decision => ({ op: "1", product: "wmh", what, ref: "wmh:task/1", state: "pending", code: null, message: null, trouble: null, at: "" });
   for (const what of Object.keys(WAYS)) assert.doesNotMatch(jobWords(one(what)), /[a-z]+\.[a-z]+/);
   assert.equal(jobWords(one("task.cancel")), "中止する：結果を待っている");
+  // ほかの画面で別の名前のある操作も、押したボタンの言葉で
+  assert.equal(jobWords(one("run.settle")), "不明にする：結果を待っている");
 });
 
 test("結果待ちか、控えから戻って消えた判断が残る対象には、次の操作を出さない", () => {
