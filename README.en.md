@@ -4,7 +4,7 @@ A local app that launches several AI agents and manages their conversations, req
 
 [日本語](README.md)
 
-> Work in progress. A small screen lets you try conversations, permissions, push confirmations and freezing a workspace. Not ready for everyday work.
+> Work in progress. The screen covers conversations and switching providers, permission and push confirmations, WMH and KBP decisions, assignees and requests, and freezing a workspace. Not ready for everyday work.
 
 ## Goals
 
@@ -37,22 +37,41 @@ This puts `acz-server` (the server), `acz` (the terminal command) and `git-remot
 You need Git and the CLIs of the providers you use (`claude`, `codex`, `agy`), already signed in.
 
 ```sh
-# 1. Create the data (only once). It prints where
-target/release/acz-server --create
-
-# 2. Start the server
+# 1. Start the server. Without data yet, it starts ready to be set up
 target/release/acz-server --web apps/web/dist
 
-# 3. In another terminal, open the screen
+# 2. In another terminal, open the screen. The first time, the screen walks you through the setup
 target/release/acz open
 ```
 
-4. Register a folder under 「作業場所」 (workspaces), then start a conversation under 「会話」. The screen is in Japanese.
+3. Register a folder under 「作業場所」 (workspaces), then start a conversation under 「会話」. The screen is in Japanese.
+
+The first-time setup can also be done with `target/release/acz setup` in a terminal (register the workspace on the screen).
 
 - Each browser needs `acz open` only the first time. A link works once, within 60 seconds. After that, open `http://127.0.0.1:4420/`.
 - To stop, press Ctrl-C in the server's terminal. It waits for the current answers; press it again to interrupt them.
 - Use `--data <folder>` or `ACZ_DATA` to change where the data is, and `ACZ_CONFIG` for the settings folder. See [acz.example.toml](acz.example.toml).
-- `--create` is a development entry, used only until the first-time setup screen exists.
+
+## Connecting WMH and KBP
+
+Only if you use them.
+
+1. Put the `wmh` and `kbp` executables in a folder on your `PATH`. To keep them elsewhere, write their absolute paths as `wmh` and `kbp` under `[programs]` in `acz.toml`.
+2. Restart the server (`PATH` and `acz.toml` are read when it starts).
+3. In the first-time setup, or under 「設定」 (settings) → 「WMHとKBP」, create their data (existing data is used as it is), connect them and choose who you are. `target/release/acz setup` in a terminal does the same.
+
+## Backup and export
+
+```sh
+target/release/acz backup create --as wmh:actor/<ID>        # make a backup
+target/release/acz backup list                              # list backups
+target/release/acz backup verify <backup number>            # check that it can be used
+target/release/acz backup restore <backup number> --as wmh:actor/<ID> --dry-run   # show what restoring would do
+# With WMH and KBP connected, add `--only wmh,kbp,acz` (all) or `--only acz` to choose what to restore
+target/release/acz export --to <new folder> --as wmh:actor/<ID>                  # export every conversation
+```
+
+To restore, stop the server, then run it without `--dry-run`. Without WMH, `--as` can be left out. See `acz backup --help`.
 
 The documents under `docs/` are written in Japanese.
 
