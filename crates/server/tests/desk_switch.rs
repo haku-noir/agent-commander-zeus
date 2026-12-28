@@ -351,7 +351,7 @@ fn a_session_that_remembers_what_is_left_out_is_not_continued() {
     );
     let ends = house.one(SESSIONS);
     assert!(
-        ends.starts_with("claude:渡さないと決めたTurn") && ends.ends_with("|claude:-"),
+        ends.starts_with("claude:渡さないと決めたやり取り") && ends.ends_with("|claude:-"),
         "{ends}"
     );
 }
