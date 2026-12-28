@@ -2228,7 +2228,10 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     edge.see("ほかで直された作業");
     wmh["list task"] = listed("戻る前に直された作業");
     outside::set(&house, &wmh, &json!({}));
-    edge.eval("document.dispatchEvent(new Event('visibilitychange'))");
+    // 短く離れて戻る。長く離れたときは、画面の全体がつなぎ直すので、この読み直しを確かめられない
+    edge.eval(
+        "for (const hidden of [true, false]) { Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); document.dispatchEvent(new Event('visibilitychange')); } delete document.hidden",
+    );
     edge.see("戻る前に直された作業");
     wmh["list task"] = first;
     outside::set(&house, &wmh, &json!({}));
