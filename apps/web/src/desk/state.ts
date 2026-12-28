@@ -92,6 +92,16 @@ function asked(mine: Approval[], count: number): string {
   return `答え待ち${Math.max(mine.length, count)}件`;
 }
 
+/** 起動後の確認待ちで、今も止まっている会話を、止めたわけごとに言う。なければ `null`。しまった会話は数えない */
+export function heldBack(talks: Talk[]): string | null {
+  const whys = talks.filter((talk) => !talk.archived_at).flatMap((talk) => talk.holds.filter((hold) => hold.reason === "recovery").slice(0, 1).map((hold) => hold.why));
+  const say = (restored: boolean, words: string) => {
+    const count = whys.filter((why) => (why === "restored") === restored).length;
+    return count ? `${words}ので、${count}件の会話を、確かめるまで止めています。` : "";
+  };
+  return say(true, "控えから戻した") + say(false, "続けて落ちた") || null;
+}
+
 export interface Group { heading: string | null; talks: Talk[] }
 
 /** 「あなたの番」を上にまとめる。片付けた会話は出さない。`narrow` は、題で絞る文字。組の中は、最後に入力した順。 */
