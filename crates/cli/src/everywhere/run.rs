@@ -2,11 +2,13 @@
 //!
 //! 1. 製品ごとの様子を保存してから呼ぶ。途中で落ちても、済んだものと残りが分かる。文字列は残さないので、自動では続けない。
 //! 2. 製品ごとに、消す直前にもう一度見る。見せた所のほかにあれば、消さない。短い文字列では、減っていても消さない。
-//! 3. 元のあるWMHを先に、写しのあるACZを後に消す。残っている元から、また写されないように。
+//! 3. 初めにあったものが続きで見つからなければ、呼ばない。製品は、違う文字列にも「0件で終わった」と答え、その操作IDを使い終えるため。
+//!    正しい文字列で続けても、もう消せなくなる。
+//! 4. 元のあるWMHを先に、写しのあるACZを後に消す。残っている元から、また写されないように。
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acz_store::{Everywhere, SideState, Ulid, Wish};
+use acz_store::{ErasingSide, Everywhere, SideState, Ulid, Wish};
 use serde_json::{Value, json};
 
 use super::{ACZ, Home, Looked, Reach, Spot, Told, look_here, look_in, redact_in, told};
@@ -65,17 +67,51 @@ impl Shown {
         needs
     }
 
-    /// 初めに見せた件数。消す順。
-    pub fn counts(&self, names: &[&'static str]) -> Vec<(&'static str, Option<u64>)> {
-        let count = |name: &&'static str| {
-            let spots = self.sides.get(name).and_then(Option::as_ref);
-            (
-                *name,
-                spots.map(|spots| spots.iter().map(|one| one.count).sum()),
-            )
-        };
-        names.iter().map(count).collect()
+    /// 読めなければ `None`
+    fn count(&self, name: &str) -> Option<u64> {
+        let spots = self.sides.get(name)?.as_ref()?;
+        Some(spots.iter().map(|one| one.count).sum())
     }
+
+    /// 見せた件数。消す順。
+    pub fn counts(&self, names: &[&'static str]) -> Vec<(&'static str, Option<u64>)> {
+        names.iter().map(|name| (*name, self.count(name))).collect()
+    }
+}
+
+/// 続きの見直しで、初めにあったか、初めに見られなかったものが、見つからない。消えたのか、文字列が違うのかは、分からない
+fn is_gone(before: &ErasingSide, seen: Option<u64>) -> bool {
+    !before.is_done() && seen == Some(0) && before.shown != Some(0)
+}
+
+/// 見つからないので、呼ばない。製品が前に答えていれば、同じ文字列かを製品が確かめるので、呼ぶ。`pending` は、今の返事で、
+/// 終わりまで探せていないか
+fn is_skipped(before: &ErasingSide, seen: Option<u64>, pending: bool) -> bool {
+    let answered = before.state == SideState::Pending.name();
+    is_gone(before, seen) && !answered && !pending
+}
+
+/// 続けても呼ばない製品。消す順。
+pub fn skipped<H: Home>(
+    home: &H,
+    op: Ulid,
+    before: &Everywhere,
+    looked: &Looked,
+) -> Result<Vec<&'static str>, H::Stop> {
+    let mut all = vec![];
+    for (name, side) in &looked.sides {
+        let mut sides = before.products.iter();
+        let (Some(before), Reach::Read(told)) = (sides.find(|one| one.product == *name), side)
+        else {
+            continue;
+        };
+        if is_skipped(before, Some(told.count), told.pending)
+            && !(*name == ACZ && home.stopped()?.contains(&op))
+        {
+            all.push(*name);
+        }
+    }
+    Ok(all)
 }
 
 fn counts(spots: &[Spot]) -> BTreeMap<(&Option<String>, &str), u64> {
@@ -105,6 +141,10 @@ fn why(state: SideState, why: &str) -> End {
 }
 
 const NOT_THE_SAME: &str = "前に止まった消去と、同じ文字列かを確かめられないので、ACZでは何も消していない。続けるなら、文字列をもう一度見て、新しい消去として始める";
+/// 相手は、前の呼び出しで消し終えた後にまた書かれたのか、この操作IDが違う文字列で使われたのかを、言わない
+const USED: &str = "この操作IDは、もう使われている。前に消した後でまた書かれたのか、違う文字列で消したのかは、分からない。今あるものは消していないので、新しい消去として始める";
+/// 消えたか、違うか、分からない
+const GONE: &str = "初めにあったか、見られなかったものが、この文字列では見つからない。違う文字列かもしれないので、呼んでいない";
 const GROWN: &str = "見せた時と、ある所か件数が違うので、まだ消していない。もう一度見て決める";
 
 /// 消す順
@@ -214,19 +254,36 @@ impl Job {
         }
     }
 
-    /// 終わった。初めに見せた件数があるのに、続きで何も見つからなければ、消えたのか、文字列が違うのかは分からない
+    fn side_before(&self, name: &str) -> Option<&ErasingSide> {
+        let mut all = self.before.products.iter().filter(|_| self.resumed);
+        all.find(|one| one.product == name)
+    }
+
+    /// 続きで見つからないので、呼ばない。同じ回で前の製品を消して減ったものは、見直したときにはあったので、呼ぶ。`now` は、直前に
+    /// 見たもの
+    fn skip(&self, name: &str, now: &Told) -> Option<End> {
+        let before = self.side_before(name)?;
+        is_skipped(before, self.seen.count(name), now.pending).then(|| {
+            let result = json!({ "why": GONE, "unsure": true });
+            End(self.not_called(name), result)
+        })
+    }
+
+    /// 答えがあった。続きで見つからず、答えにも何もなければ、消えたのか、文字列が違うのかは分からないので、終わったことにしない
     fn ended(&self, name: &str, told: &Told) -> End {
         let mut result = json!(told);
-        let mut all = self.before.products.iter();
-        let shown = all
-            .find(|one| one.product == name)
-            .and_then(|one| one.shown);
-        if self.resumed && told.found.is_empty() && shown.is_none_or(|shown| shown > 0) {
-            result["unsure"] = json!(true);
-        }
-        let state = match told.pending {
-            true => SideState::Pending,
-            false => SideState::Done,
+        let before = self.side_before(name);
+        let gone = before.filter(|one| is_gone(one, self.seen.count(name)));
+        let state = match gone.filter(|_| told.found.is_empty()) {
+            Some(before) => {
+                result["unsure"] = json!(true);
+                match before.state == SideState::Pending.name() {
+                    true => SideState::Pending,
+                    false => SideState::Unknown,
+                }
+            }
+            None if told.pending => SideState::Pending,
+            None => SideState::Done,
         };
         End(state, result)
     }
@@ -248,6 +305,9 @@ impl Job {
             Reach::Unavailable(say) => return not_called(&say),
             Reach::Unlinked => return not_called("つないでいない"),
         };
+        if let Some(end) = self.skip(name, &now) {
+            return Ok(end);
+        }
         if !fits(&now.found, shown, self.seen.short) {
             return Ok(End(
                 SideState::Changed,
@@ -270,10 +330,7 @@ impl Job {
                 "blocked" => End(SideState::Changed, json!({ "why": say })),
                 "busy" | "unavailable" => why(self.not_called(name), say),
                 "internal" => why(SideState::Unknown, say),
-                // 前の呼び出しで消し終えていて、その後にまた書かれた
-                "op_mismatch" if self.was_unknown(name) => {
-                    End(SideState::Done, json!({ "why": say, "again": now.count }))
-                }
+                "op_mismatch" => why(SideState::Refused, USED),
                 "not_permitted" if product == Product::Wmh => {
                     let who = "WMHで消せるのは、管理者と、その文章を書いた人だけ";
                     why(SideState::Refused, &format!("{say}（{who}）"))
@@ -296,6 +353,12 @@ impl Job {
             Reach::Unavailable(say) => return Ok(why(self.not_called(ACZ), &say)),
             Reach::Unlinked => return Err(H::broken()),
         };
+        // 途中で止まったままの消去。この操作のものなら、ACZが、残した位置から同じ文字列かを確かめる
+        let stopped = home.stopped()?;
+        let is_stopped = stopped.contains(&self.op);
+        if let Some(end) = self.skip(ACZ, &now).filter(|_| !is_stopped) {
+            return Ok(end);
+        }
         if !fits(&now.found, shown, self.seen.short) {
             return Ok(End(
                 SideState::Changed,
@@ -316,9 +379,6 @@ impl Job {
                 attachments: self.attachments.clone(),
             })
         };
-        // 途中で止まったままの消去
-        let stopped = home.stopped()?;
-        let is_stopped = stopped.contains(&self.op);
         // ほかの消去が止まっていれば、その続きとして終える。文字列が違うと断られたら、別の消去として行う
         let other = stopped.into_iter().find(|_| !is_stopped);
         let reply = match erase(other)? {
@@ -341,9 +401,7 @@ impl Job {
                 match code.as_str() {
                     "blocked" if look_first => End(SideState::Changed, json!({ "why": GROWN })),
                     "busy" | "unavailable" => why(self.not_called(ACZ), &say),
-                    "op_mismatch" if self.was_unknown(ACZ) && !is_stopped => {
-                        End(SideState::Done, json!({ "why": say, "again": now.count }))
-                    }
+                    "op_mismatch" if !is_stopped => why(SideState::Refused, USED),
                     "internal" => why(SideState::Unknown, &say),
                     // 端末の指定を勧める文なので、画面での続け方に替える
                     "op_mismatch" => why(SideState::Refused, NOT_THE_SAME),

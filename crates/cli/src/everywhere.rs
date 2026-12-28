@@ -11,7 +11,7 @@ mod run;
 
 pub(crate) use alone::Alone;
 pub use asked::{Wanted, carry_out};
-pub use run::{Job, ORDER, Shown, UNREACHABLE, UNREAD};
+pub use run::{Job, ORDER, Shown, UNREACHABLE, UNREAD, skipped};
 
 use std::time::{Duration, Instant};
 
