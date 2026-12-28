@@ -408,7 +408,7 @@ export function Jobs() {
               </label>
               {where.tab === "task" && <GoalPick goal={where.goal} pick={(goal) => set({ goal })} />}
             </div>
-            <NewRecord key={where.tab} kind={where.tab} made={choose} />
+            <NewRecord key={where.tab} kind={where.tab} picked={picked} made={choose} />
             <Records key={`${where.tab} ${where.state} ${where.tab === "task" ? where.goal : ""}`} kind={where.tab} state={where.state} goal={where.goal} picked={picked} show={choose} />
           </>
         )}

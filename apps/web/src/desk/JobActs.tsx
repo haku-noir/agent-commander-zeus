@@ -132,8 +132,14 @@ function Fields({ kind, form, set, locked }: { kind: Kind; form: Form; set: (par
   );
 }
 
-/** 起票。位置は、欄を開くときに、一覧と一緒に受け取る */
-export function NewRecord({ kind, made }: { kind: Kind; made: (ref: string) => void }) {
+/** 起票。位置は、欄を開くときに、一覧と一緒に受け取る。`picked` は、今開いている詳細 */
+export function NewRecord({ kind, picked, made }: { kind: Kind; picked: string | undefined; made: (ref: string) => void }) {
+  /** 今開いている詳細。この欄がなくなったら `null` */
+  const looking = useRef<string | undefined | null>(picked);
+  useEffect(() => {
+    looking.current = picked;
+    return () => void (looking.current = null);
+  }, [picked]);
   const [opened, setOpened] = useState<{ position: string | null } | null>(null);
   const [form, setForm] = useState(() => formOf(kind));
   const { act, said: trouble, busy: reading } = useOp();
@@ -159,12 +165,13 @@ export function NewRecord({ kind, made }: { kind: Kind; made: (ref: string) => v
           e.preventDefault();
           if (!input) return;
           // 待たされた後で行われても、欄を空にする。残すと、もう一度押して二つできる。
-          // 作ったものは、すぐ行われたときだけ開く。後から開くと、利用者が見ている所が替わる
+          // 作ったものは、すぐ行われて、その間に別の所へ移っていないときだけ開く。利用者が見ている所を替えない
+          const from = looking.current;
           await send({ what: way, position: opened.position, input }, (done) => {
             setOpened(null);
             setForm(formOf(kind));
             const ref = done?.items?.[0]?.ref;
-            if (ref) made(ref.split("@")[0]!);
+            if (ref && looking.current === from) made(ref.split("@")[0]!);
           });
         }}>
           <Fields kind={kind} form={form} set={set} locked={false} />

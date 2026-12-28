@@ -2233,6 +2233,22 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     edge.miss("次の起票は送れない");
     edge.press("作業を起票する…");
 
+    // 返事を待つ間に別のものを開いたら、作ったものへ引き戻さない
+    let mut slow = shows(json!({ "ref": OTHER, "state": "draft", "rev": 1 }));
+    slow["wait_ms"] = json!(5_000);
+    wmh["task add"] = slow;
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("作業を起票する…");
+    edge.fill("題", "架空の遅い作業");
+    edge.press("作業を起票する");
+    edge.press("架空の作業を変える");
+    edge.see("作業を起票する：行われた");
+    edge.wait("!!document.querySelector('.jobs-detail h2')");
+    assert_eq!(
+        edge.eval("document.querySelector('.jobs-detail h2')?.textContent"),
+        json!("架空の作業を変える")
+    );
+
     edge.press("架空の作業を変える");
     edge.see("元の目的");
     edge.press("直す…");
