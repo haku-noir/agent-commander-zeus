@@ -374,6 +374,12 @@ fn an_actor_is_retired_together_with_the_archive() {
         all.iter().any(|one| one.actor == actor)
     };
     assert!(!free());
+    // 送っている途中のものは、WMHがまだ活動中と答えても、選べない
+    let revived = std::collections::BTreeSet::from([actor.clone()]);
+    let still = Reader::open(&place.root)
+        .unwrap()
+        .free_actors_with(&revived);
+    assert!(still.unwrap().iter().all(|one| one.actor != actor));
     // 断られたら、また選べる
     let op = Reader::open(&place.root).unwrap().to_decide("wmh").unwrap()[0].op;
     let refused = crate::Decided::Refused {

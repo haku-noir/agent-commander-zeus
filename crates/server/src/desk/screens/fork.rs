@@ -112,7 +112,7 @@ async fn fork(
             input: &input,
         };
         let at = ask.at.map(TurnNo);
-        let choosing = screen.desk.choosing(wish);
+        let choosing = super::products::choosing(&screen.desk, wish);
         let done: Done = screen
             .desk
             .save(|writer| writer.fork_with(&operation, who, at, &choosing))?

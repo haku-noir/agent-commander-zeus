@@ -3,9 +3,10 @@
 //!
 //! どこまで済んだかは、記録せず、相手の今の様子から決める。途中でやめても、同じ順で呼べば、続きから行える。
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use acz_store::{ActorRow, LinkSeats, Operation, Ulid, Warning};
+use acz_store::{ActorRow, ActorWish, Choosing, LinkSeats, Operation, Ulid, Warning};
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::{get, post};
@@ -248,6 +249,33 @@ pub(super) fn name_actors(desk: &Desk, rows: &mut [ActorRow]) {
         let found = all.iter().find(|one| one.reference == row.actor);
         row.name = found.and_then(|one| one.name.clone());
     }
+}
+
+/// ACZから「活動の終わり」にした担当のうち、WMHが活動中と答えるもの。WMHで戻せば、また選べる。
+/// WMHを読めなければ、なしとする
+pub(super) fn revived(desk: &Desk) -> BTreeSet<String> {
+    let ended = desk.read(|reader| reader.ended_actors());
+    let (Ok(ended), Some(peers)) = (ended, desk.here.peers.as_ref()) else {
+        return BTreeSet::new();
+    };
+    if ended.is_empty() {
+        return ended;
+    }
+    let all = actors(peers, Product::Wmh).unwrap_or_default();
+    let active = all
+        .into_iter()
+        .filter(|one| one.state.as_deref() == Some("active"));
+    let active = active.map(|one| one.reference);
+    active.filter(|one| ended.contains(one)).collect()
+}
+
+/// 画面で選んだ担当を、保存に渡す形にする
+pub(super) fn choosing(desk: &Desk, wish: Option<ActorWish>) -> Choosing {
+    let mut choosing = desk.choosing(wish);
+    if matches!(choosing.wish, Some(ActorWish::Existing(_))) {
+        choosing.revived = revived(desk);
+    }
+    choosing
 }
 
 #[derive(Serialize)]

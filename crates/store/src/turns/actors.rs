@@ -65,6 +65,8 @@ pub struct Choosing {
     pub connected: bool,
     /// 書かなければ、つないでいるときは新しい担当、いないときは担当なし
     pub wish: Option<ActorWish>,
+    /// 「活動の終わり」にした担当のうち、WMHが活動中と答えたもの。また選べる
+    pub revived: BTreeSet<String>,
 }
 
 /// 担当を付けられなかったわけ。何も変えていない
@@ -166,13 +168,19 @@ fn actor_id(text: &str) -> Option<ActorId> {
     Some(ActorId(id.number()))
 }
 
-/// ACZから「活動の終わり」にしたか、その結果を待っている担当。もう選べない
-fn retired(conn: &Connection) -> Result<BTreeSet<String>, TurnError> {
-    let sql = "SELECT input ->> '$.ref' FROM outbox WHERE product = 'wmh' AND command = ?1
+/// ACZから「活動の終わり」にしたか、その結果を待っている担当。もう選べない。
+///
+/// `revived` は、WMHが活動中と答えた担当。終わりにした後で、WMHで戻したものは、除かない。
+/// 送っている途中のものは、WMHがまだ活動中と答えるので、除く
+fn retired(conn: &Connection, revived: &BTreeSet<String>) -> Result<BTreeSet<String>, TurnError> {
+    let sql = "SELECT input ->> '$.ref', state FROM outbox WHERE product = 'wmh' AND command = ?1
                AND state IN ('pending', 'done') AND input ->> '$.ref' NOTNULL";
-    Ok(rows(conn, sql, [RETIRE], |row| row.get(0))?
+    let all: Vec<(String, String)> =
+        rows(conn, sql, [RETIRE], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let still = all
         .into_iter()
-        .collect())
+        .filter(|(actor, state)| state == "pending" || !revived.contains(actor));
+    Ok(still.map(|(actor, _)| actor).collect())
 }
 
 /// ACZが登録した担当の、付けた名前など
@@ -443,7 +451,7 @@ pub(super) fn choose(
         ActorWish::Without => (ActorChoice::Without, None),
         ActorWish::Existing(actor) => {
             let of = actor_id(actor).ok_or(unknown)?;
-            if by == Chooser::User && retired(tx.conn())?.contains(actor) {
+            if by == Chooser::User && retired(tx.conn(), &choosing.revived)?.contains(actor) {
                 return Err(ActorRefusal::Retired.into());
             }
             (ActorChoice::Existing(of), Some(of))
@@ -769,9 +777,19 @@ impl Reader {
 
     /// 今は使われていない担当。最後に使ったものが先
     pub fn free_actors(&self) -> Result<Vec<ActorRow>, TurnError> {
+        self.free_actors_with(&BTreeSet::new())
+    }
+
+    /// 「活動の終わり」にした担当、その結果を待っている担当
+    pub fn ended_actors(&self) -> Result<BTreeSet<String>, TurnError> {
+        retired(&self.conn, &BTreeSet::new())
+    }
+
+    /// [`Self::free_actors`] に、WMHで活動中に戻した担当を足す
+    pub fn free_actors_with(&self, revived: &BTreeSet<String>) -> Result<Vec<ActorRow>, TurnError> {
         let known = known(&self.conn)?;
         let mut added = added(&self.conn)?;
-        let retired = retired(&self.conn)?;
+        let retired = retired(&self.conn, revived)?;
         let used: BTreeSet<&str> = known
             .iter()
             .filter(|one| one.used)
