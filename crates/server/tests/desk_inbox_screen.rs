@@ -122,7 +122,6 @@ fn the_turns_of_wmh_and_kbp_are_read_and_decided_on_the_screen() {
     let mut house = house(&wmh(1), &kbp());
     let (_live, mut edge) = open(&mut house, web);
     edge.see("あなたの番 4");
-    edge.see("代理の記録の確認は、まだこの画面でできない");
     assert!(!edge.shown().contains("決めることはありません"));
 
     edge.press("架空の問い");

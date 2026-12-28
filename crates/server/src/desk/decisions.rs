@@ -242,6 +242,10 @@ impl Calls {
 impl Errand for Calls {
     type One = ToDecide;
 
+    fn troubled(&self) {
+        self.talks.changes.tell(Change::Decisions);
+    }
+
     fn waiting(&self) -> Vec<(Ulid, ToDecide)> {
         let all = self.reader.to_decide(self.product.name());
         let all = all.unwrap_or_default().into_iter();
