@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { refName, sectionName, size, sorted } from "./given.ts";
+import { outsideRef, refName, sectionName, size, sorted } from "./given.ts";
 import type { Given } from "./types.ts";
 
 const HERE = "01AAAAAAAAAAAAAAAAAAAAAAAA";
@@ -39,4 +39,13 @@ test("分からない量を、0にしない", () => {
   assert.equal(size(null), "取得できない");
   assert.equal(size(0), "0 B");
   assert.equal(size(2150), "2.1 KB");
+});
+
+test("WMHとKBPの参照は、中身を開ける。節の指定は除く。これから作るものと、ほかの参照は開けない", () => {
+  const id = "0123456789ABCDEFGHJKMNPQRS";
+  assert.equal(outsideRef(`wmh:task/${id}`), `wmh:task/${id}`);
+  assert.equal(outsideRef(`kbp:knowledge/${id}@2#sec=a`), `kbp:knowledge/${id}@2`);
+  assert.equal(outsideRef(`架空の設計（wmh:doc/${id}）を見る`), `wmh:doc/${id}`);
+  assert.equal(outsideRef(`wmh:task/${id}X`), null);
+  for (const other of ["wmh:task", "acz:thread/x#turn=1", "git:r@c:a", "架空の参照", null]) assert.equal(outsideRef(other), null);
 });

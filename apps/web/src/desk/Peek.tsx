@@ -9,6 +9,18 @@ import { type Item, Shown } from "./Shown.tsx";
 /** 参照の種類ごとの作り。ないものは、項目を並べる */
 const kindOf = (ref: string) => (/^kbp:proposal\//.test(ref) ? "proposal" : /^wmh:question\//.test(ref) ? "question" : "other");
 
+/** 参照の横に置く。WMHとKBPの対象なら、押すと小さな窓で中身を見る */
+export function PeekButton({ of }: { of: string | null }) {
+  const [shown, setShown] = useState(false);
+  if (!of) return null;
+  return (
+    <>
+      <button className="link" aria-label={`${of} の中身を見る`} onClick={() => setShown(true)}>中身</button>
+      {shown && <Peek of={of} onClose={() => setShown(false)} />}
+    </>
+  );
+}
+
 export function Peek({ of, onClose }: { of: string; onClose: () => void }) {
   const [read, setRead] = useState<Partial<Opened<Item>> & { failed?: string }>({});
   useEffect(() => {

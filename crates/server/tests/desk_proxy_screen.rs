@@ -72,6 +72,8 @@ fn answered(web: PathBuf) -> (House, Live, Edge) {
         // ACZにない番
         format!("history {Q}"): history("2030-01-01T10:00:00.000Z", &source.replace("turn=1", "turn=7")),
         format!("show {T}@1"): item(T, "架空の作業", json!({ "purpose": "日付を得る" })),
+        // 会話の欄の参照には、版がない
+        format!("show {T}"): item(T, "架空の作業", json!({ "purpose": "日付を得る" })),
         format!("show {LEAD}"): item(LEAD, "実装担当", json!({})),
         "review": { "data": { "items": [] }, "warnings": [{ "code": "not_restored",
             "message": "作業は、受入の前に戻さなかった", "ref": T, "next": "task reopen" }] },
@@ -156,6 +158,18 @@ fn a_record_made_in_my_name_is_read_and_confirmed_or_cancelled() {
     );
     edge.press("会話を開く");
     edge.see("分かりました");
+    // 会話の欄の参照から、対象を読むだけで開く
+    edge.width(1400);
+    edge.press("参照先を足す");
+    edge.fill("参照先の文", &format!("作業の記録 {T}"));
+    edge.press("保存");
+    edge.press(&format!("{T} の中身を見る"));
+    edge.see("日付を得る");
+    edge.wait(
+        "!document.querySelector('dialog .judge') && !document.querySelector('dialog textarea')",
+    );
+    edge.press("閉じる");
+    edge.wait("!document.querySelector('dialog')");
 
     // 発端を決められない記録
     edge.press("あなたの番");

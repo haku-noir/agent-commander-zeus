@@ -3,9 +3,6 @@ import type { Decision } from "./inbox.ts";
 
 export const missingFor = (decided: Decision[], product: string) => decided.filter((one) => one.state === "missing" && one.product === product);
 
-/** 開いて、今の様子を見られる参照。これから作る操作の対象は、番号がない */
-export const openable = (ref: string) => /^(wmh|kbp):[a-z]+\/[0-9A-Z]{26}(@\d+)?$/.test(ref);
-
 const NAMES: Record<string, string> = {
   choice: "選んだ番号", text: "文", reason: "わけ", note: "ひとこと", condition: "条件", scope: "当てはまる範囲", report: "受け入れる報告",
 };

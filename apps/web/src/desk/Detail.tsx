@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ask } from "./api.ts";
 import { type Line, size, sorted } from "./given.ts";
 import { useView } from "./live.ts";
+import { PeekButton } from "./Peek.tsx";
 import { TurnOps } from "./TurnOps.tsx";
 import type { Talk, Turn, TurnDetail } from "./types.ts";
 import { nameOf, providerName, time } from "./words.ts";
@@ -74,7 +75,7 @@ function Lines({ title, all }: { title: string; all: Line[] }) {
             <tr key={n}>
               <td>{line.section}</td>
               <td>
-                {line.what}{line.why && `（${line.why}）`}
+                {line.what}{line.why && `（${line.why}）`}<PeekButton of={line.open} />
                 {line.text && <details><summary>文を見る</summary><pre>{line.text}</pre></details>}
               </td>
               <td className="n">{line.count > 1 ? `${line.count}件` : size(line.bytes)}</td>

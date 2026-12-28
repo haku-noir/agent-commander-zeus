@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Decision } from "./inbox.ts";
-import { cannotResend, missingFor, openable, sentLines } from "./missing.ts";
+import { cannotResend, missingFor, sentLines } from "./missing.ts";
 
 const one = (part: Partial<Decision>): Decision => ({ op: "1", product: "wmh", what: "task.return", ref: "wmh:task/A", state: "missing", code: "lost", message: null, trouble: null, at: "", ...part });
 
@@ -17,9 +17,6 @@ test("送り直せるのは、下したときと同じ版だけ", () => {
   assert.match(cannotResend(3, null)!, /見つからない/);
   // 更新番号を渡さない判断（代理の記録の確認）
   assert.equal(cannotResend(null, { rev: 9 }), null);
-  assert.equal(openable("wmh:task/0123456789ABCDEFGHJKMNPQRS"), true);
-  assert.equal(openable("kbp:proposal/0123456789ABCDEFGHJKMNPQRS@2"), true);
-  assert.equal(openable("wmh:task"), false);
 });
 
 test("送り直す前に、送る中身を言葉で出す", () => {
