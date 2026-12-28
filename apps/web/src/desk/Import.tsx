@@ -5,6 +5,7 @@ import { ask, change } from "./api.ts";
 import { type Judged, type Known, type Looked, type Row, type Setting, UNSET, differs, judge, readList, settings } from "./importing.ts";
 import { reread, useView } from "./live.ts";
 import { Confirm } from "./opsParts.tsx";
+import { visible } from "./permit.ts";
 import type { Done, Place } from "./types.ts";
 import { audienceWords, policyWords } from "./words.ts";
 
@@ -16,7 +17,7 @@ const sent = (one: Judged) => one.row.audience !== undefined || one.row.push_pol
 const same = (a: Setting, b: Setting) =>
   settings({ line: 0, path: "", ...pick(a) }) === settings({ line: 0, path: "", ...pick(b) });
 const pick = (of: Setting) => ({ audience: of.audience ?? undefined, push_policy: of.push_policy ?? undefined, push_refs: of.push_refs ?? undefined });
-const label = (one: Judged) => `${one.row.line}件目　${one.row.name ?? one.found?.name ?? one.row.path}`;
+const label = (one: Judged) => `${one.row.line}件目　${visible(one.row.name ?? one.found?.name ?? one.row.path)}`;
 
 /** 1件ずつ登録して、設定を合わせる。断られたら、そこで止める */
 async function apply(rows: Judged[], generation: string): Promise<Result> {

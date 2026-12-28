@@ -14,7 +14,7 @@ import { Continued } from "./TalkOps.tsx";
 import { TurnView } from "./Turn.tsx";
 import { takeWanted } from "./Yours.tsx";
 import type { Talk } from "./types.ts";
-import { cliWords, nameOf, providerName } from "./words.ts";
+import { cliWords, nameOf, providerName, shownName } from "./words.ts";
 
 export function TalkView({ id, onSide }: { id: string; onSide: () => void }) {
   const { talks, listed, turns, events, older, writing, places, profiles } = useView();
@@ -40,7 +40,7 @@ export function TalkView({ id, onSide }: { id: string; onSide: () => void }) {
       <header>
         <h1>{back}<span title={nameOf(talk)}>{nameOf(talk)}</span>{!talk.archived_at && <button onClick={() => setDialog({ to: "other" })}>プロバイダを替える</button>}<button className="only-narrow" onClick={onSide}>現在地</button></h1>
         <p className="muted">
-          {places.find((one) => one.id === talk.workspace)?.name ?? "作業場所は取得できない"} ・ {role?.name ?? "役割は取得できない"} ・ {providerName(talk.provider)}{model && `（${model}）`} ・ {cliWords(talk.link)}
+          {shownName(places.find((one) => one.id === talk.workspace)?.name, "作業場所は取得できない")} ・ {shownName(role?.name, "役割は取得できない")} ・ {providerName(talk.provider)}{model && `（${model}）`} ・ {cliWords(talk.link)}
           {talk.link?.kept && <button onClick={() => setDialog("close")}>CLIを閉じる…</button>}
         </p>
         <Settings talk={talk} />

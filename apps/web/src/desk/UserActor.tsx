@@ -5,13 +5,14 @@ import { change } from "./api.ts";
 import { useList } from "./opsParts.tsx";
 import { Pick, useAct } from "./parts.tsx";
 import type { Actor } from "./types.ts";
+import { shownName } from "./words.ts";
 
 export function UserActor({ now, linked, after }: { now: string | null; linked: boolean; after: () => Promise<unknown> }) {
   const { found, failed } = useList<{ people: Actor[] }>("/api/v1/products/wmh/people");
   const [picked, setPicked] = useState("");
   const { busy, act, said } = useAct();
   const people = found?.people ?? [];
-  const names = (ref: string) => people.find((one) => one.ref === ref)?.name ?? ref;
+  const names = (ref: string) => shownName(people.find((one) => one.ref === ref)?.name, ref);
   // 一人だけなら、その人を初めの値にする
   const chosen = picked || now || (people.length === 1 ? people[0].ref : "");
   const link = () => act(async () => {

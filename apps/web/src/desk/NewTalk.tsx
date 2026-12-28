@@ -4,8 +4,9 @@ import { useEffect, useState } from "react";
 import { ask, change } from "./api.ts";
 import { open, useView } from "./live.ts";
 import { Dialog, Pick, useAct } from "./parts.tsx";
+import { visible } from "./permit.ts";
 import type { Actor, Done, Talk } from "./types.ts";
-import { providerName } from "./words.ts";
+import { providerName, shownName } from "./words.ts";
 
 export interface Seat { actor: string; name: string }
 
@@ -19,12 +20,12 @@ export function ActorFields({ profile, seat, onSeat, without }: { profile: strin
     ask<typeof found>("GET", `/api/v1/actors${profile ? `?profile=${profile}` : ""}`).then(setFound, (error: Error) => setFailed(error.message));
   }, [profile]);
   const words = (one: string) =>
-    one === "new" ? "新しい担当" : one === "none" ? "担当なし" : (found.actors.find((actor) => actor.ref === one)?.name ?? "名前は取得できない");
+    one === "new" ? "新しい担当" : one === "none" ? "担当なし" : shownName(found.actors.find((actor) => actor.ref === one)?.name, "名前は取得できない");
   return (
     <>
       <label>担当</label>
       <Pick label="担当" value={seat.actor} from={["new", ...(without ? ["none"] : []), ...found.actors.map((one) => one.ref)]} words={words} onPick={(actor) => onSeat({ ...seat, actor })} />
-      {seat.actor === "new" && <><label>担当の名前</label><input aria-label="担当の名前" placeholder={found.name ?? ""} value={seat.name} onChange={(e) => onSeat({ ...seat, name: e.target.value })} /></>}
+      {seat.actor === "new" && <><label>担当の名前</label><input aria-label="担当の名前" placeholder={visible(found.name ?? "")} value={seat.name} onChange={(e) => onSeat({ ...seat, name: e.target.value })} /></>}
       {failed && <p className="said" role="status">担当の一覧を取得できない：{failed}</p>}
     </>
   );
@@ -66,9 +67,9 @@ function NewDialog({ onClose }: { onClose: () => void }) {
         {!workspace ? <p>先に「作業場所」で、フォルダを登録してください。</p> : (
           <div className="field">
             <label>作業場所</label>
-            <Pick label="作業場所" value={workspace} from={places.map((one) => one.id)} words={(id) => places.find((one) => one.id === id)!.name} onPick={(value) => setTo({ ...to, workspace: value })} />
+            <Pick label="作業場所" value={workspace} from={places.map((one) => one.id)} words={(id) => visible(places.find((one) => one.id === id)!.name)} onPick={(value) => setTo({ ...to, workspace: value })} />
             <label>役割</label>
-            <Pick label="役割" value={role?.id ?? ""} from={roles.map((one) => one.id)} words={(id) => roles.find((one) => one.id === id)!.name} onPick={(value) => setTo({ ...to, profile: value, provider: "" })} />
+            <Pick label="役割" value={role?.id ?? ""} from={roles.map((one) => one.id)} words={(id) => visible(roles.find((one) => one.id === id)!.name)} onPick={(value) => setTo({ ...to, profile: value, provider: "" })} />
             <label>プロバイダ</label>
             <Pick label="プロバイダ" value={provider} from={server?.providers ?? []} words={(name) => `${providerName(name)}${name === role?.run.provider ? "（役割の初めの値）" : ""}`} onPick={(value) => setTo({ ...to, provider: value })} />
             {text("title", "題", "書かなくてもよい")}
