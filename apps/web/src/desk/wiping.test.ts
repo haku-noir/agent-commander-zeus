@@ -87,7 +87,7 @@ test("acz_46 続きで、初めはあった製品が0件なら、そう出して
   for (const state of ["waiting", "changed", "refused", "unknown"]) {
     for (const shown of [3, null]) {
       const only = resumed([was(state, shown), 0], [was("done", 1, "acz"), 0]);
-      assert.ok(missed(only.look.products[0]!), `${state} ${shown}`);
+      assert.ok(missed(only.look.products[0]!, []), `${state} ${shown}`);
       assert.ok(!pressable(only), `${state} ${shown}`);
     }
   }
@@ -97,9 +97,16 @@ test("acz_46 続きで、初めはあった製品が0件なら、そう出して
   assert.ok(pressable(resumed([was("waiting"), 0], [was("waiting", 1, "acz"), 1])));
   assert.ok(pressable(resumed([was("waiting"), 2])));
   const rest = resumed([was("pending", 3, "kbp"), 0], [was("done", 1, "acz"), 0]);
-  assert.ok(!missed(rest.look.products[0]!) && pressable(rest));
+  assert.ok(!missed(rest.look.products[0]!, []) && pressable(rest));
   const empty = resumed([was("waiting"), 0], [was("waiting", 0, "kbp"), 0]);
-  assert.ok(!missed(empty.look.products[1]!) && pressable(empty));
+  assert.ok(!missed(empty.look.products[1]!, []) && pressable(empty));
+  // 添付は件数に入らない。文字列の入った添付があれば、ACZは見つかっていて、消すと選べる
+  const held = resumed([was("waiting", 2, "acz"), 0]);
+  const image = { id: "1", found: true, name: "plan.png", thread: null };
+  assert.ok(!missed(held.look.products[0]!, [image]));
+  assert.ok(ready({ ...held.look, attachments: [image] }, held.before, typed));
+  assert.ok(missed(held.look.products[0]!, [{ ...image, found: false }]));
+  assert.ok(!pressable(held));
   // 済んだ製品しか読めなければ、押せない
   assert.ok(!pressable(resumed([was("done", 1, "acz"), 2])));
   assert.equal(stateWords(side("waiting", { unsure: true }), null), "消えたか、文字列が違うか、分からないので、まだ消していません");

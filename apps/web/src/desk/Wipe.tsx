@@ -211,9 +211,9 @@ function Wipe({ of, onClose }: { of: string | null; onClose: () => void }) {
         <>
           {verdict(seen.look).map((one) => <p key={one}><strong>{one}</strong></p>)}
           {nothing(seen.look, before, picked) && <p>消すものがありません。</p>}
-          {seen.look.products.map((one) => <Found key={one.product} side={one} named={named} />)}
+          {seen.look.products.map((one) => <Found key={one.product} side={one} attachments={seen.look.attachments} named={named} />)}
           {/* 本当に消えているなら、続けずに閉じられる */}
-          {row && seen.look.products.some(missed) && (
+          {row && seen.look.products.some((one) => missed(one, seen.look.attachments)) && (
             <p>消えていると分かっているなら、この消去を一覧から閉じる。<button onClick={() => setClosing(true)}>一覧から閉じる…</button></p>
           )}
           {row && closing && <Closing erasure={row} onDone={list.reload} onClose={() => setClosing(false)} />}
@@ -265,7 +265,7 @@ function Wipe({ of, onClose }: { of: string | null; onClose: () => void }) {
 }
 
 /** 一つの製品で見つけた所。件数は、製品の中だけで出す */
-function Found({ side, named }: { side: Side; named: (id: string) => string }) {
+function Found({ side, attachments, named }: { side: Side; attachments: Extra[]; named: (id: string) => string }) {
   const was = side.before;
   return (
     <section className="op-part" aria-label={`${PRODUCTS[side.product]}で見つけた所`}>
@@ -276,7 +276,7 @@ function Found({ side, named }: { side: Side; named: (id: string) => string }) {
           {resumeNote(was) && `（${resumeNote(was)}）`}
         </p>
       )}
-      {missed(side) && <p className="bad">{missedWords(side)}この製品は、消さない。</p>}
+      {missed(side, attachments) && <p className="bad">{missedWords(side)}この製品は、消さない。</p>}
       <Lines all={(side.found ?? []).map((one) => `${placeWords(one.ref, named)}・${fieldWords(one.field)} ${one.count}件`)} />
       {!!side.remaining?.length && <><p>残っている所</p><Lines all={side.remaining.map(visible)} /></>}
       <Lines all={warned(side.warnings ?? [], named)} />

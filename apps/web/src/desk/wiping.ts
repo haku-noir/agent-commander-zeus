@@ -105,9 +105,11 @@ export interface Typed {
 }
 
 /** 続きで、初めはあった（か見られなかった）のに、この文字列では見つからない製品。消えたのか、文字列が違うのかは分からないので、送る相手に数えない。
- *  片付けの残っている製品（`pending`）は、相手が同じ文字列かを確かめるので、数える */
-export const missed = ({ state, count, before }: Side) =>
-  state === "read" && !count && !!before && before.shown !== 0 && before.state !== "done" && before.state !== "pending";
+ *  片付けの残っている製品（`pending`）は、相手が同じ文字列かを確かめるので、数える。
+ *  添付は件数に入らないので、文字列の入っている添付があれば、ACZは見つかっている */
+export const missed = ({ product, state, count, before }: Side, attachments: Extra[]) =>
+  state === "read" && !count && !!before && before.shown !== 0 && before.state !== "done" && before.state !== "pending"
+  && !(product === "acz" && attachments.some((one) => one.found));
 
 export function missedWords(side: Side): string {
   const shown = side.before!.shown;
@@ -117,7 +119,7 @@ export function missedWords(side: Side): string {
 
 /** 続きで、消せる製品があるか。添付は、ACZの分 */
 export const sendable = (look: Looked, before: ErasingSide[], picked: string[]) =>
-  look.products.some((one) => one.state === "read" && left(one.product, before) && !missed(one)) || (picked.length > 0 && left("acz", before));
+  look.products.some((one) => one.state === "read" && left(one.product, before) && !missed(one, look.attachments)) || (picked.length > 0 && left("acz", before));
 
 export function ready(look: Looked, before: ErasingSide[] | undefined, typed: Typed): boolean {
   return !nothing(look, before, typed.picked ?? [])
