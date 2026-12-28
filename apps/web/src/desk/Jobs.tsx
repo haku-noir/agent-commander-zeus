@@ -1,11 +1,11 @@
 // 「仕事」のページ。WMHの目標、問い、作業を読み、任せているものを見る。
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { MarkdownBody, MarkdownView } from "../MarkdownView.tsx";
 import { ask } from "./api.ts";
 import { marks } from "./inbox.ts";
 import {
-  type Grant, KIND_NAMES, type Kind, type Listed, type Name, type Names, type Page, asked, byActor, canWords, kindOf, listPath, oneAtATime, proxyWords, readPages, reviewWords, stateChoices, stateWords, titleOf,
+  type Answered, type Grant, KIND_NAMES, type Kind, type Listed, type Name, type Names, type Page, asked, byActor, canWords, kindOf, listPath, nameNow, oneAtATime, proxyWords, readPages, reviewWords, stateChoices, stateWords,
 } from "./jobs.ts";
 import { useView } from "./live.ts";
 import { useList } from "./opsParts.tsx";
@@ -37,17 +37,17 @@ function useNames(refs: (string | null | undefined)[]) {
   const { outside } = useView();
   const chunks = asked(refs);
   const key = JSON.stringify(chunks);
-  const [read, setRead] = useState<{ names?: Map<string, Name> | null }>({});
+  const [read, setRead] = useState<Answered | null>(null);
   useEffect(() => {
     let gone = false;
-    const all = chunks.map((some) => ask<Names>("GET", `/api/v1/outside/names?ref=${some.map(encodeURIComponent).join(",")}`));
-    Promise.all(all).then(
-      (found) => gone || setRead({ names: found.every((one) => one.state === "read" && one.items) ? new Map(found.flatMap((one) => one.items!.map((item) => [item.ref, item] as const))) : null }),
-      () => gone || setRead({ names: null }),
+    const answer = (names: Map<string, Name> | null) => void (gone || setRead({ key, names }));
+    Promise.all(chunks.map((some) => ask<Names>("GET", `/api/v1/outside/names?ref=${some.map(encodeURIComponent).join(",")}`))).then(
+      (found) => answer(found.every((one) => one.state === "read" && one.items) ? new Map(found.flatMap((one) => one.items!.map((item) => [item.ref, item] as const))) : null),
+      () => answer(null),
     );
     return () => void (gone = true);
   }, [key, outside]);
-  return (ref: string) => (read.names === undefined && chunks.some((some) => some.includes(ref)) ? `${KIND_NAMES[kindOf(ref)] ?? "記録"}（読んでいる）` : visible(titleOf(ref, read.names ?? null)));
+  return (ref: string) => visible(nameNow(ref, read, key));
 }
 
 type Named = ReturnType<typeof useNames>;
@@ -350,11 +350,23 @@ export function Jobs() {
   const { server } = useView();
   const [where, setWhere] = useState(kept);
   const set = (part: Partial<Where>) => setWhere((last) => (kept = { ...last, ...part }));
+  const picked = where.open.at(-1);
+  const detail = useRef<HTMLElement>(null);
+  /** 一覧を読んでいた位置。狭い画面で詳細から戻ったときに、ここに戻す */
+  const listAt = useRef(0);
+  useLayoutEffect(() => {
+    const main = document.querySelector("main")!;
+    if (detail.current) detail.current.scrollTop = 0;
+    // 広い画面では、詳細は画面に留まるので、一覧は動かさない
+    if (matchMedia("(max-width: 899px)").matches) main.scrollTop = picked ? 0 : listAt.current;
+  }, [picked]);
   if (!server) return <p className="empty">読んでいます。</p>;
   if (!server.connected.wmh) return <p className="empty">WMHをつないでいません。「設定」からつなぐと、ここで仕事を見られます。</p>;
-  const picked = where.open.at(-1);
   /** 一覧から選ぶと、たどり直しになる */
-  const choose = (ref: string) => set({ open: [ref] });
+  const choose = (ref: string) => {
+    if (!picked) listAt.current = document.querySelector("main")!.scrollTop;
+    set({ open: [ref] });
+  };
   const follow = (ref: string) => set({ open: [...where.open, ref] });
   return (
     <div className={picked ? "jobs picked" : "jobs"}>
@@ -377,7 +389,7 @@ export function Jobs() {
         )}
       </section>
       {picked && (
-        <section className="jobs-detail" aria-label="詳細">
+        <section className="jobs-detail" aria-label="詳細" ref={detail}>
           <p><button onClick={() => set({ open: where.open.slice(0, -1) })}>{where.open.length > 1 ? "一つ前へ" : "一覧へ戻る"}</button></p>
           <Opening key={picked} refer={picked} show={follow} filter={() => set({ tab: "task", goal: picked, state: "all", open: [] })} />
         </section>

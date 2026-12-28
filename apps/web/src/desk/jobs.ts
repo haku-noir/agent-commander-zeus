@@ -124,6 +124,15 @@ export function titleOf(ref: string, names: Map<string, Name> | null): string {
   return found.title ?? `${kind}（題がない）`;
 }
 
+/** 尋ねた参照（`key`）と、その返事。取得できなければ `names` は `null` */
+export interface Answered { key: string; names: Map<string, Name> | null }
+
+/** 今の題。今の参照の返事を待つ間は、前の返事にないものを「読んでいる」とする。待ち終える前に、取得できないと書かない */
+export function nameNow(ref: string, read: Answered | null, key: string): string {
+  if (!read?.names?.has(ref) && read?.key !== key) return `${KIND_NAMES[kindOf(ref)] ?? "記録"}（読んでいる）`;
+  return titleOf(ref, read.names);
+}
+
 const REVIEW: Record<string, string> = {
   dependency_cancelled: "先に終える作業が中止された", dependency_corrected: "先に終えた作業の受入が訂正された",
   integration_plan_changed: "取り込み先が変わった", question_withdrawn: "問いが取り下げられた", child_reopened: "子の作業がやり直しになった",

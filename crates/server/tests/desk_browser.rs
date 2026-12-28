@@ -2031,7 +2031,11 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
         "may_delegate": false, "effective": true, "at": AT, "proxy": null, "on_behalf_of": null });
     let mut wmh = json!({
         "list task": paged(json!([item(TASK, "架空の作業を読む", "in_review", json!({}))]), 1, json!("page-2")),
-        "list task --after page-2": paged(json!([item(NEXT, "架空の次の作業", "ready", json!({}))]), 0, Value::Null),
+        "list task --after page-2": paged(json!((0..40).map(|number| {
+            let mut one = item(NEXT, &format!("架空の次の作業{number:02}"), "ready", json!({}));
+            one["ref"] = json!(format!("wmh:task/{:026}", 100 + number));
+            one
+        }).collect::<Vec<_>>()), 0, Value::Null),
         "list goal": paged(json!([item(GOAL, "架空の目標", "active", json!({}))]), 0, Value::Null),
         "list question": paged(json!([]), 0, Value::Null),
         format!("show {TASK}"): shows(task),
@@ -2040,6 +2044,7 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
         "resolve": outside::data(json!({ "items": [named(GOAL, "架空の目標"), named(LEAD, "架空のリード"), named(TASK, "架空の作業を読む")] })),
         "grant list": outside::data(json!({ "grants": [grant] })),
     });
+    wmh["resolve"]["wait_ms"] = json!(2000);
     let mut house = outside::house(&wmh, &json!({}));
     house.web = Some(web);
     house.sql("DELETE FROM settings WHERE key = 'automation_actor'");
@@ -2052,6 +2057,9 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     edge.press("もっと読む");
     edge.see("架空の次の作業");
     edge.press("架空の作業を読む");
+    edge.see("結果を受け入れる、差し戻す。");
+    let unnamed = "document.body.innerText.includes('名前を取得できない')";
+    assert_eq!(edge.eval(unnamed), json!(false), "{}", edge.shown());
     for words in [
         "架空の条件が満ちる",
         "受入を待っている報告：架空の報告（成功）",
@@ -2066,14 +2074,35 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
         edge.see(words);
     }
     edge.wait("!document.querySelector('.jobs img, .jobs b b')");
+    edge.wait("[...document.querySelectorAll('.given li > b')].some(one => one.innerText === '架空のリード')");
+    // 一覧の下の方から開いても、詳細は画面の中に出る
+    let inside = "(() => { const at = document.querySelector('.jobs-detail h2')?.getBoundingClientRect(); return !!at && at.top >= 0 && at.bottom <= innerHeight })()";
+    edge.press("一覧へ戻る");
+    edge.see("架空の次の作業39");
+    edge.eval("document.querySelector('main').scrollTop = 100000");
+    edge.press("架空の作業を読む");
+    edge.see("架空の条件が満ちる");
+    edge.wait(inside);
+    // 狭い画面では、頭から出し、戻ると一覧の元の位置
+    edge.press("一覧へ戻る");
+    edge.width(390);
+    edge.eval("document.querySelector('main').scrollTop = 300");
+    edge.press("架空の作業を読む");
+    edge.see("架空の条件が満ちる");
+    edge.wait(inside);
+    edge.press("一覧へ戻る");
+    edge.wait("document.querySelector('main').scrollTop === 300");
+    edge.width(1280);
+    edge.press("架空の作業を読む");
     edge.press("架空の目標");
     edge.see("架空の達成の条件");
     edge.see("まだ評価していない");
     edge.press("一つ前へ");
     edge.see("架空の条件が満ちる");
     edge.press("任せたもの");
-    edge.see("架空のリード");
     edge.see("結果を受け入れる、差し戻す。");
+    assert_eq!(edge.eval(unnamed), json!(false), "{}", edge.shown());
+    edge.wait("[...document.querySelectorAll('.jobs h3')].some(one => one.innerText === '架空のリード')");
     edge.press("問い");
     edge.see("当てはまる問いはありません。");
 

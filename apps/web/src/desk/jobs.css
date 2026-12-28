@@ -13,6 +13,8 @@
 .given li p { margin: 2px 0; }
 @media (min-width: 900px) {
   .jobs.picked { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  /* 一覧の下の方から選んでも、詳細が画面の中にあるように */
+  .jobs.picked > .jobs-detail { position: sticky; top: 0; align-self: start; max-height: calc(100vh - 4rem); overflow: auto; }
 }
 @media (max-width: 899px) {
   .jobs.picked > .jobs-list { display: none; }

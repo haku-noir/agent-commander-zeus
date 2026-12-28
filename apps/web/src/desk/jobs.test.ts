@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { type Page, type Row, asked, byActor, canWords, listPath, oneAtATime, readPages, stateWords, titleOf } from "./jobs.ts";
+import { type Page, type Row, asked, byActor, canWords, listPath, nameNow, oneAtATime, readPages, stateWords, titleOf } from "./jobs.ts";
 
 const row = (ref: string): Row => ({ ref, title: ref, state: "ready", updated_at: "2030-04-01T09:00:00.000Z" });
 const page = (refs: string[], next: string | null): Page => ({ state: "read", why: null, page: { items: refs.map(row), limited: next ? 1 : 0, next } });
@@ -68,6 +68,17 @@ test("題は、取得できない、ない、題がないを分ける", () => {
   assert.equal(of("ok", "題"), "題");
   assert.equal(stateWords(ref, "in_review"), "受入待ち");
   assert.equal(stateWords(ref, "new_state"), "new_state");
+});
+
+test("名前の返事を待つ間は、取得できないと書かない", () => {
+  const ref = "wmh:actor/1";
+  const known = new Map([[ref, { ref, status: "ok", title: "リード", state: null }]]);
+  assert.equal(nameNow(ref, null, "k1"), "担当（読んでいる）");
+  // 前の返事（まだ尋ねる参照がなかったときの、空の返事）は、今の返事ではない
+  assert.equal(nameNow(ref, { key: "k0", names: new Map() }, "k1"), "担当（読んでいる）");
+  assert.equal(nameNow(ref, { key: "k0", names: null }, "k1"), "担当（読んでいる）");
+  assert.equal(nameNow(ref, { key: "k0", names: known }, "k1"), "リード");
+  assert.equal(nameNow(ref, { key: "k1", names: null }, "k1"), "担当（名前を取得できない）");
 });
 
 test("名前は、重ねずに、分けて尋ねる", () => {
