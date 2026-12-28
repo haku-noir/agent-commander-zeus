@@ -4,7 +4,7 @@
 //! 書く。`<操作> <参照>`、`<操作> <参照> <読む相手>` と書けば、その参照と相手のときだけの答えになる。`<操作> --after <位置>` なら、
 //! その位置から読むときだけの答え。`<操作> --dry-run` なら、見るだけのときの答え。
 //!
-//! 書いていない `version`、`actor add`、`changes`、`links` は、約束どおりに
+//! 書いていない `version`、`actor add`、`backup create`、`changes`、`links` は、約束どおりに
 //! 答える。後の二つは、何もないと答える。
 //!
 //! `--limit` が約束の上限（`wmh` は200、`kbp` は50）を超えるか、`history` に版の付いた参照を渡せば、台本に関わらず断る。
@@ -222,6 +222,12 @@ fn usual(name: &str, operation: &str, argv: &[String]) -> Value {
         "actor add" => {
             let at = argv.iter().position(|word| word == "--op").unwrap();
             json!({ "items": [{ "ref": format!("wmh:actor/{}", argv[at + 1]), "state": "active", "made": true }] })
+        }
+        // 同じ操作IDなら、同じ控え
+        "backup create" => {
+            let at = argv.iter().position(|word| word == "--op").unwrap();
+            json!({ "backup": { "id": argv[at + 1], "at": "2030-04-01T10:40:00.000Z", "by": null, "place": "backups/x",
+                "schema": 1, "position": "01QAP30VM0WSGZ9J9NX2JTGCT9:1", "objects": 1 } })
         }
         "changes" => json!({ "position": "試験:1", "items": [] }),
         "links" => match argv.iter().any(|word| word.starts_with("acz:thread/")) && name == "kbp" {

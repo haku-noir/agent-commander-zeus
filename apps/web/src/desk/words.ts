@@ -52,7 +52,7 @@ export const noticeWords = closed({
   task_unchecked: "WMHのTaskを確かめ直せない", ruling_without_talk: "WMHかKBPで決まったことを届ける会話がない", awaited_hidden: "待っている答えは、会話に届かない", decision_not_made: "下した判断が、行われなかった", erased_unchecked: "消した会話を元にした記録を、調べられなかった", erased_files_left: "消した会話の一時ファイルが、まだ残っている", erasure_unfinished: "文字列を、まだ消し終えていない製品がある", decisions_lost: "送った判断が、相手の記録から消えた", actor_lost: "会話の担当が、WMHから消えた", ruling_hidden: "WMHかKBPで決まったことがあるが、会話には届けられない", ruling_vanished: "会話に届けた判断が、記録に残っていない", awaited_lost: "会話が待っていたものが、なくなっている", outside_lost: "前に開けた資料や知識が、失われた可能性がある",
   restored_unread: "控えから戻した後の確かめが終わるまで、会話を止めている", restored_unsure: "控えから戻した後に、確かめ直せないものがあるので、この会話を止めている", values_unconfirmed: "控えから戻した後に、確かめ直せない値がある", values_late: "公開範囲の変化を、送る前に確かめ直せなかった",
   source_redacted: "渡したものが、WMHかKBPで消された", source_lost: "渡したものの実体が失われた",
-  backup_failed: "今日の控えを作れなかった", backup_unusable: "使えない控えがある（自動では消さない）", backup_broken: "壊れて移したDBが残っている（自動では消さない）",
+  backup_failed: "今日の控えを作れなかった", backup_partial: "WMHかKBPの、今日の控えを取れなかった", backup_unusable: "使えない控えがある（自動では消さない）", backup_broken: "壊れて移したDBが残っている（自動では消さない）",
 }, "お知らせ（この画面が知らない種類）");
 
 /** 知らせの見出し。送れないと分かって止めたときは、「確かめられない」と言わない。 */
@@ -69,6 +69,13 @@ export const readable = (text: string) =>
 
 const NOT_RESUMED = closed({ no_time: "戻る時刻が分からない", in_a_row: "続けて上限に当たった", unknown: "利用枠を読めない" }, "わけは分からない");
 const PRODUCT = closed({ wmh: "WMH", kbp: "KBP" }, "つないだ製品");
+/** 製品の名前。知らないものも、記号のまま出さない。 */
+export const productName = (name: unknown) => PRODUCT(typeof name === "string" ? name : null);
+/** 組に欠けている控えのわけ。 */
+export const lackWords = closed({
+  unavailable: "届かない", version: "版が合わない", unknown: "返事がなく、取れたか分からない", no_data: "データが、まだない", busy: "ほかの操作が使っている",
+  refused: "断られた", no_actor: "自動処理の担当が、まだない", stopped: "取る前に止まった",
+}, "返事を読めない");
 const BACKUP_FAILED = closed({
   no_space: "空きが足りない", cannot_read: "読めない", cannot_write: "書けない", damaged: "壊れている", busy: "ほかの操作がデータを使っている",
 }, "中で誤りが起きた");
@@ -131,6 +138,10 @@ export function noticeText(kind: string, body: unknown): string | null {
       return `${turn}の後、代わりのプロバイダには送れないか、送ってよいか確かめ直せない内容があるので、替えなかった。`;
     case "limit_not_resumed":
       return `${turn}の後、自動では続けない。わけ：${NOT_RESUMED(text("why"))}。`;
+    case "backup_partial": {
+      const all = Array.isArray(of.products) ? of.products : [];
+      return `${all.map((one) => `${productName(one?.product)}：${lackWords(one?.why)}${typeof one?.said === "string" ? `（${one.said}）` : ""}`).join("。")}。ACZの控えは作れている。1時間ごとに、足りない分だけを取り直す。`;
+    }
     case "backup_failed":
       return `わけ：${BACKUP_FAILED(text("why"))}。`;
     case "restored_unread":

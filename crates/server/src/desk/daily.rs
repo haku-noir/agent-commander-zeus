@@ -1,6 +1,7 @@
 //! 日ごとの控えと、その後の掃除（11章「控え、復元、書き出し」）。
 //!
-//! **その日の最初のTurnの前にすることは、[`Daily::before_turn`] だけ。** 3製品の組も、ここを広げる。
+//! **その日の最初のTurnの前にすることは、[`Daily::before_turn`] だけ。** WMHとKBPの分は、ACZの分を写し終えてから取り、組に
+//! 足す（[`sets`]）。どれもTurnを待たせない。欠けた分は、時が替わった後の準備で、足りない製品だけを取り直す。
 //! DBの鍵の中で行うのは、今日の分があるかを見て、写し始める時点を決めるまで。写すのも掃除も、別のスレッドで行う。
 //! 鍵の中で決めるので、二つの会話が同時に始めても、控えは一つ。
 //!
@@ -11,10 +12,12 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use acz_cli::peers::{Peers, Product};
+use acz_cli::sets::{self, Lack};
 use acz_runner::Runner;
 use acz_store::{
-    Backup, BackupAsked, BackupInfo, BackupReason, Backups, DataRoot, Day, Notice, StoreError,
-    TurnError, Ulid, Writer, backups, broken_dbs,
+    Backup, BackupAsked, BackupInfo, BackupReason, Backups, DataRoot, Day, Listed, Notice, Reader,
+    SetMember, StoreError, TurnError, Ulid, Writer, backups, broken_dbs,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -30,6 +33,8 @@ pub type DayOf = Arc<dyn Fn(&str) -> Day + Send + Sync>;
 const FAILED: &str = "backup_failed";
 const UNUSABLE: &str = "backup_unusable";
 const BROKEN: &str = "backup_broken";
+/// WMHかKBPの分が欠けた
+const PARTIAL: &str = "backup_partial";
 
 #[cfg(test)]
 mod tests;
@@ -44,6 +49,10 @@ struct Inner {
     runner: OnceLock<Users>,
     state: Mutex<State>,
     idle: Condvar,
+    /// WMHとKBP。つなげなければ、ACZの分だけを取る
+    others: OnceLock<Others>,
+    /// 組の記録を書き直すのは、一つずつ
+    joining: Mutex<()>,
     /// 「今すぐ取る」は、一つずつ。同じ操作IDの送り直しが、写している間に二つ目を作らないように
     asking: Mutex<()>,
     #[cfg(test)]
@@ -65,10 +74,28 @@ struct State {
     /// 掃除が、ほかの操作と重なった。次の準備で行う
     tidy_due: bool,
     failed: Option<Failed>,
+    /// この日の組は、つないだ製品の分もそろっている
+    whole: Option<Day>,
+    /// この日の、この時（UTC）の間は、欠けた分をもう一度は取らない
+    lacked: Option<(Day, String)>,
     /// 掃除が中身まで読んで見つけた、使えない控え
     unusable: BTreeSet<Ulid>,
     /// まだ書いていない知らせ
     notices: Vec<Notice>,
+}
+
+/// 組にする、ほかの製品
+struct Others {
+    peers: Peers,
+    data: DataRoot,
+}
+
+impl Others {
+    fn linked(&self) -> Vec<Product> {
+        let connected = self.peers.connected();
+        let all = Product::ALL.into_iter();
+        all.filter(|one| connected.is_linked(one.name())).collect()
+    }
 }
 
 struct Failed {
@@ -89,6 +116,18 @@ pub struct Status {
     pub unusable: usize,
     /// 壊れて移したDBの数
     pub broken: usize,
+    /// つないだ製品の分
+    pub products: Vec<Other>,
+}
+
+/// 組にした、製品の控えの様子
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Other {
+    pub product: &'static str,
+    /// 組に入っている控えのうち、最後のものの時刻（UTC）
+    pub last: Option<String>,
+    /// 今日の組に欠けているわけ（[`Lack::why`]）。取る前に止まったなら `stopped`
+    pub failed: Option<String>,
 }
 
 /// 裏のスレッドが動いている印
@@ -111,10 +150,17 @@ impl Daily {
             runner: OnceLock::new(),
             state: Mutex::default(),
             idle: Condvar::new(),
+            others: OnceLock::new(),
+            joining: Mutex::default(),
             asking: Mutex::default(),
             #[cfg(test)]
             before_finish: Mutex::default(),
         }))
+    }
+
+    /// WMHとKBPの控えも、組にして取る
+    pub fn join_with(&self, peers: Peers, data: DataRoot) {
+        let _ = self.0.others.set(Others { peers, data });
     }
 
     pub fn attach(&self, runner: Users) {
@@ -135,15 +181,24 @@ impl Daily {
 
     fn look(&self, writer: &mut Writer, at: &str) -> Result<(), StoreError> {
         let today = (self.0.day_of)(at);
-        {
+        let linked = self
+            .0
+            .others
+            .get()
+            .is_some_and(|one| !one.linked().is_empty());
+        let join = {
             let state = self.state();
             let tried = state.failed.as_ref();
             let tried = tried.is_some_and(|one| one.day == today && one.hour == hour(at));
             let done = state.done == Some(today) && !(state.tidy_due && state.threads == 0);
-            if state.making || tried || done {
+            let lacked = state.lacked.as_ref();
+            let lacked = lacked.is_some_and(|(day, at_hour)| *day == today && at_hour == hour(at));
+            let join = linked && state.whole != Some(today) && !lacked;
+            if state.making || tried || done && !join {
                 return Ok(());
             }
-        }
+            join
+        };
         let backup = match writer.daily_due(|at| (self.0.day_of)(at))? {
             true => {
                 // 作り手は、ACZの自動処理の担当。つないでいなければ、なし
@@ -163,24 +218,26 @@ impl Daily {
             }
             false => None,
         };
-        self.spawn(today, at.to_owned(), backup, writer.backups())
+        self.spawn(today, at.to_owned(), backup, join, writer.backups())
     }
 
-    /// 写して、掃除する。`backup` がなければ、掃除だけ
+    /// 写して、組にして、掃除する。`backup` がなければ、写さない。`join` なら、今日の組に欠けた分を取る
     fn spawn(
         &self,
         today: Day,
         at: String,
         backup: Option<Backup>,
+        join: bool,
         sweep: Backups,
     ) -> Result<(), StoreError> {
-        let making = backup.is_some();
+        let made = backup.is_none();
+        let making = !made || join;
         {
             let mut state = self.state();
             state.threads += 1;
             state.making |= making;
             state.tidy_due = false;
-            if !making {
+            if made {
                 state.done = Some(today);
             }
         }
@@ -189,7 +246,7 @@ impl Daily {
         let run = move || {
             // 捨てる順：仕事（鍵を持つものも）が先、印が後
             let _running = running;
-            daily.work(today, &at, backup, sweep);
+            daily.work(today, &at, backup, join, &sweep);
             if let Some(runner) = daily.0.runner.get() {
                 runner.ask(|runner| runner.save(|writer| daily.write_notices(writer)));
             }
@@ -199,7 +256,7 @@ impl Daily {
         Ok(())
     }
 
-    fn work(&self, today: Day, at: &str, backup: Option<Backup>, sweep: Backups) {
+    fn work(&self, today: Day, at: &str, backup: Option<Backup>, join: bool, sweep: &Backups) {
         let done = catch_unwind(AssertUnwindSafe(|| {
             if let Some(backup) = backup {
                 if let Err(error) = self.finish(backup) {
@@ -207,11 +264,85 @@ impl Daily {
                 }
                 self.made(today);
             }
-            self.tidy(today, &sweep);
+            if join {
+                self.join_today(today, at, sweep);
+            }
+            self.tidy(today, sweep);
         }));
         if done.is_err() {
             self.fail_for(at, "internal");
         }
+    }
+
+    /// 今日の、いちばん新しい組に、欠けた製品の分を足す
+    fn join_today(&self, today: Day, at: &str, backups: &Backups) {
+        let listed = backups.list().unwrap_or_default();
+        if let Some(set) = self.latest(&listed, today) {
+            self.join_in(set.clone(), at, backups);
+        }
+    }
+
+    /// その日の、組にする控えのうち、いちばん新しいもの
+    fn latest<'a>(&self, listed: &'a [Listed], day: Day) -> Option<&'a BackupInfo> {
+        let all = listed.iter().filter_map(|one| one.info.as_ref().ok());
+        let mine = |one: &&BackupInfo| {
+            let kind = matches!(one.reason, BackupReason::Daily | BackupReason::Asked);
+            kind && (self.0.day_of)(&one.at) == day
+        };
+        all.filter(mine).max_by(|a, b| a.at.cmp(&b.at))
+    }
+
+    /// 組に、つないだ製品の分を足す。取り終えるまで返らない。欠けた製品を返し、利用者にも知らせる
+    pub fn join(&self, set: BackupInfo) -> (BackupInfo, Vec<Lack>) {
+        let runner = self.0.runner.get();
+        let backups =
+            runner.and_then(|runner| runner.ask(|one| one.save(|one| one.backups()).ok()));
+        match backups.flatten() {
+            Some(backups) => {
+                let at = set.at.clone();
+                self.join_in(set, &at, &backups)
+            }
+            None => (set, vec![]),
+        }
+    }
+
+    /// `at` は、今の時刻。欠けたら、この時の間は取り直さない
+    fn join_in(&self, set: BackupInfo, at: &str, backups: &Backups) -> (BackupInfo, Vec<Lack>) {
+        let Some(others) = self.0.others.get() else {
+            return (set, vec![]);
+        };
+        let _one = lock(&self.0.joining);
+        let by = |product: Product| {
+            let reader = Reader::open(&others.data).ok()?;
+            reader.acting_automation(product.name()).ok().flatten()
+        };
+        let linked = others.linked();
+        let joined = sets::join(&others.peers, backups, set.clone(), &linked, &by);
+        let day = (self.0.day_of)(&set.at);
+        let (set, lacks) = match joined {
+            Ok(joined) => joined,
+            // 消去の間か、書けない。次の時に、また取る
+            Err(error) => {
+                eprintln!("控えを組にできない: {}", error.sort());
+                (set, vec![])
+            }
+        };
+        let mut state = self.state();
+        match sets::lacking(&set, &linked).is_empty() {
+            true => (state.whole, state.lacked) = (Some(day), None),
+            false => state.lacked = Some((day, hour(at).to_owned())),
+        }
+        if !lacks.is_empty() {
+            let named = |one: &Lack| json!({ "product": one.product.name(), "why": one.why, "said": one.said });
+            state.notices.push(Notice {
+                kind: PARTIAL.into(),
+                thread: None,
+                body: json!({ "products": lacks.iter().map(named).collect::<Vec<_>>() }),
+                once: Some(format!("{PARTIAL}:{day}")),
+            });
+        }
+        drop(state);
+        (set, lacks)
     }
 
     fn finish(&self, backup: Backup) -> Result<BackupInfo, StoreError> {
@@ -305,15 +436,20 @@ impl Daily {
         let (at, asked, sweep) = settled(talks.ask(ask))?;
         let made = match asked {
             Ok(BackupAsked::New(backup)) => self.finish(*backup),
-            Ok(BackupAsked::Before(_)) => return Ok(()),
+            // 送り直し。前に欠けた分だけを取る
+            Ok(BackupAsked::Before(info)) => {
+                self.join(*info);
+                return Ok(());
+            }
             Err(error) => Err(error),
         };
         match made {
             Ok(info) => {
                 let today = (self.0.day_of)(&info.at);
                 self.made(today);
+                self.join(info);
                 // 掃除の失敗は、作れたことと分ける
-                if let Err(error) = self.spawn(today, at, None, sweep) {
+                if let Err(error) = self.spawn(today, at, None, false, sweep) {
                     eprintln!("控えを掃除できない: {}", error.sort());
                 }
                 Ok(())
@@ -348,7 +484,31 @@ impl Daily {
             failed: failed.map(|one| one.why),
             unusable: unusable.count(),
             broken,
+            products: self.others(&listed, today),
         })
+    }
+
+    fn others(&self, listed: &[Listed], today: Day) -> Vec<Other> {
+        let linked = self.0.others.get().map(Others::linked).unwrap_or_default();
+        let today = self.latest(listed, today);
+        let of = |product: Product| {
+            let sets = listed.iter().filter_map(|one| one.info.as_ref().ok());
+            let mine = move |one: &&SetMember| one.product == product.name();
+            let all = sets.flat_map(|one| &one.together).filter(mine);
+            let last = all
+                .filter_map(|one| Some(one.backup.as_ref()?.at.clone()))
+                .max();
+            let failed = today.and_then(|set| match set.together.iter().find(mine) {
+                Some(one) => one.missing.clone(),
+                None => Some("stopped".into()),
+            });
+            Other {
+                product: product.name(),
+                last,
+                failed,
+            }
+        };
+        linked.into_iter().map(of).collect()
     }
 
     /// 裏のスレッドが、全部終わるのを待つ

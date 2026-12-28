@@ -17,7 +17,7 @@ use crate::desk::Desk;
 use crate::desk::actors::Answer;
 use crate::desk::changes::Change;
 use crate::desk::http::{Body, Hub, Json, Refused, Screen, blocking};
-use crate::desk::peers::{Call, Failed, Peers, Product, Reply, Version};
+use crate::desk::peers::{AddActor, Call, Failed, Peers, Product, Reply, Version};
 use crate::desk::talks::settled;
 
 /// ACZ自身の、自動処理の担当の名前。

@@ -5,7 +5,7 @@ import { change } from "./api.ts";
 import { reread } from "./live.ts";
 import { Confirm, useList, useOp } from "./opsParts.tsx";
 import type { Server } from "./types.ts";
-import { time } from "./words.ts";
+import { lackWords, productName, time } from "./words.ts";
 
 const WHY: Record<string, string> = {
   not_listed: "渡す一覧にない", secret_name: "名前が鍵らしい", secret_value: "値に鍵か合言葉がある", ours: "ACZが決めて渡す", unreadable: "文字として読めない",
@@ -48,7 +48,10 @@ const FAILED: Record<string, string> = {
   no_space: "空きがない", cannot_read: "読めない", cannot_write: "書けない", damaged: "DBが壊れている", busy: "ほかで使われている", internal: "中の誤り",
 };
 
-interface Status { last: string | null; failed: string | null; unusable: number; broken: number }
+interface Status {
+  last: string | null; failed: string | null; unusable: number; broken: number;
+  products: { product: string; last: string | null; failed: string | null }[];
+}
 
 export function Backups() {
   const { found, failed, reload } = useList<Status>("/api/v1/backups");
@@ -63,6 +66,11 @@ export function Backups() {
       {failed && <p className="said" role="status">取得できない：{failed}</p>}
       {found && <p>最後に作れた時刻：{found.last ? time(found.last) : "まだない"}</p>}
       {found?.failed && <p className="warn">今日の分が作れていません（{FAILED[found.failed] ?? found.failed}）。</p>}
+      {found?.products.map((one) => (
+        <p key={one.product} className={one.failed ? "warn" : undefined}>
+          {productName(one.product)}：{one.last ? time(one.last) : "まだない"}{one.failed && `。今日の分は取れていません（${lackWords(one.failed)}）`}
+        </p>
+      ))}
       {!!found?.unusable && <p className="warn">使えない控えが{found.unusable}件あります。</p>}
       {!!found?.broken && <p className="warn">壊れて移したDBが{found.broken}件あります。</p>}
       <button disabled={busy} onClick={take}>今すぐ控えを取る</button>
