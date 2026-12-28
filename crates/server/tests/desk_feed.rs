@@ -1509,11 +1509,11 @@ fn a_product_without_changes_is_read_by_reopening_everything() {
     assert_eq!(world.one(READ), "kbp試験:11 wmh前:10");
 }
 
-/// 相手が控えから戻ったら、今の位置を取ってから、全部を開き直す。値が緩んで戻っていても、ACZの値は緩まない
+/// 相手が控えから戻ったら、全部を開き直す。値が緩んで戻っていても、ACZの値は緩まない
 #[test]
 fn acz_22_a_restored_product_does_not_loosen_what_acz_knows() {
     let doc = format!("{DOC}@1#line=1-2");
-    let wmh = json!({ "changes": [refuse("resync"), page("新:7", &[], 0), refuse("resync"), page("新:7", &[], 0)],
+    let wmh = json!({ "changes --after 前:1": refuse("resync"), "changes": page("新:7", &[], 0),
         "resolve": [answers(&[(&doc, "ok")]), answers(&[(&doc, "open"), (DOC2, "open")])] });
     let world = World::that_read(&wmh, &Value::Null, false);
     // 途中で答えがなくなった。位置は前のまま
@@ -1537,8 +1537,87 @@ fn what_a_restored_product_lost_is_told_with_its_last_title() {
     assert_eq!(world.caught(Product::Wmh), (false, true));
     assert_eq!(world.caught(Product::Wmh), (false, true));
     let told = "SELECT group_concat(kind || (body ->> 'items')) FROM notifications";
-    let want = json!([{ "at": "2030-01-01T00:00:00.000Z", "ref": doc, "title": "架空の題" }]);
+    let want = json!([{ "at": "2030-01-01T00:00:00.000Z", "ref": doc, "shut": false, "title": "架空の題" }]);
     assert_eq!(world.one(told), format!("outside_lost{want}"));
+}
+
+/// 相手が控えから戻ったら、控えの後にしたことを、今の世代の初めから、続きまで読む。公開範囲を変えたことのある対象が開けなければ、
+/// どのAIにも送らない。失われただけなら、最後の値のまま。途中で読めなければ、位置を残さずに、初めからやり直す
+#[test]
+fn acz_22_what_was_shut_before_the_restore_is_not_sent() {
+    let shut = |position: &str, reference: &str, limited| {
+        let mut page = moved(position, &[reference]);
+        page["more"]["limited"] = json!(limited);
+        page
+    };
+    let doc = format!("{DOC}@1#line=1-2");
+    let rest = shut("新:5", "wmh:doc/00000000000000000000000099", 0);
+    let mut wmh = json!({ "changes --after 前:1": refuse("resync"), "changes --after 新:0": shut("新:3", DOC, 1),
+        "changes --after 新:3": refuse("busy"), "changes": page("新:7", &[], 0),
+        "resolve": answers(&[(&doc, "not_found"), (DOC2, "lost")]) });
+    let world = World::that_read(&wmh, &Value::Null, false);
+    let whole = "SELECT group_concat(enforced_ai ->> '$.all', ' ') FROM (SELECT * FROM given_items ORDER BY ref)";
+    for _ in 0..2 {
+        assert_eq!(world.caught(Product::Wmh), (false, true));
+        assert_eq!(world.one(READ), "kbp前:11 wmh前:11", "位置を残さない");
+        assert_eq!(world.one(whole), "allow allow allow");
+    }
+    assert_eq!(world.called("wmh", "resolve"), 0);
+    wmh["changes --after 新:3"] = rest;
+    world.wmh(&wmh);
+    assert_eq!(world.caught(Product::Wmh), (true, true));
+    assert_eq!(world.one(READ), "kbp前:11 wmh新:71");
+    assert_eq!(world.one(whole), "allow deny allow");
+    let told = "SELECT group_concat((body ->> 'count') || ' ' || (body ->> 'shut')) FROM notifications WHERE kind = 'outside_lost'";
+    assert_eq!(world.one(told), "2 1");
+    // 今の位置を先に取り、絞って読む
+    let calls = calls(&world.folder.path().join("config"), "wmh");
+    let changes = calls.iter().filter(|call| call["operation"] == "changes");
+    let words: Vec<String> = changes
+        .map(|call| {
+            let argv = call["argv"].as_array().unwrap().iter();
+            let words: Vec<_> = argv.map(|word| word.as_str().unwrap()).collect();
+            let after = |name| {
+                words
+                    .iter()
+                    .position(|one| *one == name)
+                    .map(|at| words[at + 1])
+            };
+            format!(
+                "{} {}",
+                after("--after").unwrap_or("-"),
+                after("--type").unwrap_or("-")
+            )
+        })
+        .collect();
+    let round = [
+        "前:1 -",
+        "- -",
+        "新:0 redacted,visibility",
+        "新:3 redacted,visibility",
+    ];
+    assert_eq!(words, round.repeat(3));
+    // 次からは、控えた位置の先を読む
+    world.caught(Product::Wmh);
+    assert_eq!(world.one(whole), "allow deny allow");
+    // 控えから戻ったのでなければ、開けないだけでは、値を変えない
+    let gone = answers(&[(&doc, "not_found")]);
+    let usual = json!({ "changes": moved("後:2", &[DOC]), "resolve": gone });
+    let world = World::that_read(&usual, &Value::Null, false);
+    assert_eq!(world.caught(Product::Wmh), (false, true));
+    assert_eq!(world.one(whole), "allow allow allow");
+}
+
+/// 失われたものに値が付いていれば、前の値と厳しい方を使う
+#[test]
+fn acz_22_the_value_of_a_lost_target_is_taken_when_stricter() {
+    let doc = format!("{DOC}@1#line=1-2");
+    let mut lost = answers(&[(&doc, "lost"), (DOC2, "lost")]);
+    lost["data"]["items"][1]["ai"] = serde_json::from_str(NO_CODEX).unwrap();
+    let wmh = json!({ "changes --after 前:1": refuse("resync"), "changes": page("新:7", &[], 0), "resolve": lost });
+    let world = World::that_read(&wmh, &Value::Null, false);
+    assert_eq!(world.caught(Product::Wmh), (true, true));
+    assert_eq!(world.one(VALUES), "allow allow deny");
 }
 
 /// 相手で消された対象は、写しを消し、渡したTurnを利用者に示す。実体が失われただけなら、写しは残す。渡していないものは示さない

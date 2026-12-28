@@ -15,7 +15,7 @@ use acz_rules::ThreadId;
 use acz_store::{
     AiValue, DataRoot, Notice, OutsideOrigin, Reader, Reread, StoreError, TurnError, Unconfirmed,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::peers::{Call, Failed, Mark, Peers, Product, Reply};
 use super::reread::known;
@@ -55,8 +55,9 @@ pub struct Reopened {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Heard {
     Value(Reread),
-    /// なくなっていたか、相手が扱えない参照。待っても値は決まらないので、最後に確かめた値を使う
-    Gone,
+    /// なくなっていたか、相手が扱えない参照。待っても値は決まらないので、最後に確かめた値を使う。値が付いていれば、その値と
+    /// 厳しい方
+    Gone(Option<AiValue>),
     /// 製品は答えたが、この対象は、今は確かめられない
     Later,
     /// 答えがない
@@ -165,8 +166,12 @@ impl Reopener {
                         (a, b) => a.or(b),
                     };
                 }
-                if let Heard::Value(now) = now {
-                    values.push((origin.reference, now));
+                match now {
+                    Heard::Value(now) => values.push((origin.reference, now)),
+                    Heard::Gone(Some(value)) => {
+                        values.push((origin.reference, Reread::Old(value)));
+                    }
+                    _ => {}
                 }
             }
             if unknown.count > 0 {
@@ -264,7 +269,7 @@ fn resolve(
         {
             return some
                 .iter()
-                .map(|one| ((*one).to_owned(), Heard::Gone))
+                .map(|one| ((*one).to_owned(), Heard::Gone(None)))
                 .collect();
         }
         Err(_) => return vec![],
@@ -286,14 +291,10 @@ fn resolve(
         let value = item["ai"].to_string().parse::<AiValue>().ok();
         let now = match item["status"].as_str()? {
             // どこにも送れない
-            "withheld" => json!({ "all": "deny" })
-                .to_string()
-                .parse()
-                .ok()
-                .map(Reread::Now),
+            "withheld" => Some(Reread::Now(AiValue::closed())),
             "ok" if is_stale(reference) => value.map(Reread::Old),
             "ok" => value.map(Reread::Now),
-            "not_found" | "lost" => return Some((reference.to_owned(), Heard::Gone)),
+            "not_found" | "lost" => return Some((reference.to_owned(), Heard::Gone(value))),
             _ => None,
         };
         let now = now.map_or(Heard::Later, Heard::Value);

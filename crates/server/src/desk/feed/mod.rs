@@ -612,7 +612,7 @@ impl Feed {
         after: Option<&str>,
     ) -> Result<(Vec<Changed>, String), Option<Failed>> {
         let call = |words: &[&str]| self.call(words, Some(by), INDEX);
-        let (all, position) = pages(self.product, &call, after)?;
+        let (all, position) = pages(self.product, &call, after, None)?;
         Ok((
             all.iter().filter_map(|one| self.changed(one)).collect(),
             position,

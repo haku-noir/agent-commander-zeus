@@ -54,6 +54,7 @@ test("控えから戻した後の知らせは、すべきことと、値がい�
   assert.match(noticeText("erased_unchecked", { thread: "x", unread: [{ product: "kbp", why: "混んでいる" }] }) ?? "", /KBP（混んでいる）.*残っているかも/);
   assert.match(noticeText("ruling_vanished", { product: "wmh", ref: "wmh:question/1" }) ?? "", /^wmh:question\/1.*WMHを控えから/);
   assert.match(noticeText("outside_lost", { product: "wmh", count: 1, items: [{ ref: "wmh:doc/1@2", title: "架空", at: "2030-01-02T00:00:00Z" }] }) ?? "", /1件.*「架空」wmh:doc\/1@2.*1\/2/);
+  assert.match(noticeText("outside_lost", { product: "wmh", count: 3, shut: 2, items: [] }) ?? "", /3件.*うち2件は.*どのAIにも送らない/);
   assert.match(noticeText("values_unconfirmed", { product: "wmh", count: 2, oldest: "2030-01-02T00:00:00Z" }) ?? "", /^WMHの2件.*1\/2/);
 });
 

@@ -135,7 +135,7 @@ function noticeSaid(kind: string, body: unknown): string | null {
     case "outside_lost": {
       const items: { ref?: string; title?: string | null; at?: string }[] = Array.isArray(of.items) ? of.items : [];
       const shown = items.map((one) => `${one.title ? `「${one.title}」` : ""}${one.ref ?? ""}${one.at ? `（${time(one.at)}に確かめた）` : ""}`);
-      return `${PRODUCT(text("product"))}を控えから戻した後、${of.count ?? ""}件を開けない：${shown.join("、")}。`;
+      return `${PRODUCT(text("product"))}を控えから戻した後、${of.count ?? ""}件を開けない：${shown.join("、")}。${of.shut ? `うち${of.shut}件は、公開範囲を変えた記録があるので、どのAIにも送らない。` : ""}`;
     }
     case "value_file_unread":
       return "会話で何を開いたかが分からないので、今のプロバイダのほかには送れない。";

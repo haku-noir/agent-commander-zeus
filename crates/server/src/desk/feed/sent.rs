@@ -50,7 +50,7 @@ impl Feed {
                 Err(_) => return Round::Again,
             }
         }
-        let Ok((_, position)) = pages(self.product, &index, None) else {
+        let Ok((_, position)) = pages(self.product, &index, None, None) else {
             return Round::Again;
         };
         // 初めて位置を取るなら、まだ何も失っていない
