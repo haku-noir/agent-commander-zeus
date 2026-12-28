@@ -130,6 +130,7 @@ fn acz_setup_goes_through_the_steps_and_goes_on_from_where_it_stopped() {
     let kbp = json!({
         "actor list": items(json!([{ "ref": theirs, "actor_kind": "automation", "automation": true }])),
         "actor automation": [{ "error": ["unavailable", "混んでいる"] }, items(json!([]))],
+        "sync WMH": items(json!([{ "name": "WMH", "result": "unchanged" }])),
     });
     script(&house.at("conf"), "wmh", &wmh);
     script(&house.at("conf"), "kbp", &kbp);

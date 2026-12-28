@@ -1378,6 +1378,7 @@ ACZが自分で呼ぶときは、場面ごとに次の名乗りを使う。
     1. 利用者の担当が、WMHの活動中の人で、管理者か（`wmh show` の `detail.admin`）を確かめる。違えば、KBPを呼ばず、利用者の選び直しを求める。読めなければ、管理者でないとは言わない。
     2. 同じ名前（「KBPの自動処理」）の、活動中の自動処理がWMHにあれば使い、なければ、操作IDを付けて作る。
     3. `kbp actor automation --actor <担当>` を、利用者の担当、`--channel screen`、`--for human`、同じ操作IDで呼ぶ。KBPは、返事の前にWMHを読み直すので、呼び出しの上限で切らない。
+    4. `kbp sync WMH` で、WMHの報告と文書を読み直す。控えに戻したWMHは世代が変わるので、読み直すまで検索に出ない。読み直せなくても、付け替えは済みとし、残ったことを `unsearched` で返して、画面と `acz setup` に出す。
     - 返事が届かなければ、同じ操作IDと中身で送り直す。2と3の間で止まっても、担当は二人にならない。控えに戻すたびに、付け替え直す。
     - 断られたとき：`unsupported` は、この操作を知らないKBPなので、新しくすれば直せると示す。`invalid_input` と `not_found` は、使えない担当（記号では分けられない）。`not_permitted` は、利用者の選び直しを求める。
 - KBPをWMHなしでつなぐときは、同じ名前の自動処理を `kbp actor add` で、利用者の名前で名乗って作る（あれば使う）。名前は `kbp_automation` に持ち、`automation_actor`（WMHの担当。控えの `actor` にもする）には入れない。KBPは、担当につなぐ前はWMHの担当を知らず、つないだ後は名前を断るので、KBPを `index` で読むときは、`kbp_automation` があれば名前、なければ `automation_actor` を名乗る。

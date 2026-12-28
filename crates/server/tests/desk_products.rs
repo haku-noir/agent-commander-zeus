@@ -324,7 +324,9 @@ fn acz_the_automation_actor_of_kbp_is_replaced() {
         "version": null, "rev": null, "made": true }]),
     );
     let theirs = items(json!([{ "ref": USER, "actor_kind": "person" }]));
-    let mut kbp = json!({ "actor list": theirs, "actor automation": done.clone() });
+    let read = |result: &str| items(json!([{ "name": "WMH", "result": result }]));
+    let mut kbp = json!({ "actor list": theirs, "actor automation": done.clone(),
+        "sync WMH": read("read") });
     let house = house(&wmh, &kbp);
     let _live = house.start();
     let replace = |user: &str, op: &str| {
@@ -386,6 +388,9 @@ fn acz_the_automation_actor_of_kbp_is_replaced() {
         told_by(&replace(USER, &new_operation()), status, words);
     }
 
+    // 断られた付け替えの後には、読み直さない
+    assert_eq!(sent(&house, "kbp", "sync WMH").len(), 0);
+
     // 返事が届かない。担当は作れていて、WMHの一覧に出る
     let first = called().len();
     kbp["actor automation"] = json!({ "raw": "" });
@@ -413,6 +418,10 @@ fn acz_the_automation_actor_of_kbp_is_replaced() {
          --space main --json"
     );
     assert_eq!(called()[first..], [want.clone(), want]);
+    // 付け替えた後、WMHの報告と文書を読み直す
+    assert!(told.get("unsearched").is_none(), "{told}");
+    let index = format!("sync WMH --as {USER} --for human --space main --json");
+    assert_eq!(sent(&house, "kbp", "sync WMH"), [index]);
 
     // 同じ控えにもう一度戻すと、作った担当もいなくなる。活動を終えた同じ名前の担当は選ばず、作り直す
     let mut all = people();
@@ -424,13 +433,22 @@ fn acz_the_automation_actor_of_kbp_is_replaced() {
     wmh["actor list"] = all;
     script(&house.at("conf"), "wmh", &wmh);
     let again = new_operation();
+    // 読み直せなくても、付け替えは済んでいる。残ったことを返す
+    kbp["sync WMH"] = read("busy");
+    script(&house.at("conf"), "kbp", &kbp);
     let told = ok(replace(USER, &again));
+    let left = told["unsearched"].as_str().unwrap_or_default();
+    assert!(left.contains("`kbp sync WMH`"), "{told}");
     assert_eq!(
         told["automation"],
         json!(format!("wmh:actor/{again}")),
         "{told}"
     );
     assert_eq!(added(), before + 2);
+    kbp["sync WMH"] = json!({ "error": ["unavailable", "混んでいる"] });
+    script(&house.at("conf"), "kbp", &kbp);
+    let told = ok(replace(USER, &new_operation()));
+    assert!(told["unsearched"].is_string(), "{told}");
 }
 
 /// 自動処理の担当がWMHにいなければ、`products` が知らせる。ACZの分は `wmh`、KBPがWMHを読む分は `kbp`

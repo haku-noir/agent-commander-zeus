@@ -345,6 +345,17 @@ fn a_lost_automation_is_told_with_the_way_to_fix_it() {
     let added = sent(&house, "wmh", "actor add");
     assert_eq!(added.len(), before + 1, "{added:?}");
     assert_eq!(added[0].1["kind"], "automation", "{added:?}");
+    // 付け替えた後にWMHの報告と文書を読み直せなければ、残ったことと、することを出し続ける
+    kbp["sync WMH"] = inbox(&[json!({ "name": "WMH", "result": "busy" })]);
+    let mut all = people.as_array().unwrap().clone();
+    all.push(
+        json!({ "ref": "wmh:actor/00000000000000000000000009", "title": "KBPの自動処理",
+        "state": "active", "actor_kind": "automation" }),
+    );
+    wmh["actor list"] = inbox(&all);
+    set(&house, &wmh, &kbp);
+    edge.press("KBPをつなぎ直す");
+    edge.see("端末で `kbp sync WMH` を実行すると出る");
     assert_eq!(edge.wrong, Vec::<String>::new());
 }
 

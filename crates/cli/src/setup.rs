@@ -551,7 +551,10 @@ impl Flow<'_> {
         }
         let body = json!({ "user_actor": user });
         match self.server.resend("/products/kbp/automation", body) {
-            Ok(_) => println!("  KBPをつなぎ直した"),
+            Ok(told) => match told["unsearched"].as_str() {
+                Some(left) => println!("  {left}"),
+                None => println!("  KBPをつなぎ直した"),
+            },
             Err(Failed::Said(said)) => {
                 println!("  付け替えられなかった：{}", said.message);
                 if said.needs.iter().any(|one| one == "user_actor") {

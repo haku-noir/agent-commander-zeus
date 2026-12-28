@@ -2441,6 +2441,16 @@ fn a_wmh_restored_to_before_the_automation_actors_is_told_and_relinked() {
     let admin = real.init_wmh();
     let house = &real.house;
     let by = ["--as", &admin];
+    // WMHの失敗の報告。KBPは索引に入れるので、直した後は、検索に出る。戻しても残るように、控えの前に作る
+    let new = json!({ "title": "架空の撮影の作業", "purpose": "目的", "scope": "範囲", "conditions": ["動く"],
+        "assignee": admin, "ready": true });
+    let made = real.made("wmh", &[&["task", "add"], &by[..]].concat(), new);
+    let task = made.split('@').next().unwrap();
+    for words in [["task", "take"], ["run", "start"]] {
+        real.run("wmh", &[&words[..], &[task], &by[..]].concat(), Value::Null);
+    }
+    let failed = json!({ "result": "failed", "summary": "架空の撮影の失敗", "body": "架空の本文", "checked": "見た" });
+    real.run("wmh", &[&["run", "report", task], &by[..]].concat(), failed);
     let create = [&["backup", "create"], &by[..]].concat();
     let backup = real.run("wmh", &create, Value::Null);
     let live = house.start();
@@ -2458,6 +2468,19 @@ fn a_wmh_restored_to_before_the_automation_actors_is_told_and_relinked() {
     };
     assert_eq!(lost(), [json!(false), json!(false)]);
     assert_eq!(read("wmh")["state"], "read");
+    // WMHの報告は、KBPの検索に出る。控えに戻したWMHは世代が変わるので、直した後は、KBPが読み直すまで出ない
+    let searched = |when: &str| {
+        let words = [&["search", "架空の撮影"], &by[..], &["--for", "human"]].concat();
+        let found = real.run("kbp", &words, Value::Null);
+        let documents = found["documents"]["items"].as_array();
+        assert!(
+            documents.is_some_and(|all| !all.is_empty()),
+            "{when} {found}"
+        );
+    };
+    let index = [&["sync", "WMH"], &by[..], &["--for", "human"]].concat();
+    real.run("kbp", &index, Value::Null);
+    searched("戻す前");
 
     let restore = [&["backup", "restore"], &by[..]].concat();
     let number = &backup["backup"]["id"];
@@ -2509,6 +2532,7 @@ fn a_wmh_restored_to_before_the_automation_actors_is_told_and_relinked() {
         assert_eq!(lost(), [json!(false), json!(false)], "{when}");
         let shown = read("kbp");
         assert_eq!(shown["state"], "read", "{when} {shown}");
+        searched(when);
     };
     fixed("付け替えた後");
     // 同じ控えにもう一度戻すと、作った担当もいなくなる。同じ流れで直る

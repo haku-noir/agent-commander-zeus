@@ -646,6 +646,30 @@ struct Replace {
 struct Replaced {
     /// KBPがWMHを読むときに使う、新しい担当
     automation: String,
+    /// 付け替えたが、WMHの報告と文書を読み直せなかったときの、残ったことと、することの文
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsearched: Option<String>,
+}
+
+/// WMHの報告と文書を、KBPの索引に読み直す。控えに戻したWMHは世代が変わるので、読み直すまで検索に出ない。付け替えは
+/// 済んでいるので、読み直せなくても断らない
+fn index_wmh(peers: &Peers, user: &str) -> Option<String> {
+    let words = ["sync", "WMH"];
+    let call = Call {
+        words: &words,
+        by: Some(user),
+        reader: Some(HUMAN),
+        op: None,
+        input: None,
+        until: Instant::now() + LONG,
+    };
+    let done = peers.call_long(Product::Kbp, call);
+    let read = done.is_ok_and(|done| {
+        let result = done.data["items"][0]["result"].as_str();
+        matches!(result, Some("read" | "unchanged"))
+    });
+    let say = "付け替えた。ただし、WMHの報告と文書は読み直せなかったので、検索に出ないことがある。端末で `kbp sync WMH` を実行すると出る";
+    (!read).then(|| say.to_owned())
 }
 
 /// KBPがWMHを読むときに使う担当を、付け替える。WMHを、担当ができる前の控えに戻すと、要る。
@@ -694,10 +718,12 @@ async fn replace(
         };
         // KBPは、返事の前にWMHを読み直すので、長くかかり得る
         peers.call_long(product, call).map_err(not_replaced)?;
+        let unsearched = index_wmh(peers, &user);
         desk.feeds.wake();
         desk.changes.tell(Change::Settings);
         Ok(Json(Replaced {
             automation: automatic,
+            unsearched,
         }))
     };
     blocking(work).await?
