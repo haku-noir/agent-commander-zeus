@@ -192,7 +192,8 @@ fn a_restore_is_tried_first_and_done_once() {
         &world,
         &["backup", "restore", &number, "--as", USER, "--only", "wmh"],
     );
-    assert_eq!(only.error(), ("unsupported".into(), 2));
+    // この控えを取ったときは、WMHをつないでいなかった
+    assert_eq!(only.error(), ("invalid_input".into(), 2));
 }
 
 /// 利用者の担当が決まっていなければ、`--as` を省け、`by` は `null`。名乗った送り直しとは、取り違えない。

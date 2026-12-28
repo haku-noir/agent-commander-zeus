@@ -1236,7 +1236,13 @@ fn kbp_alone_what_was_closed_does_not_reach_codex() {
     house.sql("UPDATE meta SET crashed_at = NULL");
     // ACZが知らないうちに、もっと厳しくする
     hide("allow,codex=deny,agy=deny");
-    acz(&["backup", "restore", made["backup"]["id"].as_str().unwrap()]);
+    acz(&[
+        "backup",
+        "restore",
+        made["backup"]["id"].as_str().unwrap(),
+        "--only",
+        "acz",
+    ]);
     let _live = house.start();
     let read =
         "SELECT group_concat((generation IS (SELECT generation FROM meta)) || (position IS NULL))
@@ -1539,7 +1545,7 @@ fn the_work_of_the_real_wmh_is_made_and_delegated_from_the_screen() {
 fn the_backups_of_the_real_products_are_one_set() {
     let real = Real::new();
     let admin = real.init_wmh();
-    let _live = real.house.start();
+    let live = real.house.start();
     real.post("/api/v1/products/wmh/link", json!({ "user_actor": admin }));
     let index = json!({ "name": "索引", "kind": "automation" });
     let index = real.made("wmh", &["actor", "add", "--as", &admin], index);
@@ -1587,4 +1593,56 @@ fn the_backups_of_the_real_products_are_one_set() {
             (&json!(true), &json!(backup.position))
         );
     }
+
+    // 後で足した担当と、送れなくしたものを持って、組へ戻す。3製品とも戻り、送り直しても、二度は戻さない
+    let new = json!({ "name": "後の担当", "kind": "agent" });
+    let later = real.made("wmh", &["actor", "add", "--as", &admin], new);
+    let holds = |who: &str| real.actors().iter().any(|one| one["ref"] == who);
+    assert!(holds(&later));
+    live.kill();
+    let ask = |more: &[&str]| -> Value {
+        let base = ["backup", more[0], &set.id];
+        let args = [&base[..], &more[1..], &["--json"]].concat();
+        let (_, out, err) = real.house.acz(&args, &[("ACZ_FOR", "human")]);
+        serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"))
+    };
+    let checked = ask(&["verify"])["data"]["products"].clone();
+    assert!((0..2).all(|at| checked[at]["good"] == true), "{checked}");
+    let told = ask(&["restore", "--as", &admin]);
+    assert_eq!(told["error"]["code"], "invalid_input", "{told}");
+    let every = ["restore", "--as", &admin, "--only", "wmh,kbp,acz"];
+    let tried = ask(&[&every[..], &["--dry-run"]].concat());
+    assert_eq!(tried["ok"], true, "{tried}");
+    let parts = tried["data"]["products"].clone();
+    assert!(
+        (0..2).all(|at| parts[at]["in_set"] == true && parts[at]["accept_loss"] == false),
+        "{parts}"
+    );
+    assert!(holds(&later), "試しでは、何も変えない");
+    let before = [ids("wmh").len(), ids("kbp").len()];
+    let op = new_operation();
+    let done = ask(&[&every[..], &["--op", &op]].concat());
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(!holds(&later) && holds(&index));
+    let again = ask(&[&every[..], &["--op", &op]].concat());
+    assert_eq!(again["data"], done["data"]);
+    let after = [ids("wmh").len(), ids("kbp").len()];
+    assert_eq!(
+        after,
+        before.map(|count| count + 1),
+        "戻す前の控えは、一度だけ"
+    );
+
+    // 始め直すと、値を読み直し終え、また組を取れる
+    let _live = real.house.start();
+    let unread = "SELECT count(*) FROM feed_positions WHERE purpose = 'visibility'
+                  AND generation IS NOT (SELECT generation FROM meta)";
+    real.house.until(unread, "0");
+    let body = json!({ "operation": new_operation() });
+    let told = real.house.change("POST", "/api/v1/backups", &body);
+    let products = told.body["products"].as_array().unwrap();
+    assert!(
+        products.iter().all(|one| one["failed"].is_null()),
+        "{told:?}"
+    );
 }

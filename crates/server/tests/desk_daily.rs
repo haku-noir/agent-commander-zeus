@@ -200,9 +200,13 @@ fn the_terminal_makes_the_same_set_with_and_without_the_server() {
     assert_eq!(made(&house), ["wmh:busy kbp", "wmh:busy kbp"]);
     set(&house, &json!({}), &json!({}));
     let (_, again) = take(&first, &person);
+    // 同じ控えに、足りなかった分が足される
+    let id = |told: &Value| told["data"]["backup"]["id"].clone();
+    assert_eq!((id(&again), &again["warnings"]), (id(&alone), &json!([])));
+    let missing = |told: &Value| told["data"]["backup"]["products"][0]["missing"].clone();
     assert_eq!(
-        (&again["data"], &again["warnings"]),
-        (&alone["data"], &json!([]))
+        (missing(&alone), missing(&again)),
+        (json!("busy"), Value::Null)
     );
     assert_eq!(made(&house), ["kbp wmh", "wmh:busy kbp"]);
     drop(live);
