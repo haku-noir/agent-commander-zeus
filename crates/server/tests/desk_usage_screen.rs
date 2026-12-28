@@ -44,3 +44,44 @@ fn an_answer_without_a_count_is_not_read_as_nothing() {
     edge.see("1件の応答は、数が分からない。合計は、分かる分だけ。");
     edge.see("1,500以上");
 }
+
+/// 残り枠は、知らされるまで「まだ知らされていない」と書き、戻る時刻を過ぎた値は、今の値にしない
+#[test]
+fn a_window_not_yet_told_is_not_shown_as_left() {
+    let Some(web) = web() else { return };
+    let told = |used: u32, resets_at: i64| {
+        let step = json!({ "do": "quota", "used_percent": used, "resets_at": resets_at });
+        Kind::Claude
+            .begin(Script::new())
+            .with(step)
+            .then("complete")
+    };
+    let second = json!({ "do": "quota", "used_percent": 40, "resets_at": 1 });
+    let script = told(40, 1_900_000_000);
+    let script = Kind::Claude.begin(script).with(second).then("complete");
+    let mut house = House::new(Kind::Claude, &script);
+    house.web = Some(web);
+    let _live = house.start();
+    house.sql("UPDATE threads SET title = '枠の' || char(8238) || '会話'");
+
+    let mut edge = Edge::open();
+    let (code, link, said) = house.acz(&["open", "--print"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    edge.go(link.trim());
+    edge.see("つながっている");
+    edge.press("設定");
+    edge.see("Claude：まだ知らされていない");
+    edge.see("Codex：まだ知らされていない");
+    edge.miss("%使った");
+
+    house.say("一つ目");
+    edge.see("5h（5時間）：40%使った。上限まで余裕がある");
+    edge.see("に知らされた");
+    // 会話ごとの表の題は、印を付けて出す
+    edge.eval("document.querySelectorAll('details').forEach(one => one.open = true)");
+    edge.see("枠の⟨U+202E⟩会話");
+
+    house.say("二つ目");
+    edge.see("戻る時刻を過ぎた。今の値は、まだ知らされていない");
+    edge.miss("40%使った");
+}

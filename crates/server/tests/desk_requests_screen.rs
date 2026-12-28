@@ -51,7 +51,7 @@ fn pair(mine: (&str, &str), theirs: impl FnOnce(&str) -> Script) -> House {
     };
     let workspace = made(writer.add_workspace(&operation(11), &workspace).unwrap());
     let talk = NewThread {
-        title: Some("相手の題".into()),
+        title: Some("相手の題\u{200b}".into()),
         workspace,
         profile: None,
         provider: Some("claude".into()),
@@ -82,7 +82,7 @@ fn opened(house: &House) -> Edge {
 #[test]
 fn a_waiting_ring_is_listed_first_and_leads_to_the_talks() {
     let Some(web) = web() else { return };
-    let mut house = pair(("request", "甲の依頼<b>太字</b>"), |me| {
+    let mut house = pair(("request", "甲の依頼<b>太字</b>\u{202e}終"), |me| {
         sends(me, "request", "乙の依頼")
     });
     house.web = Some(web);
@@ -95,7 +95,8 @@ fn a_waiting_ring_is_listed_first_and_leads_to_the_talks() {
     let mut edge = opened(&house);
     edge.press("担当と依頼");
     edge.see("互いの返事を待っていて、どれも動いていない。");
-    edge.see("甲の依頼<b>太字</b>");
+    // 本文は文字のまま出し、向きを変える文字は印にする
+    edge.see("甲の依頼<b>太字</b>⟨U+202E⟩終");
     edge.see("乙の依頼");
     edge.see("返信のないものはない。");
     edge.see("WMHにつないでいないので、調べていない。");
@@ -107,7 +108,7 @@ fn a_waiting_ring_is_listed_first_and_leads_to_the_talks() {
     // 右の欄が、会話の横に並ぶ幅
     edge.width(1280);
     edge.press("依頼を見る");
-    edge.wait("!!document.querySelector('[aria-label=\"相手の題の担当と依頼\"]')");
+    edge.wait("!!document.querySelector('[aria-label=\"相手の題⟨U+200B⟩の担当と依頼\"]')");
 }
 
 /// 催促しても返さない相手は、返信のないものに出る
@@ -158,7 +159,7 @@ fn a_run_left_by_a_resting_actor_is_settled_as_unknown() {
     wmh["actor add"] = data(json!({ "items": [{ "ref": EXEC }] }));
     wmh["list run"] = data(json!({ "items": [{ "ref": R1 }, { "ref": R2 }] }));
     wmh[format!("show {R1}")] = data(json!({ "items": [
-        running(R1, "残った試行", EXEC, &from),
+        running(R1, "残った\u{202e}試行", EXEC, &from),
         running(R2, "人が始めた試行", "wmh:actor/00000000000000000000000052", "manual"),
     ] }));
     wmh["run settle"] = data(json!({ "items": [{ "ref": R1, "rev": 2 }] }));
@@ -183,14 +184,14 @@ fn a_run_left_by_a_resting_actor_is_settled_as_unknown() {
     edge.miss("実行中のままの試行\nない。");
     set(&house, &wmh, &empty);
     edge.press("もう一度読む");
-    edge.see("残った試行");
+    edge.see("残った⟨U+202E⟩試行");
     edge.miss("人が始めた試行");
 
     // 担当の会話が応答している間は、止まった試行ではない。終われば、また出る
     house.say("続けて");
-    edge.miss("残った試行");
+    edge.miss("残った⟨U+202E⟩試行");
     house.go("go");
-    edge.see("残った試行");
+    edge.see("残った⟨U+202E⟩試行");
     edge.press("「不明」にする…");
     edge.fill("わけ", "会話を止めたまま");
     edge.press("「不明」にする");

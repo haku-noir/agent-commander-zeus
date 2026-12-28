@@ -6,6 +6,7 @@ import { ask, change } from "./api.ts";
 import { type Decision, decisionWords, latestFor } from "./inbox.ts";
 import { go, pick, reread, useView } from "./live.ts";
 import { Dialog, useAct } from "./parts.tsx";
+import { marked, visible } from "./permit.ts";
 import { actorWords, KIND_WORDS, type Letter, type Requests, seats, stageWords, type Stuck, type StuckRun } from "./requests.ts";
 import { holdName } from "./state.ts";
 import { time } from "./words.ts";
@@ -38,7 +39,7 @@ function useName() {
   const { talks } = useView();
   return (thread: string) => {
     const talk = talks.find((one) => one.id === thread);
-    return talk ? talk.title ?? "題のない会話" : "一覧にない会話";
+    return talk ? visible(talk.title ?? "題のない会話") : "一覧にない会話";
   };
 }
 
@@ -55,7 +56,7 @@ function Letters({ of }: { of: Letter[] }) {
         <li key={one.id} className="letter">
           <p>{KIND_WORDS[one.kind]}：<To thread={one.sender} />から<To thread={one.receiver} />へ</p>
           <p className="muted">{stageWords(one, name)}（{time(one.created_at)}に送った{one.task_ref && `。${one.task_ref}@${one.task_version}`}）</p>
-          <pre>{one.body}</pre>
+          <pre>{marked(one.body)}</pre>
         </li>
       ))}
     </ul>
@@ -64,6 +65,7 @@ function Letters({ of }: { of: Letter[] }) {
 
 export function RequestsPage() {
   const { talks, server, beat, listed } = useView();
+  const name = useName();
   const linked = !!server?.connected.wmh;
   const { read, failed, reload } = useRead<Requests>("/api/v1/requests", [talks, beat]);
   useEffect(() => {
@@ -102,7 +104,7 @@ export function RequestsPage() {
           {!linked && <p className="muted">WMHにつないでいないので、担当は出ない。</p>}
           {!rows.length && <p className="empty">依頼も、担当も、止まっている会話もありません。</p>}
           {rows.map(({ talk, received, sent, waitingFor }) => (
-            <section key={talk.id} id={`of-${talk.id}`} className="card" aria-label={`${talk.title ?? "題のない会話"}の担当と依頼`}>
+            <section key={talk.id} id={`of-${talk.id}`} className="card" aria-label={`${name(talk.id)}の担当と依頼`}>
               <h3><To thread={talk.id} /></h3>
               <p className="muted">{[actorWords(talk, linked), talk.link?.now === "answering" && "応答中", ...talk.holds.map((hold) => holdName(hold.reason))].filter(Boolean).join("　")}</p>
               {!!waitingFor.length && <p>待っている相手：{waitingFor.map((thread) => <To key={thread} thread={thread} />)}</p>}
@@ -148,7 +150,7 @@ function Run({ run, onSettle }: { run: StuckRun; onSettle: () => void }) {
   const last = latestFor(decided, run.ref);
   return (
     <div className="card" data-run={run.ref}>
-      <p><b>{run.title ?? run.ref}</b></p>
+      <p><b>{visible(run.title ?? run.ref)}</b></p>
       <p className="muted">
         担当の会話：{run.thread ? <To thread={run.thread} /> : "この担当のいる会話はない"}　始めた会話：<To thread={run.from} />
         {run.started_at && `　${time(run.started_at)}に始めた`}
@@ -173,7 +175,7 @@ function Settle({ run, position, onDone, onClose }: { run: StuckRun; position: s
   });
   return (
     <Dialog title="試行を「不明」にする" onClose={onClose}>
-      <p>「{run.title ?? run.ref}」の試行を、結果が分からないまま終わらせる。実行したことは元に戻らず、終わらせた試行は、実行中に戻せない。</p>
+      <p>「{visible(run.title ?? run.ref)}」の試行を、結果が分からないまま終わらせる。実行したことは元に戻らず、終わらせた試行は、実行中に戻せない。</p>
       <p><textarea aria-label="わけ" data-first value={reason} onChange={(e) => setReason(e.target.value)} placeholder="わけ" /></p>
       <p>
         <button disabled={busy || !reason.trim()} onClick={send}>「不明」にする</button>
