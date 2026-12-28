@@ -22,6 +22,8 @@ export interface View {
   devices: number;
   /** 消去の様子が変わった回数。消去の一覧を読み直す */
   wipes: number;
+  /** WMHかKBPの中身が変わったかもしれないと知らされた回数。「仕事」を読み直す */
+  outside: number;
   repositories: Repository[];
   talks: Talk[];
   approvals: Approval[];
@@ -51,11 +53,11 @@ export interface View {
   beat: number;
 }
 
-export type Page = "talks" | "permits" | "places" | "notices" | "settings";
+export type Page = "talks" | "permits" | "jobs" | "places" | "notices" | "settings";
 
 const nothingOpen = { turns: [], events: [], older: { turns: false, events: false }, writing: null };
 let view: View = {
-  phase: "opening", why: "", joined: false, server: null, places: [], placed: false, profiles: [], devices: 0, wipes: 0, repositories: [], talks: [], approvals: [],
+  phase: "opening", why: "", joined: false, server: null, places: [], placed: false, profiles: [], devices: 0, wipes: 0, outside: 0, repositories: [], talks: [], approvals: [],
   grants: [], works: [], notices: [], unread: 0, inbox: {}, decided: [], seen: { since: "", talks: {} }, page: "talks", listed: false, picked: null, beat: 0, ...nothingOpen,
 };
 const listeners = new Set<() => void>();
@@ -208,6 +210,8 @@ export async function readOlder() {
 }
 
 function readAll() {
+  // 切れていた間の変化も、開いている「仕事」に読み直させる
+  set({ outside: view.outside + 1 });
   for (const read of [readServer, readPlaces, readProfiles, readRepositories, readTalks, readApprovals, readWorks, readNotices, readTurns, readDecisions, readPicked]) void read();
 }
 
@@ -276,9 +280,9 @@ function hear(change: Change) {
     case "notices":
       return void readNotices();
     case "decisions":
-      return void (readDecisions(), readTurns());
+      return void (set({ outside: view.outside + 1 }), readDecisions(), readTurns());
     case "outside":
-      return void readTurns();
+      return void (set({ outside: view.outside + 1 }), readTurns());
     case "workspaces":
       // Gitのフォルダを登録すると、リポジトリも増える
       return void (readPlaces(), readRepositories());

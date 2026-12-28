@@ -8,11 +8,11 @@ use acz_fake_provider::harness::Script;
 use acz_os_platform::lift_write_ban;
 use acz_server::desk::actors::Answer;
 use acz_server::desk::web::Web;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use common::live::*;
 use common::outside;
-use common::wmh::{Wmh, begin_with_web, house, idle};
+use common::wmh::{LEAD, USER, Wmh, begin_with_web, house, idle};
 use edge::{Edge, web};
 
 /// 文字のまま出るはずのもの。
@@ -1986,5 +1986,115 @@ fn acz_46_a_word_is_erased_on_the_screen_and_is_left_nowhere() {
     closed(&mut edge);
     let out = edge.called.iter().find(|to| to.contains(WORD));
     assert_eq!(out, None);
+    assert_clean(&house, &edge);
+}
+
+/// 「仕事」：一覧を続きまで読み、詳細で受入の条件、報告、つながり、任せているものを読む。読めないものを、ないと見せない
+#[test]
+fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none() {
+    let Some(web) = web() else { return };
+    const GOAL: &str = "wmh:goal/00000000000000000000000071";
+    const TASK: &str = "wmh:task/00000000000000000000000072";
+    const NEXT: &str = "wmh:task/00000000000000000000000073";
+    const REPORT: &str = "wmh:report/00000000000000000000000074";
+    const DOC: &str = "wmh:doc/00000000000000000000000075@2";
+    const AT: &str = "2030-04-01T10:00:00.000Z";
+    let item = |reference: &str, title: &str, state: &str, detail: Value| {
+        json!({ "ref": reference, "status": "ok", "title": title, "summary": null, "state": state, "rev": 3, "version": 1,
+            "updated_at": AT, "ai": { "all": "allow", "except": {} }, "external": "none", "detail": detail })
+    };
+    let shows = |one: Value| outside::data(json!({ "items": [one] }));
+    let task = item(
+        TASK,
+        "架空の作業を読む",
+        "in_review",
+        json!({ "purpose": "架空の目的", "assignee": LEAD, "goals": [GOAL], "report_in_review": REPORT,
+            "conditions": [{ "id": "01", "text": "架空の条件が満ちる" }],
+            "inputs": [{ "ref": DOC, "title": MARKUP, "state": "current", "changed": true }] }),
+    );
+    let report = item(
+        REPORT,
+        "架空の報告",
+        "pending",
+        json!({ "result": "succeeded", "body": MARKUP, "checked": "見た所", "unchecked": "見ていない所",
+            "checks": [{ "condition": "01", "result": "unmet", "how": "数えた" }] }),
+    );
+    let goal = item(
+        GOAL,
+        "架空の目標",
+        "active",
+        json!({ "outcome": "架空の状態", "criteria": [{ "id": "02", "text": "架空の達成の条件", "result": "unknown", "note": null, "assessed_by": null, "evidence": [] }] }),
+    );
+    let paged = |items: Value, limited: u64, next: Value| json!({ "data": { "items": items, "restricted": [] }, "more": { "limited": limited, "withheld": null, "next": next } });
+    let named = |reference: &str, title: &str| json!({ "ref": reference, "status": "ok", "title": title, "state": "active" });
+    let grant = json!({ "id": "00000000000000000000000076", "target": TASK, "right": "accept", "to": LEAD, "from": USER,
+        "may_delegate": false, "effective": true, "at": AT, "proxy": null, "on_behalf_of": null });
+    let mut wmh = json!({
+        "list task": paged(json!([item(TASK, "架空の作業を読む", "in_review", json!({}))]), 1, json!("page-2")),
+        "list task --after page-2": paged(json!([item(NEXT, "架空の次の作業", "ready", json!({}))]), 0, Value::Null),
+        "list goal": paged(json!([item(GOAL, "架空の目標", "active", json!({}))]), 0, Value::Null),
+        "list question": paged(json!([]), 0, Value::Null),
+        format!("show {TASK}"): shows(task),
+        format!("show {REPORT}"): shows(report),
+        format!("show {GOAL}"): shows(goal),
+        "resolve": outside::data(json!({ "items": [named(GOAL, "架空の目標"), named(LEAD, "架空のリード"), named(TASK, "架空の作業を読む")] })),
+        "grant list": outside::data(json!({ "grants": [grant] })),
+    });
+    let mut house = outside::house(&wmh, &json!({}));
+    house.web = Some(web);
+    house.sql("DELETE FROM settings WHERE key = 'automation_actor'");
+    let _live = house.start();
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    edge.press("仕事");
+    edge.see("架空の作業を読む");
+    edge.press("もっと読む");
+    edge.see("架空の次の作業");
+    edge.press("架空の作業を読む");
+    for words in [
+        "架空の条件が満ちる",
+        "受入を待っている報告：架空の報告（成功）",
+        "確かめていないこと",
+        "満たしていない",
+        "架空のリード",
+        "結果を受け入れる、差し戻す。",
+        "さらには任せられない",
+        "新しい版がある",
+        MARKUP,
+    ] {
+        edge.see(words);
+    }
+    edge.wait("!document.querySelector('.jobs img, .jobs b b')");
+    edge.press("架空の目標");
+    edge.see("架空の達成の条件");
+    edge.see("まだ評価していない");
+    edge.press("一つ前へ");
+    edge.see("架空の条件が満ちる");
+    edge.press("任せたもの");
+    edge.see("架空のリード");
+    edge.see("結果を受け入れる、差し戻す。");
+    edge.press("問い");
+    edge.see("当てはまる問いはありません。");
+
+    // 任せているものが読めないときに、「任せていない」と見せない
+    wmh["grant list"] = outside::refuse("busy");
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("作業");
+    edge.press("架空の作業を読む");
+    edge.see("任せているものを取得できない");
+    edge.miss("任せたものはありません");
+    edge.press("任せたもの");
+    edge.see("任せているものを取得できない");
+    edge.miss("任せているものはありません");
+    wmh["list task"] = outside::refuse("busy");
+    wmh["resolve"] = outside::refuse("busy");
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("作業");
+    edge.see("一覧を取得できない");
+    edge.miss("当てはまる作業はありません");
+    edge.press("目標");
+    edge.press("架空の目標");
+    edge.see("任せているものを取得できない");
     assert_clean(&house, &edge);
 }

@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { type Page, type Row, asked, byActor, canWords, listPath, readPages, stateWords, titleOf } from "./jobs.ts";
+
+const row = (ref: string): Row => ({ ref, title: ref, state: "ready", updated_at: "2030-04-01T09:00:00.000Z" });
+const page = (refs: string[], next: string | null): Page => ({ state: "read", why: null, page: { items: refs.map(row), limited: next ? 1 : 0, next } });
+
+test("一覧は、状態と目標で絞る。目標で絞る作業は、下の目標の分も読む", () => {
+  const goal = "wmh:goal/1";
+  const words = (path: string) => Object.fromEntries(new URL(path, "http://x").searchParams);
+  assert.deepEqual(words(listPath("task", "", goal, null)), { kind: "task", state: "draft,ready,in_progress,in_review", goal, depth: "subgoals" });
+  assert.deepEqual(words(listPath("question", "all", goal, "次")), { kind: "question", goal, after: "次" });
+  assert.deepEqual(words(listPath("goal", "achieved", goal, null)), { kind: "goal", state: "achieved" });
+});
+
+test("読み直しは、前に出していた件数まで読む。途中で読めなければ、読めた分だけを全部のように返さない", async () => {
+  const pages: Record<string, Page> = { "": page(["a", "b"], "b"), b: page(["c", "d"], "d"), d: page(["e"], null) };
+  const seen: (string | null)[] = [];
+  const fetch = async (after: string | null) => (seen.push(after), pages[after ?? ""]!);
+  const read = await readPages(fetch, 3);
+  assert.equal(read.state === "read" && read.items.map((one) => one.ref).join(""), "abcd");
+  assert.equal(read.state === "read" && read.next, "d");
+  assert.deepEqual(seen, [null, "b"]);
+  const more = await readPages(fetch, 5, [row("a"), row("b"), row("c"), row("d")], "d");
+  assert.equal(more.state === "read" && `${more.items.length} ${more.next}`, "5 null");
+  pages.b = { state: "unavailable", why: "わけ", page: null };
+  assert.deepEqual(await readPages(fetch, 3), { state: "unavailable", why: "わけ" });
+});
+
+test("できることは、記号でなく文で出す。知らない権利は、知らないと書く", () => {
+  assert.match(canWords("accept", "wmh:task/1"), /^結果を受け入れる、差し戻す/);
+  for (const [right, target] of [["manage", "wmh:goal/1"], ["manage", "wmh:task/1"], ["manage", "wmh:doc/1"], ["plan", "wmh:goal/1"], ["plan", "wmh:task/1"], ["achieve", "wmh:goal/1"], ["answer", "wmh:task/1"]]) {
+    assert.doesNotMatch(canWords(right!, target!), /知らない|manage|plan|accept|achieve|answer/);
+  }
+  assert.match(canWords("shred", "wmh:task/1"), /知らない権利（shred）/);
+});
+
+test("任せたものは、担当ごとにまとめる", () => {
+  const grant = (id: string, to: string) => ({ id, to, target: "t", right: "plan", from: "f", may_delegate: false, effective: true, at: "" });
+  const all = byActor([grant("1", "x"), grant("2", "y"), grant("3", "x")]);
+  assert.deepEqual(all.map(([to, some]) => [to, some.map((one) => one.id)]), [["x", ["1", "3"]], ["y", ["2"]]]);
+});
+
+test("題は、取得できない、ない、題がないを分ける", () => {
+  const ref = "wmh:task/1";
+  const of = (status: string, title: string | null) => titleOf(ref, new Map([[ref, { ref, status, title, state: null }]]));
+  assert.equal(titleOf(ref, null), "作業（名前を取得できない）");
+  assert.equal(of("not_found", null), "作業（今はない）");
+  assert.equal(of("ok", null), "作業（題がない）");
+  assert.equal(of("ok", "題"), "題");
+  assert.equal(stateWords(ref, "in_review"), "受入待ち");
+  assert.equal(stateWords(ref, "new_state"), "new_state");
+});
+
+test("名前は、重ねずに、分けて尋ねる", () => {
+  assert.deepEqual(asked(["wmh:task/1", null, "wmh:task/1", "acz:thread/2", "wmh:actor/3"], 1), [["wmh:task/1"], ["wmh:actor/3"]]);
+  assert.deepEqual(asked([]), []);
+});
