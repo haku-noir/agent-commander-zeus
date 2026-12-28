@@ -259,23 +259,13 @@ impl Desk {
         }))
     }
 
-    /// 代理の記録（「あなたの番」の `record`）の、記録した人、判断した人、発端。もうなければ `Read(None)`。発端を一つに
-    /// 決められなければ、`source` を `null` にする
+    /// 代理の記録（「あなたの番」の `record`）の、記録した人、判断した人、発端。もうなければ `Read(None)`。
+    /// 発端は「あなたの番」の行から読む。行が `null` なら `null` のまま。項目がなければ、取得できないとする
     pub(super) fn record(
         &self,
         one: &Pointed,
         record: &str,
     ) -> Result<Reach<Option<Value>>, Refused> {
-        if one.product == Product::Kbp {
-            return Ok(self.look_at(one)?.map(|item| {
-                let item = item?;
-                let all = item["decisions"].as_array()?;
-                let found = all.iter().find(|one| one["record"] == record)?;
-                Some(json!({ "by": found["recorded_by"], "decided_by": found["decided_by"],
-                             "source": found["source"], "at": found["at"], "reason": found["reason"] }))
-            }));
-        }
-        // WMHの履歴には、記録の番号がない。「あなたの番」の行の、時刻と、記録した人で探す
         let turn = match self.inbox(one.product)? {
             Reach::Read(items) => items.into_iter().find(|item| item["record"] == record),
             Reach::Unavailable(why) => return Ok(Reach::Unavailable(why)),
@@ -284,41 +274,66 @@ impl Desk {
         let Some(turn) = turn else {
             return Ok(Reach::Read(None));
         };
+        let shown = one.product.shown();
+        let (Some(source), Some(op)) = (turn.get("source"), turn["op"].as_str()) else {
+            let why =
+                format!("{shown}の「あなたの番」に発端の項目がないので、元の発言を取得できない");
+            return Ok(Reach::Unavailable(why));
+        };
+        // 判断した人と理由は、行にない。同じ `op` の記録から読む
+        let found = match one.product {
+            Product::Kbp => self.look_at(one)?.map(|item| {
+                let all = item?["decisions"].as_array().cloned().unwrap_or_default();
+                Some(all.into_iter().filter(|one| one["op"] == op).collect())
+            }),
+            Product::Wmh => self.events_of(one, op)?,
+        };
+        let found: Vec<Value> = match found {
+            Reach::Read(Some(found)) => found,
+            Reach::Read(None) => return Ok(Reach::Read(None)),
+            Reach::Unavailable(why) => return Ok(Reach::Unavailable(why)),
+            Reach::Unlinked => return Ok(Reach::Unlinked),
+        };
+        if found.is_empty() {
+            let why = format!("{shown}の返事に、その操作の記録がない");
+            return Ok(Reach::Unavailable(why));
+        }
+        // 一つの操作が複数の行になる。順には決まりがない
+        let of = |name: &str| {
+            let mut all = found.iter().map(|one| &one[name]);
+            all.find(|value| !value.is_null()).cloned()
+        };
+        Ok(Reach::Read(Some(json!({
+            "by": turn["from"], "decided_by": of("decided_by"), "source": source,
+            "at": turn["since"], "reason": of("reason"),
+        }))))
+    }
+
+    /// WMHの履歴のうち、その操作のもの
+    fn events_of(&self, one: &Pointed, op: &str) -> Result<Reach<Option<Vec<Value>>>, Refused> {
         // 「あなたの番」の参照には、版が付いている。履歴は、版ごとには分かれていない
         let reference = Object::of(&one.text).base;
+        let odd = || Ok(Reach::Unavailable("WMHの履歴を読めない".into()));
         let (mut found, mut after): (Vec<Value>, Option<String>) = (vec![], None);
-        for page in 0.. {
-            let odd = || Reach::Unavailable("WMHの履歴を読めない".into());
+        for _ in 0..PAGES {
             let mut words = vec!["history", reference.as_str(), "--limit", one.product.page()];
             words.extend(after.iter().flat_map(|after| ["--after", after]));
             let reply = match self.as_human(one.product, &words)? {
-                Reach::Read(Some(reply)) if page < PAGES => reply,
+                Reach::Read(Some(reply)) => reply,
                 Reach::Read(None) => return Ok(Reach::Read(None)),
-                Reach::Read(Some(_)) => return Ok(odd()),
                 Reach::Unavailable(why) => return Ok(Reach::Unavailable(why)),
                 Reach::Unlinked => return Ok(Reach::Unlinked),
             };
             let Some(events) = reply.data["events"].as_array() else {
-                return Ok(odd());
+                return odd();
             };
-            let same = |event: &&Value| {
-                !event["proxy"].is_null()
-                    && event["at"] == turn["since"]
-                    && event["actor"] == turn["from"]
-            };
-            found.extend(events.iter().filter(same).cloned());
+            found.extend(events.iter().filter(|event| event["op"] == op).cloned());
             match (reply.more["limited"].as_u64(), reply.more["next"].as_str()) {
-                (Some(0), _) => break,
+                (Some(0), _) => return Ok(Reach::Read(Some(found))),
                 (Some(_), Some(next)) => after = Some(next.into()),
-                _ => return Ok(odd()),
+                _ => return odd(),
             }
         }
-        let first = found.first().cloned().unwrap_or_default();
-        let one_source = found.iter().all(|one| one["source"] == first["source"]);
-        let source = first["source"].as_str().filter(|_| one_source);
-        Ok(Reach::Read(Some(json!({
-            "by": turn["from"], "decided_by": first["decided_by"], "source": source,
-            "at": turn["since"], "reason": first["reason"],
-        }))))
+        odd()
     }
 }
