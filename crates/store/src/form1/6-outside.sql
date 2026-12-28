@@ -131,20 +131,29 @@ BEGIN SELECT RAISE(ABORT, 'awaited: 待っている対象は消せない'); END;
 
 -- acz changes が返す変化。seq と meta の世代が、位置になる。redacted は、消した所がThreadに関わるときだけ
 -- 出す。消した記録そのものは erasures に置く。first_turn は、変わったか、消した、最初のTurn。題だけを
--- 消したときのように、Turnに関わらなければNULL
+-- 消したときのように、Turnに関わらなければNULL。控えから戻すときは、もうない会話とTurnの分も、番号のない行で書き足す
+-- （crates/store/src/retold.rs）。会話がなくてもよいので、外部キーでなく、下のトリガーで見る
 CREATE TABLE changes (
     seq        INTEGER PRIMARY KEY AUTOINCREMENT CHECK (seq >= 1),
     type       TEXT NOT NULL CHECK (type IN ('visibility', 'redacted', 'lost')),
-    thread_id  TEXT NOT NULL REFERENCES threads (id),
+    thread_id  TEXT NOT NULL,
     first_turn INTEGER,
     source     TEXT,
     actor      TEXT,
     op_id      TEXT NOT NULL,
     at         TEXT NOT NULL,
     FOREIGN KEY (thread_id, first_turn) REFERENCES turns (thread_id, number),
-    CONSTRAINT change_has_turn CHECK (CASE type WHEN 'visibility' THEN first_turn IS NOT NULL
-                                      WHEN 'lost' THEN first_turn IS NULL ELSE 1 END)
+    CONSTRAINT lost_has_no_turn CHECK (type <> 'lost' OR first_turn IS NULL)
 ) STRICT;
+
+CREATE TRIGGER changes_have_talk BEFORE INSERT ON changes
+WHEN NOT EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id)
+     AND (NEW.type = 'lost' OR NEW.first_turn IS NOT NULL OR NOT EXISTS (SELECT 1 FROM erase_gate))
+BEGIN SELECT RAISE(ABORT, 'changes: 会話がない'); END;
+
+CREATE TRIGGER changes_have_turn BEFORE INSERT ON changes
+WHEN NEW.type = 'visibility' AND NEW.first_turn IS NULL AND NOT EXISTS (SELECT 1 FROM erase_gate)
+BEGIN SELECT RAISE(ABORT, 'changes: 変わったTurnの番号がない'); END;
 
 CREATE TRIGGER changes_no_replace BEFORE INSERT ON changes
 WHEN EXISTS (SELECT 1 FROM changes WHERE seq = NEW.seq)

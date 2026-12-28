@@ -43,7 +43,7 @@
 
 | 口 | 渡すもの | すること |
 |---|---|---|
-| `GET /api/v1/state` | | 版、DBの世代（`generation`）、つないでいる製品（`connected`）、プロバイダ、始めたときの様子、設定、pushを受けられるか、エージェントに渡していない環境変数の名前とわけ |
+| `GET /api/v1/state` | | 版、DBの世代（`generation`）、消した回数（`erased`。`words` は利用者が文字列を消した回数、`places` は会話を消したときと、WMHとKBPで消されて写しを消したときも足す回数）、つないでいる製品（`connected`）、プロバイダ、始めたときの様子、設定、pushを受けられるか、エージェントに渡していない環境変数の名前とわけ |
 | `PATCH /api/v1/settings` | `approval_mode`、`auto_resume`、`pass_names`、`seen` | 設定のうち、書いたものだけを変える。`approval_mode` と `pass_names` を変えるときは、見ていた値を `seen` の同じ名前に必ず付け、今の値と違えば `conflict`。`pass_names` は、続いている会話にも、次の応答から効く |
 | `POST /api/v1/tickets` | | 変化の知らせにつなぐ札を受け取る。20秒の間に、一度だけ使える |
 | `GET /api/v1/browsers` | | 覚えたブラウザの一覧（`me` は呼んだブラウザ）と、呼んだブラウザが出した番号の様子（`number`。`waiting`、`used`（`name`）、`burned`、`expired`。なければ `null`） |
@@ -297,6 +297,7 @@
 | `text` | `thread`、`turn`、`text` | 書いている途中の文章の続き。`{"watch": "<会話>"}` を送った画面にだけ届く。保存した記録が原本 |
 | `decisions` | | 送った判断と、「あなたの番」 |
 | `outside` | | 「あなたの番」のWMHとKBPの分。どちらかの変化を読んだとき |
+| `erased` | | すべて。前に読んだものは、合わせずに捨てる。知らせを受けられなかった分は、`state` の `erased` か `generation` が前と違うことで分かる。`words` が変わったら、書きかけも捨てる |
 | `approvals`、`notices`、`workspaces`、`repositories`、`works`、`erasures`、`settings`、`profiles`、`browsers` | | それぞれの一覧。`profiles` には、共通の指示も入る。`workspaces` と `approvals` では、知らないリポジトリが増えていることもある。`settings` は、設定と、pushの検査の設定（許すアドレス、ホスト、探す語）。`browsers` は、覚えたブラウザと、番号の様子 |
 
 - サーバーを止めるときと、始め直すときは、番号1012で閉じる。札を取り直して、つなぎ直す。
@@ -311,7 +312,7 @@
 | 場所 | 受け持つこと |
 |---|---|
 | `api.ts` | 口を呼ぶ。鍵、操作ID、返事がないときの送り直し |
-| `live.ts` | 読んだものと、変化の知らせ。変わったものだけを読み直す |
+| `live.ts` | 読んだものと、変化の知らせ。変わったものだけを読み直す。消したか、控えから戻したら、すべて捨てて読み直す |
 | `App.tsx` | 画面の枠（上の帯、設定） |
 | `Yours.tsx`、`Notices.tsx` | 「あなたの番」のページ、知らせの画面（会話ごとのまとめ） |
 | `TalkList.tsx`、`TalkView.tsx`、`Turn.tsx`、`Detail.tsx` | 会話の一覧と、開いた会話、応答の「くわしく」 |

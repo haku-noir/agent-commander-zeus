@@ -103,11 +103,19 @@ fn acz_46_copies_of_what_a_product_erased_are_erased_for_good() {
     let info = take(&mut writer);
     let titles =
         "SELECT group_concat(title, ' ') FROM (SELECT * FROM given_items ORDER BY position)";
+    let erased = || Reader::open(&place.root).unwrap().erased().unwrap();
+    let before = erased();
     assert!(writer.erase_copies(&format!("{DOC}@1"), None).unwrap());
     assert_eq!(place.one(titles), "［消去］ 後の題 ［消去］ ほかの題");
     assert!(
         !writer.erase_copies(&format!("{DOC}@1"), None).unwrap(),
         "二度は消さない"
+    );
+    // 開いている画面は、この回数で気付く。利用者が消した回数は、変わらない
+    let after = erased();
+    assert_eq!(
+        (after.words, after.places),
+        (before.words, before.places + 1)
     );
     let question = "wmh:question/00000000000000000000000003";
     assert!(writer.erase_copies(&format!("{question}@1"), None).unwrap());

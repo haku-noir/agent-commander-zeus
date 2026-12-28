@@ -80,6 +80,9 @@ fn state(side: &Value, dry: bool) -> String {
     };
     let found = total(&side["found"]);
     match text(&side["state"]) {
+        "read" if side["unsure"] == true => {
+            format!("{found}件。続けても、この製品からは消さない（わけは、下の知らせ）")
+        }
         "read" if found == 0 => "見つからない".into(),
         "read" => format!("{found}件"),
         "unavailable" => format!("取得できない{}", why()),
@@ -94,7 +97,7 @@ fn state(side: &Value, dry: bool) -> String {
         "changed" => "見た後に変わったので、消していない".into(),
         "refused" => format!("断られた{}", why()),
         "unknown" => format!("消えたか分からない{}", why()),
-        "waiting" => "まだ消していない".into(),
+        "waiting" => format!("まだ消していない{}", why()),
         other if dry => other.into(),
         other => format!("{other}{}", why()),
     }
@@ -164,16 +167,17 @@ fn kind(name: &str) -> &str {
 fn wanted(data: &Value, sides: &[Value]) -> Vec<String> {
     let mut lines = vec![];
     if data["needs_count"] == true {
-        let left = sides
-            .iter()
-            .filter(|one| one["state"] == "read" && one["before"]["state"] != "done");
+        // 続けても呼ばない製品（`unsure`）の件数は、書くように勧めない
+        let left = sides.iter().filter(|one| {
+            one["state"] == "read" && one["before"]["state"] != "done" && one["unsure"] != true
+        });
         let counts: Vec<String> = left
             .map(|one| format!("{}={}", text(&one["product"]), total(&one["found"])))
             .collect();
-        lines.push(format!(
-            "消すには `--count {}` を付ける。",
-            counts.join(",")
-        ));
+        if !counts.is_empty() {
+            let counts = counts.join(",");
+            lines.push(format!("消すには `--count {counts}` を付ける。"));
+        }
     }
     let needs: Vec<&str> = data["needs"]
         .as_array()
@@ -234,6 +238,24 @@ mod tests {
         assert!(said.contains("`--accept-unreachable`"), "{said}");
         assert!(said.contains("`--accept-unread kbp`"), "{said}");
         assert!(said.contains("消えないもの：\n  base64"), "{said}");
+    }
+
+    /// 続きで見つからない製品は、件数を書くように勧めない。書いても呼ばないため
+    #[test]
+    fn a_product_that_is_not_called_again_is_not_counted() {
+        let gone = json!({ "product": "wmh", "state": "read", "unsure": true, "found": [], "before": { "state": "waiting" } });
+        let kbp = json!({ "product": "kbp", "state": "read", "found": [{ "ref": null, "field": "body", "count": 1 }] });
+        let said = |sides: &[&Value]| {
+            let data = json!({ "needs_count": true, "needs": [], "products": sides });
+            words(&data, true)
+        };
+        let both = said(&[&gone, &kbp]);
+        assert!(both.contains("`--count kbp=1`"), "{both}");
+        assert!(
+            both.contains("WMH：0件。続けても、この製品からは消さない"),
+            "{both}"
+        );
+        assert!(!said(&[&gone]).contains("--count"));
     }
 
     #[test]

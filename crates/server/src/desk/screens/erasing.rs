@@ -256,6 +256,7 @@ async fn erase(
         for one in peers.chain([who]) {
             desk.changes.thread(one);
         }
+        desk.changes.tell(Change::Erased);
         let clean = leftovers::clear(&desk.here.data, number(&thread, "会話")?);
         if !clean {
             let left = Notice {

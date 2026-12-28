@@ -428,7 +428,7 @@ fn carry_out(
     };
     numbering.turns(&mut fix, &waiting)?;
     let position = numbering.revisions(&tx)?;
-    if let Some(last) = fix.tell_redactions()? {
+    if let Some(last) = fix.tell_others(&marks)? {
         Numbering::extend(&mut numbering.ceilings.numbers, last)?;
     }
     let (ceilings, skipped) = (numbering.ceilings, numbering.skipped);

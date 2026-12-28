@@ -1,10 +1,10 @@
 // 画面の枠。上の帯で、画面を選ぶ。
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 
 import { EnterNumber } from "./EnterNumber.tsx";
 import { PRODUCTS, turnCount } from "./inbox.ts";
 import { missingFor } from "./missing.ts";
-import { type Page, go, useView } from "./live.ts";
+import { type Page, go, seeWiped, useView } from "./live.ts";
 import { Notices } from "./Notices.tsx";
 import { Peeked } from "./Peek.tsx";
 import { DataPlace } from "./setup/DataPlace.tsx";
@@ -24,7 +24,7 @@ import { Yours } from "./Yours.tsx";
 const PAGES: Record<Page, string> = { talks: "会話", permits: "あなたの番", requests: "担当と依頼", jobs: "仕事", places: "作業場所", notices: "知らせ", settings: "設定" };
 
 export function App() {
-  const { phase, why, joined, unread, server, page, picked, talks, inbox, decided } = useView();
+  const { phase, why, joined, unread, server, page, picked, talks, inbox, decided, wave, wiped } = useView();
   const status = useStatus();
   // 狭い画面で右の欄を開いた会話。閉じても残すのは、書きかけを消さないため
   const [side, setSide] = useState<{ id: string; open: boolean } | null>(null);
@@ -63,13 +63,16 @@ export function App() {
       </nav>
       {server && !server.push.broker && <p className="warn">git-remote-acz が働かないので、エージェントのpushは失敗します。</p>}
       {server?.push.broker && !server.push.hook && <p className="warn">Gitのフックが働かないので、pushurl のあるリポジトリのpushを受けられません。</p>}
+      {wiped && <p className="warn" role="status">秘密を消したか、控えから戻したので、画面を読み直しました。入力欄の書きかけと、添えかけのファイルの札も消しました。<button onClick={seeWiped}>知らせを閉じる</button></p>}
+      {/* 消したか、控えから戻したら、部品が持っている前の写しも捨てる */}
+      <Fragment key={wave}>
       {page === "talks" ? (
         <div className={picked ? `cols with-side ${sided ? "v-side" : "v-talk"}` : "cols v-list"}>
           <TalkList />
-          {/* DBの世代が分かる前に出すと、分かったときに作り直され、開いた窓と書きかけが消える */}
-          {picked && server ? <TalkView key={`${server.generation} ${picked}`} id={picked} onSide={() => setSide({ id: picked, open: true })} />
+          {/* サーバーの様子が分かる前に出すと、読み直しで作り直されたときに、開いた窓が閉じる */}
+          {picked && server ? <TalkView key={picked} id={picked} onSide={() => setSide({ id: picked, open: true })} />
             : <main className="talk"><p className="empty">{picked ? "読んでいます。" : "会話を選ぶか、作ってください。"}</p></main>}
-          {talk && server && (wide || side?.id === picked) && <Side key={`side ${server.generation} ${talk.id}`} talk={talk} onBack={() => setSide({ id: talk.id, open: false })} />}
+          {talk && server && (wide || side?.id === picked) && <Side key={`side ${talk.id}`} talk={talk} onBack={() => setSide({ id: talk.id, open: false })} />}
         </div>
       ) : (
         <main>
@@ -81,8 +84,10 @@ export function App() {
           {page === "settings" && <Settings />}
         </main>
       )}
-      {page === "talks" && talk && server && <TalkDialogs key={`${server.generation} ${talk.id}`} talk={talk} />}
+      {page === "talks" && talk && server && <TalkDialogs key={talk.id} talk={talk} />}
       <Peeked />
+      </Fragment>
+      {/* 消している窓は、読み直しても閉じない。文字列は、消し始めたら窓が捨てる */}
       {server && <WipeDialog key={server.generation} />}
     </>
   );

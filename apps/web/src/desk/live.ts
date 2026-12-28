@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import { Refused, ask, hasKey, remember, takeCode } from "./api.ts";
 import { type Decision, type Inbox, PRODUCTS, type Product, type Turns } from "./inbox.ts";
 import { byLast, merged, same, unsaved } from "./merge.ts";
-import { type Seen, loadSeen, read } from "./state.ts";
+import { type Seen, isStale, loadSeen, read } from "./state.ts";
 import type { Approval, Event, Grant, Link, Lost, Notice, Place, Profile, Repository, Server, Talk, Turn, Work } from "./types.ts";
 
 export interface View {
@@ -53,14 +53,22 @@ export interface View {
   writing: { turn: number; text: string } | null;
   /** 開いた会話が変わったと知らされるたびに増える。会話の行にないものを読み直す印。 */
   beat: number;
+  /** 読んだものを捨てた回数。消したか、控えから戻すと増える。前に読んだものは、部品が持つ分も捨てる */
+  wave: number;
+  /** 文字列を消したので、書きかけも捨てた。閉じるまで示す */
+  wiped: boolean;
 }
 
 export type Page = "talks" | "permits" | "requests" | "jobs" | "places" | "notices" | "settings";
 
+/** サーバーから読んだ中身。消したら、すべて捨てて読み直す */
+const nothingRead = {
+  places: [], placed: false, profiles: [], repositories: [], talks: [], listed: false, approvals: [], grants: [], works: [], notices: [], unread: 0, inbox: {}, decided: [],
+};
 const nothingOpen = { turns: [], lost: [], events: [], older: { turns: false, events: false }, writing: null };
 let view: View = {
-  phase: "opening", why: "", joined: false, server: null, places: [], placed: false, profiles: [], devices: 0, wipes: 0, outside: 0, repositories: [], talks: [], approvals: [],
-  grants: [], works: [], notices: [], unread: 0, inbox: {}, decided: [], seen: { since: "", talks: {} }, page: "talks", listed: false, picked: null, beat: 0, ...nothingOpen,
+  phase: "opening", why: "", joined: false, server: null, devices: 0, wipes: 0, outside: 0, seen: { since: "", talks: {} }, page: "talks", picked: null, beat: 0, wave: 0, wiped: false,
+  ...nothingRead, ...nothingOpen,
 };
 const listeners = new Set<() => void>();
 const listen = (tell: () => void) => (listeners.add(tell), () => listeners.delete(tell));
@@ -71,7 +79,20 @@ function set(part: Partial<View>) {
   listeners.forEach((tell) => tell());
 }
 
-const get = <T>(rest: string) => ask<T>("GET", `/api/v1/${rest}`);
+/** 読んでいる間に、消された。届いた返事には、消したものが入っているかもしれないので、使わない */
+class Stale extends Error {}
+async function get<T>(rest: string): Promise<T> {
+  const { wave } = view;
+  const read = await ask<T>("GET", `/api/v1/${rest}`);
+  if (view.wave !== wave) throw new Stale("消した後なので、読み直す");
+  return read;
+}
+
+const forgetting = new Set<() => void>();
+/** 書きかけなど、部品の外に置くもの。文字列を消したときに捨てる */
+export const onWipe = (forget: () => void) => void forgetting.add(forget);
+/** 待っている間に、捨てられたかを見る */
+export const wave = () => view.wave;
 
 /** 同時に一つだけ読む。読む間に変わったら、終わってから読み直す。読めなければ、間を空ける。待つと、呼んだ後の中身が読めてから戻る。 */
 function reader(read: () => Promise<void>): () => Promise<void> {
@@ -85,6 +106,10 @@ function reader(read: () => Promise<void>): () => Promise<void> {
       } catch (error) {
         checkKey();
         if (error instanceof Refused) break;
+        if (error instanceof Stale) {
+          again = true;
+          continue;
+        }
         again = true;
         await new Promise((done) => setTimeout(done, 2000));
       }
@@ -98,13 +123,19 @@ function reader(read: () => Promise<void>): () => Promise<void> {
   };
 }
 
+/** 控えから戻すと、番号がもう一度使われる。消した後は、前に読んだものに、消した文が残る。どちらも、前に読んだものと合わせない */
 const readServer = reader(async () => {
-  const server = await get<Server>("state");
-  const restored = view.server !== null && view.server.generation !== server.generation;
-  // 控えから戻すと、番号がもう一度使われる。前に読んだものと合わせない
-  set(restored ? { server, ...nothingOpen } : { server });
-  if (restored) void readPicked();
+  const before = view.server;
+  // 捨てるかを決める相手なので、読んでいる間に捨てられていても使う
+  const server = await ask<Server>("GET", "/api/v1/state");
+  if (!before || !isStale(before, server)) return set({ server });
+  // 書きかけにも、消した文字列が入っているかもしれない。どれに入っているかは、サーバーにも分からない
+  const wiped = before.erased.words !== server.erased.words;
+  if (wiped) forgetting.forEach((forget) => forget());
+  set({ server, wave: view.wave + 1, wiped: view.wiped || wiped, beat: view.beat + 1, ...nothingRead, ...nothingOpen });
+  readContents();
 });
+export const seeWiped = () => set({ wiped: false });
 const readProfiles = reader(async () => set(await get<Pick<View, "profiles">>("profiles")));
 /** 応答のない一つが、もう一つを待たせないように、製品ごとに読む */
 const readInbox = Object.fromEntries(PRODUCTS.map((product) => [product, reader(async () => {
@@ -205,11 +236,17 @@ const readPicked = reader(async () => {
 export async function readOlder() {
   const { picked: id, turns, events, older } = view;
   const none = Promise.resolve(null);
-  const [before, said] = await Promise.all([
+  // 読んでいる間に消されたら、初めから読み直しているので、足さない
+  const both = Promise.all([
     older.turns ? get<{ turns: Turn[]; more: boolean }>(`threads/${id}/turns?before=${turns[0].number}`) : none,
     older.events ? get<{ events: Event[]; more: boolean }>(`threads/${id}/events?before=${events[0].seq}`) : none,
   ]);
-  if (view.picked !== id) return;
+  const read = await both.catch((error: Error) => {
+    if (error instanceof Stale) return null;
+    throw error;
+  });
+  if (!read || view.picked !== id) return;
+  const [before, said] = read;
   set({
     turns: merged(before?.turns ?? [], view.turns, (one) => one.number),
     events: merged(said?.events ?? [], view.events, (one) => one.seq),
@@ -217,10 +254,18 @@ export async function readOlder() {
   });
 }
 
-function readAll() {
+function readContents() {
+  for (const read of [readPlaces, readProfiles, readRepositories, readTalks, readApprovals, readWorks, readNotices, readTurns, readDecisions, readPicked]) void read();
+}
+
+/** 消した回数を先に読む。後に読むと、消す前に読んだ中身を、消した後のものと取り違える */
+async function readAll() {
+  const { wave } = view;
+  await readServer();
+  if (view.wave !== wave) return;
   // 切れていた間の変化も、開いている「仕事」に読み直させる
   set({ outside: view.outside + 1 });
-  for (const read of [readServer, readPlaces, readProfiles, readRepositories, readTalks, readApprovals, readWorks, readNotices, readTurns, readDecisions, readPicked]) void read();
+  readContents();
 }
 
 let line: WebSocket | null = null;
@@ -257,7 +302,7 @@ type Change =
   | { kind: "thread"; thread: string }
   | { kind: "link"; thread: string; link: Link | null }
   | { kind: "text"; thread: string; turn: number; text: string }
-  | { kind: "hello" | "resync" | "approvals" | "decisions" | "outside" | "notices" | "workspaces" | "repositories" | "works" | "settings" | "profiles" | "browsers" | "erasures" };
+  | { kind: "hello" | "resync" | "erased" | "approvals" | "decisions" | "outside" | "notices" | "workspaces" | "repositories" | "works" | "settings" | "profiles" | "browsers" | "erasures" };
 
 function hear(change: Change) {
   switch (change.kind) {
@@ -265,10 +310,12 @@ function hear(change: Change) {
       failed = 0;
       set({ joined: true });
       watch();
-      return readAll();
+      return void readAll();
     case "resync":
       set({ beat: view.beat + 1 });
-      return readAll();
+      return void readAll();
+    case "erased":
+      return void readServer();
     case "thread":
       if (change.thread === view.picked) {
         set({ beat: view.beat + 1 });
@@ -341,7 +388,7 @@ function later() {
 
 function lock(why: string) {
   leave();
-  set({ phase: "locked", why, joined: false });
+  set({ phase: "locked", why, joined: false, ...nothingRead, ...nothingOpen });
 }
 
 /** 鍵が使えなくなっていれば、開き方を示す。 */

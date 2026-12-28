@@ -14,6 +14,7 @@ use std::time::Instant;
 use acz_rules::ThreadId;
 use acz_store::{Look, Ready, RedactError, Redacted, Secrets, StoreError, Wish};
 
+use crate::news::News;
 use crate::owner::Msg;
 use crate::runner::{Runner, Stopped};
 
@@ -83,6 +84,7 @@ impl Runner {
             }
             Ok(Ready::Nothing(unfound)) => {
                 let noted = self.save(|writer| writer.note_unfound(unfound))?;
+                (self.shared.news)(News::Erased);
                 return Ok(noted.map(|searched| Cleared {
                     done: Some(Redacted::Nothing(searched)),
                     memory,
@@ -94,6 +96,8 @@ impl Runner {
             Ok(erasing) => erasing,
             Err(why) => return Ok(Err(why)),
         };
+        // 控えを直し終えるまで待たせない。画面には、もう消えたものが出ている
+        (self.shared.news)(News::Erased);
         // ここから先で止まっても、途中の印が残る
         let memory = self.pour(true)?;
         let erasing = match memory.is_settled() {

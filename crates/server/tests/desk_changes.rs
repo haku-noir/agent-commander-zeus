@@ -359,3 +359,19 @@ async fn the_remote_port_needs_the_login_and_the_key() {
     let mut line = connect(port, &ticket(&house), &right).await.unwrap();
     assert_eq!(next(&mut line).await, Some(json!({ "kind": "hello" })));
 }
+
+/// 会話を消すと、ほかの会話を開いている画面にも、前に読んだものを捨てるよう知らせる。消した回数も増える
+#[tokio::test(flavor = "multi_thread")]
+async fn acz_46_every_screen_hears_that_a_talk_was_erased() {
+    let house = House::new(KIND, &Script::new());
+    let _live = house.start();
+    let mut open = connect(house.port(), &ticket(&house), &[]).await.unwrap();
+    let erased = || house.get("/api/v1/state")["erased"].clone();
+    assert_eq!(erased(), json!({ "words": 0, "places": 0 }));
+    let seen = house.get(&house.thread("erase"))["seen"].clone();
+    let body = json!({ "operation": new_operation(), "seen": seen, "accept": [] });
+    let told = house.change("POST", &house.thread("erase"), &body);
+    assert_eq!(told.status, 200, "{told:?}");
+    until(&mut open, |one| *one == json!({ "kind": "erased" })).await;
+    assert_eq!(erased(), json!({ "words": 0, "places": 1 }));
+}

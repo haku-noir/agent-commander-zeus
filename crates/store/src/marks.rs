@@ -580,7 +580,7 @@ fn value(conn: &Connection, s: &Seen) -> Result<Option<Mark>, StoreError> {
 }
 
 /// 新しく送れなくなったプロバイダがあるか。前の値が分からなければ、送れないものが一つでもあるか
-fn tightened(old: Option<&AiValue>, now: &AiValue) -> bool {
+pub(crate) fn tightened(old: Option<&AiValue>, now: &AiValue) -> bool {
     let denies = |value: &AiValue, name: Option<&str>| {
         name.map_or(value.all(), |name| value.of(name)) == Access::Deny
     };

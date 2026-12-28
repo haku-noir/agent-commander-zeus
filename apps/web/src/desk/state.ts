@@ -1,7 +1,7 @@
 // 会話の様子を、言葉と組分けにする。画面の部品から離してあるので、ここだけで試験できる。
 
 import { byLast } from "./merge.ts";
-import type { Approval, Hold, Talk, Lost } from "./types.ts";
+import type { Approval, Hold, Lost, Server, Talk } from "./types.ts";
 
 /** `you` はあなたの番、`stop` は止まっている。色はこの二つにだけ付ける。 */
 export type Tone = "you" | "stop" | "run" | "none";
@@ -201,3 +201,7 @@ export function banner(talk: Talk, hold: Hold, clock: (at: string) => string, to
 export const stoppable = (talk: Talk, turns: { state: string; preparing: boolean }[]) =>
   talk.sent !== null || talk.link?.now === "answering" || talk.link?.now === "stopping" || talk.waiting > 0 || talk.holds.length > 0 ||
   turns.some((one) => one.state === "sent" || one.preparing);
+
+/** 前に読んだものを、捨てなければならないか。控えから戻したか、何かを消した */
+export const isStale = (before: Pick<Server, "generation" | "erased">, now: Pick<Server, "generation" | "erased">) =>
+  before.generation !== now.generation || before.erased.words !== now.erased.words || before.erased.places !== now.erased.places;

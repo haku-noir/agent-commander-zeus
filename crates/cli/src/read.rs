@@ -20,7 +20,7 @@ use crate::value_file::ValueFile;
 const USAGE: &str = "使い方:
   acz resolve <参照>...（50件まで）
   acz thread read <会話の参照>[#turn=12-15] [--limit <Turnの数>] [--after <続き>]
-  acz changes [--after <位置>] [--type visibility|redacted|lost] [--wait <秒>] [--limit <件数>]
+  acz changes [--after <位置>] [--type <visibility、redacted、lost を , で並べる>] [--wait <秒>] [--limit <件数>]
 どれにも付けられる指定: [--for ai:<プロバイダ>|ai|index|human] [--space main] [--data <データの根元>] [--json]";
 /// `--limit` を省いたときの、`changes` の件数
 const CHANGES: u64 = 200;
@@ -100,10 +100,11 @@ fn answer(call: &Args<'_>, asked: Asked, words: &[&str]) -> Result<Opened, Denie
             })
         }
         Asked::Changes => {
-            let kind = call.value("--type").map(ChangeKind::named);
+            let kinds = call.value("--type").map(ChangeKind::listed);
+            let kinds = kinds.map(|all| all.ok_or_else(usage)).transpose()?;
             let since = Since {
                 after,
-                kind: kind.map(|kind| kind.ok_or_else(usage)).transpose()?,
+                kinds: kinds.as_deref(),
                 limit: limit.unwrap_or(CHANGES),
             };
             let wait = number(call, "--wait")?.unwrap_or(0);

@@ -73,6 +73,15 @@ impl ErasingSide {
     }
 }
 
+/// 消した回数。減ることはない。控えから戻すと変わるが、そのときは世代も変わる
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Erasures {
+    /// 利用者が文字列を消した回数。何も当たらなかったものと、ほかの製品にだけあったものも入る
+    pub words: i64,
+    /// 中身がなくなった回数。会話を消したとき、WMHとKBPで消されて写しを消したときも
+    pub places: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Everywhere {
     pub op: String,
@@ -86,6 +95,19 @@ impl Reader {
     /// 新しい順
     pub fn everywhere(&self) -> Result<Vec<Everywhere>, TurnError> {
         self.erasing("WHERE op_id IN (SELECT DISTINCT op_id FROM erasures_elsewhere ORDER BY op_id DESC LIMIT ?1)", SHOWN.to_string())
+    }
+
+    /// 消した回数。画面が、前に読んだものを捨てて読み直すかを決める
+    pub fn erased(&self) -> Result<Erasures, TurnError> {
+        let sql = "SELECT (SELECT count(*) FROM requests WHERE operation = 'redact'),
+                       (SELECT count(*) FROM erasures) + (SELECT count(*) FROM changes WHERE type = 'lost')";
+        let read = |row: &rusqlite::Row<'_>| {
+            Ok(Erasures {
+                words: row.get(0)?,
+                places: row.get(1)?,
+            })
+        };
+        Ok(self.conn.query_row(sql, [], read)?)
     }
 
     /// ACZの中の消去が、この操作IDで確定しているか。何も当たらなかったものも覚えている

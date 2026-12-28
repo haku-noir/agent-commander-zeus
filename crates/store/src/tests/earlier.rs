@@ -88,7 +88,8 @@ fn acz_46_a_backup_before_what_was_erased_can_be_restored() {
                     erase(&mut writer);
                     let talks = "SELECT count(DISTINCT thread_id) FROM changes WHERE type = 'redacted' AND op_id = '01QAP8QZ00M6V3H9Q2E7J5S0YD'";
                     let count = |sql: &str| -> i64 { place.direct().query_row(sql, [], |row| row.get(0)).unwrap() };
-                    assert!(count(talks) >= 2, "いくつもの会話から消した");
+                    let all = count(talks);
+                    assert!(all >= 2, "いくつもの会話から消した");
                     let gone = writer.change(|tx| {
                         tx.conn().execute("INSERT INTO erase_gate DEFAULT VALUES", [])?;
                         crate::reapply::erase_talk(tx.conn(), &fill("#b"), "2030-01-01T00:00:59.000Z")?;
@@ -104,9 +105,8 @@ fn acz_46_a_backup_before_what_was_erased_can_be_restored() {
                         let done = back(&place, &info);
                         assert!(done.is_ok(), "{steps} {broken} {round}: {done:?}");
                         assert_eq!(holding(&place.root, SECRET), [""; 0]);
-                        // 消した会話は、失われたことを知らせてある
-                        let left = count("SELECT count(*) FROM threads WHERE deleted_at IS NULL");
-                        assert_eq!(count(talks), left, "{steps} {broken} {round}");
+                        // 控えにない会話の分も、後で会話を消した分も
+                        assert_eq!(count(talks), all, "{steps} {broken} {round}");
                         let twice = "SELECT count(*) - count(DISTINCT thread_id) FROM changes WHERE type = 'redacted'";
                         assert_eq!(count(twice), 0);
                     }

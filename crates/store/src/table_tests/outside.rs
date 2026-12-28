@@ -91,8 +91,21 @@ fn changes_for_other_products_only_grow() {
     db.refuse("追記だけ", &add("2", "visibility", "1"));
     db.accept(&add("9", "visibility", "1"));
     db.refuse("追記だけ", &add("8", "visibility", "1"));
-    db.refuse("change_has_turn", &add("NULL", "visibility", "NULL"));
-    db.refuse("change_has_turn", &add("NULL", "lost", "1"));
+    db.refuse("番号がない", &add("NULL", "visibility", "NULL"));
+    db.refuse("lost_has_no_turn", &add("NULL", "lost", "1"));
+    let gone = |kind: &str, turn: &str| add("NULL", kind, turn).replace("#a", "#zz");
+    db.refuse("会話がない", &gone("redacted", "NULL"));
+    // 控えから戻すときは、もうない会話とTurnの分も、番号を付けずに書ける
+    let open = |sql: String| {
+        format!(
+            "BEGIN; INSERT INTO erase_gate DEFAULT VALUES; {sql}; DELETE FROM erase_gate; COMMIT"
+        )
+    };
+    db.accept(&open(add("NULL", "visibility", "NULL")));
+    db.accept(&open(gone("redacted", "NULL")));
+    db.accept(&open(gone("visibility", "NULL")));
+    db.refuse("会話がない", &open(gone("lost", "NULL")));
+    db.refuse("会話がない", &open(gone("redacted", "1")));
     db.refuse("追記だけ", "UPDATE changes SET first_turn = 1");
     db.refuse("追記だけ", "DELETE FROM changes");
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { arrange, banner, heldBack, loadSeen, lostMarks, read, status, stoppable, unread } from "./state.ts";
+import { arrange, banner, heldBack, isStale, loadSeen, lostMarks, read, status, stoppable, unread } from "./state.ts";
 import type { Approval, Hold, Talk } from "./types.ts";
 
 const talk = (id: string, part: Partial<Talk> = {}): Talk => ({
@@ -136,6 +136,14 @@ test("控えや落ちた後の文は、今も止まっている会話がある�
   assert.equal(heldBack([held("restored", { archived_at: "2030-01-01T00:00:00.000Z" })]), null);
   assert.equal(heldBack([held("restored"), held("crashed"), held("restored")]),
     "控えから戻したので、2件の会話を、確かめるまで止めています。続けて落ちたので、1件の会話を、確かめるまで止めています。");
+});
+
+test("消したか、控えから戻したら、前に読んだものを捨てる", () => {
+  const before = { generation: "a", erased: { words: 1, places: 2 } };
+  assert.equal(isStale(before, structuredClone(before)), false);
+  assert.equal(isStale(before, { ...before, generation: "b" }), true);
+  assert.equal(isStale(before, { ...before, erased: { words: 2, places: 2 } }), true);
+  assert.equal(isStale(before, { ...before, erased: { words: 1, places: 3 } }), true);
 });
 
 test("失われた番号の印は、次の応答の前に置く。前を読んでいなければ、その分は出さない", () => {

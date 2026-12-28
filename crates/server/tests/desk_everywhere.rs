@@ -164,6 +164,13 @@ fn acz_46_the_terminal_erases_everywhere_with_and_without_the_server() {
             );
             assert!(input == &json!(KEY) && !argv.join(" ").contains(KEY));
         }
+        // 開いている画面は、この回数で気付く
+        let erased = "SELECT count(*) FROM requests WHERE operation = 'redact'";
+        assert_eq!(house.one(erased), "1");
+        if !alone {
+            let state = house.get("/api/v1/state");
+            assert_eq!(state["erased"]["words"], json!(1), "{state}");
+        }
         let last = sent(&house, "wmh", "redact").len();
         let again = redact(&house, &more);
         assert_eq!(again["data"], done["data"]);

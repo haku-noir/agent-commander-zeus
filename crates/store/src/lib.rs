@@ -44,6 +44,7 @@ mod redact;
 mod requests;
 mod restore;
 mod results;
+mod retold;
 mod sealed;
 #[cfg(test)]
 mod stop;
@@ -77,10 +78,10 @@ pub use open::{
 };
 pub use reapply::Reapplied;
 pub use redact::{
-    Beyond, BeyondKind, Effect, Erased, Erasing, ErasingSide, Everywhere, Field, Guard, Left, Look,
-    OtherAttachment, Past, Pending, Place, Prepared, Ready, RedactError, Redacted, Redactor,
-    Searched, Secrets, Sent, SideState, Spot, Told, TooPlain, Unfound, Unusable, Wish, Workspaces,
-    pending_erasures,
+    Beyond, BeyondKind, Effect, Erased, Erasing, ErasingSide, Erasures, Everywhere, Field, Guard,
+    Left, Look, OtherAttachment, Past, Pending, Place, Prepared, Ready, RedactError, Redacted,
+    Redactor, Searched, Secrets, Sent, SideState, Spot, Told, TooPlain, Unfound, Unusable, Wish,
+    Workspaces, pending_erasures,
 };
 pub use requests::{Applied, Item, Operation};
 pub use restore::{

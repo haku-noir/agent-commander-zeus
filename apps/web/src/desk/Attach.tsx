@@ -3,6 +3,7 @@ import { useRef, useSyncExternalStore } from "react";
 
 import { newOperation, transfer } from "./api.ts";
 import { choose, sizeWords } from "./attach.ts";
+import { onWipe } from "./live.ts";
 import { visible } from "./permit.ts";
 import "./attach.css";
 
@@ -13,6 +14,7 @@ const EMPTY: Box = { chips: [], refused: [] };
 const boxes = new Map<string, Box>();
 const listeners = new Set<() => void>();
 const listen = (listener: () => void) => (listeners.add(listener), () => void listeners.delete(listener));
+onWipe(() => (boxes.clear(), listeners.forEach((listener) => listener())));
 const of = (talk: string) => boxes.get(talk) ?? EMPTY;
 
 function put(talk: string, box: Box) {
