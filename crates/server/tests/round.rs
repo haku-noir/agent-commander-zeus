@@ -189,19 +189,34 @@ fn decide(edge: &mut Edge, action: &str) {
     edge.see(&format!("{action}：行われた"));
 }
 
+/// 候補が出るのを待ってから選ぶ。ない値を選ぶと、何も選ばれないまま進んでしまう。
+#[track_caller]
+fn pick(edge: &mut Edge, label: &str, value: &str) {
+    edge.wait(&format!(
+        "document.querySelector('[aria-label={label}] option[value=\"{value}\"]')"
+    ));
+    edge.fill(label, value);
+}
+
 /// 「仕事」の一覧の種類を開いて、起票する。`fields` は欄の名前と、書く中身
 #[track_caller]
-fn register_work(edge: &mut Edge, kind: &str, assignee: &str, fields: &[(&str, &str)]) {
+fn register_work(
+    edge: &mut Edge,
+    kind: &str,
+    assignee: &str,
+    goal: Option<&str>,
+    fields: &[(&str, &str)],
+) {
     edge.press("仕事");
     edge.press(kind);
     edge.press(&format!("{kind}を起票する…"));
     for (label, words) in fields {
         edge.fill(label, words);
     }
-    edge.wait(&format!(
-        "document.querySelector('[aria-label=担当] option[value=\"{assignee}\"]')"
-    ));
-    edge.fill("担当", assignee);
+    pick(edge, "担当", assignee);
+    if let Some(goal) = goal {
+        pick(edge, "結ぶ目標", goal);
+    }
     if kind == "作業" {
         tick(edge, "起票する", "すぐ依頼できるようにする");
     }
@@ -269,6 +284,7 @@ fn the_first_round_from_nothing() {
         &mut edge,
         "目標",
         &agent,
+        None,
         &[
             ("題", "撮影日で写真を分けられる"),
             ("達成の条件（1行に一つ）", condition),
@@ -282,11 +298,11 @@ fn the_first_round_from_nothing() {
         &mut edge,
         "作業",
         &agent,
+        Some(&goal),
         &[
             ("題", "撮影日を読み取る"),
             ("目的", "日付ごとに分けるため"),
             ("受入の条件（1行に一つ）", "撮影日が読める"),
-            ("結ぶ目標", &goal),
         ],
     );
     let task = listed(&real, "task", "撮影日を読み取る");
@@ -296,6 +312,8 @@ fn the_first_round_from_nothing() {
         (&json!(user), &json!(agent)),
         "{filed}"
     );
+    let linked = real.run("wmh", &["list", "task", "--goal", &goal], Value::Null);
+    assert!(linked.to_string().contains(&task), "{linked}");
 
     let kind = Kind::Claude;
     let start = run(&["wmh", "run", "start", &task]);
