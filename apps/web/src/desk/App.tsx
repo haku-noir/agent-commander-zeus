@@ -10,6 +10,7 @@ import { Peeked } from "./Peek.tsx";
 import { DataPlace } from "./setup/DataPlace.tsx";
 import { useWizard, Wizard } from "./setup/Wizard.tsx";
 import { useWide } from "./parts.tsx";
+import { Jobs } from "./Jobs.tsx";
 import { Places } from "./Places.tsx";
 import { RequestsPage } from "./Requests.tsx";
 import { Settings } from "./Settings.tsx";
@@ -17,9 +18,10 @@ import { Side } from "./Side.tsx";
 import { TalkDialogs } from "./TalkOps.tsx";
 import { TalkList, useStatus } from "./TalkList.tsx";
 import { TalkView } from "./TalkView.tsx";
+import { WipeDialog } from "./Wipe.tsx";
 import { Yours } from "./Yours.tsx";
 
-const PAGES: Record<Page, string> = { talks: "会話", permits: "あなたの番", requests: "担当と依頼", places: "作業場所", notices: "知らせ", settings: "設定" };
+const PAGES: Record<Page, string> = { talks: "会話", permits: "あなたの番", requests: "担当と依頼", jobs: "仕事", places: "作業場所", notices: "知らせ", settings: "設定" };
 
 export function App() {
   const { phase, why, joined, unread, server, page, picked, talks, inbox, decided } = useView();
@@ -73,6 +75,7 @@ export function App() {
         <main>
           {page === "permits" && <Yours />}
           {page === "requests" && <RequestsPage />}
+          {page === "jobs" && <Jobs />}
           {page === "places" && <Places />}
           {page === "notices" && <Notices />}
           {page === "settings" && <Settings />}
@@ -80,6 +83,7 @@ export function App() {
       )}
       {page === "talks" && talk && server && <TalkDialogs key={`${server.generation} ${talk.id}`} talk={talk} />}
       <Peeked />
+      {server && <WipeDialog key={server.generation} />}
     </>
   );
 }

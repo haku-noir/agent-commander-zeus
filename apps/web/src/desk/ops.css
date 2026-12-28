@@ -21,3 +21,7 @@ dialog ul.op-pick { list-style: none; padding: 0; }
   .banner.fold.open > .fold-line::before { content: "▾ "; }
   .banner.fold:not(.open) > :not(.fold-line) { display: none; }
 }
+/* 秘密を消す窓。消す文字列は、初めは伏せる */
+.wipe-word, .wipe-reason { display: block; margin: 8px 0; }
+.wipe-word textarea, .wipe-word input, .wipe-reason input { display: block; width: 100%; }
+.wipe-veiled { -webkit-text-security: disc; }

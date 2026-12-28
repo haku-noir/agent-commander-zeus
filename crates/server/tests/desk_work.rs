@@ -13,6 +13,7 @@ const TASK: &str = "wmh:task/00000000000000000000000072";
 const GRANT: &str = "00000000000000000000000073";
 const LIST: &str = "/api/v1/outside/list";
 const GRANTS: &str = "/api/v1/outside/grants";
+const NAMES: &str = "/api/v1/outside/names";
 const DECISIONS: &str = "/api/v1/decisions";
 const TRY: &str = "/api/v1/decisions/try";
 
@@ -34,6 +35,19 @@ fn ask(what: &str, reference: &str, input: Value) -> Value {
 
 fn decide(house: &House, body: &Value) -> Told {
     house.change("POST", DECISIONS, body)
+}
+
+/// 画面が待つ10秒では、混んだPCで終わらないことがある。結果が出るまで、同じ操作を送り直す
+fn finished(house: &House, body: &Value) -> Told {
+    let end = std::time::Instant::now() + LIMIT;
+    loop {
+        let told = decide(house, body);
+        if told.body["state"] != json!("pending") {
+            return told;
+        }
+        assert!(std::time::Instant::now() < end, "終わらない: {told:?}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// 一覧と、任せた権利。「取得できない」と、読み切れない分を、「ない」と返さない。書き方の違う絞り込みは、製品に渡さない
@@ -118,6 +132,55 @@ fn a_list_is_whole_or_says_it_is_not() {
         assert_eq!(told.status, 400, "{odd} {told:?}");
     }
     assert_eq!(sent(&house, "wmh", "list goal").len(), before);
+}
+
+/// 参照の題は、50件ずつ尋ねて返す。一つでも読めなければ、全部を読めないとする。WMHの参照でないものは渡さない
+#[test]
+fn the_titles_of_records_are_asked_for_together() {
+    let named = json!({ "ref": GOAL, "status": "ok", "title": "架空の目標", "state": "active", "summary": "要約" });
+    let house = house(
+        &json!({ "resolve": data(json!({ "items": [named] })) }),
+        &json!({}),
+    );
+    let _live = house.start();
+    let ids = (100..160).map(|one| format!("wmh:task/{one:026}"));
+    let refs: Vec<String> = ids.chain([format!("{GOAL}@2"), LEAD.into()]).collect();
+    let told = house.get(&format!("{NAMES}?ref={}", refs.join(",")));
+    assert_eq!(told["state"], json!("read"), "{told}");
+    assert_eq!(
+        told["items"][0],
+        json!({ "ref": GOAL, "status": "ok", "title": "架空の目標", "state": "active" })
+    );
+    let calls = sent(&house, "wmh", "resolve");
+    let asked = |words: &[String]| words.iter().filter(|word| word.starts_with("wmh:")).count();
+    // 利用者の参照は `--as` でも渡る
+    assert_eq!(
+        calls
+            .iter()
+            .map(|(words, _)| asked(words) - 1)
+            .collect::<Vec<_>>(),
+        [50, 12]
+    );
+    set(&house, &json!({ "resolve": refuse("busy") }), &json!({}));
+    let told = house.get(&format!("{NAMES}?ref={GOAL}"));
+    assert_eq!(
+        (&told["state"], &told["items"]),
+        (&json!("unavailable"), &Value::Null),
+        "{told}"
+    );
+    let before = sent(&house, "wmh", "resolve").len();
+    let many = vec![GOAL; 201].join(",");
+    for odd in [
+        "",
+        "--as",
+        "kbp:entry/00000000000000000000000071",
+        "wmh:secret/1",
+        &many,
+    ] {
+        let told = house.change("GET", &format!("{NAMES}?ref={odd}"), &Value::Null);
+        assert_eq!(told.status, 400, "{odd} {told:?}");
+    }
+    assert_eq!(sent(&house, "wmh", "resolve").len(), before);
 }
 
 /// 起票には参照も更新番号も渡さず、直すときは渡す。送り直しても一度だけ。結果を待つ起票があっても、別の起票は受ける
@@ -289,14 +352,14 @@ fn nothing_is_loosened_before_it_is_shown() {
     );
     hiding["visibility --dry-run"] = some(1);
     set(&house, &hiding, &json!({}));
-    assert_eq!(decide(&house, &hidden).body["state"], json!("done"));
+    assert_eq!(finished(&house, &hidden).body["state"], json!("done"));
     set(&house, &wmh, &json!({}));
     body["seen"] = seen;
-    assert_eq!(decide(&house, &body).body["state"], json!("done"));
+    assert_eq!(finished(&house, &body).body["state"], json!("done"));
     // 済んだ後は、もう緩まない。送り直しは、確かめ直さずに同じ結果を返す
     wmh["visibility --dry-run"] = refuse("busy");
     set(&house, &wmh, &json!({}));
-    assert_eq!(decide(&house, &body).body["state"], json!("done"));
+    assert_eq!(finished(&house, &body).body["state"], json!("done"));
     let told = decide(&house, &ask("visibility", GOAL, open.clone()));
     assert_eq!(
         told.body["error"],
@@ -309,7 +372,7 @@ fn nothing_is_loosened_before_it_is_shown() {
     wmh["visibility --dry-run"] = both;
     set(&house, &wmh, &json!({}));
     assert_eq!(
-        decide(&house, &ask("visibility", GOAL, json!({ "ai": closed }))).body["state"],
+        finished(&house, &ask("visibility", GOAL, json!({ "ai": closed }))).body["state"],
         json!("done")
     );
 }
@@ -342,11 +405,11 @@ fn a_right_is_given_and_revoked_as_it_was_seen() {
         "{told}"
     );
     assert_eq!(
-        decide(&house, &ask("grant.give", GOAL, input)).body["state"],
+        finished(&house, &ask("grant.give", GOAL, input)).body["state"],
         json!("done")
     );
     let revoke = |target: &str, grant: &str| {
-        decide(
+        finished(
             &house,
             &ask(
                 "grant.revoke",

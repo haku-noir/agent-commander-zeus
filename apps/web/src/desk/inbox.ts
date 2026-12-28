@@ -1,4 +1,5 @@
 // 「あなたの番」のWMHとKBPの分の決まり（docs/DETAIL.md 12章）。画面の部品から離してあり、単独で試験する。
+import { aiName } from "./words.ts";
 
 export type Product = "wmh" | "kbp";
 export const PRODUCTS: Product[] = ["wmh", "kbp"];
@@ -195,11 +196,11 @@ export function marks(of: { ai?: { all: string; except?: Record<string, string> 
   if (of.ai) {
     const except = Object.entries(of.ai.except ?? {});
     if (of.ai.all === "deny") {
-      const allowed = except.filter(([, value]) => value === "allow").map(([name]) => name);
-      out.push(allowed.length ? `${allowed.join("、")} のほかのAIに送らない` : "どのAIにも送らない");
+      const allowed = except.filter(([, value]) => value === "allow").map(([name]) => aiName(name));
+      out.push(allowed.length ? `${allowed.join("、")}のほかのAIに送らない` : "どのAIにも送らない");
     } else {
-      const denied = except.filter(([, value]) => value === "deny").map(([name]) => name);
-      if (denied.length) out.push(`${denied.join("、")} に送らない`);
+      const denied = except.filter(([, value]) => value === "deny").map(([name]) => aiName(name));
+      if (denied.length) out.push(`${denied.join("、")}に送らない`);
     }
   }
   if (of.external === "none") out.push("外に公開しない");

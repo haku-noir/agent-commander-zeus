@@ -591,6 +591,53 @@ fn acz_46_a_stopped_erasure_is_never_taken_for_a_finished_one() {
     panic!("一度も、途中で止まらない");
 }
 
+/// 文章ではない添付は、消すかを利用者が選べるように、名前と会話を付けて示す。名前の中の文字列は伏せる
+#[test]
+fn acz_46_attachments_that_are_not_text_are_named() {
+    let none = dry(told(&[], json!([])));
+    let house = house("何もない", &none, &none);
+    let _live = house.start();
+    let put = |name: &str, body: &[u8]| {
+        let path = house.thread("attachments");
+        let operation = new_operation();
+        let url = format!(
+            "http://127.0.0.1:{}{path}?operation={operation}&name={name}",
+            house.port()
+        );
+        let request = ureq::post(&url).set("Authorization", &format!("Bearer {}", house.key));
+        let answer = request.send_bytes(body).unwrap();
+        assert_eq!(answer.status(), 200);
+    };
+    let png: &[u8] = b"\x89PNG\r\n\x1a\n\0\0";
+    put("plan.png", png);
+    put(&format!("{KEY}.png"), &[png, KEY.as_bytes()].concat());
+    let seen = look(&house);
+    assert!(!seen.to_string().contains(KEY), "{seen}");
+    let talk = house.thread("");
+    let talk = talk.rsplit('/').next().unwrap();
+    let mut all: Vec<_> = seen["attachments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| {
+            (
+                one["name"].as_str().unwrap_or_default().to_owned(),
+                one["thread"].clone(),
+                one["found"].clone(),
+            )
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        all,
+        [
+            ("plan.png".to_owned(), json!(talk), json!(false)),
+            ("［消去］.png".to_owned(), json!(talk), json!(true)),
+        ],
+        "{seen}"
+    );
+}
+
 /// 続きの返事が、前に示した「届かない所」を落としても、記録には残す。返事が届かなくても、直前に見た分が残る。なくなったと分かる
 /// 種類だけを外す
 #[test]
@@ -671,4 +718,56 @@ fn acz_46_what_was_shown_as_left_is_never_lost() {
         assert_nowhere(house.root.path());
         drop(live);
     }
+}
+
+/// 終わらない消去は、残っているかもしれないと知って閉じられる。様子は変えず、一覧の口には残り、起動しても知らせない。
+/// 消している間は断る
+#[test]
+fn acz_46_an_unfinished_erasure_is_closed_by_the_user() {
+    let some = told(&[(ENTRY, 1)], json!([]));
+    let mut pending = erased(&[(ENTRY, 1)]);
+    pending["data"]["pending"] = json!(true);
+    pending["data"]["remaining"] = json!(["使用中の控え"]);
+    let mut slow = erased(&[(DOC, 1)]);
+    slow["wait_ms"] = json!(5000);
+    // WMHは、終わりにもう一度見たときには、残っていない
+    let found = told(&[(DOC, 1)], json!([]));
+    let dry = json!([found, found, found, told(&[], json!([]))]);
+    let (house, mut live) = talked(
+        &json!({ "redact --dry-run": dry, "redact": slow }),
+        &json!({ "redact --dry-run": some, "redact": pending }),
+    );
+    let op = new_operation();
+    let close = |op: &str| house.change("POST", &format!("{ALL}/{op}/close"), &json!({}));
+    assert_eq!(
+        house.change("POST", ALL, &ask(&op, &look(&house))).status,
+        200
+    );
+    let running = close(&op);
+    assert_eq!(running.body["error"], json!("blocked"), "{running:?}");
+    ends(&house, ["done", "pending", "done"]);
+    assert_eq!(close(&new_operation()).body["error"], json!("not_found"));
+    for _ in 0..2 {
+        let told = close(&op);
+        assert_eq!(told.status, 200, "{told:?}");
+    }
+    let one = ends(&house, ["done", "pending", "done"]);
+    let closed: Vec<_> = (0..3)
+        .map(|at| one["products"][at]["result"]["closed"] == json!(true))
+        .collect();
+    assert_eq!(
+        closed,
+        [false, true, false],
+        "済んだ製品には付けない: {one}"
+    );
+    let kept = &one["products"][1]["result"]["remaining"];
+    assert_eq!(kept, &json!(["使用中の控え"]), "{one}");
+    // 起動しても、知らせない。知らせは様子の時刻ごとに一度なので、時刻を進めて、まだ知らせていない形にする
+    let told = house.one(LEFT);
+    live.kill();
+    house.sql("UPDATE erasures_elsewhere SET updated_at = '2030-04-01T00:00:00.000Z'; UPDATE meta SET crashed_at = NULL");
+    live = house.start();
+    assert_eq!(house.get(ALL)["erasures"].as_array().unwrap().len(), 1);
+    assert_eq!(house.one(LEFT), told);
+    drop(live);
 }

@@ -1,0 +1,25 @@
+/* 「仕事」のページ。広いときは一覧と詳細を並べ、狭いときは一方だけを出す。 */
+.jobs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 75rem; margin: 0 auto; padding: 12px; overflow-wrap: anywhere; }
+.jobs h2 { font-size: 15px; margin: 4px 0; }
+.jobs h3 { font-size: 14px; margin: 14px 0 4px; }
+.jobs h4 { font-size: 13px; margin: 10px 0 2px; }
+.jobs button[aria-pressed="true"] { border-color: var(--you); font-weight: 600; }
+.jobs-filter { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 6px 0; }
+.jobs-filter select { margin-left: 4px; }
+.records { list-style: none; margin: 0; padding: 0; }
+.records li { border-bottom: 1px solid var(--line); }
+.record { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; width: 100%; margin: 0; border: 0; border-left: 3px solid transparent; border-radius: 0; text-align: left; padding: 6px 8px; }
+.record[aria-current="true"] { border-left-color: var(--you); }
+.given li p { margin: 2px 0; }
+@media (min-width: 900px) {
+  .jobs.picked { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  /* 一覧の下の方から選んでも、詳細が画面の中にあるように */
+  .jobs.picked > .jobs-detail { position: sticky; top: 0; align-self: start; max-height: calc(100vh - 4rem); overflow: auto; }
+}
+@media (max-width: 899px) {
+  .jobs.picked > .jobs-list { display: none; }
+}
+/* 変える欄。チェックは説明の横に置き、1行の欄は幅いっぱいにする */
+.jobs .judge label:has(> input[type="checkbox"]) { flex-wrap: nowrap; }
+.jobs .judge label > input:not([type="checkbox"]) { flex: 1; min-width: 12em; }
+.jobs .judge [role="group"] { display: flex; flex-wrap: wrap; gap: 6px; }

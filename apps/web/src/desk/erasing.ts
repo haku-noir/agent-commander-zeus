@@ -26,7 +26,7 @@ export interface EraseShown {
 const MOST_NAMES = 30;
 
 function names(items: Item[]): string {
-  const all = [...new Map(items.map((one) => [one.ref, one.title ? `「${visible(one.title)}」` : one.ref])).values()];
+  const all = [...new Map(items.map((one) => [one.ref, visible(one.title ? `「${one.title}」` : one.ref)])).values()];
   const more = all.length - MOST_NAMES;
   return `${all.slice(0, MOST_NAMES).join("、")}${more > 0 ? `、ほか${more}件` : ""}`;
 }
@@ -36,7 +36,7 @@ export function writtenWords(all: Wrote[], none = false): string[] {
   return all.flatMap((one) => {
     const product = one.product.toUpperCase();
     if (one.state === "unlinked") return none ? [`${product}は、つないでいないので調べていない`] : [];
-    if (one.state !== "read" || !one.items) return [`${product}に書いたものは取得できない（${one.why ?? "わけは分からない"}）。あるかは分からない`];
+    if (one.state !== "read" || !one.items) return [`${product}に書いたものは取得できない（${visible(one.why ?? "わけは分からない")}）。あるかは分からない`];
     if (!one.items.length) return none ? [`${product}に書いたものはない`] : [];
     const count = new Set(one.items.map((item) => item.ref)).size;
     const copied = one.items.filter((item) => (item.excerpt_bytes ?? 0) > 0);
@@ -44,8 +44,11 @@ export function writtenWords(all: Wrote[], none = false): string[] {
   });
 }
 
-/** 消すために承知の要るもの。消す口の `accept` に書く言葉と、わけ */
-export interface Need { word: string; why: string | null }
+/** 消すために承知の要るもの。消す口の `accept` に書く言葉と、わけ。`of` は、承知の印を付ける中身 */
+export interface Need { word: string; why: string | null; of: string }
+
+/** 印は、見せた中身に付ける。中身が替われば、外れる。`ticked` は、言葉ごとの、印を付けた中身 */
+export const isAccepted = (need: Need, ticked: Record<string, string | undefined>) => ticked[need.word] === need.of;
 
 export const ACCEPT: Record<string, string> = {
   wmh_unread: "WMHを調べないまま消す（この会話を元にした記録が残っていても、分からない）",
@@ -68,7 +71,12 @@ export function needed(shown: Pick<EraseShown, "wrote" | "unsettled">, refused: 
   if (shown.unsettled.length) {
     found.set("unsettled", shown.unsettled.map((one) => `${one.product.toUpperCase()}の ${one.command}`).join("、"));
   }
-  return Object.keys(ACCEPT).filter((word) => found.has(word)).map((word) => ({ word, why: found.get(word)! }));
+  // 同じ名前の別の操作に入れ替わっても、分かるように、番号も比べる
+  const ops = shown.unsettled.map((one) => one.op).join(" ");
+  return Object.keys(ACCEPT).filter((word) => found.has(word)).map((word) => {
+    const why = found.get(word)!;
+    return { word, why, of: word === "unsettled" ? `${ops} ${why}` : `${why}` };
+  });
 }
 
 /** 相手の会話に残る依頼と返信。会話ごとに、種類の数。`named` は、会話の番号から名前 */

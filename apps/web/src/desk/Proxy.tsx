@@ -5,7 +5,8 @@ import { pick, useView } from "./live.ts";
 import { openPeek } from "./Peek.tsx";
 import { refName } from "./given.ts";
 import { marked, visible } from "./permit.ts";
-import { type Proxy, type Recorded, SAID_WORDS, type Said, judgmentWords, ownWords, sourceTalk } from "./proxy.ts";
+import { Recorded as Content } from "./Recorded.tsx";
+import { type Proxy, type Recorded, SAID_WORDS, type Said, judgmentWords, ownWords, sourceTalk, unreadWhy } from "./proxy.ts";
 import type { Item } from "./Shown.tsx";
 import { nameOf, time } from "./words.ts";
 
@@ -17,12 +18,18 @@ export function ProxyView({ turn, proxy: { record, said, name } }: { turn: Turn;
   const { talks } = useView();
   const titleOf = (id: string) => nameOf(talks.find((one) => one.id === id));
   const from = record.source ? sourceTalk(record.source) : null;
+  const unread = unreadWhy(record);
+  // 差し戻しと、前後の様子は、中身の中に理由が出る
+  const shownReason = record.content?.kind !== "returned" && record.content?.kind !== "events";
   return (
     <>
       <p><b>エージェントが、あなたの判断として記録しました</b></p>
-      <p>記録：{judgmentWords(turn.judgment)}（{time(record.at)}）</p>
       <p>記録した人：{visible(name)}{ownWords(turn) && <b className="bad">　{ownWords(turn)}</b>}</p>
-      {record.reason && <p>記録に書かれた理由：{visible(record.reason)}</p>}
+      <section className="recorded" aria-label="記録した中身">
+        <p>記録：{judgmentWords(turn.judgment)}（{time(record.at)}）</p>
+        {unread ? <p className="warn">何を記録したかを取得できないので、認められない：{visible(unread)}</p> : <Content content={record.content!} />}
+        {shownReason && record.reason && <p>記録に書かれた理由：{visible(record.reason)}</p>}
+      </section>
       {!record.source && <p className="warn">どの発言が元か、決められない。</p>}
       {record.source && !from && <p className="warn">元：{visible(record.source)}（この画面では開けない）</p>}
       {from && said && (

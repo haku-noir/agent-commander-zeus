@@ -12,6 +12,7 @@ import { Products } from "./Products.tsx";
 import { Profiles } from "./Profiles.tsx";
 import { ToolClasses } from "./ToolClasses.tsx";
 import { QuotaLeft, UsedAmounts } from "./Usage.tsx";
+import { Wipes } from "./Wipe.tsx";
 
 export function Settings() {
   const { server } = useView();
@@ -34,6 +35,7 @@ export function Settings() {
       <Checks />
       <PassNames server={server} />
       <Backups />
+      <Wipes />
       <Browsers server={server} />
       <p className="muted">版 {server.version}</p>
     </section>
