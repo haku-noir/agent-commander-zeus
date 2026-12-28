@@ -125,7 +125,10 @@ fn a_list_is_whole_or_says_it_is_not() {
 #[test]
 fn the_titles_of_records_are_asked_for_together() {
     let named = json!({ "ref": GOAL, "status": "ok", "title": "架空の目標", "state": "active", "summary": "要約" });
-    let house = house(&json!({ "resolve": data(json!({ "items": [named] })) }), &json!({}));
+    let house = house(
+        &json!({ "resolve": data(json!({ "items": [named] })) }),
+        &json!({}),
+    );
     let _live = house.start();
     let ids = (100..160).map(|one| format!("wmh:task/{one:026}"));
     let refs: Vec<String> = ids.chain([format!("{GOAL}@2"), LEAD.into()]).collect();
@@ -139,7 +142,10 @@ fn the_titles_of_records_are_asked_for_together() {
     let asked = |words: &[String]| words.iter().filter(|word| word.starts_with("wmh:")).count();
     // 利用者の参照は `--as` でも渡る
     assert_eq!(
-        calls.iter().map(|(words, _)| asked(words) - 1).collect::<Vec<_>>(),
+        calls
+            .iter()
+            .map(|(words, _)| asked(words) - 1)
+            .collect::<Vec<_>>(),
         [50, 12]
     );
     set(&house, &json!({ "resolve": refuse("busy") }), &json!({}));
@@ -151,7 +157,13 @@ fn the_titles_of_records_are_asked_for_together() {
     );
     let before = sent(&house, "wmh", "resolve").len();
     let many = vec![GOAL; 201].join(",");
-    for odd in ["", "--as", "kbp:entry/00000000000000000000000071", "wmh:secret/1", &many] {
+    for odd in [
+        "",
+        "--as",
+        "kbp:entry/00000000000000000000000071",
+        "wmh:secret/1",
+        &many,
+    ] {
         let told = house.change("GET", &format!("{NAMES}?ref={odd}"), &Value::Null);
         assert_eq!(told.status, 400, "{odd} {told:?}");
     }

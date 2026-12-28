@@ -1649,12 +1649,14 @@ fn the_work_of_the_real_wmh_is_read_on_the_screen() {
         &admin,
         json!({ "title": "架空の目標", "outcome": "架空の状態", "criteria": [{ "text": "架空の達成の条件" }] }),
     );
-    let new = |title: &str| {
-        json!({ "title": title, "purpose": "目的", "scope": "範囲", "conditions": ["架空の条件が満ちる"], "goals": [goal], "assignee": agent, "ready": true })
-    };
+    let new = |title: &str| json!({ "title": title, "purpose": "目的", "scope": "範囲", "conditions": ["架空の条件が満ちる"], "goals": [goal], "assignee": agent, "ready": true });
     // 初めの1ページは50件まで。いちばん初めと終わりに作ったものが、どちらも読めること
     for number in 0..51 {
-        make(&["task", "add"], &admin, new(&format!("架空の作業{number:02}")));
+        make(
+            &["task", "add"],
+            &admin,
+            new(&format!("架空の作業{number:02}")),
+        );
     }
     let task = make(&["task", "add"], &admin, new("架空の報告ずみの作業"));
     for words in [["task", "take"], ["run", "start"]] {

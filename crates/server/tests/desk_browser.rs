@@ -2102,7 +2102,9 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     edge.press("任せたもの");
     edge.see("結果を受け入れる、差し戻す。");
     assert_eq!(edge.eval(unnamed), json!(false), "{}", edge.shown());
-    edge.wait("[...document.querySelectorAll('.jobs h3')].some(one => one.innerText === '架空のリード')");
+    edge.wait(
+        "[...document.querySelectorAll('.jobs h3')].some(one => one.innerText === '架空のリード')",
+    );
     edge.press("問い");
     edge.see("当てはまる問いはありません。");
 
