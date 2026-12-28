@@ -17,7 +17,12 @@ pub enum ChangeKind {
 }
 
 impl ChangeKind {
-    pub fn named(text: &str) -> Option<Self> {
+    /// `,` で並べた種類。知らないものや空があれば `None`
+    pub fn listed(text: &str) -> Option<Vec<Self>> {
+        text.split(',').map(Self::named).collect()
+    }
+
+    fn named(text: &str) -> Option<Self> {
         let all = [Self::Visibility, Self::Redacted, Self::Lost];
         all.into_iter().find(|kind| kind.name() == text)
     }
@@ -36,7 +41,8 @@ impl ChangeKind {
 pub struct Since<'a> {
     /// 前の返事の位置。なければ、今の位置だけを返す
     pub after: Option<&'a str>,
-    pub kind: Option<ChangeKind>,
+    /// 絞る種類。なければ、すべて
+    pub kinds: Option<&'a [ChangeKind]>,
     pub limit: u64,
 }
 
@@ -60,7 +66,7 @@ impl Reader {
             warnings: vec![],
             more: More {
                 limited: 0,
-                withheld: since.kind.is_none().then_some(0),
+                withheld: since.kinds.is_none().then_some(0),
                 next: None,
             },
             shown: vec![],
@@ -73,11 +79,14 @@ impl Reader {
         if of != generation || after > last {
             return Err(OpenError::Resync);
         }
-        let kind = since.kind.map(ChangeKind::name);
+        let kinds = since.kinds.map(|all| {
+            let names: Vec<_> = all.iter().map(|kind| kind.name()).collect();
+            json!(names).to_string()
+        });
         let sql = "SELECT seq, type, thread_id, first_turn, actor, op_id, at FROM changes
-                   WHERE ?1 IS NULL OR type = ?1 ORDER BY seq";
+                   WHERE ?1 IS NULL OR type IN (SELECT value FROM json_each(?1)) ORDER BY seq";
         let mut read = conn.prepare(sql)?;
-        let rows = read.query_map(params![kind], |row| {
+        let rows = read.query_map(params![kinds], |row| {
             let thread: String = row.get(2)?;
             let item = json!({
                 "ref": format!("acz:thread/{thread}"), "type": row.get::<_, String>(1)?,

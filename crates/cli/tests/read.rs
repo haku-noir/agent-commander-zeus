@@ -452,6 +452,23 @@ fn what_was_erased_is_read_from_the_beginning() {
         }
         // 番号がなければ、会話の全部
         assert_eq!(found, [json!(7), Value::Null], "{reader}");
+        // 公開範囲と、まとめて読む。ほかの種類は混ざらない
+        let from = format!("{GEN}:0");
+        let types = |of: &str| {
+            let args = ["changes", "--after", &from, "--type", of];
+            let got = ask(&world, reader, &args);
+            let items = got["data"]["items"].as_array().expect(of);
+            let all = items
+                .iter()
+                .map(|one| one["type"].as_str().unwrap().to_owned());
+            all.collect::<Vec<_>>()
+        };
+        let both = types("redacted,visibility");
+        assert_eq!(
+            both.len(),
+            types("redacted").len() + types("visibility").len()
+        );
+        assert!(!types("visibility").is_empty() && !both.iter().any(|one| one == "lost"));
     }
 }
 
@@ -496,6 +513,8 @@ fn a_wrong_call_is_refused_without_echoing_it() {
         &["changes", "合言葉"],
         &["changes", "--after", "合言葉"],
         &["changes", "--type", "合言葉"],
+        &["changes", "--type", "redacted,合言葉"],
+        &["changes", "--type", "redacted,"],
         &["changes", "--after"],
         &["changes", "--wait", "3601"],
     ] {
