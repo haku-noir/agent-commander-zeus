@@ -24,10 +24,11 @@ const OF_TASK: &str = "00000000000000000000000075";
 const OF_QUESTION: &str = "00000000000000000000000076";
 const OF_PROPOSAL: &str = "00000000000000000000000077";
 const WORDS: &str = "撮影日の件、進めていいよ";
+const OP: &str = "00000000000000000000000078";
 
 fn record(reference: &str, record: &str, judgment: &str, title: &str, at: &str) -> Value {
     json!({ "kind": "proxy_review", "ref": format!("{reference}@1"), "record": record, "rev": 3,
-        "judgment": judgment, "title": title, "since": at, "from": LEAD })
+        "judgment": judgment, "title": title, "since": at, "from": LEAD, "own_result": false, "source": null, "op": OP })
 }
 
 fn item(reference: &str, title: &str, detail: Value) -> Value {
@@ -37,10 +38,10 @@ fn item(reference: &str, title: &str, detail: Value) -> Value {
     )
 }
 
-fn history(at: &str, source: &str) -> Value {
+fn history(at: &str) -> Value {
     data(
-        json!({ "events": [{ "type": "state", "at": at, "actor": LEAD, "decided_by": USER,
-        "proxy": "unreviewed", "source": source, "reason": "会話で聞いた" }] }),
+        json!({ "events": [{ "type": "state", "op": OP, "at": at, "actor": LEAD, "decided_by": USER,
+        "proxy": "unreviewed", "source": null, "reason": "会話で聞いた" }] }),
     )
 }
 
@@ -59,18 +60,20 @@ fn answered(web: PathBuf) -> (House, Live, Edge) {
         "2030-01-01T10:00:00.000Z",
     );
     of_question["own_result"] = json!(true);
-    let of_task = record(
+    // ACZにない番
+    of_question["source"] = json!(source.replace("turn=1", "turn=7"));
+    let mut of_task = record(
         T,
         OF_TASK,
         "task accept",
         "架空の作業",
         "2030-01-01T09:00:00.000Z",
     );
+    of_task["source"] = json!(source);
     let wmh = json!({
         "inbox": data(json!({ "items": [of_task, of_question] })),
-        format!("history {T}"): history("2030-01-01T09:00:00.000Z", &source),
-        // ACZにない番
-        format!("history {Q}"): history("2030-01-01T10:00:00.000Z", &source.replace("turn=1", "turn=7")),
+        format!("history {T}"): history("2030-01-01T09:00:00.000Z"),
+        format!("history {Q}"): history("2030-01-01T10:00:00.000Z"),
         format!("show {T}@1"): item(T, "架空の作業", json!({ "purpose": "日付を得る" })),
         // 会話の欄の参照には、版がない
         format!("show {T}"): item(T, "架空の作業", json!({ "purpose": "日付を得る" })),
@@ -86,10 +89,11 @@ fn answered(web: PathBuf) -> (House, Live, Edge) {
         "2030-01-01T11:00:00.000Z",
     );
     of_proposal["by_author"] = json!(true);
+    of_proposal["from"] = json!("name:架空の担当");
     let kbp = json!({
         "inbox": data(json!({ "items": [of_proposal] })),
         format!("proposal show {P}@1"): data(json!({ "ref": format!("{P}@1"), "rev": 3, "title": "架空の変更案", "decisions": [
-            { "record": OF_PROPOSAL, "recorded_by": "name:架空の担当", "decided_by": USER, "source": null, "at": "2030-01-01T11:00:00.000Z" }] })),
+            { "record": OF_PROPOSAL, "op": OP, "recorded_by": "name:架空の担当", "decided_by": USER, "source": null, "at": "2030-01-01T11:00:00.000Z" }] })),
     });
     set(&house, &wmh, &kbp);
     let live = house.start();

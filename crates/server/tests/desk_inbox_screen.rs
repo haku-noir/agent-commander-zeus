@@ -43,7 +43,9 @@ fn done(reference: &str) -> Value {
 
 fn wmh(question_rev: i64) -> Value {
     let proxy = json!({ "kind": "proxy_review", "ref": format!("{T}@1"), "record": "00000000000000000000000075",
-        "rev": 3, "title": "架空の代理の記録", "since": "2030-01-01T09:00:00.000Z" });
+        "rev": 3, "title": "架空の代理の記録", "since": "2030-01-01T09:00:00.000Z",
+        "from": "wmh:actor/00000000000000000000000079", "judgment": "task accept", "own_result": false,
+        "source": null, "op": "00000000000000000000000078" });
     json!({
         "inbox": inbox(&[
             turn("question_decide", Q, question_rev, "架空の問い", "2030-01-01T10:00:00.000Z"),

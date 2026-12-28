@@ -146,10 +146,11 @@ fn a_lost_review_is_looked_up_in_the_inbox_again() {
     let Some(web) = web() else { return };
     let at = "2030-01-01T10:00:00.000Z";
     let task = json!({ "kind": "proxy_review", "ref": format!("{T}@1"), "record": "00000000000000000000000075", "rev": 3,
-        "judgment": "task accept", "title": "架空の作業", "since": at, "from": LEAD });
+        "judgment": "task accept", "title": "架空の作業", "since": at, "from": LEAD,
+        "own_result": false, "source": null, "op": "00000000000000000000000078" });
     let mut script = json!({
         "inbox": data(json!({ "items": [task] })),
-        format!("history {T}"): data(json!({ "events": [{ "type": "state", "at": at, "actor": LEAD, "decided_by": USER, "proxy": "unreviewed" }] })),
+        format!("history {T}"): data(json!({ "events": [{ "type": "state", "op": "00000000000000000000000078", "at": at, "actor": LEAD, "decided_by": USER, "proxy": "unreviewed" }] })),
         format!("show {T}@1"): shown(T, 3, json!({ "purpose": "日付を得る" })),
         format!("show {LEAD}"): shown(LEAD, 1, json!({})),
         // 結果が分からないまま
