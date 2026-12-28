@@ -44,10 +44,10 @@ pub fn why_new(turn: &ToPrepare, dropped: Option<Dropped>, before: &Before) -> O
     before.talk.as_ref()?;
     let dropped = dropped.map(|dropped| match dropped {
         Dropped::Moved => "作業場所を移った".into(),
-        Dropped::LeftOut => "渡さないと決めたTurnを、前のSessionが覚えている".into(),
+        Dropped::LeftOut => "渡さないと決めたやり取りを、AIの側の前の会話が覚えている".into(),
     });
     let why = turn.lost.clone().or(dropped).or(before.last_end.clone());
-    let mut why = why.unwrap_or_else(|| "続けられるSessionがない".into());
+    let mut why = why.unwrap_or_else(|| "続けられる、AIの側の会話がない".into());
     if !before.left_out.is_empty() {
         let turns = turn_words(&before.left_out);
         why.push_str(&format!(

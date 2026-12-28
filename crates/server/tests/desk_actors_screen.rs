@@ -41,3 +41,35 @@ fn a_new_reason_for_waiting_reaches_the_screen() {
     set(&house, &wmh("架空のわけ二"), &empty);
     edge.see("まだ登録できていない（架空のわけ二）。送り直している。");
 }
+
+/// 会話を消すと、登録した記録の名前もなくなる。今は使われていない担当は、WMHが答える名前で出す
+#[test]
+fn a_free_actor_without_a_record_is_named_by_wmh() {
+    const WHO: &str = "wmh:actor/000000000000000000000000A1";
+    let listed = json!([{ "ref": WHO, "title": "架空の実装担当", "state": "active", "actor_kind": "agent" }]);
+    let wmh = json!({ "actor list": data(json!({ "items": listed })) });
+    let house = house(&wmh, &json!({}));
+    let _live = house.start();
+    // 付けて外した記録だけがある（登録の記録はない）
+    house.sql(&format!(
+        "INSERT INTO thread_actors SELECT id, '{WHO}', '2030-01-01T10:00:00.000Z', '2030-01-02T10:00:00.000Z'
+         FROM threads LIMIT 1"
+    ));
+    let free = || house.get("/api/v1/actors")["actors"].clone();
+    let last = "2030-01-02T10:00:00.000Z";
+    let shown = free();
+    assert_eq!(
+        (&shown[0]["ref"], &shown[0]["name"], &shown[0]["last"]),
+        (&json!(WHO), &json!("架空の実装担当"), &json!(last)),
+        "{shown}"
+    );
+    // 読めなければ、名前なし。見分けるための、参照と最後に使った時刻は残る
+    let broken = json!({ "actor list": { "error": ["unavailable", "混んでいる"] } });
+    set(&house, &broken, &json!({}));
+    let shown = free();
+    assert_eq!(
+        (&shown[0]["ref"], &shown[0]["name"], &shown[0]["last"]),
+        (&json!(WHO), &Value::Null, &json!(last)),
+        "{shown}"
+    );
+}

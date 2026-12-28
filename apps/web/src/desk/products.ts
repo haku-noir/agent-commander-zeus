@@ -3,6 +3,8 @@
 export interface Product {
   name: "wmh" | "kbp"; linked: boolean; usable: boolean; program: string | null;
   state: "fits" | "other" | "unknown"; version: string | null; why: string | null; data: "ready" | "missing" | "unknown";
+  /** つないでいるのに、WMHを読む自動処理の担当がWMHにいない */
+  automation_lost?: boolean;
 }
 
 export interface Found { products: Product[]; user_actor: string | null; automation_actor: string | null; kbp_user: string | null }
@@ -11,6 +13,13 @@ export interface Found { products: Product[]; user_actor: string | null; automat
 export function productState({ state, data }: Product): "absent" | "unclear" | "missing" | "ready" {
   if (state !== "fits") return "absent";
   return data === "unknown" ? "unclear" : data;
+}
+
+/** つないだかと、つないだまま使えるか。使えないのに「つないでいる」とだけは出さない */
+export function linkWords(product: Product) {
+  if (!product.linked) return "つないでいない";
+  if (productState(product) === "absent") return "つないでいるが、使えない";
+  return product.automation_lost ? "つないでいるが、読めない" : "つないでいる";
 }
 
 const of = (found: Found, name: Product["name"]) => found.products.find((one) => one.name === name)!;

@@ -134,7 +134,7 @@ fn acz_10_a_refused_reminder_leaves_the_mark() {
     assert!(
         play.place
             .one(NOTES)
-            .ends_with("次のTurnで渡す：プロバイダが断った"),
+            .ends_with("次に送るときに渡す：プロバイダが断った"),
         "{}",
         play.place.one(NOTES)
     );

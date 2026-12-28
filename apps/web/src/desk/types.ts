@@ -95,7 +95,7 @@ export interface Server {
 
 export interface Done { items: { ref: string }[]; again: boolean }
 
-export interface Actor { ref: string; name: string | null }
+export interface Actor { ref: string; name: string | null; last?: string }
 
 /** 替える前に確かめた結果。番号はTurnの番号。 */
 export interface SwitchView {

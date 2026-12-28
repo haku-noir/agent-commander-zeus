@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { arrange, banner, isStale, loadSeen, read, status, stoppable, unread } from "./state.ts";
+import { arrange, banner, heldBack, isStale, loadSeen, read, status, stoppable, unread } from "./state.ts";
 import type { Approval, Hold, Talk } from "./types.ts";
 
 const talk = (id: string, part: Partial<Talk> = {}): Talk => ({
@@ -128,6 +128,14 @@ test("起動後の確認待ちは、止めたわけを出す", () => {
   assert.equal(detail("crashed"), "続けて落ちたので、止めた。何が届いたかを確かめてから、続ける。");
   assert.equal(detail("restored"), "控えから戻したので、止めた。何が届いたかを確かめてから、続ける。");
   assert.equal(detail(), "何が届いたかを確かめてから、続ける。");
+});
+
+test("控えや落ちた後の文は、今も止まっている会話があるときだけ", () => {
+  const held = (why: string, part: Partial<Talk> = {}) => talk(why, { holds: [{ ...hold("recovery"), why }], ...part });
+  assert.equal(heldBack([talk("a"), talk("b", { holds: [hold("usage_limit")] })]), null);
+  assert.equal(heldBack([held("restored", { archived_at: "2030-01-01T00:00:00.000Z" })]), null);
+  assert.equal(heldBack([held("restored"), held("crashed"), held("restored")]),
+    "控えから戻したので、2件の会話を、確かめるまで止めています。続けて落ちたので、1件の会話を、確かめるまで止めています。");
 });
 
 test("消したか、控えから戻したら、前に読んだものを捨てる", () => {

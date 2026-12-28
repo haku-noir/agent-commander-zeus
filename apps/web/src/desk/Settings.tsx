@@ -10,12 +10,14 @@ import { reread, useView } from "./live.ts";
 import { useAct } from "./parts.tsx";
 import { Products } from "./Products.tsx";
 import { Profiles } from "./Profiles.tsx";
+import { heldBack } from "./state.ts";
 import { ToolClasses } from "./ToolClasses.tsx";
 import { QuotaLeft, UsedAmounts } from "./Usage.tsx";
 import { Wipes } from "./Wipe.tsx";
 
 export function Settings() {
-  const { server } = useView();
+  const { server, talks } = useView();
+  const held = heldBack(talks);
   const { busy, act, said } = useAct();
   if (!server) return <p className="empty">取得できていません。</p>;
   const save = (body: object) => act(() => change("PATCH", "/api/v1/settings", body).then(reread.server));
@@ -24,7 +26,7 @@ export function Settings() {
       <ApprovalMode server={server} />
       <p><label><input type="checkbox" checked={server.auto_resume} disabled={busy} onChange={(e) => save({ auto_resume: e.target.checked })} />利用上限が解けたら、自動で続ける</label></p>
       {said}
-      {server.started !== "normal" && <p className="warn">{server.started === "restored" ? "控えから戻した" : "続けて落ちた"}ので、全部の会話を、確かめるまで止めています。会話ごとに外してください。</p>}
+      {held && <p className="warn">{held}会話ごとに外してください。</p>}
       <QuotaLeft />
       <UsedAmounts />
       <Products />

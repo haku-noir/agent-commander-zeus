@@ -60,7 +60,7 @@ pub enum NotSteered {
     NotAnswering,
     #[error("返信と依頼は、差し込みません")]
     NotSteerable,
-    #[error("止めている理由があるか、不明のTurnが残っています")]
+    #[error("止めている理由があるか、不明のやり取りが残っています")]
     Held,
     #[error("サーバーを止める準備をしています。起動した後に送ります")]
     Leaving,

@@ -791,7 +791,7 @@ struct Work<'a> {
 impl Work<'_> {
     /// 前の回で戻し終えているか、そうかもしれない製品。どれもまだと言えれば `None`。
     ///
-    /// 済んだかを試しで言うのは、WMHだけ。戻す順は決まっているので、WMHがまだなら、後もまだ。ACZが済んでいれば、前も済んでいる
+    /// 戻す順は決まっているので、一つがまだなら、後もまだ。ACZが済んでいれば、前も済んでいる
     fn so_far(&self, own: Option<&RestoreDone>, parts: &[Part]) -> Option<SoFar> {
         if matches!(own, Some(RestoreDone::Again(_))) {
             let say = "選んだ製品は、前の回で、すべて戻し終えている".into();
@@ -816,7 +816,10 @@ impl Work<'_> {
             says.push(format!("{}は、前の回で戻し終えている", names(done)));
         }
         if !rest.is_empty() {
-            let say = "前の回で戻し終えていても、ここでは分からない";
+            let say = match parts.get(known).is_some_and(Part::is_untouched) {
+                true => "まだ戻していない",
+                false => "前の回で戻し終えていても、ここでは分からない",
+            };
             says.push(format!("{}は、{say}", names(rest)));
         }
         Some(SoFar {

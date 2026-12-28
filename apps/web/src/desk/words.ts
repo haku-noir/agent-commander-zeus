@@ -192,6 +192,12 @@ export function clock(at: string | null | undefined, now = new Date()): string {
 export const nameOf = (talk?: { title: string | null }) => (talk ? visible(talk.title ?? "題のない会話") : "取得できない会話");
 export const shownName = (name: string | null | undefined, missing: string) => (name === null || name === undefined ? missing : visible(name));
 
+/** 担当を選ぶ欄の呼び名。名前が取得できなくても、どれかは見分けられるようにする。 */
+export function actorWords({ ref, name, last }: { ref: string; name: string | null; last?: string }): string {
+  if (name !== null) return visible(name);
+  return `名前は取得できない（末尾 ${visible(ref.slice(-6))}${last ? `、最後に使った ${time(last)}` : ""}）`;
+}
+
 /** CLIの様子。 */
 export function cliWords(link: Link | null): string {
   if (!link) return "CLIは閉じている";

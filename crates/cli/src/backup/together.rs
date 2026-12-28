@@ -385,7 +385,7 @@ impl Callers<'_> {
             in_set,
             complete,
             relink,
-            // 済んだ操作を試すと、WMHは最初の結果を返す。KBPは、済んだかを言わない
+            // 済んだ操作を試すと、最初の結果が返る。まだなら `null`
             done: data["position"].is_string(),
             before: data["position"].is_string(),
             data,
@@ -437,9 +437,9 @@ impl Part {
         self.before
     }
 
-    /// まだ戻していないと言えるか。
+    /// まだ戻していないと言えるか。試しの返事に位置の項目がない版では、済んだかが分からない
     pub fn is_untouched(&self) -> bool {
-        self.product == Product::Wmh && !self.before
+        !self.before && self.data.get("position").is_some_and(Value::is_null)
     }
 
     /// 承知（`--accept-loss`）が要るわけ。要らないか、済んでいれば `None`。
