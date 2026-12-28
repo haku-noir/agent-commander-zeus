@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::args::Args;
 use crate::ask::{Warning, knows_space, symbol, tell_op};
 use crate::backup::Missing;
+use crate::everywhere::{self, Alone, Wanted};
 use crate::reply::{Denied, SPACE, denied, done, no_more};
 use crate::terminal::{Refused, Unanswered, person_only, places, post};
 
@@ -35,12 +36,16 @@ const LISTED: usize = 20;
 const USAGE: &str = "使い方:
   acz redact --match - [--as <担当の参照>] [--reason <わけ>] [--dry-run] [--count <件数>] [--op <操作ID>]
              [--accept-unreachable] [--continues <操作ID>] [--space main] [--data <データの根元>] [--json]
+  acz redact --everywhere --match - --reason <わけ> [--dry-run] [--count wmh=3,kbp=1,acz=5] [--op <操作ID>]
+             [--accept-unreachable] [--accept-unread wmh,kbp] …   つないだWMHとKBPからも消す
 消す文字列は、標準入力で渡す。引数に書くと、端末の履歴と、プロセスの一覧に残る。
 `--as` を省けるのは、利用者の担当が決まっていないACZ（WMHにつないでいない）だけ。
   --dry-run             消さずに、ある所と件数を見る
   --count               短い文字列で要る。--dry-run で見た件数の合計
   --accept-unreachable  使えない控えと、壊れて移したDBに残ることを承知で続ける
-  --continues           途中で止まった消去を、同じ文字列で終える";
+  --continues           途中で止まった消去を、同じ文字列で終える
+  --everywhere          WMH、KBP、ACZの順に消す。途中で止まったら、同じ文字列と、同じ --op で続ける
+  --accept-unread       読めない製品を残して、ほかを先に消す（--everywhere のとき）";
 
 /// 出してはいけない文章。捨てるときに、中身を上書きする。
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -97,6 +102,9 @@ pub struct Ask {
     pub count: Option<u64>,
     pub accept_unreachable: bool,
     pub continues: Option<String>,
+    /// 3製品から消す。
+    #[serde(default)]
+    pub everywhere: Option<Wanted>,
 }
 
 /// 会話の持ち主が、メモリに持つ分の様子。どれも会話の参照。直に行うときは、持ち主がいないので空。
@@ -153,7 +161,7 @@ pub enum Reply {
     },
 }
 
-fn refused(code: &str, message: impl Into<String>, rule: Option<&str>) -> Reply {
+pub(crate) fn refused(code: &str, message: impl Into<String>, rule: Option<&str>) -> Reply {
     Reply::Refused {
         code: code.into(),
         message: message.into(),
@@ -179,27 +187,40 @@ fn no_actor(message: &str) -> Reply {
 
 const NO_ACTOR: &str = "`--as` で、消す人の担当を書く";
 
-/// 頼まれたことを行う。`user` は、設定に結んである利用者の担当。決まっていないときだけ、`Ask::by` を省ける。
-pub fn carry_out(ask: Ask, user: Option<&str>, eraser: &mut dyn Eraser) -> Reply {
-    let invalid = |say: &str| refused("invalid_input", say, None);
-    let number = |text: &str| text.parse::<Ulid>().ok();
+fn number(text: &str) -> Option<Ulid> {
+    text.parse().ok()
+}
+
+/// 操作IDと、消す人を確かめる。`user` は、設定に結んである利用者の担当。決まっていないときだけ、`Ask::by` を省ける。
+pub(crate) fn person(ask: &Ask, user: Option<&str>) -> Result<Ulid, Reply> {
+    let invalid = |say: &str| Err(refused("invalid_input", say, None));
     let Some(op) = number(&ask.operation) else {
         return invalid("`--op` は、26文字のULIDで書く");
     };
-    let continues = ask.continues.as_deref().map(number);
-    if continues == Some(None) {
-        return invalid("`--continues` は、26文字のULIDで書く");
-    }
     if let Some(by) = ask.by.as_deref() {
         if by.strip_prefix("wmh:actor/").and_then(number).is_none() {
             return invalid("`--as` は、`wmh:actor/<26文字のULID>` の形で書く");
         }
         if user.is_some_and(|user| user != by) {
             let say = "消せるのは、設定に結んである利用者だけ。`--as` に、その担当を書く";
-            return refused("not_permitted", say, None);
+            return Err(refused("not_permitted", say, None));
         }
     } else if user.is_some() {
-        return no_actor(NO_ACTOR);
+        return Err(no_actor(NO_ACTOR));
+    }
+    Ok(op)
+}
+
+/// 頼まれたことを行う。
+pub fn carry_out(ask: Ask, user: Option<&str>, eraser: &mut dyn Eraser) -> Reply {
+    let invalid = |say: &str| refused("invalid_input", say, None);
+    let op = match person(&ask, user) {
+        Ok(op) => op,
+        Err(reply) => return reply,
+    };
+    let continues = ask.continues.as_deref().map(number);
+    if continues == Some(None) {
+        return invalid("`--continues` は、26文字のULIDで書く");
     }
     let secrets = match Secrets::new([ask.word.take()]) {
         Ok(secrets) => secrets,
@@ -293,7 +314,7 @@ fn refusal(why: &RedactError, counted: bool) -> Reply {
 }
 
 /// DBの誤りの文には、場所や中身が入り得るので、記号ごとの決まった文にする。
-fn stored(error: &StoreError) -> &'static str {
+pub(crate) fn stored(error: &StoreError) -> &'static str {
     match error.code() {
         "busy" => "ほかの操作がデータを使っている。時間を置いて、同じ操作IDで、もう一度行う",
         "unavailable" => {
@@ -552,6 +573,8 @@ fn asked(args: &Args<'_>, op: &mut Option<Ulid>) -> Result<Reply, Refused> {
         "--op",
         "--accept-unreachable",
         "--continues",
+        "--everywhere",
+        "--accept-unread",
         "--space",
         "--data",
         "--json",
@@ -575,7 +598,17 @@ fn asked(args: &Args<'_>, op: &mut Option<Ulid>) -> Result<Reply, Refused> {
             }
         }
     }
-    let count = args.value("--count").map(str::parse).transpose();
+    let (count, unread) = (args.value("--count"), args.value("--accept-unread"));
+    let everywhere = args.has("--everywhere");
+    if unread.is_some() && !everywhere {
+        return Err(invalid(
+            "`--accept-unread` は、`--everywhere` のときだけ使える",
+        ));
+    }
+    let everywhere = everywhere.then(|| Wanted::read(count, unread)).transpose();
+    let everywhere = everywhere.map_err(invalid)?;
+    let count = count.filter(|_| everywhere.is_none());
+    let count = count.map(str::parse).transpose();
     let count = count.map_err(|_| invalid("`--count` は、数字で書く"))?;
     let word = read_word()?;
     let op = tell_op(args, op)?;
@@ -588,6 +621,7 @@ fn asked(args: &Args<'_>, op: &mut Option<Ulid>) -> Result<Reply, Refused> {
         count,
         accept_unreachable: args.has("--accept-unreachable"),
         continues: args.value("--continues").map(Into::into),
+        everywhere,
     };
     carry(data, ask)
 }
@@ -628,14 +662,18 @@ fn read_word() -> Result<Word, Refused> {
 }
 
 /// 鍵が取れれば直に行い、取れなければ、動いているサーバーに頼む。
-fn carry(data: Option<PathBuf>, ask: Ask) -> Result<Reply, Refused> {
+fn carry(data: Option<PathBuf>, mut ask: Ask) -> Result<Reply, Refused> {
     let places = places(data)?;
     let root = &places.data.at;
     let fault = |error: StoreError| Refused(error.code(), stored(&error).into());
     match Writer::open(root, SystemSource) {
         Ok(mut writer) => {
             let user = user(root)?;
-            Ok(carry_out(ask, user.as_deref(), &mut writer))
+            let Some(wanted) = ask.everywhere.take() else {
+                return Ok(carry_out(ask, user.as_deref(), &mut writer));
+            };
+            let home = Alone::new(writer, root, &places.config.at)?;
+            everywhere::carry_out(ask, &wanted, user.as_deref(), &home)
         }
         // サーバーか、ほかの操作が、鍵を持っている
         Err(StoreError::Busy) => post(&places, REDACT_PATH, Some(&ask), LIMIT).map_err(|why| {

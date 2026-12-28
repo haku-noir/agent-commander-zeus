@@ -59,6 +59,7 @@ target/release/acz backup create --as wmh:actor/<ID>        # 控えを作る
 target/release/acz backup list                              # 控えの一覧
 target/release/acz backup verify <控えの番号>               # 使えるかを確かめる
 target/release/acz backup restore <控えの番号> --as wmh:actor/<ID> --dry-run   # 戻すと何が起きるか
+# WMHとKBPもつないでいるときは、`--only wmh,kbp,acz`（全部）か `--only acz` を付けて、戻す製品を選ぶ
 target/release/acz export --to <まだないフォルダ> --as wmh:actor/<ID>          # 全部の会話を書き出す
 ```
 

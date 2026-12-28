@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use super::Desk;
 use super::changes::thread;
 use super::http::Refused;
+pub(super) use acz_cli::everywhere::Reach;
+
 use super::peers::{Call, Failed, Product, Reply, is_for_now};
 
 /// 読む相手
@@ -24,43 +26,6 @@ const LONG: Duration = Duration::from_secs(3600);
 const PAGES: usize = 50;
 /// 範囲の終わりに書く番号。まだない応答を含んでもよい
 const LAST_TURN: u32 = 999_999_999;
-
-/// 読めたか。
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Reach<T> {
-    Read(T),
-    /// 取得できない。わけ
-    Unavailable(String),
-    /// つないでいない
-    Unlinked,
-}
-
-impl<T> Reach<T> {
-    pub fn map<U>(self, with: impl FnOnce(T) -> U) -> Reach<U> {
-        self.then(|read| Reach::Read(with(read)))
-    }
-
-    pub fn then<U>(self, with: impl FnOnce(T) -> Reach<U>) -> Reach<U> {
-        match self {
-            Self::Read(read) => with(read),
-            Self::Unavailable(why) => Reach::Unavailable(why),
-            Self::Unlinked => Reach::Unlinked,
-        }
-    }
-
-    /// `state` と `why`、読めたら `name` に中身。読めなければ `null`。空の並びにはしない
-    pub fn told(self, name: &str) -> Value
-    where
-        T: Into<Value>,
-    {
-        let (state, why, read) = match self {
-            Self::Read(read) => ("read", None, read.into()),
-            Self::Unavailable(why) => ("unavailable", Some(why), Value::Null),
-            Self::Unlinked => ("unlinked", None, Value::Null),
-        };
-        json!({ "state": state, "why": why, name: read })
-    }
-}
 
 /// 製品ごとの、最後に読めた「あなたの番」と、その時刻。メモリにだけ持つ。外せば忘れる
 #[derive(Default)]

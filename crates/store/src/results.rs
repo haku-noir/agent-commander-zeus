@@ -92,7 +92,7 @@ struct Held {
     placed: Mutex<HashSet<[u8; 32]>>,
     doing: Mutex<Doing>,
     marks: MarksLock,
-    _lock: FileLock,
+    _lock: Arc<FileLock>,
 }
 
 #[derive(Default)]
@@ -125,7 +125,10 @@ fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl ResultStore {
     /// 鍵を取った後に、一度だけ作る。前の回の書きかけを消し、フォルダを用意する
-    pub(crate) fn open(root: &DataRoot, lock: FileLock) -> Result<Self, StoreError> {
+    pub(crate) fn open(
+        root: &DataRoot,
+        lock: impl Into<Arc<FileLock>>,
+    ) -> Result<Self, StoreError> {
         let files = Results::new(root);
         fs::create_dir_all(&files.0)?;
         // 初めて作ったときに、フォルダそのものが失われないようにする
@@ -139,7 +142,7 @@ impl ResultStore {
             placed: Mutex::default(),
             doing: Mutex::default(),
             marks: MarksLock::default(),
-            _lock: lock,
+            _lock: lock.into(),
         })))
     }
 

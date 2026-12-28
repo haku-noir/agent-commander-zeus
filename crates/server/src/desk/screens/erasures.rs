@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use acz_cli::everywhere::{Looked, Reach, Told, UNREACHABLE, UNREAD};
 use acz_cli::redact::Word;
 use acz_store::{ErasingSide, Everywhere, Guard, OtherAttachment, Reader, Ulid};
 use axum::Router;
@@ -14,9 +15,8 @@ use serde_json::{Value, json};
 
 use super::number;
 use crate::desk::Desk;
-use crate::desk::erasures::{Looked, Start, Told, UNREACHABLE, UNREAD};
+use crate::desk::erasures::Start;
 use crate::desk::http::{Hub, Json, Quiet, Refused, Screen, blocking};
-use crate::desk::outside::Reach;
 
 pub(super) fn router() -> Router<Hub> {
     Router::new()

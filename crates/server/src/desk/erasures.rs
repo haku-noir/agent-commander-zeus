@@ -1,252 +1,353 @@
-//! 同じ文字列を、WMH、KBP、ACZから消す（docs/DETAIL.md 11章「秘密を消す」）。ここは、消す前に見る所。消すのは [`run`]。
+//! 同じ文字列を、WMH、KBP、ACZから消す、画面の仕事（docs/DETAIL.md 11章「秘密を消す」）。見る所と消す所は、端末と同じ部品
+//! （`acz-cli` の `everywhere`）。ここは、見せたものを覚え、裏で消し始める。
 //!
-//! - 文字列は、[`Word`] のまま持ち、製品には標準入力だけで渡す。引数、環境変数、DB、記録、誤りの文に入れない。
-//! - 製品の返事は、約束の項目だけを読み、文と場所の名前に同じ文字列があれば伏せる。
-//! - 読めなかった製品を、「見つからなかった」とは言わない。
+//! 見たときの文字列と同じかを、メモリだけにある、始めるたびに変わる鍵の照合値で確かめる。打ち間違いは、製品には「0件で
+//! 終わった」に見えるので、呼ぶ前に断る。
 
-mod run;
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeSet, VecDeque};
+use std::hash::BuildHasher;
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-pub use run::{Erasures, Start, UNREACHABLE, UNREAD};
-
-use std::time::{Duration, Instant};
-
-use acz_cli::ask::Warning;
-use acz_cli::redact::{self as cli, Eraser, Word};
-use acz_store::{Guard, OtherAttachment, Secrets};
-use serde::Serialize;
-use serde_json::Value;
+use acz_cli::everywhere::{Home, Job, Looked, ORDER, Shown, look_everywhere};
+use acz_cli::redact::{Eraser, Memory, Reply, Word, erase_own};
+use acz_store::{
+    Everywhere, Look, Notice, Reader, RedactError, Secrets, SideState, Source, SystemSource,
+    TurnError, Ulid, Wish, pending_erasures,
+};
+use serde_json::{Value, json};
 
 use super::Desk;
+use super::changes::Change;
 use super::http::Refused;
-use super::outside::{HUMAN, Reach};
-use super::peers::{Call, Failed, Product};
+use super::peers::Peers;
 use super::redact::ByRunner;
 
-/// 一つの製品を見終えるまで。控えの中も探すので、ふつうの呼び出しより長い
-const LOOK: Duration = Duration::from_secs(120);
-/// 一つの製品で消し終えるまで。控えの全部を直す
-const ERASE: Duration = Duration::from_secs(60 * 60);
-pub const ACZ: &str = "acz";
+/// 見たものを覚えておく数。文字列は入らない
+const KEPT: usize = 8;
 
-/// 見つけた所。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Spot {
-    #[serde(rename = "ref")]
-    pub reference: Option<String>,
-    pub field: String,
-    pub count: u64,
+/// 見せたもの。
+#[derive(Clone)]
+struct Seen {
+    number: Ulid,
+    same: u64,
+    of: Option<Ulid>,
+    shown: Shown,
 }
 
-/// その製品の消去が届かない所。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Beyond {
-    pub kind: String,
-    pub place: String,
-    pub at: Option<String>,
-    /// つないだほかの製品の中なので、一緒に消える
-    pub together: bool,
+#[derive(Default)]
+pub struct Erasures {
+    key: RandomState,
+    seen: Mutex<VecDeque<Seen>>,
+    /// 今、消している操作と製品。同時には一つだけ
+    now: Mutex<Option<(Ulid, &'static str)>>,
 }
 
-/// 製品が答えたこと。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Told {
-    pub found: Vec<Spot>,
-    /// `found` の合計。ほかの製品の分は足さない
-    pub count: u64,
-    pub pending: bool,
-    /// 直した控えの数
-    pub backups_erased: u64,
-    pub remaining: Vec<String>,
-    pub outside: Vec<Beyond>,
-    pub warnings: Vec<Warning>,
+fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// 消す前に見せるもの。
-pub struct Looked {
-    /// 消す順
-    pub sides: Vec<(&'static str, Reach<Told>)>,
-    /// 短いので、件数を確かめてもらう
-    pub short: bool,
-    pub guards: Vec<Guard>,
-    pub attachments: Vec<OtherAttachment>,
-    /// 使えない控えか、壊れて移したDBがあり、残ることの承知が要る
-    pub unreachable: bool,
-}
+impl Erasures {
+    pub fn now(&self) -> Option<(Ulid, &'static str)> {
+        *locked(&self.now)
+    }
 
-impl Looked {
-    /// つないだ製品のどれも、終わりまで探せたか。偽なら、見つからなくても「ない」とは言えない
-    pub fn is_whole(&self) -> bool {
-        self.sides.iter().all(|(_, one)| match one {
-            Reach::Read(told) => !told.pending,
-            Reach::Unlinked => true,
-            Reach::Unavailable(_) => false,
-        })
+    /// 消しているものがあれば偽
+    fn begin(&self, op: Ulid) -> bool {
+        let mut now = locked(&self.now);
+        let free = now.is_none();
+        if free {
+            *now = Some((op, ORDER[0]));
+        }
+        free
     }
 }
 
-/// 番号で指す参照（`kbp:entry/<ULID>…`）。文字列と重なっても、秘密ではない
-fn is_numbered(reference: &str) -> bool {
-    let id = reference.split_once('/').and_then(|(_, id)| id.get(..26));
-    id.is_some_and(|id| id.parse::<acz_store::Ulid>().is_ok())
+/// 消す頼み。
+pub struct Start {
+    pub op: Ulid,
+    pub word: Word,
+    pub seen: Ulid,
+    /// 続きなら `None`。初めのものを使う
+    pub reason: Option<String>,
+    pub accept: BTreeSet<String>,
+    pub attachments: Vec<Ulid>,
 }
 
-/// 約束の形の `data` を読む。形が違えば `None`
-fn told(
-    data: &Value,
-    warnings: &Value,
-    secrets: &Secrets,
-    linked: &dyn Fn(&str) -> bool,
-) -> Option<Told> {
-    let text = |one: &Value| one.as_str().map(str::to_owned);
-    let shown = |one: &str| match is_numbered(one) {
-        true => one.to_owned(),
-        false => secrets.masked(one),
-    };
-    let spot = |one: &Value| {
-        Some(Spot {
-            reference: one["ref"].as_str().map(shown),
-            field: text(&one["field"])?,
-            count: one["count"].as_u64()?,
+fn number() -> Result<Ulid, Refused> {
+    let mut source = SystemSource;
+    let random = source.random().map_err(|_| Refused::internal())?;
+    let random = random.iter().fold(0, |n, byte| n << 8 | u128::from(*byte));
+    Ok(Ulid::from_number(
+        u128::from(source.now_ms()) << 80 | random,
+    ))
+}
+
+impl Desk {
+    /// 実行係に頼む。サーバーを終えていれば断る
+    pub(super) fn by_runner<T>(
+        &self,
+        work: impl FnOnce(&mut ByRunner<'_>) -> T,
+    ) -> Result<T, Refused> {
+        let done = self.talks.ask(|runner| {
+            let stopped = false;
+            let mut eraser = ByRunner { runner, stopped };
+            let done = work(&mut eraser);
+            (!eraser.stopped).then_some(done)
+        });
+        done.flatten().ok_or_else(Refused::unavailable)
+    }
+}
+
+impl Home for Desk {
+    type Stop = Refused;
+
+    fn broken() -> Refused {
+        Refused::internal()
+    }
+
+    fn wrong(say: String) -> Refused {
+        Refused::invalid(say)
+    }
+
+    fn peers(&self) -> Option<&Peers> {
+        self.here.peers.as_ref()
+    }
+
+    fn is_linked(&self, product: &str) -> bool {
+        self.is_connected(product)
+    }
+
+    fn user(&self, product: &str) -> Result<Option<String>, Refused> {
+        Ok(match product {
+            "acz" => self.read_apart(|reader| reader.user_actor())?,
+            name => self.read_apart(|reader| reader.acting_user(name))?,
         })
-    };
-    let beyond = |one: &Value| {
-        let (kind, place) = (text(&one["kind"])?, one["place"].as_str()?);
-        let owner = place.split_once(':').map_or("", |(owner, _)| owner);
-        Some(Beyond {
-            together: is_numbered(place) && linked(owner),
-            kind,
-            place: shown(place),
-            at: text(&one["at"]),
+    }
+
+    fn look(&self, secrets: &Secrets) -> Result<Result<(Look, Memory), RedactError>, Refused> {
+        self.by_runner(|eraser| eraser.look(secrets))
+    }
+
+    fn erase(&self, wish: Wish) -> Result<Reply, Refused> {
+        self.by_runner(|eraser| erase_own(wish, eraser))
+    }
+
+    fn stopped(&self) -> Result<Vec<Ulid>, Refused> {
+        let all = pending_erasures(&self.here.data).map_err(TurnError::from)?;
+        let all = all.into_iter().filter(|one| one.waits_for.is_empty());
+        Ok(all.filter_map(|one| one.op?.parse().ok()).collect())
+    }
+
+    fn before(&self, op: Ulid) -> Result<Option<Everywhere>, Refused> {
+        Ok(self.read(|reader| reader.everywhere_of(op))?)
+    }
+
+    fn begin(
+        &self,
+        op: Ulid,
+        reason: &str,
+        sides: &[(&'static str, Option<u64>)],
+    ) -> Result<(), Refused> {
+        self.save(|writer| {
+            let begun = writer.begin_everywhere(op, reason, sides);
+            begun.map(|_| ()).map_err(TurnError::from)
         })
-    };
-    let warning = |one: &Value| {
-        Some(Warning {
-            code: text(&one["code"])?,
-            message: secrets.masked(one["message"].as_str()?),
-            reference: one["ref"].as_str().map(shown),
-        })
-    };
-    let all = |of: &Value| of.as_array().cloned();
-    let found: Vec<Spot> = all(&data["found"])?
-        .iter()
-        .map(spot)
-        .collect::<Option<_>>()?;
-    let remaining = all(&data["remaining"]).unwrap_or_default();
-    Some(Told {
-        count: found.iter().map(|one| one.count).sum(),
-        found,
-        pending: data["pending"].as_bool()?,
-        backups_erased: data["backups_erased"].as_u64()?,
-        remaining: remaining
-            .iter()
-            .filter_map(Value::as_str)
-            .map(shown)
-            .collect(),
-        outside: all(&data["outside"])?
-            .iter()
-            .map(beyond)
-            .collect::<Option<_>>()?,
-        warnings: all(warnings)?.iter().map(warning).collect::<Option<_>>()?,
-    })
+    }
+
+    fn note(
+        &self,
+        op: Ulid,
+        product: &str,
+        state: SideState,
+        result: Option<&Value>,
+    ) -> Result<(), Refused> {
+        self.save(|writer| {
+            let noted = writer.note_side(op, product, state, result);
+            noted.map_err(TurnError::from)
+        })?;
+        self.changes.tell(Change::Erasures);
+        Ok(())
+    }
+
+    fn alone<T>(&self, op: Ulid, work: impl FnOnce() -> T) -> Result<T, Refused> {
+        if !self.erasures.begin(op) {
+            return Err(busy());
+        }
+        let running = Running(self);
+        let done = work();
+        drop(running);
+        self.tell_unfinished_erasures();
+        Ok(done)
+    }
+
+    fn now(&self, op: Ulid, product: &'static str) {
+        *locked(&self.erasures.now) = Some((op, product));
+        self.changes.tell(Change::Erasures);
+    }
 }
 
 impl Desk {
     /// 3製品を、同時に見る。何も変えず、何も残さない
     pub(super) fn look_everywhere(&self, word: &Word) -> Result<Looked, Refused> {
-        let secrets = word.secrets().map_err(Refused::invalid)?;
-        let (outside, own) = std::thread::scope(|scope| {
-            let ask = |product| scope.spawn(move || self.look_in(product, word));
-            let outside = Product::ALL.map(ask);
-            let own = self.look_here(&secrets);
-            let failed = |_| Err(Refused::internal());
-            (outside.map(|one| one.join().unwrap_or_else(failed)), own)
-        });
-        let mut sides = vec![];
-        for (product, side) in Product::ALL.into_iter().zip(outside) {
-            sides.push((product.name(), side?));
-        }
-        let (own, more) = own?;
-        sides.push((ACZ, own));
-        let (guards, attachments, unreachable) = more.unwrap_or_default();
-        Ok(Looked {
-            sides,
-            short: secrets.short(),
-            guards,
-            attachments,
-            unreachable,
-        })
+        look_everywhere(self, word)
     }
 
-    fn look_in(&self, product: Product, word: &Word) -> Result<Reach<Told>, Refused> {
-        let read = self.redact_in(product, word, &["--dry-run"], None)?;
-        Ok(match read {
-            Ok(told) => told,
-            Err(failed) => Reach::Unavailable(failed.why().into()),
-        })
-    }
-
-    /// `redact` を、利用者として呼ぶ。答えがないか、断られたら `Err`。わけに文字列があれば、伏せてある
-    fn redact_in(
+    /// 見たものを覚え、消すときに渡してもらう番号を返す
+    pub(super) fn keep_seen(
         &self,
-        product: Product,
+        looked: &Looked,
         word: &Word,
-        more: &[&str],
-        op: Option<acz_store::Ulid>,
-    ) -> Result<Result<Reach<Told>, Failed>, Refused> {
-        let linked = |name: &str| name == ACZ || self.is_connected(name);
-        let peers = self.here.peers.as_ref();
-        let Some(peers) = peers.filter(|_| linked(product.name())) else {
-            return Ok(Ok(Reach::Unlinked));
-        };
-        let Some(user) = self.read_apart(|reader| reader.acting_user(product.name()))? else {
-            let why = "利用者の担当を、まだ結んでいない";
-            return Ok(Err(Failed::NotCalled(why.into())));
-        };
-        let secrets = word.secrets().map_err(Refused::invalid)?;
-        let words = [&["redact", "--match", "-"], more].concat();
-        let call = Call {
-            words: &words,
-            by: Some(&user),
-            reader: Some(HUMAN),
-            op,
-            input: None,
-            until: Instant::now() + op.map_or(LOOK, |_| ERASE),
-        };
-        let reply = match peers.call_secret(product, call, word) {
-            Ok(reply) => reply,
-            Err(failed) => return Ok(Err(failed.masked(&secrets))),
-        };
-        let told = told(&reply.data, &reply.warnings, &secrets, &linked);
-        Ok(told
-            .map(Reach::Read)
-            .ok_or_else(|| Failed::Unknown(format!("{}の返事を読めない", product.shown()))))
+        of: Option<Ulid>,
+    ) -> Result<Ulid, Refused> {
+        let number = number()?;
+        let mut all = locked(&self.erasures.seen);
+        all.truncate(KEPT - 1);
+        all.push_front(Seen {
+            number,
+            same: self.erasures.key.hash_one(word.text()),
+            of,
+            shown: looked.into(),
+        });
+        Ok(number)
     }
 
-    /// ACZの中。応答の途中の文章は、保存してから探す
-    fn look_here(&self, secrets: &Secrets) -> Result<(Reach<Told>, Option<More>), Refused> {
-        let looked = self.talks.ask(|runner| {
-            let stopped = false;
-            let mut eraser = ByRunner { runner, stopped };
-            let looked = eraser.look(secrets);
-            (!eraser.stopped).then_some(looked)
-        });
-        let looked = looked.flatten().ok_or_else(Refused::unavailable)?;
-        let Ok((mut look, memory)) = looked else {
-            let why = "ACZのデータを、終わりまで読めない";
-            return Ok((Reach::Unavailable(why.into()), None));
+    /// 消し始める。終わりを待たない。返すのは、製品ごとの様子
+    pub(super) fn erase_everywhere(self: &Arc<Self>, ask: Start) -> Result<Everywhere, Refused> {
+        let before = self.before(ask.op)?;
+        let resumed = ask.reason.is_none();
+        if self.erasures.now().is_some_and(|(op, _)| op == ask.op) || before.is_some() && !resumed {
+            // 送り直し
+            return before.ok_or_else(Refused::internal);
+        }
+        if resumed && before.is_none() {
+            return Err(Refused::not_found("その消去はない"));
+        }
+        let secrets = ask.word.secrets().map_err(Refused::invalid)?;
+        let seen = locked(&self.erasures.seen)
+            .iter()
+            .find(|one| one.number == ask.seen)
+            .cloned();
+        let seen = seen.filter(|seen| seen.of == before.as_ref().map(|_| ask.op));
+        let seen =
+            seen.ok_or_else(|| Refused::conflict("見てから時間がたっている。もう一度見て決める"))?;
+        if seen.same != self.erasures.key.hash_one(ask.word.text()) {
+            return Err(Refused::conflict(
+                "見たときと違う文字列が渡された。まだ何も消していない",
+            ));
+        }
+        if ask
+            .reason
+            .as_ref()
+            .is_some_and(|reason| secrets.touches(reason))
+        {
+            return Err(Refused::invalid(
+                "わけに、消す文字列か、その一部が入っている。わけは、ほかの製品にも渡して残す",
+            ));
+        }
+        let (reason, names): (String, Vec<&'static str>) = match (&before, ask.reason) {
+            (Some(before), _) => {
+                let left = before.products.iter().filter(|one| !one.is_done());
+                let left: BTreeSet<&str> = left.map(|one| one.product.as_str()).collect();
+                let names = ORDER
+                    .into_iter()
+                    .filter(|name| left.contains(name))
+                    .collect();
+                (before.reason.clone(), names)
+            }
+            (None, Some(reason)) => (
+                reason,
+                ORDER
+                    .into_iter()
+                    .filter(|name| seen.shown.sides.contains_key(name))
+                    .collect(),
+            ),
+            (None, None) => return Err(Refused::not_found("その消去はない")),
         };
-        // ほかの製品も一緒に見る。「調べていない」とは言わない
-        (look.searched.wmh, look.searched.kbp) = (false, false);
-        let cli::Reply::Done { data, warnings } = cli::looked(&look, &memory) else {
-            return Err(Refused::internal());
+        if names.is_empty() {
+            return before.ok_or_else(Refused::internal);
+        }
+        if seen.shown.is_blind(&names) {
+            return Err(Refused::blocked(
+                "ACZのデータを、終わりまで読めない。まだ何も消していない",
+            ));
+        }
+        let needs = seen.shown.needs(&names, &ask.accept);
+        if !needs.is_empty() {
+            let say = "消し切れない所がある。見直すか、残ることを承知して、ほかを先に消す";
+            return Err(Refused::needs(&needs, say));
+        }
+        if !self.erasures.begin(ask.op) {
+            return Err(busy());
+        }
+        // ここから先は、どう終わっても、次を始められるようにする
+        let running = Running(self.clone());
+        if before.is_none() {
+            let sides = seen.shown.counts(&names);
+            self.begin(ask.op, &reason, &sides)?;
+        }
+        let told = self.before(ask.op)?.ok_or_else(Refused::internal)?;
+        let job = Job {
+            op: ask.op,
+            word: ask.word,
+            seen: seen.shown,
+            reason,
+            accept_unreachable: ask.accept.contains(acz_cli::everywhere::UNREACHABLE),
+            attachments: ask.attachments,
+            before: before.unwrap_or_else(|| told.clone()),
+            resumed,
         };
-        let linked = |name: &str| self.is_connected(name);
-        let told = told(&data, &serde_json::json!(warnings), secrets, &linked);
-        let told = told.ok_or_else(Refused::internal)?;
-        let unreachable = !(look.unusable.is_empty() && look.broken.is_empty());
-        let more = (look.guards, look.other_attachments, unreachable);
-        Ok((Reach::Read(told), Some(more)))
+        let work = move || {
+            let running = running;
+            // 残せないのは、サーバーが終わるとき
+            if job.run(&*running.0, &names) {
+                running.0.tell_unfinished_erasures();
+            }
+        };
+        let made = std::thread::Builder::new()
+            .name("acz-erase".into())
+            .spawn(work);
+        made.map_err(|_| Refused::internal())?;
+        Ok(told)
+    }
+
+    /// 終わっていない消去を、利用者に知らせる。同じ様子のうちは、一度だけ
+    pub(super) fn tell_unfinished_erasures(&self) {
+        let all = self.read(Reader::everywhere).unwrap_or_default();
+        for one in &all {
+            let left: Vec<_> = one.products.iter().filter(|one| !one.is_done()).collect();
+            let Some(at) = left.iter().map(|one| &one.updated_at).max() else {
+                continue;
+            };
+            let names: Vec<_> = left
+                .iter()
+                .map(|one| json!({ "product": one.product, "state": one.state }))
+                .collect();
+            let notice = Notice {
+                kind: "erasure_unfinished".into(),
+                thread: None,
+                body: json!({ "op": one.op, "products": names }),
+                once: Some(format!("erasure_unfinished:{}:{at}", one.op)),
+            };
+            // 知らせを残せなくても、様子は一覧に残っている
+            if matches!(self.save(|writer| writer.tell_user(&notice)), Ok(true)) {
+                self.changes.tell(Change::Notices);
+            }
+        }
     }
 }
 
-type More = (Vec<Guard>, Vec<OtherAttachment>, bool);
+/// 消している印。落とすと、次を始められる。
+struct Running<D: Deref<Target = Desk>>(D);
+
+fn busy() -> Refused {
+    Refused::blocked("ほかの消去が進んでいる。終わってから行う")
+}
+
+impl<D: Deref<Target = Desk>> Drop for Running<D> {
+    fn drop(&mut self) {
+        *locked(&self.0.erasures.now) = None;
+        self.0.changes.tell(Change::Erasures);
+    }
+}
