@@ -8,7 +8,7 @@ export { WAYS, type Way };
 
 
 const WAYS_OF: Record<Kind, Record<string, Way[]>> = {
-  goal: { candidate: ["goal.edit", "goal.start", "goal.abandon"], active: ["goal.edit", "goal.abandon"], achieved: ["goal.reopen"], abandoned: ["goal.reopen"] },
+  goal: { candidate: ["goal.edit", "goal.start", "goal.abandon"], active: ["goal.edit", "goal.assess", "goal.abandon"], achieved: ["goal.reopen"], abandoned: ["goal.reopen"] },
   question: { open: ["question.edit", "question.withdraw"], deferred: ["question.edit", "question.reopen", "question.withdraw"], resolved: ["question.reopen"], withdrawn: ["question.reopen"] },
   task: {
     draft: ["task.edit", "task.ready", "task.cancel"], ready: ["task.edit", "task.cancel"], in_progress: ["task.edit", "task.cancel"],
@@ -49,12 +49,18 @@ export const FIELDS: Record<Kind, { key: Words; name: string; free: boolean; row
 };
 export const LINES_NAME: Record<Kind, string> = { goal: "達成の条件（1行に一つ）", task: "受入の条件（1行に一つ）", question: "選択肢（1行に一つ）" };
 
+/** 目標の達成の条件と、今の評価 */
+export interface Criterion {
+  id: string; text: string | null; requires?: string[]; result?: string | null; note?: string | null; evidence?: string[];
+  assessed_by?: string | null; proxy?: string | null; recorded_by?: string | null;
+}
+
 /** 直す前の中身 */
 export interface Shown {
   title: string; summary?: string | null;
   detail?: {
     purpose?: string | null; outcome?: string | null; scope?: string | null; out_of_scope?: string | null; integrate_into?: string | null; text?: string | null; recommended_reason?: string | null;
-    conditions?: { id: string; text: string | null }[]; criteria?: { id: string; text: string | null; requires?: string[] }[];
+    conditions?: { id: string; text: string | null }[]; criteria?: Criterion[];
     options?: { no: number; label: string; text?: string | null }[]; recommended?: number | null; assignee?: string | null;
   };
 }
@@ -207,6 +213,24 @@ export function inputOfNew(kind: Kind, form: Form): Record<string, unknown> | nu
     if (number) out.recommended = number;
   }
   return out;
+}
+
+/** 条件の評価の欄。`evidence`（1行に一つ）と `note` は、触れていなければ前の値。評価は、毎回選んでもらう */
+export interface Judging { criterion: string; result: string; evidence?: string; note?: string }
+export const NOT_JUDGING: Judging = { criterion: "", result: "" };
+export const judgingNow = (typed: Judging, of?: Criterion) => ({ evidence: typed.evidence ?? (of?.evidence ?? []).join("\n"), note: typed.note ?? of?.note ?? "" });
+/** 根拠の欄に、参照を足すか外す */
+export const withRef = (lines: string, ref: string, on: boolean) => [...split(lines).filter((one) => one !== ref), ...(on ? [ref] : [])].join("\n");
+
+/** このままでは送れないわけ。子の目標がある条件は、根拠を省ける */
+export const assessTrouble = (typed: Judging, of?: Criterion) =>
+  typed.result === "met" && !of?.requires?.length && !split(judgingNow(typed, of).evidence).length ? "「満たした」には、根拠が要る。" : null;
+
+export function inputOfAssess(typed: Judging, of?: Criterion): Record<string, unknown> | null {
+  if (!of || !typed.result || assessTrouble(typed, of)) return null;
+  const { evidence, note } = judgingNow(typed, of);
+  const refs = [...new Set(split(evidence))];
+  return { criterion: of.id, result: typed.result, ...(refs.length ? { evidence: refs } : {}), ...(note.trim() ? { note } : {}) };
 }
 
 const GIVABLE: Record<string, string[]> = { goal: ["plan", "manage", "achieve", "answer"], task: ["plan", "accept", "manage", "answer"] };

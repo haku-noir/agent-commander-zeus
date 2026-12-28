@@ -2086,6 +2086,58 @@ fn the_work_of_the_real_wmh_is_changed_on_the_screen() {
     edge.see("直す：断られた（");
     assert_eq!(showed(&screen_goal)["detail"]["assignee"], json!(agent));
 
+    // 条件の評価。根拠は、結んだ作業の受け入れた報告から選ぶ
+    let proof = make(
+        &["task", "add"],
+        &admin,
+        json!({ "title": "架空の根拠の作業", "purpose": "目的", "conditions": ["架空の条件"], "goals": [screen_goal], "assignee": agent, "ready": true }),
+    );
+    for words in [["task", "take"], ["run", "start"]] {
+        let words = [&words[..], &[&proof, "--as", &agent]].concat();
+        real.run("wmh", &words, Value::Null);
+    }
+    let done = json!({ "result": "succeeded", "summary": "終えた", "body": "架空の根拠の本文", "checked": "動かした" });
+    real.run("wmh", &["run", "report", &proof, "--as", &agent], done);
+    let waiting = showed(&proof);
+    let report = waiting["detail"]["report_in_review"].clone();
+    let rev = waiting["rev"].to_string();
+    real.run(
+        "wmh",
+        &["task", "accept", &proof, "--as", &admin, "--expect", &rev],
+        json!({ "report": report }),
+    );
+    edge.press("問い");
+    edge.press("目標");
+    edge.press("架空の画面の目標");
+    let second = showed(&screen_goal)["detail"]["criteria"][1]["id"].clone();
+    let second = second.as_str().unwrap();
+    let tick = "document.querySelector('form[aria-label=条件を評価する] input[type=checkbox]')";
+    let judged = || showed(&screen_goal)["detail"]["criteria"][1].clone();
+    edge.press("条件を評価する…");
+    edge.fill("条件", second);
+    edge.fill("評価", "met");
+    edge.see("「架空の根拠の作業」の受け入れた報告");
+    edge.wait(&format!("{tick} && ({tick}.click(), true)"));
+    edge.press("評価を記録する");
+    edge.see("条件を評価する：行われた");
+    assert_eq!(judged()["result"], json!("met"));
+    assert_eq!(judged()["evidence"], json!([report]));
+    // 前の値を出して、評価し直す。前の根拠は残る
+    edge.press("条件を評価する…");
+    edge.fill("条件", second);
+    edge.see("前の評価（");
+    edge.fill("評価", "unmet");
+    edge.press("評価を記録する");
+    edge.see("条件を評価する：行われた");
+    assert_eq!(judged()["result"], json!("unmet"));
+    assert_eq!(judged()["evidence"], json!([report]));
+    // 子の目標が達成していない条件は、「満たした」にできない。WMHのわけが出る
+    edge.press("条件を評価する…");
+    edge.fill("条件", first.as_str().unwrap());
+    edge.fill("評価", "met");
+    edge.press("評価を記録する");
+    edge.see("条件を評価する：断られた（");
+
     edge.press("取り下げる…");
     edge.fill("わけ", "架空のわけ");
     edge.press("内容を確かめる…");

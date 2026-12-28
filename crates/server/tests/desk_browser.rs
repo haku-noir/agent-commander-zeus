@@ -2188,6 +2188,140 @@ fn the_work_is_read_on_the_screen_and_what_cannot_be_read_is_not_shown_as_none()
     assert_clean(&house, &edge);
 }
 
+/// 「仕事」の目標の条件を評価する。根拠は受け入れた報告から選べて、前の評価を出し、見た版のまま送る
+#[test]
+fn the_work_goal_is_assessed_on_the_screen() {
+    let Some(web) = web() else { return };
+    const GOAL: &str = "wmh:goal/00000000000000000000000071";
+    const CHILD: &str = "wmh:goal/00000000000000000000000078";
+    const TASK: &str = "wmh:task/00000000000000000000000072";
+    const REPORT: &str = "wmh:report/00000000000000000000000074";
+    const OLD: &str = "wmh:report/00000000000000000000000079";
+    const AT: &str = "2030-04-01T10:00:00.000Z";
+    let item = |reference: &str, title: &str, state: &str, detail: Value| {
+        json!({ "ref": reference, "status": "ok", "title": title, "summary": null, "state": state, "rev": 3, "version": 1,
+            "updated_at": AT, "ai": { "all": "allow", "except": {} }, "external": "none", "detail": detail })
+    };
+    let shows = |one: Value| outside::data(json!({ "items": [one] }));
+    let listed = |items: Value| json!({ "data": { "items": items, "restricted": [] }, "more": { "limited": 0, "withheld": null, "next": null } });
+    let named = |reference: &str, title: &str| json!({ "ref": reference, "status": "ok", "title": title, "state": "active" });
+    let goal = item(
+        GOAL,
+        "架空の評価する目標",
+        "active",
+        json!({ "criteria": [
+            { "id": "01", "text": "架空の条件一", "requires": [], "result": "met", "evidence": [OLD], "note": "前に書いたメモ", "assessed_by": USER },
+            { "id": "02", "text": "架空の条件二", "requires": [], "result": "unknown", "evidence": [], "note": null, "assessed_by": null },
+            { "id": "03", "text": "架空の条件三", "requires": [CHILD], "result": "unknown", "evidence": [], "note": null, "assessed_by": null },
+        ] }),
+    );
+    let done = item(TASK, "架空の根拠の作業", "done", json!({}));
+    let accepted = item(
+        TASK,
+        "架空の根拠の作業",
+        "done",
+        json!({ "acceptance": { "report": REPORT, "task_version": 1 } }),
+    );
+    let report = item(
+        REPORT,
+        "架空の根拠の報告",
+        "recorded",
+        json!({ "body": "架空の報告の本文" }),
+    );
+    let mut wmh = json!({
+        "list goal": listed(json!([item(GOAL, "架空の評価する目標", "active", json!({}))])),
+        "list task": listed(json!([done])),
+        "list actor": listed(json!([])),
+        format!("show {GOAL}"): shows(goal),
+        format!("show {TASK}"): shows(accepted),
+        format!("show {REPORT}"): shows(report),
+        format!("show {OLD}"): shows(item(OLD, "架空の前の根拠の報告", "recorded", json!({}))),
+        format!("show {CHILD}"): shows(item(CHILD, "架空の子の目標", "active", json!({}))),
+        "resolve": outside::data(json!({ "items": [named(USER, "架空の利用者"), named(CHILD, "架空の子の目標")] })),
+        "grant list": outside::data(json!({ "grants": [] })),
+        "goal assess": shows(json!({ "ref": GOAL, "state": "active", "rev": 4 })),
+    });
+    let mut house = outside::house(&wmh, &json!({}));
+    house.web = Some(web);
+    house.sql("DELETE FROM settings WHERE key = 'automation_actor'");
+    let _live = house.start();
+    let mut edge = Edge::open();
+    edge.width(1280);
+    enter(&house, &mut edge);
+    let sent = || outside::sent(&house, "wmh", "goal assess");
+    let off =
+        "document.querySelector('form[aria-label=条件を評価する] button.main')?.disabled === true";
+    let on =
+        "document.querySelector('form[aria-label=条件を評価する] button.main')?.disabled === false";
+    let evidence = "document.querySelector('[aria-label=\"根拠の参照（1行に一つ）\"]')?.value";
+    let tick = "document.querySelector('form[aria-label=条件を評価する] input[type=checkbox]')";
+    edge.press("仕事");
+    edge.press("目標");
+    edge.press("架空の評価する目標");
+
+    // 評価を選ぶまで送れない。「満たした」には根拠が要る。根拠は、受け入れた報告から選べる
+    edge.press("条件を評価する…");
+    edge.fill("条件", "02");
+    edge.see("まだ評価していない条件");
+    edge.wait(off);
+    edge.fill("評価", "met");
+    edge.see("「満たした」には、根拠が要る。");
+    edge.wait(off);
+    edge.see("「架空の根拠の作業」の受け入れた報告");
+    // 中身を見るだけでは、送らない
+    edge.wait(&format!("{tick} && ({tick}.click(), true)"));
+    edge.wait(&format!("{evidence} === '{REPORT}'"));
+    edge.wait(on);
+    edge.press(&format!("{REPORT} の中身を見る"));
+    edge.see("架空の報告の本文");
+    edge.press("閉じる");
+    edge.wait("!document.querySelector('dialog[open]')");
+    assert!(sent().is_empty());
+    edge.fill("メモ（なくてもよい）", "架空のメモ");
+    edge.press("評価を記録する");
+    edge.see("条件を評価する：行われた");
+    let (words, input) = sent().pop().unwrap();
+    assert!(words.iter().any(|word| word == GOAL), "{words:?}");
+    let at = words.iter().position(|word| word == "--expect").unwrap();
+    assert_eq!(words[at + 1], "3");
+    assert_eq!(
+        input,
+        json!({ "criterion": "02", "result": "met", "evidence": [REPORT], "note": "架空のメモ" })
+    );
+
+    // 子の目標がある条件は、根拠を省ける
+    edge.press("条件を評価する…");
+    edge.fill("条件", "03");
+    edge.see("架空の子の目標");
+    edge.fill("評価", "met");
+    edge.wait(on);
+
+    // 前の評価を出し、前の根拠とメモは欄に残す
+    edge.fill("条件", "01");
+    edge.see("前の評価（架空の利用者）");
+    edge.see("前に書いたメモ");
+    edge.see("架空の前の根拠の報告");
+    edge.wait(&format!("{evidence} === '{OLD}'"));
+    edge.wait(off);
+    edge.fill("評価", "unmet");
+    edge.press("評価を記録する");
+    edge.see("条件を評価する：行われた");
+    edge.wait("!document.querySelector('form[aria-label=条件を評価する]')");
+    assert_eq!(
+        sent().pop().unwrap().1,
+        json!({ "criterion": "01", "result": "unmet", "evidence": [OLD], "note": "前に書いたメモ" })
+    );
+
+    // 作業が読めないときに、「ない」と見せない
+    wmh["list task"] = outside::refuse("busy");
+    outside::set(&house, &wmh, &json!({}));
+    edge.press("条件を評価する…");
+    edge.fill("条件", "02");
+    edge.see("作業の一覧を取得できない");
+    edge.miss("この目標には、終わった作業がない");
+    assert_clean(&house, &edge);
+}
+
 /// 「仕事」から変える。直した項目だけを、見た版のまま送る。中止、任せる、緩めるは、先に確かめる。変わったら読み直してもらう
 #[test]
 fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {

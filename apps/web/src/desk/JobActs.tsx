@@ -2,9 +2,10 @@
 import { type ReactNode, createContext, useContext, useEffect, useRef, useState } from "react";
 
 import { ask, change } from "./api.ts";
+import { Assess } from "./Assess.tsx";
 import { type Decision, decisionWords, marks } from "./inbox.ts";
 import {
-  type Ai, ENDS, EXTERNAL, FIELDS, type Form, LINES_NAME, NEEDS_REASON, type Shown, WAYS, type Way, aiFrom, allows, formOf, givable, heldWords, inputOfEdit, inputOfNew, lineNotes, lockedLines, opensWords, presets, recommendedLine, recommendedOf, recommendedTrouble, unknownAi, visibilityInput, waysOf,
+  type Ai, ENDS, EXTERNAL, FIELDS, type Form, type Judging, LINES_NAME, NEEDS_REASON, NOT_JUDGING, type Shown, WAYS, type Way, aiFrom, allows, formOf, givable, heldWords, inputOfAssess, inputOfEdit, inputOfNew, lineNotes, lockedLines, opensWords, presets, recommendedLine, recommendedOf, recommendedTrouble, unknownAi, visibilityInput, waysOf,
 } from "./jobacts.ts";
 import { type Grant, KIND_NAMES, type Kind, type Page, canWords, kindOf, listPath } from "./jobs.ts";
 import { reread, useView } from "./live.ts";
@@ -374,6 +375,7 @@ export function Acts({ item, position, reload, name }: { item: Item; position: s
   const kind = kindOf(item.ref) as Kind;
   const [open, setOpen] = useState<{ way: string; seen: Seen } | null>(null);
   const [typed, setTyped] = useState<Partial<Form>>({});
+  const [judging, setJudging] = useState<Judging>(NOT_JUDGING);
   const [reason, setReason] = useState("");
   const [endRuns, setEndRuns] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -384,13 +386,13 @@ export function Acts({ item, position, reload, name }: { item: Item; position: s
   const { held } = useContext(Held);
   const armed = useArmed(`${item.ref} ${item.rev}`);
   /** 行われたら、送った欄はすぐ閉じる。後で閉じると、その間に開いた欄を閉じてしまう */
-  const send: Send = (sending, next) => post(sending, () => (setOpen(null), setTyped({}), setReason("")), next);
+  const send: Send = (sending, next) => post(sending, () => (setOpen(null), setTyped({}), setReason(""), setJudging(NOT_JUDGING)), next);
   /** 別の欄を開くときは、前の結果の言葉を消す */
-  const pick = (way: string) => (forget(), setTyped({}), setReason(""), setCarried(false), setOpen(open?.way === way ? null : { way, seen: { ref: item.ref, rev: item.rev, position } }));
+  const pick = (way: string) => (forget(), setTyped({}), setReason(""), setJudging(NOT_JUDGING), setCarried(false), setOpen(open?.way === way ? null : { way, seen: { ref: item.ref, rev: item.rev, position } }));
   const stop = heldWords(decided, item.ref);
   if (stop) return <><p className="warn">{stop}</p>{rest}</>;
   const ways: [string, string][] = [
-    ...waysOf(kind, item.state).map((way) => [way, WAYS[way][0]] as [string, string]),
+    ...waysOf(kind, item.state).filter((way) => way !== "goal.assess" || !!item.detail?.criteria?.length).map((way) => [way, WAYS[way][0]] as [string, string]),
     ...(kind === "question" ? [] : [["grant.give", WAYS["grant.give"][0]] as [string, string]]),
     ["visibility", "公開範囲"],
   ];
@@ -411,6 +413,16 @@ export function Acts({ item, position, reload, name }: { item: Item; position: s
           <p className="muted">{WAYS[way][1]}</p>
           {lineNotes(kind, before, form, item).map((note, n) => <p className="warn" key={n}>{visible(note.words)}{note.refs.length > 0 && `：${note.refs.map(name).join("、")}`}</p>)}
           <button className="main" disabled={busy || !edit}>直す</button>
+        </form>
+      );
+    } else if (way === "goal.assess") {
+      const criteria = item.detail?.criteria ?? [];
+      const input = inputOfAssess(judging, criteria.find((one) => one.id === judging.criterion));
+      fields = (
+        <form className="judge" aria-label={WAYS[way][0]} onSubmit={(e) => (e.preventDefault(), input && send(body(way, seen, input)))}>
+          <Assess goal={item.ref} criteria={criteria} typed={judging} set={setJudging} name={name} />
+          <p className="muted">{WAYS[way][1]}</p>
+          <button className="main" disabled={busy || !input}>評価を記録する</button>
         </form>
       );
     } else if (way === "task.ready" || way === "goal.start") {
@@ -440,7 +452,7 @@ export function Acts({ item, position, reload, name }: { item: Item; position: s
       <div role="group" aria-label="操作">
         {ways.map(([name, words]) => <button key={name} aria-pressed={open?.way === name} disabled={!armed || held} onClick={() => pick(name)}>{words}…</button>)}
       </div>
-      {changed && <p className="warn">開いた後に、変わった。読み直すまで、送れない。<button disabled={held} onClick={() => (setCarried(Object.keys(typed).length > 0 || !!reason), setOpen({ way: open!.way, seen: { ref: item.ref, rev: item.rev, position } }))}>読み直す</button></p>}
+      {changed && <p className="warn">開いた後に、変わった。読み直すまで、送れない。<button disabled={held} onClick={() => (setCarried(Object.keys(typed).length > 0 || !!reason || judging.evidence !== undefined || judging.note !== undefined), setOpen({ way: open!.way, seen: { ref: item.ref, rev: item.rev, position } }))}>読み直す</button></p>}
       {open && !changed && carried && <p className="warn">前に読んだ内容を見て書いた文が残っている。送る前に確かめてください。</p>}
       {fields}
       {said}

@@ -175,7 +175,7 @@ function refsOf(d: Detail): (string | null | undefined)[] {
   return [
     d.requester, d.assignee, d.to, d.parent, ...(d.children ?? []), ...(d.parents ?? []), ...(d.goals ?? []), ...(d.projects ?? []), ...(d.runs ?? []),
     ...(d.depends_on ?? []).map((one) => one.on), ...(d.waits ?? []).map((one) => one.on), ...(d.needs_review ?? []).map((one) => one.ref),
-    ...(d.criteria ?? []).flatMap((one) => [...(one.requires ?? []), ...one.evidence, ...(one.needs_recheck ?? []).map((check) => check.ref)]),
+    ...(d.criteria ?? []).flatMap((one) => [...(one.requires ?? []), ...one.evidence, one.assessed_by, ...(one.needs_recheck ?? []).map((check) => check.ref)]),
     ...(d.answers ?? []).map((one) => one.by), d.acceptance?.decided_by, d.achievement?.decided_by, d.conclusion?.decided_by,
     ...(d.targets ?? []).map((one) => one.ref), ...(d.links ?? []), ...(d.reflected_in ?? []),
   ];

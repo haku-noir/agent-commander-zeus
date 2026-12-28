@@ -28,7 +28,7 @@ export function Peeked() {
 /** 参照の横に置く。WMHとKBPの対象なら、押すと小さな窓で中身を見る */
 export function PeekButton({ of }: { of: string | null }) {
   if (!of) return null;
-  return <button className="link" aria-label={`${of} の中身を見る`} onClick={() => openPeek(of)}>中身</button>;
+  return <button type="button" className="link" aria-label={`${of} の中身を見る`} onClick={() => openPeek(of)}>中身</button>;
 }
 
 function Peek({ of, onClose }: { of: string; onClose: () => void }) {

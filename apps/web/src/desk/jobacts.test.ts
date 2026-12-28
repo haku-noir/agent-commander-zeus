@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { type Decision, decisionWords } from "./inbox.ts";
-import { WAYS, aiFrom, allows, formOf, givable, inputOfNew, inputOfEdit, lockedLines, lineNotes, opensWords, presets, heldWords, recommendedLine, recommendedOf, recommendedTrouble, sameAi, unknownAi, visibilityInput, waysOf } from "./jobacts.ts";
+import { NOT_JUDGING, WAYS, aiFrom, allows, assessTrouble, inputOfAssess, judgingNow, withRef, formOf, givable, inputOfNew, inputOfEdit, lockedLines, lineNotes, opensWords, presets, heldWords, recommendedLine, recommendedOf, recommendedTrouble, sameAi, unknownAi, visibilityInput, waysOf } from "./jobacts.ts";
 
 test("状態ごとに、できる操作だけを置く", () => {
   assert.deepEqual(waysOf("task", "draft"), ["task.edit", "task.ready", "task.cancel"]);
@@ -119,6 +119,32 @@ test("起票で、選択肢にない番号を書いたら、送れない。わ�
 test("担当を「決めない」にしたら、外すと伝える", () => {
   const before = formOf("task", task);
   assert.deepEqual(inputOfEdit("task", before, { ...before, assignee: "" }, task), { assignee: null });
+});
+
+test("条件の評価は、結果を選ぶまで送れない。「満たした」には根拠が要り、子の目標がある条件では省ける", () => {
+  const plain = { id: "c1", text: "甲" };
+  const parent = { id: "c2", text: "乙", requires: ["wmh:goal/1"] };
+  const met = { criterion: "c1", result: "met" };
+  assert.equal(inputOfAssess({ ...NOT_JUDGING, criterion: "c1" }, plain), null);
+  assert.equal(inputOfAssess(met, undefined), null);
+  assert.equal(inputOfAssess(met, plain), null);
+  assert.equal(assessTrouble(met, plain), "「満たした」には、根拠が要る。");
+  assert.deepEqual(inputOfAssess({ ...met, evidence: " wmh:report/1 \n\nwmh:report/1\n", note: " " }, plain), { criterion: "c1", result: "met", evidence: ["wmh:report/1"] });
+  assert.deepEqual(inputOfAssess({ criterion: "c2", result: "met" }, parent), { criterion: "c2", result: "met" });
+  assert.deepEqual(inputOfAssess({ criterion: "c1", result: "unmet", note: "まだ" }, plain), { criterion: "c1", result: "unmet", note: "まだ" });
+  assert.equal(assessTrouble({ criterion: "c1", result: "unknown" }, plain), null);
+});
+
+test("前の評価の根拠とメモは、欄に残す。消したら、送らない", () => {
+  const judged = { id: "c1", text: "甲", result: "met", evidence: ["wmh:report/1"], note: "前のメモ", assessed_by: "wmh:actor/1" };
+  const typed = { criterion: "c1", result: "unmet" };
+  assert.deepEqual(judgingNow(typed, judged), { evidence: "wmh:report/1", note: "前のメモ" });
+  assert.deepEqual(inputOfAssess(typed, judged), { criterion: "c1", result: "unmet", evidence: ["wmh:report/1"], note: "前のメモ" });
+  assert.deepEqual(inputOfAssess({ ...typed, evidence: "", note: "" }, judged), { criterion: "c1", result: "unmet" });
+  assert.equal(withRef("wmh:report/1", "wmh:report/2", true), "wmh:report/1\nwmh:report/2");
+  assert.equal(withRef("wmh:report/1\nwmh:report/2", "wmh:report/1", false), "wmh:report/2");
+  assert.equal(withRef("wmh:report/1", "wmh:report/1", true), "wmh:report/1");
+  assert.deepEqual(waysOf("goal", "active"), ["goal.edit", "goal.assess", "goal.abandon"]);
 });
 
 test("改行を含む条件は、行の欄では直させない", () => {

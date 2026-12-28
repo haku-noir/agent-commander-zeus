@@ -1,6 +1,6 @@
 // 「仕事」の画面から送る操作の名前。「あなたの番」なども同じ言葉で出すので、何も読み込まない所に置く。
 export type Way =
-  | "question.ask" | "task.add" | "goal.add" | "question.edit" | "task.edit" | "goal.edit" | "task.ready" | "goal.start"
+  | "question.ask" | "task.add" | "goal.add" | "question.edit" | "task.edit" | "goal.edit" | "task.ready" | "goal.start" | "goal.assess"
   | "task.cancel" | "task.reopen" | "task.correct" | "goal.abandon" | "goal.reopen" | "question.withdraw" | "question.reopen";
 
 /** ボタンの言葉と、押すと起きること */
@@ -13,6 +13,7 @@ export const WAYS: Record<Way | "grant.give" | "grant.revoke" | "visibility" | "
   "goal.edit": ["直す", "直した項目だけを送る。"],
   "task.ready": ["依頼できるようにする", "担当が引き受けられるようになる。"],
   "goal.start": ["始める", "目標に取り組み始める。"],
+  "goal.assess": ["条件を評価する", "選んだ条件の評価を記録する。前の評価は、履歴に残る。"],
   "task.cancel": ["中止する", "作業は終わりになる。子の作業も一緒に中止する。"],
   "task.reopen": ["やり直す", "中止した作業を、下書きに戻す。"],
   "task.correct": ["受け入れを訂正する", "受け入れを取り消して、作業を進行中に戻す。"],
