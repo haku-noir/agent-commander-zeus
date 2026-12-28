@@ -1,4 +1,5 @@
 // 担当と依頼の画面の、並べ方と言葉。
+import { visible } from "./permit.ts";
 import type { Talk } from "./types.ts";
 
 export interface Letter {
@@ -43,7 +44,7 @@ export function actorWords(talk: Talk, linked: boolean): string | null {
   if (talk.registering?.state === "pending") return "担当の登録待ち";
   if (talk.registering?.state === "refused") return "担当の登録を断られた";
   if (talk.actor === null) return "担当なし";
-  return talk.actor.name === null ? "担当の名前は取得できない" : `担当：${talk.actor.name}`;
+  return talk.actor.name === null ? "担当の名前は取得できない" : `担当：${visible(talk.actor.name)}`;
 }
 
 export interface Seat { talk: Talk; received: Letter[]; sent: Letter[]; waitingFor: string[] }
