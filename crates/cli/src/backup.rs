@@ -719,7 +719,17 @@ fn restore(
         }
         Err(error) => return Ok(unable(error)),
     };
-    let chosen = match chosen(only, &set, placed) {
+    let by = |product: Product| acting(root, product).or_else(|| wish.by.map(str::to_owned));
+    // 断る文に、取れていない製品の、代わりの控えを書くため
+    let nearest = |product: Product| {
+        let peers = calling(&places.config.at, root, &[product])?;
+        let callers = Callers {
+            peers: &peers,
+            by: &by,
+        };
+        callers.nearest(product, &set, together::SOON).ok()
+    };
+    let chosen = match chosen(only, &set, placed, &nearest) {
         Ok(chosen) => chosen,
         Err(reply) => return Ok(reply),
     };
@@ -728,13 +738,13 @@ fn restore(
         Err(error) => return Ok(unable(error)),
     };
     let peers = calling(&places.config.at, root, &chosen.theirs);
-    let by = |product: Product| acting(root, product).or_else(|| wish.by.map(str::to_owned));
     let callers = peers.as_ref().map(|peers| Callers { peers, by: &by });
     let restoring = Work {
         hold: &hold,
         callers: callers.as_ref(),
         wish,
         chosen: &chosen,
+        named: only.is_some(),
         set: &set,
     };
     Ok(restoring
@@ -748,19 +758,23 @@ fn unable(error: StoreError) -> Reply {
             "busy",
             "サーバーが動いているか、ほかの操作がデータを使っているので、戻せない。サーバーを起動した端末で Ctrl+C を押して止めてから、もう一度行う",
         ),
-        StoreError::LossNotAccepted(_) => not_accepted(stored(&error)),
         // 選んだ控えが使えないのは、内部の異常ではない
         StoreError::BackupUnusable(_) => refused("blocked", stored(&error)),
         error => refused(error.code(), stored(&error)),
     }
 }
 
-fn not_accepted(message: String) -> Reply {
+/// `only` は、選んだ製品。書いて渡されたら、次の指定にも入れる。落とすと、組では、次の一回が断られる
+fn not_accepted(message: String, only: Option<&str>) -> Reply {
+    let only = only.map(|only| format!(" --only {only}"));
     Reply::Refused {
         code: "blocked".into(),
         message,
         missing: vec![],
-        next: vec!["backup restore --accept-loss".into()],
+        next: vec![format!(
+            "backup restore{} --accept-loss",
+            only.unwrap_or_default()
+        )],
     }
 }
 
@@ -783,10 +797,23 @@ struct Work<'a> {
     callers: Option<&'a Callers<'a>>,
     wish: &'a Restoring<'a>,
     chosen: &'a Chosen,
+    /// `--only` を書いて渡されたか。
+    named: bool,
     set: &'a BackupInfo,
 }
 
 impl Work<'_> {
+    fn not_accepted(&self, message: String) -> Reply {
+        not_accepted(message, self.named.then(|| self.chosen.text()).as_deref())
+    }
+
+    fn unable(&self, error: StoreError) -> Reply {
+        match error {
+            StoreError::LossNotAccepted(_) => self.not_accepted(stored(&error)),
+            error => unable(error),
+        }
+    }
+
     /// `asks` なら、何が起きるかを見せて、確かめてから戻す。
     fn go(&self, root: &DataRoot, dry: bool, asks: bool) -> Result<Reply, Reply> {
         let theirs = !self.chosen.theirs.is_empty();
@@ -794,7 +821,7 @@ impl Work<'_> {
             true => Some(
                 self.hold
                     .rehearse(SystemSource, self.wish)
-                    .map_err(unable)?,
+                    .map_err(|error| self.unable(error))?,
             ),
             false => None,
         };
@@ -810,7 +837,7 @@ impl Work<'_> {
                 doubts.push(format!("ACZ：{unsure}"));
             }
             if !doubts.is_empty() {
-                return Err(not_accepted(format!(
+                return Err(self.not_accepted(format!(
                     "{}。何も戻していない。承知の上なら続けられる",
                     doubts.join("。")
                 )));
@@ -833,7 +860,7 @@ impl Work<'_> {
         for at in 0..parts.len() {
             let callers = self.callers.expect("試したので、呼べる");
             if let Err(stop) = callers.restore(&mut parts[at], self.wish.op) {
-                return Err(together::stopped(stop, &parts, self.chosen, self.wish.op));
+                return Err(together::stopped(stop, &parts, self.chosen, self.wish));
             }
         }
         let own = match self.chosen.acz {
@@ -841,11 +868,11 @@ impl Work<'_> {
                 self.hold
                     .restore(SystemSource, self.wish)
                     .map_err(|error| {
-                        let reply = unable(error);
+                        let reply = self.unable(error);
                         match (theirs, reply) {
                             (true, Reply::Refused { code, message, .. }) => {
                                 let stop = together::Stop { code, message };
-                                together::stopped(stop, &parts, self.chosen, self.wish.op)
+                                together::stopped(stop, &parts, self.chosen, self.wish)
                             }
                             (_, reply) => reply,
                         }
@@ -893,9 +920,11 @@ impl Work<'_> {
     }
 
     fn reply(&self, own: Option<&RestoreDone>, parts: &[Part], dry: bool) -> Reply {
+        // ACZを戻さないとき。約束で必ず要る項目だけを、空で返す
         let nothing = json!({
             "backup": shown(self.set), "position": null, "numbers": null, "reapplied": null,
-            "previous_place": null, "complete": null,
+            "previous_place": null, "complete": null, "lost_threads": null, "lost_turns": null,
+            "lost_results": null, "changed": null, "repositories": null, "unsure": null,
         });
         let mut reply = own.map_or_else(|| told(nothing), |own| answer(own, dry));
         if let Reply::Done { data, .. } = &mut reply

@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use acz_store::{BackupInfo, SetMember, Ulid, time_ms};
+use acz_store::{BackupInfo, Restoring, SetMember, Ulid, time_ms};
 use serde_json::{Value, json};
 
 use super::{Lack, Missing, Reply, refused};
@@ -16,6 +16,8 @@ use crate::sets;
 
 /// 試しと、一覧と、確かめを待つ上限。
 const LOOK: Duration = Duration::from_secs(5 * 60);
+/// 断る文に添えるだけの一覧を待つ上限。
+pub(super) const SOON: Duration = Duration::from_secs(10);
 /// 戻し終えるのを待つ上限。
 const RESTORE: Duration = Duration::from_secs(30 * 60);
 
@@ -52,33 +54,62 @@ fn member(set: &BackupInfo, product: Product) -> Option<&SetMember> {
     all.find(|one| one.product == product.name())
 }
 
+/// 組の分がない製品の、代わりの控え。`None` なら、確かめられない。
+type Nearest<'a> = dyn Fn(Product) -> Option<Option<Theirs>> + 'a;
+
+/// 選べるもののすべてと、組の分がない製品について言うこと。
+fn choices(set: &BackupInfo, placed: bool, nearest: &Nearest<'_>) -> (Chosen, String) {
+    let mut whole = Chosen::ACZ;
+    let mut notes = String::new();
+    for product in Product::ALL.into_iter().filter(|_| !placed) {
+        let Some(member) = member(set, product) else {
+            continue;
+        };
+        if member.backup.is_none() {
+            let name = product.shown();
+            let say = match nearest(product) {
+                Some(None) => {
+                    notes += &format!("。{name}の分は取れておらず、代わりに使える前の控えもない");
+                    continue;
+                }
+                Some(Some(one)) => {
+                    let apart = distance(minutes_apart(set, &one.at).unwrap_or(0));
+                    format!("選ぶと、その前の控え（{}。{apart}）で戻す", one.at)
+                }
+                None => "前の控えがあるかは、今は確かめられない".into(),
+            };
+            notes += &format!("。{name}の分は取れていない。{say}");
+        }
+        whole.theirs.push(product);
+    }
+    (whole, notes)
+}
+
 /// `--only` を読む。組にWMHかKBPの控えがあるのに、書いてなければ断る。`placed` は、ほかの場所の控え。
-pub(super) fn chosen(only: Option<&str>, set: &BackupInfo, placed: bool) -> Result<Chosen, Reply> {
+pub(super) fn chosen(
+    only: Option<&str>,
+    set: &BackupInfo,
+    placed: bool,
+    nearest: &Nearest<'_>,
+) -> Result<Chosen, Reply> {
     let taken = taken(set);
-    let whole = Chosen {
-        theirs: if placed { vec![] } else { taken.clone() },
-        acz: true,
-    };
-    let refuse = |message: String| Reply::Refused {
-        code: "invalid_input".into(),
-        message: format!("{message}。何も戻していない"),
-        missing: vec![Missing {
-            field: "only".into(),
-            message: match whole == Chosen::ACZ {
-                true => "ACZだけなら `--only acz`".into(),
-                false => format!(
-                    "全部なら `--only {}`、ACZだけなら `--only acz`",
-                    whole.text()
-                ),
-            },
-        }],
-        next: [&whole, &Chosen::ACZ]
-            .map(|one| format!("backup restore --only {}", one.text()))
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .rev()
-            .collect(),
+    let refuse = |message: String| {
+        let (whole, notes) = choices(set, placed, nearest);
+        let mut next = vec![format!("backup restore --only {}", whole.text())];
+        let mut field = "ACZだけなら `--only acz`".to_owned();
+        if whole != Chosen::ACZ {
+            field = format!("全部なら `--only {}`、{field}", whole.text());
+            next.push("backup restore --only acz".into());
+        }
+        Reply::Refused {
+            code: "invalid_input".into(),
+            message: format!("{message}{notes}。何も戻していない"),
+            missing: vec![Missing {
+                field: "only".into(),
+                message: field,
+            }],
+            next,
+        }
     };
     let Some(only) = only else {
         if taken.is_empty() {
@@ -191,8 +222,13 @@ impl Callers<'_> {
     }
 
     /// 組の時刻か、それより前の、最も近い控え。
-    fn nearest(&self, product: Product, set: &BackupInfo) -> Result<Option<Theirs>, Failed> {
-        let said = self.call(product, &["backup", "list"], None, LOOK)?;
+    pub fn nearest(
+        &self,
+        product: Product,
+        set: &BackupInfo,
+        limit: Duration,
+    ) -> Result<Option<Theirs>, Failed> {
+        let said = self.call(product, &["backup", "list"], None, limit)?;
         let all = said.data["backups"].as_array().cloned().unwrap_or_default();
         // 並びの順は、製品ごとに違う
         let all = all.iter().filter_map(Theirs::read);
@@ -234,7 +270,7 @@ impl Callers<'_> {
             },
         };
         // 一覧を読めなくても、取れていないか、もうないことは分かっている
-        let nearest = self.nearest(product, set).unwrap_or_default();
+        let nearest = self.nearest(product, set, LOOK).unwrap_or_default();
         let nearest = nearest.map(|one| {
             json!({ "id": one.id, "at": one.at, "minutes_apart": minutes_apart(set, &one.at) })
         });
@@ -323,7 +359,7 @@ impl Callers<'_> {
                 return Err(stop(failed));
             }
             _ => {
-                let nearest = self.nearest(product, set).map_err(stop)?;
+                let nearest = self.nearest(product, set, LOOK).map_err(stop)?;
                 let nearest = nearest.ok_or_else(|| Stop {
                     code: "not_found".into(),
                     message: format!("{}に、使える控えがない", product.shown()),
@@ -424,7 +460,7 @@ impl Part {
 }
 
 /// 途中で止まった。済んだ製品と、まだの製品を示し、続け方を書く。
-pub(super) fn stopped(stop: Stop, parts: &[Part], chosen: &Chosen, op: Ulid) -> Reply {
+pub(super) fn stopped(stop: Stop, parts: &[Part], chosen: &Chosen, wish: &Restoring<'_>) -> Reply {
     let names = |done: bool| {
         let all = parts.iter().filter(|part| part.done == done);
         let all = all.map(|part| part.product.shown());
@@ -436,7 +472,16 @@ pub(super) fn stopped(stop: Stop, parts: &[Part], chosen: &Chosen, op: Ulid) -> 
         true => "まだ、どれも戻し終えていない".to_owned(),
         false => format!("{done}は戻し終えた。{}は、まだ", names(false)),
     };
-    let again = format!("backup restore --only {} --op {op}", chosen.text());
+    let accept = if wish.accept_loss {
+        " --accept-loss"
+    } else {
+        ""
+    };
+    let again = format!(
+        "backup restore --only {}{accept} --op {}",
+        chosen.text(),
+        wish.op
+    );
     Reply::Refused {
         code: stop.code,
         message: format!(

@@ -73,7 +73,7 @@ const PRODUCT = closed({ wmh: "WMH", kbp: "KBP" }, "つないだ製品");
 export const productName = (name: unknown) => PRODUCT(typeof name === "string" ? name : null);
 /** 組に欠けている控えのわけ。 */
 export const lackWords = closed({
-  unavailable: "届かない", version: "版が合わない", unknown: "返事がなく、取れたか分からない", no_data: "データが、まだない", busy: "ほかの操作が使っている",
+  unavailable: "届かない", product_mismatch: "版が合わない", unknown: "返事がなく、取れたか分からない", no_data: "データが、まだない", busy: "ほかの操作が使っている",
   refused: "断られた", no_actor: "自動処理の担当が、まだない", stopped: "取る前に止まった",
 }, "返事を読めない");
 const BACKUP_FAILED = closed({

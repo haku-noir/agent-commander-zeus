@@ -319,7 +319,11 @@ fn acz_44_what_may_be_lost_is_accepted_product_by_product() {
             r#"UPDATE settings SET value = '"wmh:actor/01QAP386009DMAPE27ZVD7TV32"' WHERE key = 'automation_actor'"#,
         );
         let was = generation(&house);
-        let say = refused(&again(&[]), "blocked");
+        let told = again(&[]);
+        let say = refused(&told, "blocked");
+        // 次の指定に、選んだ製品がないと、また断られる
+        let next = json!(["backup restore --only wmh,kbp,acz --accept-loss"]);
+        assert_eq!(told["error"]["next"], next);
         assert!(says.iter().all(|one| say.contains(one)), "{say}");
         assert_eq!(
             (generation(&house), done(&house, "wmh"), done(&house, "kbp")),
@@ -375,7 +379,7 @@ fn acz_43_a_restore_goes_on_from_where_it_stopped() {
     let told = restore(&house, &id, &more);
     let say = refused(&told, "busy");
     assert!(say.contains("WMHは戻し終えた。KBPとACZは、まだ"), "{say}");
-    let next = format!("backup restore --only wmh,kbp,acz --op {op}");
+    let next = format!("backup restore --only wmh,kbp,acz --accept-loss --op {op}");
     assert_eq!(told["error"]["next"], json!([next]));
     assert_eq!(generation(&house), before, "ACZは、まだ");
 
@@ -453,6 +457,79 @@ fn acz_43_the_lock_is_kept_and_a_cut_restore_is_finished() {
     assert_eq!((done(&house, "wmh"), done(&house, "kbp")), (2, 2));
 }
 
+/// ACZだけを選んでも、すべては分からないときの、次の指定には、選んだ製品が入る
+#[test]
+fn the_next_step_keeps_what_was_chosen() {
+    let (house, id) = with_set(&fine(), &fine());
+    std::fs::remove_file(house.root.sky().join("backup/marks.jsonl")).unwrap();
+    house.sql("UPDATE meta SET generation = '01QAP8QZ0021Y437ZX1PCGV5ZZ'");
+    let told = restore(&house, &id, &["--only", "acz"]);
+    refused(&told, "blocked");
+    let next = json!(["backup restore --only acz --accept-loss"]);
+    assert_eq!(told["error"]["next"], next);
+    let told = restore(&house, &id, &["--only", "acz", "--accept-loss"]);
+    assert_eq!(told["ok"], true, "{told}");
+}
+
+/// 組の分を取れていない製品も選べる。断る文に、選ぶとどの控えで戻すかを書く。代わりもなければ、選び方に並べない
+#[test]
+fn a_product_without_its_part_is_offered_with_the_former_backup() {
+    let list = |all: Value| {
+        let mut fine = fine();
+        fine["backup list"] = data(json!({ "backups": all }));
+        fine
+    };
+    let old = json!([{ "id": OLD, "at": "2020-01-02T00:00:00.000Z" }]);
+    let (house, id) = with_set(&fine(), &json!({ "backup create": refuse("busy") }));
+    for (kbp, says, every) in [
+        (
+            list(old),
+            "KBPの分は取れていない。選ぶと、その前の控え（2020-01-02T00:00:00.000Z。ACZの控えの",
+            "wmh,kbp,acz",
+        ),
+        (
+            json!({ "backup list": refuse("busy") }),
+            "前の控えがあるかは、今は確かめられない",
+            "wmh,kbp,acz",
+        ),
+        (list(json!([])), "代わりに使える前の控えもない", "wmh,acz"),
+    ] {
+        set(&house, &fine(), &kbp);
+        let told = restore(&house, &id, &[]);
+        let say = refused(&told, "invalid_input");
+        assert!(
+            say.contains(says) && say.ends_with("何も戻していない"),
+            "{say}"
+        );
+        let next = json!([
+            format!("backup restore --only {every}"),
+            "backup restore --only acz"
+        ]);
+        assert_eq!(told["error"]["next"], next);
+    }
+    let old = json!([{ "id": OLD, "at": "2020-01-02T00:00:00.000Z" }]);
+    set(&house, &fine(), &list(old));
+    let told = restore(&house, &id, &["--only", "wmh,kbp,acz", "--accept-loss"]);
+    let part = &told["data"]["products"][1];
+    assert_eq!(
+        (&part["backup"]["id"], &part["in_set"]),
+        (&json!(OLD), &json!(false)),
+        "{told}"
+    );
+
+    // 版が合わない製品の印は、知らせの記号と同じ名前。製品の版（`version`）と取り違えない
+    let other =
+        json!({ "version": { "data": { "product": "9.0.0", "contract": "9.0", "schema": 1 } } });
+    set(&house, &fine(), &other);
+    let made = ask(&house, &["backup", "create", "--as", USER]);
+    let kbp = &made["data"]["backup"]["products"][1];
+    assert_eq!(
+        (&kbp["missing"], &kbp["version"]),
+        (&json!("product_mismatch"), &Value::Null),
+        "{made}"
+    );
+}
+
 /// WMHとKBPだけを戻すこともできる。ACZは変えない
 #[test]
 fn acz_can_be_left_as_it_is() {
@@ -460,7 +537,19 @@ fn acz_can_be_left_as_it_is() {
     let before = generation(&house);
     let told = restore(&house, &id, &["--only", "kbp"]);
     assert_eq!(told["ok"], true, "{told}");
-    assert_eq!(told["data"]["position"], Value::Null);
+    // 約束で必ず要る項目は空で返し、省ける項目は付けない
+    for key in [
+        "position",
+        "numbers",
+        "complete",
+        "reapplied",
+        "previous_place",
+        "lost_threads",
+        "unsure",
+    ] {
+        assert_eq!(told["data"].get(key), Some(&Value::Null), "{key}");
+    }
+    assert_eq!(told["data"].get("processes_left"), None);
     assert_eq!(told["data"]["products"].as_array().map(Vec::len), Some(1));
     assert_eq!(generation(&house), before);
     assert_eq!((done(&house, "wmh"), done(&house, "kbp")), (0, 1));
