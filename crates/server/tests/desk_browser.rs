@@ -2486,9 +2486,23 @@ fn the_work_is_changed_on_the_screen_only_as_it_was_seen() {
     edge.see("もう任せてあるもの");
     assert_eq!(edge.eval(focused), json!("やめる"));
     assert!(made("grant give").is_empty());
+    // 対象を読み直すまで、取り消しも押せない。任せているものが先に読めても、前の版では送らせない
+    let mut slow = shows(task(3));
+    slow["wait_ms"] = json!(3000);
+    wmh[format!("show {TASK}")] = slow;
+    outside::set(&house, &wmh, &json!({}));
     edge.press("任せる");
+    let revokes = |is: &str| {
+        format!(
+            "(all => all.length > 0 && all.every(one => {is}))([...document.querySelectorAll('.given button')])"
+        )
+    };
+    edge.wait(&revokes("one.disabled"));
     edge.see("任せる：行われた");
+    edge.wait(&revokes("!one.disabled"));
     edge.wait(&all_ops("!one.disabled"));
+    wmh[format!("show {TASK}")] = shows(task(3));
+    outside::set(&house, &wmh, &json!({}));
     // 2つ目は、1つ目の返事の版で送る
     let (at, given): (Vec<_>, Vec<_>) = made("grant give")
         .into_iter()

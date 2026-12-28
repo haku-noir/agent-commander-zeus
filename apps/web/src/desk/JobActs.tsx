@@ -320,10 +320,12 @@ export function Revoke({ grant, who, seen, reload }: { grant: Grant; who: string
   const [asking, setAsking] = useState(false);
   const { send, said } = useSend(reload);
   const { decided } = useView();
+  // 送って読み直す間は押せない。一覧の方が先に読み直されると、版はまだ前のもの
+  const { held } = useContext(Held);
   if (heldWords(decided, seen.ref)) return null;
   return (
     <>
-      <button onClick={() => setAsking(true)}>取り消す…</button>
+      <button disabled={held} onClick={() => setAsking(true)}>取り消す…</button>
       {asking && (
         <Confirm title="任せたものを取り消しますか" ok="取り消す" onClose={() => setAsking(false)} onOk={() => send(body("grant.revoke", seen, { grant: grant.id }))}>
           <p><b>{who}</b> は、次ができなくなります。</p>
@@ -341,7 +343,7 @@ export function RunSettle({ run }: { run: string }) {
   const read = useList<{ state: string; why: string | null; position: string | null; item: Item | null }>(`/api/v1/outside?ref=${encodeURIComponent(run)}`, outside);
   const [reason, setReason] = useState("");
   const [asking, setAsking] = useState<Seen | null>(null);
-  const { reread: again } = useContext(Held);
+  const { reread: again, held } = useContext(Held);
   const { send, said } = useSend(() => Promise.all([read.reload(), again()]));
   const found = read.found;
   const failed = read.failed ?? (found && found.state !== "read" ? found.why ?? "WMHをつないでいない" : null);
@@ -352,7 +354,7 @@ export function RunSettle({ run }: { run: string }) {
   return (
     <>
       <p>実行中のまま残っている実行がある：{visible(item.title)}</p>
-      {stop ? <p className="warn">{stop}</p> : <button onClick={() => setAsking({ ref: run, rev: item.rev, position: found!.position })}>{WAYS["run.settle"][0]}…</button>}
+      {stop ? <p className="warn">{stop}</p> : <button disabled={held} onClick={() => setAsking({ ref: run, rev: item.rev, position: found!.position })}>{WAYS["run.settle"][0]}…</button>}
       {asking && (
         <Confirm title="この実行を「不明」にしますか" ok="不明にする" onClose={() => setAsking(null)}
           onOk={async () => {
