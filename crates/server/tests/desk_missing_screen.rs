@@ -9,7 +9,7 @@ mod edge;
 use serde_json::{Value, json};
 
 use common::outside::*;
-use common::wmh::USER;
+use common::wmh::{LEAD, USER};
 use edge::{Edge, web};
 
 const Q: &str = "wmh:question/00000000000000000000000071";
@@ -137,5 +137,69 @@ fn a_lost_decision_is_resent_only_after_it_was_looked_at() {
         words.windows(2).any(|two| two == ["--expect", "9"]),
         "{words:?}"
     );
+    assert_eq!(edge.wrong, Vec::<String>::new());
+}
+
+/// 消えた代理の確認は、今の一覧から記録を探して見せる。一覧を取得できなければ、「ない」とは見せない
+#[test]
+fn a_lost_review_is_looked_up_in_the_inbox_again() {
+    let Some(web) = web() else { return };
+    let at = "2030-01-01T10:00:00.000Z";
+    let task = json!({ "kind": "proxy_review", "ref": format!("{T}@1"), "record": "00000000000000000000000075", "rev": 3,
+        "judgment": "task accept", "title": "架空の作業", "since": at, "from": LEAD });
+    let mut script = json!({
+        "inbox": data(json!({ "items": [task] })),
+        format!("history {T}"): data(json!({ "events": [{ "type": "state", "at": at, "actor": LEAD, "decided_by": USER, "proxy": "unreviewed" }] })),
+        format!("show {T}@1"): shown(T, 3, json!({ "purpose": "日付を得る" })),
+        format!("show {LEAD}"): shown(LEAD, 1, json!({})),
+        // 結果が分からないまま
+        "review": refuse("busy"),
+    });
+    let empty = json!({ "inbox": data(json!({ "items": [] })) });
+    let mut house = house(&script, &empty);
+    house.web = Some(web);
+    let _live = house.start();
+    let mut edge = Edge::open();
+    let (code, link, said) = house.acz(&["open", "--print"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    edge.go(link.trim());
+    edge.see("つながっている");
+    edge.press("あなたの番");
+    edge.press("架空の作業");
+    edge.see("どの発言が元か、決められない。");
+    edge.press("取り消す…");
+    edge.fill("わけ", "まだ");
+    edge.press("取り消す");
+    edge.see("代理の記録を取り消す：結果がまだ分からない");
+    edge.press("架空の作業");
+    script["changes --after 試験:1"] = refuse("resync");
+    script["changes"] = data(json!({ "position": "新:1", "items": [] }));
+    set(&house, &script, &empty);
+    let card = "document.querySelector('[aria-label^=\\'控えから戻った判断\\']')";
+    let has = |words: &str| format!("{card}?.innerText.includes('{words}')");
+    let click = |edge: &mut Edge, name: &str| {
+        edge.wait(&format!(
+            "(() => {{ const one = [...{card}?.querySelectorAll('button') ?? []].find(one => one.textContent === '{name}' && !one.disabled); one?.click(); return !!one; }})()"
+        ));
+    };
+    edge.wait(&has("相手が控えから戻り、行われたか分からない"));
+    let mut away = script.clone();
+    away["inbox"] = refuse("busy");
+    set(&house, &away, &empty);
+    click(&mut edge, "今の様子を見る");
+    edge.wait(&has("取得できないので、送り直せない"));
+    edge.wait(&format!(
+        "[...{card}.querySelectorAll('button')].map(one => one.textContent).join() === 'もう一度読む'"
+    ));
+    script["review"] = data(json!({ "items": [{ "ref": T, "state": "in_review", "rev": 4 }] }));
+    set(&house, &script, &empty);
+    click(&mut edge, "もう一度読む");
+    edge.wait(&has("どの発言が元か、決められない。"));
+    click(&mut edge, "同じ中身で送り直す");
+    edge.wait(&format!(
+        "[...{card}?.querySelectorAll('[role=status]') ?? []].some(one => one.textContent === '代理の記録を取り消す：行われた')"
+    ));
+    let all = sent(&house, "wmh", "review");
+    assert_eq!(all.last().unwrap().1, all[0].1);
     assert_eq!(edge.wrong, Vec::<String>::new());
 }
