@@ -214,11 +214,12 @@ fn secret(n: u64) -> String {
 }
 
 struct Round {
-    place: Place,
     runner: Runner,
     actor: Actor,
     clock: Clock,
     halt: Halt,
+    // `place` が持つフォルダは、DBを開いている実行係より後に捨てる
+    place: Place,
 }
 
 impl Round {
