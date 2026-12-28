@@ -31,7 +31,7 @@ function useTitle(of: string) {
   return read;
 }
 
-function Titled({ of }: { of: string }) {
+export function Titled({ of }: { of: string }) {
   const { title, why } = useTitle(of);
   // 題がなければ、どれのことかが参照で分かるようにする
   return <>{title !== undefined ? visible(title) : <>{why}　<span className="muted">{visible(of)}</span></>}　<PeekButton of={of} /></>;

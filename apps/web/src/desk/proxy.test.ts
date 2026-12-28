@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Turn } from "./inbox.ts";
-import { type Reply, type Said, judgmentWords, lookProxy, ownFirst, ownWords, sourceTalk } from "./proxy.ts";
+import { type Reply, type Said, judgmentWords, lookProxy, ownFirst, ownWords, sourceTalk, unreadWhy } from "./proxy.ts";
 
 const turn = (part: Partial<Turn> = {}): Turn => ({ kind: "proxy_review", ref: "wmh:task/A@1", rev: 3, title: "架空の作業", since: "2030-01-01T00:00:00.000Z", record: "R", ...part });
 const talk = "0".repeat(25) + "1";
@@ -42,4 +42,12 @@ test("記録と元の発言を開く。位置は記録の返事のもの。元�
   assert.equal((await lookProxy(open, async () => words, turn())).gone, true);
   replies["wmh:task/A@1 R"] = { state: "unavailable", why: "返事がない", position: null };
   assert.equal((await lookProxy(open, async () => words, turn())).failed, "返事がない");
+});
+
+test("何を記録したかを読めていなければ、わけを返す。知らない形も、読めていないとする", () => {
+  const record = { by: null, source: null, at: "x" };
+  assert.match(unreadWhy(record)!, /中身がない/);
+  assert.equal(unreadWhy({ ...record, content: { kind: "unread", why: "伏せられている" } }), "伏せられている");
+  assert.match(unreadWhy({ ...record, content: { kind: "new" } as never })!, /知らない形/);
+  assert.equal(unreadWhy({ ...record, content: { kind: "decision", result: "accepted", proposal: "kbp:proposal/A" } }), null);
 });
