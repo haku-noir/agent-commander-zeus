@@ -4,6 +4,7 @@
 //! 実行係が動いているので、**必ず `Runner` を通す。** `Writer` を直に使うと、応答中の会話がメモリに持つ分が、後から
 //! 保存されて戻る。
 
+use acz_cli::everywhere;
 use acz_cli::redact::{Ask, Eraser, Memory, REDACT_PATH, Reply, carry_out};
 use acz_rules::ThreadId;
 use acz_runner::{Memory as Held, Runner};
@@ -69,16 +70,16 @@ impl Eraser for ByRunner<'_> {
 }
 
 /// 終わるまで返さない。呼んだ側がいなくなっても、始めた消去は終わりまで行う。
-async fn redact(Terminal(desk): Terminal, Quiet(ask): Quiet<Ask>) -> Result<Json<Reply>, Refused> {
+async fn redact(
+    Terminal(desk): Terminal,
+    Quiet(mut ask): Quiet<Ask>,
+) -> Result<Json<Reply>, Refused> {
     let work = move || {
         let user = desk.read_apart(|reader| reader.user_actor())?;
-        let answer = desk.talks.ask(|runner| {
-            let stopped = false;
-            let mut eraser = ByRunner { runner, stopped };
-            let reply = carry_out(ask, user.as_deref(), &mut eraser);
-            (!eraser.stopped).then_some(reply)
-        });
-        answer.flatten().ok_or_else(Refused::unavailable)
+        match ask.everywhere.take() {
+            Some(wanted) => everywhere::carry_out(ask, &wanted, user.as_deref(), &*desk),
+            None => desk.by_runner(|eraser| carry_out(ask, user.as_deref(), eraser)),
+        }
     };
     blocking(work).await?.map(Json)
 }

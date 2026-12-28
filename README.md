@@ -4,7 +4,7 @@
 
 [English](README.en.md)
 
-> 開発中です。小さな画面で、会話、許可、pushの確認、作業場所の凍結を試せます。ふだんの仕事に使える状態ではありません。
+> 開発中です。画面で、会話とプロバイダの切り替え、許可とpushの確認、WMHとKBPの判断、担当と依頼、作業場所の凍結まで扱えます。ふだんの仕事に使える状態ではありません。
 
 ## 目指すこと
 
@@ -52,6 +52,14 @@ target/release/acz open
 - 止めるときは、サーバーの端末でCtrl-Cを押す。応答が終わるのを待って止まる。もう一度押すと、応答をやめさせて止まる。
 - データの場所は `--data <場所>` か環境変数 `ACZ_DATA` で、設定のフォルダは `ACZ_CONFIG` で変えられる。設定の例は [acz.example.toml](acz.example.toml)。
 
+## WMHとKBPをつなぐ
+
+使うときだけでよい。
+
+1. `wmh` と `kbp` の実行ファイルを、`PATH` の通ったフォルダに置く。別の場所に置くなら、`acz.toml` の `[programs]` の `wmh`、`kbp` に、絶対パスを書く。
+2. サーバーを始め直す（`PATH` や `acz.toml` は、始めるときに読む）。
+3. 画面の初めの設定か「設定」の「WMHとKBP」で、データを作り（あれば、そのまま使う）、つないで、利用者の担当を結ぶ。端末の `target/release/acz setup` でも行える。
+
 ## 控えと書き出し
 
 ```sh
@@ -59,6 +67,7 @@ target/release/acz backup create --as wmh:actor/<ID>        # 控えを作る
 target/release/acz backup list                              # 控えの一覧
 target/release/acz backup verify <控えの番号>               # 使えるかを確かめる
 target/release/acz backup restore <控えの番号> --as wmh:actor/<ID> --dry-run   # 戻すと何が起きるか
+# WMHとKBPもつないでいるときは、`--only wmh,kbp,acz`（全部）か `--only acz` を付けて、戻す製品を選ぶ
 target/release/acz export --to <まだないフォルダ> --as wmh:actor/<ID>          # 全部の会話を書き出す
 ```
 

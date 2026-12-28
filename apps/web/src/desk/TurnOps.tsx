@@ -7,8 +7,9 @@ import { open, useView } from "./live.ts";
 import { type ForkShown, LETTERS, type Moved, type RewindShown, leftWords, ranges } from "./ops.ts";
 import { OpDialog, Part, openOp, useLook, useOp } from "./opsParts.tsx";
 import { Mark, Pick } from "./parts.tsx";
+import { visible } from "./permit.ts";
 import type { Talk, Turn } from "./types.ts";
-import { inputWords, kindWords, nameOf, sendWords } from "./words.ts";
+import { inputWords, kindWords, nameOf, sendWords, shownName } from "./words.ts";
 
 export function TurnOps({ thread, turn }: { thread: string; turn: Turn }) {
   const { talks } = useView();
@@ -104,7 +105,7 @@ export function ForkDialog({ talk, at, onClose }: { talk: Talk; at: number; onCl
     onClose();
     await open(made.thread);
   });
-  const place = places.find((one) => one.id === found?.workspace)?.name ?? "名前は取得できない";
+  const place = shownName(places.find((one) => one.id === found?.workspace)?.name, "名前は取得できない");
   return (
     <OpDialog title={`${at}番まで写して、会話を分けますか`} onClose={onClose} said={said}
       more={(failed || said) && <button onClick={() => (clear(), reload())}>読み直す</button>}
@@ -120,7 +121,7 @@ export function ForkDialog({ talk, at, onClose }: { talk: Talk; at: number; onCl
             <div className="field">
               <label>担当</label>
               <Pick label="担当" value={seat.actor} from={["new", "none"]} words={(one) => (one === "new" ? "新しい担当" : "担当なし")} onPick={(actor) => setSeat({ ...seat, actor })} />
-              {seat.actor === "new" && <><label>担当の名前</label><input aria-label="担当の名前" placeholder={usual} value={seat.name} onChange={(e) => setSeat({ ...seat, name: e.target.value })} /></>}
+              {seat.actor === "new" && <><label>担当の名前</label><input aria-label="担当の名前" placeholder={visible(usual)} value={seat.name} onChange={(e) => setSeat({ ...seat, name: e.target.value })} /></>}
             </div>
           )}
           <Part title="写さないもの（元の会話にある数）" all={leftWords(found.left, talk.actor?.name ?? null)} />

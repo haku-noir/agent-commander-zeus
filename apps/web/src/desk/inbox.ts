@@ -1,4 +1,5 @@
 // 「あなたの番」のWMHとKBPの分の決まり（docs/DETAIL.md 12章）。画面の部品から離してあり、単独で試験する。
+import { aiName } from "./words.ts";
 
 export type Product = "wmh" | "kbp";
 export const PRODUCTS: Product[] = ["wmh", "kbp"];
@@ -174,7 +175,8 @@ export const latestFor = (decided: Decision[], ref: string, record?: string) =>
 
 export function decisionWords(one: Decision): string {
   const review = one.what.startsWith("review.") ? "代理の記録を" : "";
-  const what = review + (ACTION_WORDS[one.what as Action]?.[0] ?? one.what);
+  const named = one.what === "run.settle" ? "試行を「不明」にする" : ACTION_WORDS[one.what as Action]?.[0] ?? one.what;
+  const what = review + named;
   const state: Record<string, string> = {
     // 送った直後は、まだ何も失敗していない
     pending: one.trouble ? "結果がまだ分からない。送り直している" : "結果を待っている", done: "行われた", conflict: "見た後に変わっていたので、行われなかった。読み直して、決め直してください",
@@ -194,11 +196,11 @@ export function marks(of: { ai?: { all: string; except?: Record<string, string> 
   if (of.ai) {
     const except = Object.entries(of.ai.except ?? {});
     if (of.ai.all === "deny") {
-      const allowed = except.filter(([, value]) => value === "allow").map(([name]) => name);
-      out.push(allowed.length ? `${allowed.join("、")} のほかのAIに送らない` : "どのAIにも送らない");
+      const allowed = except.filter(([, value]) => value === "allow").map(([name]) => aiName(name));
+      out.push(allowed.length ? `${allowed.join("、")}のほかのAIに送らない` : "どのAIにも送らない");
     } else {
-      const denied = except.filter(([, value]) => value === "deny").map(([name]) => name);
-      if (denied.length) out.push(`${denied.join("、")} に送らない`);
+      const denied = except.filter(([, value]) => value === "deny").map(([name]) => aiName(name));
+      if (denied.length) out.push(`${denied.join("、")}に送らない`);
     }
   }
   if (of.external === "none") out.push("外に公開しない");

@@ -833,7 +833,13 @@ fn acz_30_when_both_are_restored_every_ruling_arrives_once() {
     house.until(ARRIVED, "01 02");
     live.kill();
     house.sql("UPDATE meta SET crashed_at = NULL");
-    acz(&["backup", "restore", made["backup"]["id"].as_str().unwrap()]);
+    acz(&[
+        "backup",
+        "restore",
+        made["backup"]["id"].as_str().unwrap(),
+        "--only",
+        "acz",
+    ]);
     assert_eq!(house.one(ARRIVED), "01");
     // 相手は、一番の答えより前に戻り、その後に三番の答えが出た
     let mut says = json!({ "changes --after 旧:5": refuse("resync"), "changes": position("新:3", &json!([])),

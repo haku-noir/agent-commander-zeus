@@ -19,7 +19,7 @@ const LIMIT: Duration = Duration::from_secs(5 * 60);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lack {
     pub product: Product,
-    /// `unavailable`、`version`、`unknown`、`no_data`、`busy`、`refused`、`no_actor`、`unreadable`
+    /// `unavailable`、`product_mismatch`、`unknown`、`no_data`、`busy`、`refused`、`no_actor`、`unreadable`
     pub why: &'static str,
     /// 相手の文。残さずに、その場で示す
     pub said: String,
@@ -86,7 +86,7 @@ fn make(peers: &Peers, product: Product, op: Ulid, by: Option<&str>) -> Result<T
     let reply = peers.call_long(product, call).map_err(|failed| {
         let why = match &failed {
             Failed::NotCalled(_) => "unavailable",
-            Failed::OtherVersion(_) => "version",
+            Failed::OtherVersion(_) => "product_mismatch",
             Failed::Unknown(_) => "unknown",
             Failed::NoData(_) => "no_data",
             Failed::Refused { code, .. } => match code.as_str() {
@@ -125,7 +125,7 @@ fn read(backup: &Value, version: String) -> Option<TheirBackup> {
 pub fn why(symbol: &str) -> &'static str {
     match symbol {
         "unavailable" => "届かない",
-        "version" => "版が合わない",
+        "product_mismatch" => "版が合わない",
         "unknown" => "返事がなく、取れたか分からない",
         "no_data" => "データが、まだない",
         "busy" => "ほかの操作が、データを使っている",

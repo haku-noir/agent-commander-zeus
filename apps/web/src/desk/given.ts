@@ -1,5 +1,6 @@
 // 「くわしく」で出す、渡したものと省いたものを、言葉にする。内部の記号は、画面に出さない。
 
+import { visible } from "./permit.ts";
 import type { Given } from "./types.ts";
 
 const SECTIONS: Record<string, string> = {
@@ -52,7 +53,7 @@ export function sorted(items: Given[], here: string, titleOf: (talk: string) => 
     section: sectionName(section),
     open: outsideRef(ref),
     // 現在地の参照は、書いた所を指すので、版の方を出す
-    what: title ?? (ref && section !== "note" ? refName(ref, here, titleOf) : (range?.match(/^v(\d+)/)?.[1] ?? "").replace(/^\d+$/, "第$&版")),
+    what: title !== null ? visible(title) : ref && section !== "note" ? refName(ref, here, titleOf) : (range?.match(/^v(\d+)/)?.[1] ?? "").replace(/^\d+$/, "第$&版"),
     why: reasonName(reason),
     bytes,
     count,

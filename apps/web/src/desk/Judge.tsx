@@ -5,10 +5,9 @@ import { change } from "./api.ts";
 import { ACTION_WORDS, type Action, type Decision, EMPTY, type Form, type Look, type Turn, actionsOf, changedSince, inputOf, look, reloaded, written } from "./inbox.ts";
 import { reread, useView } from "./live.ts";
 import { useAct } from "./parts.tsx";
-import { visible } from "./permit.ts";
 import { ProxyView, open, said as saidAt } from "./Proxy.tsx";
-import { lookProxy } from "./proxy.ts";
-import { type Item, Loosened, Shown } from "./Shown.tsx";
+import { lookProxy, unreadWhy } from "./proxy.ts";
+import { Choice, type Item, Loosened, Shown } from "./Shown.tsx";
 import { useArmed } from "./steady.tsx";
 
 /** 一つの操作の入力と、送るボタン */
@@ -27,7 +26,7 @@ function Act({ action, turn, item, form, set, report, armed, busy, send }: {
       {action === "question.conclude" && (
         <>
           {options.map((one) => (
-            <label key={one.no}><input type="radio" name={`choice ${item.ref}`} checked={form.choice === one.no} onChange={() => set({ choice: one.no })} />{visible(one.label)}{item.detail?.recommended === one.no && "（推奨）"}</label>
+            <label key={one.no}><input type="radio" name={`choice ${item.ref}`} checked={form.choice === one.no} onChange={() => set({ choice: one.no })} /><Choice of={one} recommended={item.detail?.recommended} /></label>
           ))}
           {!!options.length && <label><input type="radio" name={`choice ${item.ref}`} checked={form.choice === "text"} onChange={() => set({ choice: "text" })} />選ばずに、文で決める</label>}
           {(!options.length || form.choice === "text") && field("答え", "text")}
@@ -89,8 +88,10 @@ export function Judge({ turn, now, held }: { turn: Turn; now: Turn | null; held:
   const late = result && (decided.find((one) => one.op === result.op) ?? result);
   // 返事の後で競合と分かったものも、読み直して見せる
   useEffect(() => void (late?.state === "conflict" && reload()), [late?.state]);
-  const action = picked && actionsOf(row.kind).includes(picked) ? picked : null;
   const { item, report } = read;
+  // 何を記録したかを読めていない記録は、認めさせない
+  const refused = (one: Action) => one === "review.confirm" && !!item?.proxy && unreadWhy(item.proxy.record) !== null;
+  const action = picked && actionsOf(row.kind).includes(picked) && !refused(picked) ? picked : null;
   const changed = !!item && !!now && changedSince(item, row, now);
   const send = (input: Record<string, unknown>) => act(async () => {
     const done = await change<Decision>("POST", "/api/v1/decisions", {
@@ -117,7 +118,7 @@ export function Judge({ turn, now, held }: { turn: Turn; now: Turn | null; held:
       {item && now && !changed && !blocked && (
         <>
           <div role="group" aria-label="判断">
-            {actionsOf(row.kind).map((one) => <button key={one} aria-pressed={action === one} disabled={!armed} onClick={() => setAction(action === one ? null : one)}>{ACTION_WORDS[one][0]}…</button>)}
+            {actionsOf(row.kind).map((one) => <button key={one} aria-pressed={action === one} disabled={!armed || refused(one)} onClick={() => setAction(action === one ? null : one)}>{ACTION_WORDS[one][0]}…</button>)}
           </div>
           {carried && written(form) && <p className="warn">前に読んだ内容を見て書いた文が残っている。送る前に確かめてください。</p>}
           {action && <Act action={action} turn={row} item={item} form={form} set={(part) => setForm({ ...form, ...part })} report={report?.ref ?? null} armed={armed} busy={busy} send={send} />}

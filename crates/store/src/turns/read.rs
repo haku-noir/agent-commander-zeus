@@ -253,7 +253,7 @@ fn counts(conn: &Connection) -> Result<Vec<(Pair, u32)>, TurnError> {
 
 /// 利用者の答えを待っているか：答えのないWMHの問いか、許可待ち。続きをしている会話なら、前の会話で尋ねたことの答えも
 /// 待っている。WMHとKBPに何を出したかが、まだ分からない間も、待っているとみなす
-fn asking(conn: &Connection, who: ThreadId) -> Result<bool, TurnError> {
+pub(super) fn asking(conn: &Connection, who: ThreadId) -> Result<bool, TurnError> {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM approvals WHERE thread_id = ?1 AND state = 'waiting')
          OR EXISTS (SELECT 1 FROM awaited WHERE thread_id = ?1 AND ended_at IS NULL

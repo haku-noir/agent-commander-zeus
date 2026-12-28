@@ -96,6 +96,8 @@ test("止めている理由ごとに、次にできることを示す。外せ�
   const registering = { name: "n", state: "refused", code: "x", message: "同じ名前がある", trouble: null };
   const refused = banner(talk("a", { registering }), hold("actor_pending"), clock);
   assert.deepEqual([refused.tone, refused.title, refused.detail], ["you", "担当の登録を断られた", "同じ名前がある"]);
+  const slow = banner(talk("a", { registering: { ...registering, state: "pending", trouble: "返事がない" } }), hold("actor_pending"), clock);
+  assert.equal(slow.detail, "まだ登録できていない（返事がない）。送り直している。登録できるまで、最初の応答を始めない。");
 });
 
 test("ある番から後が送れなくなったら、範囲を選び直すか、ほかに替える", () => {
@@ -119,4 +121,11 @@ test("止めるものがないときは、停止を出さない", () => {
     assert.equal(stoppable(talk("a", part), []), true, JSON.stringify(part));
   }
   assert.equal(stoppable(talk("a"), [{ state: "waiting", preparing: true }]), true);
+});
+
+test("起動後の確認待ちは、止めたわけを出す", () => {
+  const detail = (why?: string) => banner(talk("a"), { ...hold("recovery"), why }, clock).detail;
+  assert.equal(detail("crashed"), "続けて落ちたので、止めた。何が届いたかを確かめてから、続ける。");
+  assert.equal(detail("restored"), "控えから戻したので、止めた。何が届いたかを確かめてから、続ける。");
+  assert.equal(detail(), "何が届いたかを確かめてから、続ける。");
 });

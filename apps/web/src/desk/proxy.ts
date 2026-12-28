@@ -2,7 +2,46 @@
 import type { Look, Turn } from "./inbox.ts";
 
 /** `outside?record=` の `record`。記録した人、判断した人、発端 */
-export interface Recorded { by: string | null; decided_by?: string | null; source: string | null; at: string; reason?: string | null }
+export interface Recorded { by: string | null; decided_by?: string | null; source: string | null; at: string; reason?: string | null; content?: Content | null }
+
+export interface Happened { type: string; field?: string; from?: string | null; to?: string | null; reason?: string | null }
+interface Numbered { no: number; label: string; text?: string | null }
+/** `record.content`。行の `op` と同じ判断から、サーバーが読んだもの */
+export type Content =
+  | { kind: "conclusion"; choice: Numbered | null; text: string | null; scope?: string | null; version: number; old: boolean }
+  | { kind: "answers"; answers: { kind: string; text: string }[]; version: number; old: boolean }
+  | { kind: "criteria"; criteria: unknown[] }
+  | { kind: "acceptance"; report: string; title: string; meets_current?: boolean; note?: string | null }
+  | { kind: "returned"; report: string; title: string; reason: string; withdrawn: boolean }
+  | { kind: "grant"; grants: { right: string; name: string; may_delegate?: boolean }[] }
+  | { kind: "events"; events: Happened[]; condition: string | null; made: unknown }
+  | { kind: "decision"; result: string; proposal: string }
+  | { kind: "unread"; why: string };
+
+const KNOWN = ["conclusion", "answers", "criteria", "acceptance", "returned", "grant", "events", "decision"];
+/** 何を記録したかを読めていなければ、わけ。読めていれば `null`。読めていないものは、認めさせない */
+export function unreadWhy(record: Recorded): string | null {
+  const content = record.content;
+  if (!content) return "返事に中身がない";
+  if (content.kind === "unread") return content.why;
+  return KNOWN.includes(content.kind) ? null : "この画面の知らない形";
+}
+
+export const STATE_WORDS: Record<string, string> = {
+  candidate: "候補", active: "取り組み中", achieved: "達成", abandoned: "中止", open: "開いている", deferred: "先送り", resolved: "解決", withdrawn: "取り下げ",
+  draft: "下書き", ready: "着手できる", in_progress: "作業中", in_review: "受入待ち", done: "完了", cancelled: "中止", running: "実行中", succeeded: "成功",
+  failed: "失敗", interrupted: "中断", unknown: "不明", pending: "受入待ち", accepted: "受入", returned: "差し戻し", corrected: "訂正済み", recorded: "記録",
+  available: "使える", unverified: "未確認", lost: "失われた", current: "現行", replaced: "置き換え", rejected: "却下", retired: "終了",
+};
+export const RIGHT_WORDS: Record<string, string> = {
+  manage: "管理", plan: "計画", accept: "受入", achieve: "達成の判断", answer: "問いへの回答", "own-results": "自分の結果の受入",
+};
+const EVENTS: Record<string, string> = {
+  created: "作った", version: "版", state: "状態", edited: "直した", run: "実行", answer: "回答", acceptance: "受入", assessment: "評価",
+  assignment: "担当", rights: "権利", link: "結び付き", integration: "取り込み", visibility: "公開範囲", replaced: "置き換え",
+};
+const FIELDS: Record<string, string> = { title: "題", summary: "要点", name: "名前", dependency: "依存", derived_from: "内容の元", reference: "参照", wait: "待つ理由" };
+export const eventWords = (type: string, field?: string) => `${EVENTS[type] ?? `「${type}」`}${field ? `（${FIELDS[field] ?? field}）` : ""}`;
 
 /** `outside/said` の返事 */
 export interface Said {
@@ -23,7 +62,10 @@ const JUDGMENTS: Record<string, string> = {
   "question withdraw": "問いを取り下げた", "question reopen": "問いを開き直した", "question edit": "問いを直した",
   "proposal accept": "変更案を採用した", "proposal return": "変更案を差し戻した", "proposal reject": "変更案を却下した",
   visibility: "公開範囲を変えた", "grant give": "権利を任せた", "grant revoke": "任せた権利を取り消した",
-  "link add": "結び付きを足した", "link remove": "結び付きを外した", "doc revise": "文書を改訂した",
+  "link add": "結び付きを足した", "link remove": "結び付きを外した", "doc add": "文書を足した", "doc revise": "文書を改訂した",
+  "goal require": "目標の条件を変えた", "task take": "作業を引き受けた", "run start": "実行を始めた", "run report": "報告を出した", "run settle": "実行の結果を確定した",
+  "artifact add": "成果物を足した", "artifact version": "成果物の版を足した", "artifact integrated": "成果物の取り込みを記録した",
+  "project add": "案件を足した", "project edit": "案件を直した", "actor add": "担当を足した", "actor edit": "担当を直した",
 };
 export const judgmentWords = (name = "") => JUDGMENTS[name] ?? `「${name}」の操作をした`;
 

@@ -88,61 +88,115 @@ fn what_cannot_be_read_is_never_shown_as_nothing() {
     assert_eq!(all[0]["last"], Value::Null, "外せば忘れる");
 }
 
-/// 代理の記録の発端。WMHの履歴には記録の番号がないので、「あなたの番」の行と突き合わせる。一つに決められなければ、言わない
+/// 代理の記録の発端は「あなたの番」の行から、判断した人と理由は同じ `op` の記録から読む
 #[test]
-fn the_source_of_a_proxy_record_is_found() {
+fn the_source_of_a_proxy_record_is_read_from_the_inbox_row() {
     let source = "acz:thread/00000000000000000000000021#turn=3";
-    let event = |at: &str, actor: &str, proxy: Value, source: &str| {
-        json!({ "type": "state", "op": RECORD, "at": at, "actor": actor,
-        "decided_by": USER, "proxy": proxy, "source": source, "reason": "わけ" })
+    let other = "acz:thread/00000000000000000000000021#turn=9";
+    let (op, elsewhere) = ("00000000000000000000000078", "00000000000000000000000077");
+    let row = |reference: &str, source: Value, op: &str| {
+        let judgment = match reference.starts_with("kbp:") {
+            true => "proposal accept",
+            false => "question reopen",
+        };
+        json!({ "kind": "proxy_review", "ref": format!("{reference}@1"), "record": RECORD, "since": "t2",
+            "from": LEAD, "judgment": judgment, "source": source, "op": op })
     };
-    let mine = event("t2", LEAD, json!("unreviewed"), source);
-    let others = [
-        event("t1", LEAD, json!("unreviewed"), "acz:thread/x#turn=1"),
-        event("t2", USER, json!("unreviewed"), "acz:thread/x#turn=2"),
-        event("t2", LEAD, Value::Null, "acz:thread/x#turn=4"),
-    ];
-    let inbox = data(
-        json!({ "items": [{ "kind": "proxy_review", "ref": format!("{Q}@1"), "record": RECORD, "since": "t2", "from": LEAD }] }),
+    // 一つの操作が二行になる。別の操作の行は、時刻と人が同じでも読まない
+    let event = |op: &str, decided_by: &str, reason: Value| {
+        json!({ "type": "state", "op": op, "at": "t2", "actor": LEAD, "decided_by": decided_by,
+            "proxy": "unreviewed", "source": other, "reason": reason })
+    };
+    let history = data(json!({ "events": [
+        event(elsewhere, LEAD, json!("別の操作")), event(op, USER, Value::Null), event(op, USER, json!("わけ")),
+    ] }));
+    let decision = |op: &str, reason: &str| {
+        json!({ "record": RECORD, "op": op, "recorded_by": LEAD, "decided_by": USER, "source": other,
+            "at": "t3", "reason": reason, "result": "accepted" })
+    };
+    let proposal = data(json!({ "ref": format!("{P}@1"),
+        "decisions": [decision(elsewhere, "別の操作"), decision(op, "採用のわけ")] }));
+    let wmh = |row: Value| json!({ "inbox": data(json!({ "items": [row] })), "history": history });
+    let kbp =
+        |row: Value| json!({ "inbox": data(json!({ "items": [row] })), "proposal show": proposal });
+    let house = house(
+        &wmh(row(Q, json!(source), op)),
+        &kbp(row(P, json!(source), op)),
     );
-    let past = |more: &[Value]| {
-        let events = [&others[..], more].concat();
-        json!({ "inbox": inbox, "history": data(json!({ "events": events })) })
-    };
-    let kbp = json!({ "proposal show": data(json!({ "ref": format!("{P}@1"), "decisions": [
-        { "record": RECORD, "op": Q, "recorded_by": LEAD, "decided_by": USER, "source": source, "at": "t3", "reason": null }] })) });
-    let house = house(&past(std::slice::from_ref(&mine)), &kbp);
     let _live = house.start();
     let find = |reference: &str, record: &str| {
         house.get(&format!("/api/v1/outside?ref={reference}&record={record}"))
     };
-    // 「あなたの番」の行の参照には、版が付いている
-    let told = find(&format!("{Q}@1"), RECORD);
-    assert_eq!(
-        told["record"],
-        json!({ "by": LEAD, "decided_by": USER, "source": source, "at": "t2", "reason": "わけ" }),
-        "{told}"
-    );
-    let told = find(&format!("{P}@1"), RECORD);
-    assert_eq!(
-        (&told["record"]["source"], &told["record"]["by"]),
-        (&json!(source), &json!(LEAD)),
-        "{told}"
-    );
+    for (reference, reason, kind) in [(Q, "わけ", "events"), (P, "採用のわけ", "decision")] {
+        // 「あなたの番」の行の参照には、版が付いている
+        let mut told = find(&format!("{reference}@1"), RECORD);
+        let content = told["record"].as_object_mut().unwrap().remove("content");
+        assert_eq!(content.unwrap()["kind"], json!(kind), "{told}");
+        assert_eq!(
+            told["record"],
+            json!({ "by": LEAD, "decided_by": USER, "source": source, "at": "t2", "reason": reason }),
+            "{told}"
+        );
+    }
     // もうない記録
     let gone = find(Q, "00000000000000000000000076");
     assert_eq!(
         (&gone["state"], &gone["record"]),
         (&json!("read"), &Value::Null)
     );
-    let twice = event("t2", LEAD, json!("unreviewed"), "acz:thread/x#turn=9");
-    set(&house, &past(&[mine, twice]), &json!({}));
-    let told = find(Q, RECORD);
-    assert_eq!(
-        (&told["state"], &told["record"]["source"]),
-        (&json!("read"), &Value::Null),
-        "{told}"
+
+    // 行が `null` なら、ほかの記録から埋めない
+    set(
+        &house,
+        &wmh(row(Q, Value::Null, op)),
+        &kbp(row(P, Value::Null, op)),
     );
+    for reference in [Q, P] {
+        let told = find(reference, RECORD);
+        assert_eq!(
+            (
+                &told["state"],
+                &told["record"]["source"],
+                &told["record"]["by"]
+            ),
+            (&json!("read"), &Value::Null, &json!(LEAD)),
+            "{told}"
+        );
+    }
+
+    // 項目のない行は、発端がないことにしない
+    for missing in ["source", "op"] {
+        let without = |reference: &str| {
+            let mut row = row(reference, json!(source), op);
+            row.as_object_mut().unwrap().remove(missing);
+            row
+        };
+        set(&house, &wmh(without(Q)), &kbp(without(P)));
+        for reference in [Q, P] {
+            let told = find(reference, RECORD);
+            assert_eq!(told["state"], json!("unavailable"), "{missing} {told}");
+            assert_eq!(told["record"], Value::Null, "{missing} {told}");
+            assert!(
+                told["why"].as_str().unwrap().contains("取得できない"),
+                "{told}"
+            );
+        }
+    }
+
+    // その操作の記録がなければ、記録した中身を読めていないとする
+    let strange = "00000000000000000000000079";
+    set(
+        &house,
+        &wmh(row(Q, json!(source), strange)),
+        &kbp(row(P, json!(source), strange)),
+    );
+    for reference in [Q, P] {
+        let told = find(reference, RECORD);
+        assert_eq!(told["state"], json!("read"), "{told}");
+        let record = &told["record"];
+        assert_eq!(record["content"]["kind"], json!("unread"), "{told}");
+        assert_eq!(record["reason"], Value::Null, "{told}");
+    }
 }
 
 /// 形の違う参照は、製品を呼ばずに断る

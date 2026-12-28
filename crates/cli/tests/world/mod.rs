@@ -105,7 +105,11 @@ impl World {
     /// 作るのに時間がかかるので、同じ中身のものは、一度だけ作って写す
     fn made(name: &str) -> Self {
         static MADE: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
-        let special = ["changes.automation", "thread-read.lost-turn"];
+        let special = [
+            "changes.automation",
+            "resolve.erased",
+            "thread-read.lost-turn",
+        ];
         let name = if special.contains(&name) { name } else { "" };
         let mut made = MADE.lock().unwrap();
         let bytes = made.entry(name.into()).or_insert_with(|| {
@@ -142,7 +146,7 @@ impl World {
         drop(Writer::create(&root, SystemSource).unwrap());
         let world = Self::over(dir, root, 0);
         world.run("BEGIN");
-        world.base();
+        world.base(name == "resolve.erased");
         for no in 1..=18 {
             let (hour, minute, said): (u32, u32, &[&str]) = match no {
                 1 => (
@@ -187,7 +191,8 @@ impl World {
         world
     }
 
-    fn base(&self) {
+    /// `answered` なら、消した会話に、消す前の応答がある
+    fn base(&self, answered: bool) {
         let start = at(9, 0);
         let other = id(0);
         self.run(&format!(
@@ -209,6 +214,11 @@ impl World {
                 "INSERT INTO threads (id, title, workspace_id, profile_id, provider, ai, rev, created_at)
                      VALUES ('{thread}', '{title}', '{SPACE}', '{profile}', 'claude', '{value}', {rev}, '{start}')"
             ));
+        }
+        if answered {
+            // 番号と値は、消した後も残る
+            self.turn(GONE, 3, (9, 10), Some(ALLOW), &[]);
+            self.turn(GONE, 4, (9, 11), Some(NO_CODEX), &[]);
         }
         self.run(&format!(
             "UPDATE threads SET title = NULL, deleted_at = '{start}' WHERE id = '{GONE}';

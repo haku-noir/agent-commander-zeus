@@ -103,5 +103,16 @@ fn a_running_server_makes_backups_and_exports() {
     done(&house, &restore);
     let live = house.start();
     assert_eq!(house.one(STATES), "completed", "{}", house.picture());
+    // 止めたわけを、画面に渡す
+    let talk = house.get("/api/v1/threads")["threads"][0].clone();
+    assert_eq!(
+        (&talk["holds"][0]["reason"], &talk["holds"][0]["why"]),
+        (&"recovery".into(), &"restored".into()),
+        "{talk}"
+    );
+    // 戻した後に足した止めは、続けて落ちたためのもの
+    house.sql("UPDATE thread_holds SET at = '2999-01-01T00:00:00.000Z'");
+    let talk = house.get("/api/v1/threads")["threads"][0].clone();
+    assert_eq!(talk["holds"][0]["why"], "crashed", "{talk}");
     live.kill();
 }

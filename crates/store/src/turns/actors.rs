@@ -725,6 +725,17 @@ impl Reader {
         all.collect()
     }
 
+    /// 登録を頼んだ会話。消していれば `None`
+    pub fn registering_talk(&self, op: Ulid) -> Result<Option<ThreadId>, TurnError> {
+        let sql =
+            "SELECT thread_id FROM outbox WHERE op_id = ?1 AND product = 'wmh' AND command = ?2";
+        let found = self.conn.query_row(sql, [&op.to_string(), ADD], |row| {
+            row.get::<_, Option<String>>(0)
+        });
+        let who = found.optional()?.flatten();
+        who.map(|text| number(&text).map(ThreadId)).transpose()
+    }
+
     /// 会話の、いちばん新しい登録。担当を付け終えた会話と、待つのをやめた会話では、見ても意味がない
     pub fn registering(&self, who: ThreadId) -> Result<Option<RegisteringRow>, TurnError> {
         let me = &id(who.0);

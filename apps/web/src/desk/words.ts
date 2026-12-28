@@ -1,4 +1,5 @@
 // サーバーの記号を、画面の言葉にする。内部の名前は、画面に出さない。
+import { visible } from "./permit.ts";
 import type { Link } from "./types.ts";
 
 const table = (words: Record<string, string>) => (name: string | null | undefined) => (name ? (words[name] ?? name) : "決まっていない");
@@ -61,7 +62,10 @@ export function noticeTitle(kind: string, body: unknown): string {
   return kind === "confirm_send" && known ? "送れないものがあるので、止めた" : noticeWords(kind);
 }
 
-export const providerName = closed({ claude: "Claude", codex: "Codex", agy: "agy" }, "決まっていない");
+const PROVIDERS: Record<string, string> = { claude: "Claude", codex: "Codex", agy: "agy" };
+export const providerName = closed(PROVIDERS, "決まっていない");
+/** 値（`ai`）に書かれたプロバイダの呼び名。知らない名前は、そのまま出す */
+export const aiName = (name: string) => (Object.hasOwn(PROVIDERS, name) ? PROVIDERS[name] : visible(name));
 
 /** サーバーが書いた文の「Turn 12」と、プロバイダの名前を、画面の言い方にする。 */
 export const readable = (text: string) =>
@@ -73,15 +77,20 @@ const PRODUCT = closed({ wmh: "WMH", kbp: "KBP" }, "つないだ製品");
 export const productName = (name: unknown) => PRODUCT(typeof name === "string" ? name : null);
 /** 組に欠けている控えのわけ。 */
 export const lackWords = closed({
-  unavailable: "届かない", version: "版が合わない", unknown: "返事がなく、取れたか分からない", no_data: "データが、まだない", busy: "ほかの操作が使っている",
+  unavailable: "届かない", product_mismatch: "版が合わない", unknown: "返事がなく、取れたか分からない", no_data: "データが、まだない", busy: "ほかの操作が使っている",
   refused: "断られた", no_actor: "自動処理の担当が、まだない", stopped: "取る前に止まった",
 }, "返事を読めない");
 const BACKUP_FAILED = closed({
   no_space: "空きが足りない", cannot_read: "読めない", cannot_write: "書けない", damaged: "壊れている", busy: "ほかの操作がデータを使っている",
 }, "中で誤りが起きた");
 
-/** 知らせの本文。言うことがなければ `null`。 */
+/** 知らせの本文。言うことがなければ `null`。相手が書いた文が混ざるので、見えない文字は印にする。 */
 export function noticeText(kind: string, body: unknown): string | null {
+  const said = noticeSaid(kind, body);
+  return said === null ? null : visible(said.replace(/\r\n/g, "\n"));
+}
+
+function noticeSaid(kind: string, body: unknown): string | null {
   const of = (typeof body === "object" && body ? body : {}) as Record<string, unknown>;
   const text = (name: string) => (typeof of[name] === "string" ? (of[name] as string) : null);
   const turn = typeof of.turn === "number" ? `${of.turn}番` : "応答";
@@ -179,7 +188,9 @@ export function clock(at: string | null | undefined, now = new Date()): string {
   return days === -1 ? time(at!) : when.toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
 }
 
-export const nameOf = (talk?: { title: string | null }) => (talk ? (talk.title ?? "題のない会話") : "取得できない会話");
+// 題と、担当、作業場所、役割の名前は、エージェントも書けるので、出すときは見えない文字を印にする。入力欄の元の値には使わない
+export const nameOf = (talk?: { title: string | null }) => (talk ? visible(talk.title ?? "題のない会話") : "取得できない会話");
+export const shownName = (name: string | null | undefined, missing: string) => (name === null || name === undefined ? missing : visible(name));
 
 /** CLIの様子。 */
 export function cliWords(link: Link | null): string {
@@ -211,8 +222,8 @@ export const NOTE_KINDS: { kind: string; label: string; about: string | null }[]
 
 /** 送れない元の一つ。届いたものなら `kind` がある。 */
 export const sourceWords = ({ turn, title, kind, opened }: { turn: number; title: string; kind?: string; opened?: boolean }) => {
-  if (kind) return `${turn}番　${inputWords(kind)}「${title}」`;
-  return `${turn}番　${opened ? "エージェントが読んだ" : "渡した"}「${title}」`;
+  if (kind) return `${turn}番　${inputWords(kind)}「${visible(title)}」`;
+  return `${turn}番　${opened ? "エージェントが読んだ" : "渡した"}「${visible(title)}」`;
 };
 
 /** 値を確かめ直せなかったもの。取り消されたのではなく、分からない。 */

@@ -9,7 +9,7 @@ const closed = { all: "deny", except: {} };
 test("公開範囲は、印と同じ言葉で出す。限りがない側も、空にしない", () => {
   assert.equal(fieldName("ai"), "AIに送る範囲");
   assert.deepEqual(texts("ai", open), ["どのAIにも送ってよい"]);
-  assert.deepEqual(texts("ai", { all: "allow", except: { codex: "deny" } }), ["codex に送らない"]);
+  assert.deepEqual(texts("ai", { all: "allow", except: { codex: "deny" } }), ["Codexに送らない"]);
   assert.deepEqual(texts("ai", closed), ["どのAIにも送らない"]);
   assert.deepEqual(["none", "limited", "public"].flatMap((one) => texts("external", one)), ["外に公開しない", "公開は限られる", "外に公開してよい"]);
 });
@@ -17,13 +17,13 @@ test("公開範囲は、印と同じ言葉で出す。限りがない側も、�
 test("緩める変更を示す", () => {
   const ai = (before: object, after: object) => loosened([{ field: "ai", before, after }]);
   const codex = { all: "allow", except: { codex: "deny" } };
-  assert.deepEqual(ai(codex, open), ["送れる相手が増える：codex"]);
+  assert.deepEqual(ai(codex, open), ["送れる相手が増える：Codex"]);
   assert.deepEqual(ai(open, codex), []);
   assert.deepEqual(ai(closed, open), ["送れる相手が増える：すべてのAI"]);
-  assert.deepEqual(ai(closed, { all: "deny", except: { claude: "allow" } }), ["送れる相手が増える：claude"]);
+  assert.deepEqual(ai(closed, { all: "deny", except: { claude: "allow" } }), ["送れる相手が増える：Claude"]);
   assert.deepEqual(ai({ all: "deny", except: { claude: "allow" } }, codex), ["送れる相手が増える：ほかのAI"]);
   // 一方を緩め、一方を閉じる
-  assert.deepEqual(ai(codex, { all: "allow", except: { claude: "deny" } }), ["送れる相手が増える：codex"]);
+  assert.deepEqual(ai(codex, { all: "allow", except: { claude: "deny" } }), ["送れる相手が増える：Codex"]);
   const external = (before: string, after: string) => loosened([{ field: "external", before, after }]);
   assert.deepEqual(external("none", "limited"), ["公開が広がる（外に公開しない → 公開は限られる）"]);
   assert.deepEqual(external("public", "none"), []);

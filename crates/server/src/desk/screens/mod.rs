@@ -28,6 +28,7 @@ mod profiles;
 pub(super) mod providers;
 mod pushes;
 mod repositories;
+mod requests;
 mod resume;
 mod rewind;
 mod settings;
@@ -101,6 +102,7 @@ pub fn router(hub: Hub) -> Router<Hub> {
         .merge(permits::router())
         .merge(pushes::router())
         .merge(repositories::router())
+        .merge(requests::router())
         .merge(resume::router())
         .merge(rewind::router())
         .merge(checks::router())

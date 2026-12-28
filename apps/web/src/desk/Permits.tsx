@@ -118,7 +118,7 @@ function Act({ permit: { thread, subject }, todo, whole, onWhole }: { permit: Ap
           ))}
         </div>
       )}
-      <p className="muted">会話の作業場所：{place ? `${place.name}（${place.path}）` : "取得できない"}</p>
+      <p className="muted">会話の作業場所：{place ? `${visible(place.name)}（${place.path}）` : "取得できない"}</p>
       {from && <p className="warn">{from}</p>}
       {subject.reasons?.map((one) => <p className="muted" key={one}>確認するわけ：{one}</p>)}
       {subject.outside != null && <p className="warn">囲いの外で動かそうとしている。エージェントが書いたわけ：{visible(json(subject.outside))}</p>}
@@ -157,7 +157,7 @@ function Push({ permit: { id, state, subject, push }, off }: { permit: Approval;
   const lost = subject.refs?.filter((ref) => ref.step === "forced" || ref.step === "delete") ?? [];
   return (
     <>
-      <p>{places.filter((one) => one.repository === push.repository).map((one) => one.name).join("、") || `リポジトリ ${push.repository.slice(0, 10)}`} から {visible(push.remote)} へ　公開の区分：{audienceWords(repository?.audience)}</p>
+      <p>{places.filter((one) => one.repository === push.repository).map((one) => visible(one.name)).join("、") || `リポジトリ ${push.repository.slice(0, 10)}`} から {visible(push.remote)} へ　公開の区分：{audienceWords(repository?.audience)}</p>
       {subject.first_host && <p className="warn">初めてのホストです。送り先の今の番号は、まだ確かめていません。</p>}
       {subject.by_hook && <p className="muted">Gitのフックで受けたpush。</p>}
       {subject.refs?.map((ref) => <p key={ref.name}>{visible(ref.name)}：{stepWords(ref.step)}　{ref.before?.slice(0, 10) ?? "なし"} → {ref.after?.slice(0, 10) ?? "なし"}</p>)}

@@ -24,23 +24,24 @@ const OF_TASK: &str = "00000000000000000000000075";
 const OF_QUESTION: &str = "00000000000000000000000076";
 const OF_PROPOSAL: &str = "00000000000000000000000077";
 const WORDS: &str = "撮影日の件、進めていいよ";
+const OP: &str = "00000000000000000000000078";
 
 fn record(reference: &str, record: &str, judgment: &str, title: &str, at: &str) -> Value {
     json!({ "kind": "proxy_review", "ref": format!("{reference}@1"), "record": record, "rev": 3,
-        "judgment": judgment, "title": title, "since": at, "from": LEAD })
+        "judgment": judgment, "title": title, "since": at, "from": LEAD, "own_result": false, "source": null, "op": OP })
 }
 
 fn item(reference: &str, title: &str, detail: Value) -> Value {
     data(
-        json!({ "items": [{ "ref": reference, "status": "ok", "rev": 3, "title": title,
+        json!({ "items": [{ "ref": reference, "status": "ok", "version": 1, "rev": 3, "title": title,
         "ai": { "all": "allow", "except": { "codex": "deny" } }, "detail": detail }] }),
     )
 }
 
-fn history(at: &str, source: &str) -> Value {
+fn history(at: &str) -> Value {
     data(
-        json!({ "events": [{ "type": "state", "at": at, "actor": LEAD, "decided_by": USER,
-        "proxy": "unreviewed", "source": source, "reason": "会話で聞いた" }] }),
+        json!({ "events": [{ "type": "state", "op": OP, "at": at, "actor": LEAD, "decided_by": USER,
+        "proxy": "unreviewed", "source": null, "reason": "会話で聞いた" }] }),
     )
 }
 
@@ -59,21 +60,32 @@ fn answered(web: PathBuf) -> (House, Live, Edge) {
         "2030-01-01T10:00:00.000Z",
     );
     of_question["own_result"] = json!(true);
-    let of_task = record(
+    // ACZにない番
+    of_question["source"] = json!(source.replace("turn=1", "turn=7"));
+    let mut of_task = record(
         T,
         OF_TASK,
         "task accept",
         "架空の作業",
         "2030-01-01T09:00:00.000Z",
     );
+    of_task["source"] = json!(source);
+    // 記録した中身。問いは答えの確定、作業は報告の受入
+    let report = "wmh:report/00000000000000000000000079";
+    let concluded = json!({ "conclusion": { "op": OP, "choice": 1, "text": "一回で撮ると決めた", "scope": null, "question_version": 1 },
+        "options": [{ "no": 1, "label": "一回で撮る", "text": "屋外だけ" }] });
+    let accepted = json!({ "purpose": "日付を得る",
+        "acceptance": { "op": OP, "report": report, "meets_current": true, "note": null } });
     let wmh = json!({
         "inbox": data(json!({ "items": [of_task, of_question] })),
-        format!("history {T}"): history("2030-01-01T09:00:00.000Z", &source),
-        // ACZにない番
-        format!("history {Q}"): history("2030-01-01T10:00:00.000Z", &source.replace("turn=1", "turn=7")),
-        format!("show {T}@1"): item(T, "架空の作業", json!({ "purpose": "日付を得る" })),
+        format!("history {T}"): history("2030-01-01T09:00:00.000Z"),
+        format!("history {Q}"): history("2030-01-01T10:00:00.000Z"),
+        format!("show {T}@1"): item(T, "架空の作業", accepted.clone()),
         // 会話の欄の参照には、版がない
-        format!("show {T}"): item(T, "架空の作業", json!({ "purpose": "日付を得る" })),
+        format!("show {T}"): item(T, "架空の作業", accepted),
+        format!("show {Q}"): item(&format!("{Q}@1"), "架空の問い", concluded.clone()),
+        format!("show {Q}@1"): item(&format!("{Q}@1"), "架空の問い", concluded),
+        format!("show {report}"): item(report, "日付の報告", json!({})),
         format!("show {LEAD}"): item(LEAD, "実装担当", json!({})),
         "review": { "data": { "items": [] }, "warnings": [{ "code": "not_restored",
             "message": "作業は、受入の前に戻さなかった", "ref": T, "next": "task reopen" }] },
@@ -86,10 +98,12 @@ fn answered(web: PathBuf) -> (House, Live, Edge) {
         "2030-01-01T11:00:00.000Z",
     );
     of_proposal["by_author"] = json!(true);
+    of_proposal["from"] = json!("name:架空の担当");
     let kbp = json!({
         "inbox": data(json!({ "items": [of_proposal] })),
         format!("proposal show {P}@1"): data(json!({ "ref": format!("{P}@1"), "rev": 3, "title": "架空の変更案", "decisions": [
-            { "record": OF_PROPOSAL, "recorded_by": "name:架空の担当", "decided_by": USER, "source": null, "at": "2030-01-01T11:00:00.000Z" }] })),
+            { "record": OF_PROPOSAL, "op": OP, "recorded_by": "name:架空の担当", "decided_by": USER, "source": null,
+              "at": "2030-01-01T11:00:00.000Z", "result": "accepted" }] })),
     });
     set(&house, &wmh, &kbp);
     let live = house.start();
@@ -122,6 +136,8 @@ fn a_record_made_in_my_name_is_read_and_confirmed_or_cancelled() {
     edge.see("記録：問いの答えを確定した");
     edge.see("記録した人：実装担当");
     edge.see("元の番は、見つかりません。");
+    edge.see("一回で撮ると決めた");
+    edge.see("屋外だけ");
     // 初めの焦点は、認める・取り消すのどちらにもない。押せるようになってから確かめる
     edge.wait(
         "[...document.querySelectorAll('button')].some(one => one.textContent === '認める…' && !one.disabled)",
@@ -141,11 +157,12 @@ fn a_record_made_in_my_name_is_read_and_confirmed_or_cancelled() {
     edge.press("架空の作業");
     edge.see("エージェントが、あなたの判断として記録しました");
     edge.see("記録：報告を受け入れた");
+    edge.see("受け入れた報告：日付の報告");
     edge.see("会話で聞いた");
     edge.see(WORDS);
     edge.press("対象の中身を見る");
     edge.see("日付を得る");
-    edge.see("codex に送らない");
+    edge.see("Codexに送らない");
     edge.press("閉じる");
     edge.press("取り消す…");
     edge.wait("document.querySelector('.judge button').disabled");
@@ -178,7 +195,74 @@ fn a_record_made_in_my_name_is_read_and_confirmed_or_cancelled() {
     edge.press("あなたの番");
     edge.press("架空の変更案");
     edge.see("どの発言が元か、決められない。");
+    edge.see("採用した変更案");
     edge.see("記録した人：架空の担当");
     edge.see("この変更案を書いた本人の記録です。");
+    assert_eq!(edge.wrong, Vec::<String>::new());
+}
+
+/// 発言と違う記録は、並べて見て分かる。何を記録したかを読めなければ、取り消せるが、認められない
+#[test]
+fn what_was_recorded_is_shown_beside_the_words_and_unread_records_are_not_confirmed() {
+    let Some(web) = web() else { return };
+    let script = Kind::Claude.begin(Script::new());
+    let script = script.with(text("分かりました")).then("complete");
+    let mut house = house_with(&script, &json!({}), &json!({}));
+    house.web = Some(web);
+    let source = format!("acz:thread/{}#turn=1", Ulid::from_number(house.who.0));
+    let row = |judgment: &str, record_id: &str, title: &str| {
+        let mut row = record(Q, record_id, judgment, title, "2030-01-01T10:00:00.000Z");
+        row["source"] = json!(source);
+        row
+    };
+    // 二つ目は、この画面の知らない操作
+    let rows = [
+        row("question conclude", OF_QUESTION, "順の問い"),
+        row("question bless", OF_TASK, "知らない操作の問い"),
+    ];
+    let concluded = item(
+        Q,
+        "順の問い",
+        json!({ "conclusion": { "op": OP, "choice": 2, "text": null, "scope": null, "question_version": 1 },
+            "options": [{ "no": 1, "label": "甲の順" }, { "no": 2, "label": "乙の順" }] }),
+    );
+    let wmh = json!({
+        "inbox": data(json!({ "items": rows })),
+        format!("history {Q}"): history("2030-01-01T10:00:00.000Z"),
+        format!("show {Q}"): concluded.clone(),
+        format!("show {Q}@1"): concluded,
+        format!("show {LEAD}"): item(LEAD, "実装担当", json!({})),
+    });
+    set(&house, &wmh, &json!({}));
+    let _live = house.start();
+    house.say("順は甲の順でいいよ");
+    house.until(
+        "SELECT group_concat(state) FROM turns WHERE number = 1",
+        "completed",
+    );
+    let mut edge = Edge::open();
+    let (code, link, said) = house.acz(&["open", "--print"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    edge.go(link.trim());
+    edge.see("つながっている");
+    edge.press("あなたの番");
+
+    let button = |name: &str| {
+        format!(
+            "[...document.querySelectorAll('button')].find(one => one.textContent === '{name}')"
+        )
+    };
+    let (confirm, cancel) = (button("認める…"), button("取り消す…"));
+    edge.press("順の問い");
+    edge.see("順は甲の順でいいよ");
+    edge.see("選んだ答え：2. 乙の順");
+    edge.wait(&format!("{confirm}?.disabled === false"));
+    edge.press("順の問い");
+
+    edge.press("知らない操作の問い");
+    edge.see("何を記録したかを取得できないので、認められない：知らない種類の操作");
+    edge.see("順は甲の順でいいよ");
+    edge.wait(&format!("{cancel}?.disabled === false"));
+    edge.wait(&format!("{confirm}?.disabled === true"));
     assert_eq!(edge.wrong, Vec::<String>::new());
 }
