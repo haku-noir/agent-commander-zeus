@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::ai::AiValue;
 use crate::db::Reader;
+use crate::erased::is_known;
 use crate::follow::Known;
 use crate::turns::{LIVE_NOTE, Unsure};
 use crate::values::{thread_id, to_rules};
@@ -283,7 +284,14 @@ impl Reader {
                 }
                 Found::Item(item) => shot.item(text, item, &mut all),
                 Found::Closed(status) => json!({ "ref": text, "status": status }),
-                Found::Lost(note) => json!({ "ref": text, "status": "lost", "note": note }),
+                Found::Lost(note, value) => {
+                    let mut lost = json!({ "ref": text, "status": "lost", "note": note });
+                    if let Some(value) = value {
+                        lost["ai"] = ai(&value);
+                        lost["external"] = json!("none");
+                    }
+                    lost
+                }
             })
         });
         let items = items.collect::<Result<Vec<_>, OpenError>>()?;
@@ -295,7 +303,8 @@ impl Reader {
 enum Found {
     Item(Box<Item>),
     Closed(&'static str),
-    Lost(&'static str),
+    /// わけと、利用者が消した会話なら、消した時の値
+    Lost(&'static str, Option<AiValue>),
 }
 
 /// 開けたもの。返してよいかは、まだ見ていない
@@ -480,7 +489,7 @@ impl Shot<'_> {
             return Ok(Found::Closed("not_found"));
         };
         if talk.erased {
-            return Ok(Found::Lost(ERASED));
+            return Ok(Found::Lost(ERASED, self.left(&talk, range)?));
         }
         let sql = "SELECT actor FROM thread_actors WHERE thread_id = ?1 AND detached_at IS NULL";
         let who = self
@@ -509,7 +518,7 @@ impl Shot<'_> {
         }
         // 一つでも失われていれば、範囲の値を決められない。残りだけの値を返すと、送れなかったものが送れるように見える
         if !heads.lost.is_empty() {
-            return Ok(Found::Lost(RESTORED));
+            return Ok(Found::Lost(RESTORED, None));
         }
         let Some(last) = heads.turns.last() else {
             return Ok(Found::Closed("not_found"));
@@ -532,6 +541,24 @@ impl Shot<'_> {
             actor: Some(who),
             turns: Some(marks.collect()),
         })))
+    }
+
+    /// 消した会話の、消した時の値。確かめられなければ `None`。AIが読むときは、送れない相手がいたことを知らせないように、
+    /// いつも `None`
+    fn left(&self, talk: &Talk, range: Option<&Range>) -> Result<Option<AiValue>, OpenError> {
+        let reader = &self.reading.reader;
+        if !matches!(reader, For::Index | For::Human) || !is_known(self.conn, &talk.id, range)? {
+            return Ok(None);
+        }
+        if range.is_none() {
+            return Ok(Some(talk.whole.clone()));
+        }
+        let heads = self.heads(&talk.id, range)?;
+        if heads.beyond {
+            return Ok(None);
+        }
+        let values = heads.turns.into_iter().map(|turn| turn.ai);
+        Ok(values.reduce(|sum, one| sum.strictest(&one)))
     }
 
     /// 会話の要点。今の現在地の目的。前の会話から写した版は、`whole` より厳しければ出さない。まだ何も読んでいない会話の
@@ -600,7 +627,7 @@ impl Shot<'_> {
             return Ok(Found::Closed("not_found"));
         };
         if erased {
-            return Ok(Found::Lost(ERASED));
+            return Ok(Found::Lost(ERASED, None));
         }
         let task = match task {
             Some(task) => self.task_title(&task, version, &value)?,

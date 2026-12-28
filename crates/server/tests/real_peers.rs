@@ -931,7 +931,10 @@ fn the_persons_turn_is_read_whole_from_the_real_products() {
         .house
         .acz(&["resolve", &own, "--for", "human", "--json"], &[]);
     let told: Value = serde_json::from_str(&told).unwrap();
-    assert_eq!(told["data"]["items"][0]["status"], json!("lost"), "{told}");
+    let item = &told["data"]["items"][0];
+    assert_eq!(item["status"], json!("lost"), "{told}");
+    let value = (&item["ai"]["all"], &item["external"]);
+    assert_eq!(value, (&json!("allow"), &json!("none")), "{told}");
 }
 
 /// 画面からの判断が、本物の製品で一度だけ行われる。返事を失って送り直しても増えず、見た後に変わったものには当たらない

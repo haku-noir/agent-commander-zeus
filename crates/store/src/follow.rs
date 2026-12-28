@@ -139,7 +139,7 @@ fn moves(conn: &Connection, thread: &str) -> Result<Moves, StoreError> {
     Ok(found)
 }
 
-fn forget(conn: &Connection, thread: &str) -> Result<(), StoreError> {
+pub(crate) fn forget(conn: &Connection, thread: &str) -> Result<(), StoreError> {
     let sql = "DELETE FROM value_moves WHERE thread_id = ?1";
     conn.prepare_cached(sql)?.execute([thread])?;
     Ok(())
@@ -163,7 +163,7 @@ fn look(
     let sql = "SELECT ai FROM threads WHERE id = ?1 AND deleted_at IS NULL";
     let mut find = conn.prepare_cached(sql)?;
     let own = find.query_row([thread], |row| row.get::<_, Option<String>>(0));
-    // 消した会話の値は、もう使わない。消す前に、渡した先まで伝え終えてある
+    // 消した会話の値は、もう変わらない。消す前に、渡した先まで伝え終えてある
     let Some(own) = own.optional()? else {
         return forget(conn, thread);
     };
@@ -431,7 +431,11 @@ pub(crate) fn read_in(conn: &Connection, thread: &str) -> Result<AiValue, StoreE
 }
 
 /// Turnが読んだものの値。会話自身の値は入れない
-fn read_by(conn: &Connection, thread: &str, turn: i64) -> Result<Vec<Visibility>, StoreError> {
+pub(crate) fn read_by(
+    conn: &Connection,
+    thread: &str,
+    turn: i64,
+) -> Result<Vec<Visibility>, StoreError> {
     let sql = "SELECT ai, answer_order IS NOT NULL FROM turns WHERE thread_id = ?1 AND number = ?2";
     let mut find = conn.prepare_cached(sql)?;
     let found = find.query_row(params![thread, turn], |row| {

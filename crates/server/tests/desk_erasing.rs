@@ -93,6 +93,57 @@ fn a_talk_is_shown_then_erased_once() {
     assert_eq!(gone.unwrap().status, 404);
 }
 
+/// 会話の値だけを、どこにも送れないようにして、すぐ消す。知らせを後から読む製品にも、`acz resolve` が、消した時の値を
+/// 答える。AIには、値を付けない
+#[test]
+fn acz_22_a_talk_closed_and_erased_at_once_still_tells_its_value() {
+    let (house, _live) = answered(&wmh(&[]), &kbp(&[]));
+    let one = house.one("SELECT 'acz:thread/' || id FROM threads");
+    let turn = format!("{one}#turn=1");
+    let ask = |args: &[&str]| -> Value {
+        let (_, told, _) = house.acz(&[args, &["--json"]].concat(), &[]);
+        serde_json::from_str::<Value>(&told).unwrap()["data"].clone()
+    };
+    let read = |by: &str| ask(&["resolve", &one, &turn, "--for", by])["items"].clone();
+    let before = ask(&["changes", "--for", "index"])["position"].clone();
+    assert_eq!(read("index")[1]["ai"]["all"], json!("allow"));
+    let seen = house.get(&house.thread("value"))["own"].clone();
+    let closed = json!({ "operation": new_operation(), "ai": { "all": "deny" }, "seen": seen });
+    let told = house.change("PUT", &house.thread("value"), &closed);
+    assert_eq!(told.status, 200, "{told:?}");
+    let told = erase(&house, &new_operation(), &look(&house)["seen"], &[]);
+    assert_eq!(told.status, 200, "{told:?}");
+    let after = before.as_str().unwrap();
+    let changes = ask(&["changes", "--after", after, "--for", "index"])["items"].clone();
+    let types: Vec<_> = changes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| &one["type"])
+        .collect();
+    assert_eq!(types, ["visibility", "lost"]);
+    let lost = |of: &str, ai: Option<Value>| {
+        let mut item = json!({ "ref": of, "status": "lost", "note": "利用者が削除した" });
+        if let Some(ai) = ai {
+            item["ai"] = ai;
+            item["external"] = json!("none");
+        }
+        item
+    };
+    let ai = json!({ "all": "deny", "except": {} });
+    for by in ["index", "human"] {
+        let wanted = json!([lost(&one, Some(ai.clone())), lost(&turn, Some(ai.clone()))]);
+        assert_eq!(read(by), wanted, "{by}");
+    }
+    for by in ["ai", "ai:claude"] {
+        assert_eq!(
+            read(by),
+            json!([lost(&one, None), lost(&turn, None)]),
+            "{by}"
+        );
+    }
+}
+
 /// WMHかKBPを調べられなければ、ないとは言わず、承知を求める。断る間は、会話を止めない。承知して消せば、何が分からないままかを
 /// 残す
 #[test]

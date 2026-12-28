@@ -27,6 +27,8 @@ pub(crate) enum Mark {
     },
     /// 会話を消した。その会話の行は、一つずつは書かない
     Gone { thread: String },
+    /// 値を確かめられないまま、会話を消した。残っている値を、消した時の値として返さない
+    Unsure { thread: String },
     /// 巻き戻して、Turnを取り消した
     Undone { thread: String, turn: u64 },
     /// 秘密を消した。`columns` が空なら、行ごと。`row` がなければ、その列のすべての行
@@ -380,6 +382,13 @@ pub(crate) fn note_erasure(conn: &Connection, op: &str) -> Result<(), StoreError
     Ok(())
 }
 
+/// 値を確かめられないまま消した会話を、この確定の印に付ける
+pub(crate) fn note_unsure(conn: &Connection, thread: &str) -> Result<(), StoreError> {
+    let sql = "INSERT INTO temp.seen VALUES ('unsure', 'threads', json_array(?1), NULL, NULL)";
+    conn.execute(sql, [thread])?;
+    Ok(())
+}
+
 /// 消去の記録を、この確定の印に付ける
 pub(crate) fn note_redaction(conn: &Connection, redaction: &Redaction) -> Result<(), StoreError> {
     let sql = "INSERT INTO temp.seen VALUES ('redacted', 'erasures', ?1, NULL, NULL)";
@@ -454,6 +463,7 @@ pub(crate) fn collect(conn: &Connection) -> Result<Vec<Mark>, StoreError> {
             "value" => marks.extend(value(conn, s)?),
             "repository" => marks.extend(repository(conn, s)?),
             "gone" => marks.push(Mark::Gone { thread: id(s)? }),
+            "unsure" => marks.push(Mark::Unsure { thread: id(s)? }),
             "undone" if of_gone(s) => {}
             "undone" => {
                 let (thread, turn) = serde_json::from_str(s.row.as_deref().unwrap_or("[]"))?;

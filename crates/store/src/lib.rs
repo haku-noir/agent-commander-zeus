@@ -27,6 +27,7 @@ mod clearances;
 mod config;
 mod db;
 mod digest;
+mod erased;
 mod error;
 mod export;
 mod follow;
