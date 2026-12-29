@@ -329,6 +329,7 @@ fn acz_22_an_unasked_switch_needs_every_value_confirmed() {
             Some("unsendable"),
         ),
         (says(refuse("busy")), Some("unconfirmed")),
+        (now(&[item(DOC, open()), pending()]), Some("unconfirmed")),
     ] {
         let reads: &[&[&str]] = &[&["wmh", "show", DOC], &["kbp", "open", KNOWN]];
         let first = answers(
@@ -483,6 +484,7 @@ fn acz_22_values_read_too_late_are_told_once_and_read_later() {
     let line = format!("WMHの公開範囲の変化を、{since} の後、確かめ直せていない。");
     assert_eq!(say(3, "三番の依頼"), [line.as_str()]);
     assert_eq!(house.one(LATE), format!("wmh {since} 1"));
+    assert_eq!(house.one("SELECT ref FROM unsure_refs"), DOC);
     // 今度は、変化も届かない。まだ同じ遅れなので、知らせは増えない
     moved(&house, "wmh", refuse("busy"), refuse("busy"));
     assert_eq!(say(4, "四番の依頼"), [line.as_str()]);
@@ -654,8 +656,8 @@ fn acz_24_a_talk_with_an_unsure_value_waits_until_it_is_known() {
     house.until("SELECT max(tries) FROM thread_holds", "2");
     let told = "SELECT group_concat(kind || (body ->> 'product') || (thread_id NOTNULL)) FROM notifications WHERE kind LIKE 'restored%'";
     assert_eq!(house.one(told), "restored_unsurekbp1");
-    let what = "SELECT body ->> 'refs' FROM notifications WHERE kind = 'restored_unsure'";
-    assert_eq!(house.one(what), json!([KNOWN]).to_string());
+    let what = "SELECT body FROM notifications WHERE kind = 'restored_unsure'";
+    assert!(!house.one(what).contains(KNOWN));
     assert!(!sent(&house, "三番の依頼"));
     let change = |what: &str| {
         let body = json!({ "operation": new_operation() });
@@ -922,4 +924,73 @@ fn acz_30_when_both_are_restored_every_ruling_arrives_once() {
         assert_eq!(house.one(told), "1");
         house.sql("UPDATE meta SET crashed_at = NULL; UPDATE feed_positions SET position = '旧:5' WHERE purpose = 'inputs'");
     }
+}
+
+fn pending() -> Value {
+    json!({"ref":KNOWN,"status":"unavailable","note":"確認中"})
+}
+
+#[test]
+fn acz_23_r17_indirect_holds_before_the_first_send_and_switch() {
+    let (house, _live) = quoted(&[]);
+    let seen = check(&house, "");
+    set(&house, &now(&[item(DOC, open()), pending()]));
+    let result = switch(&house, &seen, "go", &[]);
+    assert_ne!(result.status, 200);
+    let seen = check(&house, "");
+    assert_eq!(seen["pending"], true, "{seen}");
+    assert_ne!(switch(&house, &seen, "go", &[]).status, 200);
+    assert_eq!(house.one("SELECT ref FROM unsure_refs"), KNOWN);
+    assert_eq!(house.one("SELECT provider FROM threads"), "claude");
+    house.say("三番の依頼");
+    house.until(HELD, "materials");
+    assert!(!sent(&house, "三番の依頼"));
+}
+
+#[test]
+fn acz_23_r17_same_provider_rebuild_and_continuation_wait() {
+    for rebuild in [true, false] {
+        let (house, live) = quoted(&["三番の返答"]);
+        let _live = if rebuild {
+            live.kill();
+            house.sql(
+                "UPDATE meta SET crashed_at = NULL;
+              UPDATE sessions SET pid = NULL, pid_started = NULL, ended_at = 'x', end_reason = 'x'",
+            );
+            house.start()
+        } else {
+            live
+        };
+        set(&house, &now(&[item(DOC, open()), pending()]));
+        let before = arrived(&house).len();
+        house.say("三番の依頼");
+        house.until(HELD, "materials");
+        assert_eq!(house.one("SELECT ref FROM unsure_refs"), KNOWN);
+        assert!(!arrived(&house)[before..].contains("秘密を引いた返答"));
+        assert!(!sent(&house, "三番の依頼"));
+    }
+}
+
+#[test]
+fn acz_23_r17_visibility_blocks_then_resumes_without_a_new_change() {
+    let (house, live) = quoted(&["三番の返答"]);
+    live.kill();
+    house.sql("UPDATE meta SET crashed_at = NULL;
+      INSERT OR REPLACE INTO feed_positions SELECT 'wmh','visibility','試験:1','x', generation FROM meta");
+    let change = position("試験:2", &json!([{"type":"visibility","ref":DOC}]));
+    moved(&house, "wmh", change, refuse("busy"));
+    let _live = house.start();
+    house.say("三番の依頼");
+    house.until(HELD, "materials");
+    assert_eq!(house.one("SELECT ref FROM unsure_refs"), DOC);
+    assert!(!sent(&house, "三番の依頼"));
+    moved(
+        &house,
+        "wmh",
+        position("試験:2", &json!([])),
+        data(json!({"items":[item(DOC,open())]})),
+    );
+    done(&house, 3);
+    assert_eq!(house.one("SELECT count(*) FROM unsure_refs"), "0");
+    assert!(sent(&house, "三番の依頼"));
 }

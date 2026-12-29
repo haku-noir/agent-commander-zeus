@@ -360,6 +360,52 @@ pub fn compute(threads: &[ThreadFlow], cleared: &[Clearance]) -> Result<Values, 
     Ok(values)
 }
 
+/// 確認用に一部の元を除いた時、保存した合成値からもその分を除く（ACZ-23）。
+/// 同じ記録の二通りの読み方を渡す。違うのは除いた元の値だけ。残した元と会話自身の制限は
+/// 呼び手の compute でもう一度重なる。送るための値には使わない。
+pub fn exclude_copies(
+    kept: &mut [ThreadFlow],
+    original: &[ThreadFlow],
+    reads: impl Fn(&[Name], usize) -> usize,
+) {
+    let mut removed = original.to_vec();
+    let open = || Item::Source(Kept::new(None, Some(Visibility::open())));
+    for (flow, own) in removed.iter_mut().zip(kept.iter()) {
+        flow.value = Visibility::open();
+        for (turn, now) in flow.turns.iter_mut().zip(&own.turns) {
+            for (item, new) in turn.items.iter_mut().zip(&now.items) {
+                match item {
+                    Item::Written { last, .. } => *last = Some(Visibility::open()),
+                    _ if item == new => *item = open(),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let Ok(mask) = compute(&removed, &[]) else {
+        return;
+    };
+    for flow in kept {
+        for turn in &mut flow.turns {
+            for (at, item) in turn.items.iter_mut().enumerate() {
+                if let Item::Carried { value, .. } = item {
+                    // 写した時までの分だけ。後で開いた元を理由に、先にあった制限を消さない
+                    let when = Written {
+                        thread: flow.id,
+                        turn: turn.no,
+                        reads: reads(&turn.names, at),
+                    };
+                    let Some(excluded) = mask.written(when) else {
+                        continue;
+                    };
+                    // 写しにだけ残っている不可は、除いた元で説明できるものだけを外す
+                    *value = Visibility::open().tighten(&excluded, value);
+                }
+            }
+        }
+    }
+}
+
 fn start(flow: &ThreadFlow) -> Result<Thread, BrokenFlow> {
     let mut sorted: Vec<&TurnFlow> = flow.turns.iter().collect();
     sorted.sort_by_key(|t| t.sending.order);

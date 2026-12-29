@@ -611,7 +611,17 @@ impl Feed {
         by: &str,
         after: Option<&str>,
     ) -> Result<(Vec<Changed>, String), Option<Failed>> {
-        let call = |words: &[&str]| self.call(words, Some(by), INDEX);
+        let call = |words: &[&str]| {
+            let reply = self.call(words, Some(by), INDEX)?;
+            if words.contains(&"--after")
+                && let Some(items) = reply.data["items"].as_array()
+            {
+                self.reopener
+                    .receive_page(&self.reader, self.product, items, Some(by))
+                    .map_err(|_| Failed::Unknown("変化を保存できません".into()))?;
+            }
+            Ok(reply)
+        };
         let (all, position) = pages(self.product, &call, after, None)?;
         Ok((
             all.iter().filter_map(|one| self.changed(one)).collect(),
@@ -630,10 +640,11 @@ impl Feed {
         }
     }
 
-    /// 控えから戻した後に、確かめ直せていない参照が残っている
+    /// 復元や変更の後に、確かめ直せていない参照が残っている
     fn has_unsure(&self) -> bool {
         let unsure = self.reader.unsure_refs(self.product.name());
-        self.is_on("links") && unsure.is_ok_and(|unsure| !unsure.is_empty())
+        self.peers.connected().is_linked(self.product.name())
+            && unsure.is_ok_and(|unsure| !unsure.is_empty())
     }
 
     fn is_unread(&self) -> bool {

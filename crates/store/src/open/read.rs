@@ -7,13 +7,12 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
 use super::{
-    More, OpenError, Opened, Reading, Shot, Talk, Target, Title, actor, ai, covers, kept_title,
-    target, to_rules, undone, unsure,
+    More, OpenError, Opened, Reading, Shot, Talk, Target, Title, actor, ai, checking_original,
+    covers, kept_title, target, to_rules, undone,
 };
 use crate::StoreError;
 use crate::ai::AiValue;
 use crate::db::Reader;
-use crate::follow::Known;
 use crate::turns::ADDED;
 
 /// 一度に返す `turns` の大きさ。一つのTurnだけでこれを超えるときは、そのTurnだけを返す
@@ -116,19 +115,14 @@ impl Reader {
         let Target::Thread(id, range) = &asked else {
             return Err(OpenError::Invalid("会話の参照を渡してください"));
         };
-        self.is_settled(reading)?;
+        self.is_settled()?;
         let from: Option<i64> = after.map(str::parse).transpose().unwrap_or(Some(0));
         if from.is_some_and(|from| from < 1) || limit == Some(0) {
             let say = "--after には前の返事の next を、--limit には1以上の数を渡してください";
             return Err(OpenError::Invalid(say));
         }
         let shot = self.conn.unchecked_transaction()?;
-        let shot = Shot {
-            conn: &shot,
-            values: Known::read(&shot)?,
-            unsure: unsure(&shot, reading)?,
-            reading,
-        };
+        let shot = Shot::for_open(&shot, reading)?;
         let talk = shot.talk(id)?.ok_or(OpenError::NotFound)?;
         let mut all = Opened {
             data: json!({ "ref": reference, "status": "lost", "title": null, "turns": [] }),
@@ -147,15 +141,14 @@ impl Reader {
         if heads.beyond {
             return Err(OpenError::NotFound);
         }
+        if shot.pending(&asked, &mut all)? {
+            return Err(OpenError::Pending);
+        }
         let readable = heads.turns.iter().filter(|turn| shot.allows(&turn.ai));
         let (readable, any) = (readable.collect::<Vec<_>>(), !heads.turns.is_empty());
         let empty = !any && range.is_none() && !shot.allows(&talk.whole);
         if empty || (any && readable.is_empty()) {
             return Err(OpenError::Withheld(reading.reader.clone()));
-        }
-        // 確かめ直せていないものを元に持つ中身は、送れるかが決まるまで、ほかの会話にも製品にも渡さない
-        if shot.is_unsure(&asked)? {
-            return Err(OpenError::Unread);
         }
         all.more.withheld = Some((heads.turns.len() - readable.len()) as u64);
 
@@ -170,6 +163,9 @@ impl Reader {
                 .cast_unsigned(),
         };
         let total: u64 = entries.iter().map(size).sum();
+        if reading.reader != acz_rules::Reader::Human && shot.checking_copies(id, range.as_ref())? {
+            all.warnings.push(checking_original());
+        }
         let (turns, next) = shot.page(&talk, each(entries, from).peekable(), limit, &mut all)?;
         all.more.limited = total - turns.len() as u64;
         all.more.next = next.map(|no| no.to_string());
@@ -256,6 +252,16 @@ impl Shot<'_> {
         })
     }
 
+    fn checking_copies(&self, id: &str, range: Option<&Range>) -> Result<bool, OpenError> {
+        let sql = "SELECT 1 FROM turn_inputs i JOIN feed_positions p ON p.product=i.kind AND p.purpose='erasing'
+                   WHERE i.thread_id=?1 AND i.turn BETWEEN ?2 AND ?3 AND i.withdrawn_at IS NULL AND i.origin_ref NOTNULL";
+        let (first, last) = range.map_or((1, i64::MAX), Range::ends);
+        Ok(self
+            .conn
+            .prepare_cached(sql)?
+            .exists(params![id, first, last])?)
+    }
+
     /// 題は、返すTurnのどれと一緒に覚えられても、緩くならないときだけ返す
     fn title_of(&self, talk: &Talk, readable: &[&Head], all: &mut Opened) -> Value {
         let values = readable.iter().map(|turn| &turn.ai);
@@ -264,7 +270,8 @@ impl Shot<'_> {
         if titles.is_empty() {
             titles.push(self.title(talk, &talk.whole));
         }
-        let kept = titles.iter().any(|title| matches!(title, Title::Kept));
+        let pending = titles.iter().any(|title| matches!(title, Title::Pending));
+        let kept = pending || titles.iter().any(|title| matches!(title, Title::Kept));
         match titles.pop() {
             Some(Title::Shown(title)) if !kept => {
                 // 題の値が、返したTurnのどれよりも厳しければ、題を読んだことも残す
@@ -277,7 +284,7 @@ impl Shot<'_> {
                 title.into()
             }
             _ => {
-                all.warnings.push(kept_title(None));
+                all.warnings.push(kept_title(None, pending));
                 all.data["hidden"] = json!(["title"]);
                 Value::Null
             }
@@ -357,7 +364,8 @@ impl Shot<'_> {
         // `messages` の本文を渡すのは、ほかのThreadから届いたものだけ。ACZの知らせも指しているが、その値は、この
         // Turnの値に入っていない
         let sql = "SELECT i.id, i.kind, ifnull(i.body, iif(i.from_thread IS NULL, NULL, m.body)),
-                       i.created_at, i.from_thread IS NOT NULL, m.id, m.from_thread, m.from_turn
+                       i.created_at, i.from_thread IS NOT NULL, m.id, m.from_thread, m.from_turn,
+                       i.origin_ref NOTNULL AND EXISTS (SELECT 1 FROM feed_positions WHERE product=i.kind AND purpose='erasing')
                    FROM turn_inputs AS i LEFT JOIN messages AS m ON m.id = i.message_id
                    WHERE i.thread_id = ?1 AND i.turn = ?2 AND i.withdrawn_at IS NULL";
         let mut read = self.conn.prepare_cached(sql)?;
@@ -365,6 +373,12 @@ impl Shot<'_> {
         while let Some(row) = rows.next()? {
             let Some(text) = row.get::<_, Option<String>>(2)? else {
                 continue;
+            };
+            let text = if row.get::<_, bool>(8)? && self.reading.reader != acz_rules::Reader::Human
+            {
+                "（消去を確認中）".into()
+            } else {
+                text
             };
             let speaker = if row.get(4)? {
                 self.sender(&turn.ai, row.get(5)?, row.get(6)?, row.get(7)?)?

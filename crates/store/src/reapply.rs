@@ -1265,6 +1265,7 @@ impl Fix<'_> {
              SELECT id, 'recovery', ?1 FROM threads WHERE deleted_at IS NULL AND NOT EXISTS (
                  SELECT 1 FROM thread_holds WHERE thread_id = threads.id AND reason = 'recovery')",
         )?;
+        // unsure_refs の理由と erasing は残す。確認前に落ちたものも読み直す
         // 世代が変わるので、行のある製品も、読み終えていないことになる。行がなくても、同じにする
         run("INSERT INTO feed_positions (product, purpose, updated_at)
              SELECT column1, 'visibility', ?1 FROM (VALUES ('wmh'), ('kbp')) WHERE true

@@ -75,7 +75,7 @@ pub use feed::{
 };
 pub use flow::{
     BrokenFlow, CanGive, CarriedOf, Clearance, Denial, Item, Name, Recomputed, SwitchAnswer,
-    SwitchBy, SwitchCheck, ThreadFlow, TurnFlow, Values, Written, compute,
+    SwitchBy, SwitchCheck, ThreadFlow, TurnFlow, Values, Written, compute, exclude_copies,
 };
 pub use follow::{find_cycles, follow_up};
 pub use fork::{ForkRefusal, Forked, fork};

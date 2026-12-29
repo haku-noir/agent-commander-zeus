@@ -361,9 +361,9 @@ pub(crate) const LEFT_OUT: &[(&str, &str, &str)] = &[
         "product purpose position updated_at generation",
     ),
     (
-        "控えから戻した後に、確かめ直せていない参照の印",
+        "復元や公開範囲の変更の後に、確かめ直せていない参照の印",
         "unsure_refs",
-        "id product ref at",
+        "id product ref at changed",
     ),
     (
         "届けた知らせの控え",

@@ -72,6 +72,8 @@ pub struct SwitchView {
     pub leave_out: Vec<(u64, u64)>,
     /// 会話の値そのものが、替える先に送れない
     pub thread_denied: bool,
+    /// 公開範囲を確認中。利用者が許しても、切替はまだできない
+    pub pending: bool,
     pub sources: Vec<SwitchSource>,
     /// 抜くTurnの間に変わったファイル
     pub files: Vec<String>,
@@ -100,6 +102,7 @@ impl Switching {
     /// 利用者に尋ねずに替えてよいか。送れないものも、確かめ直せないものも、一つもないときだけ
     pub fn goes(&self) -> bool {
         self.view.blocked.is_empty()
+            && !self.view.pending
             && !self.view.thread_denied
             && !self.waiting
             && self.view.unconfirmed.is_empty()
@@ -199,6 +202,7 @@ impl Reader {
             until: until.filter(|_| !blocked.is_empty()).map(|no| no.0),
             leave_out: leave_out.ranges().iter().map(|(a, b)| (a.0, b.0)).collect(),
             // 記録を読めない会話は、確かめられないので、替えない
+            pending: super::reread::is_unconfirmed(&tx, who)?,
             thread_denied: check.as_ref().is_none_or(SwitchCheck::thread_denied),
             files,
             outside,
@@ -360,6 +364,9 @@ impl Writer {
             if from != found.view.from || last(tx.conn(), &me)? != found.last {
                 return Ok(false);
             }
+            if super::reread::is_unconfirmed(tx.conn(), who)? {
+                return Ok(false);
+            }
             change_provider(tx, who, found, "acz")?;
             let body = json!({ "turn": turn.0, "from": from, "to": found.view.to,
                                "why": "usage_limit" });
@@ -488,6 +495,11 @@ impl Writer {
             }
             if choice != SwitchChoice::Stay {
                 let found = found.ok_or(ChangeError::NotThere("会話"))?;
+                if found.view.pending || super::reread::is_unconfirmed(tx.conn(), who)? {
+                    return Err(ChangeError::Blocked(
+                        "公開範囲を確認中です。確認が終わるまで切り替えられません",
+                    ));
+                }
                 let sql = "SELECT 1 FROM turns WHERE thread_id = ?1
                            AND (state = 'sent' OR prep_id IS NOT NULL)";
                 if tx.conn().prepare(sql)?.exists([&me])? {

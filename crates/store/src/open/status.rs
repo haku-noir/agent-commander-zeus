@@ -144,7 +144,7 @@ impl Reader {
             return Err(OpenError::Untold);
         }
         match shot.is_talk_unsure(&of)? {
-            true => Err(OpenError::Unread),
+            true => Err(OpenError::Pending),
             false => Ok(row),
         }
     }

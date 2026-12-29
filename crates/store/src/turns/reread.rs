@@ -101,7 +101,7 @@ pub(crate) fn comparable(at: Option<&str>) -> Option<&str> {
     at.filter(|at| ms_of(at).is_some())
 }
 
-/// 会話 `who` の値の元に、控えから戻した後に、まだ確かめていないものがあるか。外した製品の分は、待たない
+/// 会話 `who` の値の元に、復元や変更の後に、まだ確かめていないものがあるか。外した製品の分は、待たない
 pub(super) fn is_unconfirmed(conn: &Connection, who: ThreadId) -> Result<bool, TurnError> {
     if let Some(unsure) = Unsure::read(conn)?
         && !unsure.talk(who)?.is_empty()
@@ -212,10 +212,37 @@ impl Reader {
         Ok(find.query_row([reference], |row| row.get(0)).optional()?)
     }
 
-    /// 控えから戻した後に、確かめ直せていない参照
+    /// 復元や変更の後に、確かめ直せていない参照
     pub fn unsure_refs(&self, product: &str) -> Result<Vec<String>, TurnError> {
         let sql = "SELECT ref FROM unsure_refs WHERE product = ?1 ORDER BY ref";
         rows(&self.conn, sql, [product], |row| row.get(0))
+    }
+
+    /// 別プロセスからの読み取りでも、消去の確認中の文を渡さない
+    pub fn erasing_products(&self) -> Result<Vec<String>, TurnError> {
+        rows(
+            &self.conn,
+            "SELECT product FROM feed_positions WHERE purpose = 'erasing'",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    /// 問い合わせ開始時の印。待つ間に同じ参照の新しい印が付くことがある
+    pub fn pending_ids(&self) -> Result<Vec<(String, String)>, TurnError> {
+        rows(&self.conn, "SELECT ref, id FROM unsure_refs", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+    }
+
+    /// 変更を知ってから保留した印か。復元後の印と区別して知らせる
+    pub fn pending_change(&self, refs: &[String]) -> Result<bool, TurnError> {
+        let sql =
+            "SELECT 1 FROM unsure_refs WHERE changed AND ref IN (SELECT value FROM json_each(?1))";
+        Ok(self
+            .conn
+            .prepare_cached(sql)?
+            .exists([json!(refs).to_string()])?)
     }
 
     /// 会話 `who` の値の元にある、確かめ直せていない参照と、その製品。ほかの会話から、依頼や返信で渡ったものも見る
@@ -233,7 +260,7 @@ pub(crate) struct Unsure<'c> {
     conn: &'c Connection,
     /// 参照と製品
     refs: BTreeMap<String, String>,
-    traced: Traced<'c>,
+    pub(crate) traced: Traced<'c>,
 }
 
 impl<'c> Unsure<'c> {
@@ -253,6 +280,10 @@ impl<'c> Unsure<'c> {
         }
         let traced = Traced::read(conn)?;
         Ok(Some(Self { conn, refs, traced }))
+    }
+
+    pub(crate) fn contains(&self, reference: &str) -> bool {
+        self.refs.contains_key(reference)
     }
 
     fn among(&self, all: Vec<OutsideOrigin>) -> Vec<(String, String)> {
@@ -294,6 +325,44 @@ impl<'c> Unsure<'c> {
 }
 
 impl Writer {
+    /// 消去の確認は途中で落ちても、読み終えるまで続く
+    pub fn checking_copies(&mut self, product: &str, checking: bool) -> Result<(), TurnError> {
+        self.change(|tx| {
+            if checking {
+                let now = tx.now();
+                tx.conn().execute("INSERT OR IGNORE INTO feed_positions (product,purpose,position,updated_at) VALUES (?1,'erasing','',?2)",params![product,now])?;
+            } else {
+                tx.conn().execute("DELETE FROM feed_positions WHERE product=?1 AND purpose='erasing'",[product])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// 通知を受けた参照を足す。ほかの印と読み終えた位置は動かさない
+    pub fn pending_sources(&mut self, product: &str, refs: &[String]) -> Result<(), TurnError> {
+        self.change(|tx| {
+            for reference in refs {
+                let id = tx.new_id().map_err(StoreError::from)?.to_string();
+                let sql = "INSERT INTO unsure_refs (id, product, ref, at, changed) VALUES (?1, ?2, ?3, ?4, 1)
+                           ON CONFLICT(ref) DO UPDATE SET id = excluded.id, at = excluded.at";
+                let at = tx.now();
+                tx.conn().execute(sql, params![id, product, reference, at])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// 問い合わせの前からある印だけを外す
+    pub fn settle_ids(&mut self, ids: &[String]) -> Result<(), TurnError> {
+        self.change(|tx| {
+            tx.conn().execute(
+                "DELETE FROM unsure_refs WHERE id IN (SELECT value FROM json_each(?1))",
+                [json!(ids).to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
     /// 値か、なくなったことが分かった参照を、確かめ直せていないものから外す
     pub fn no_longer_unsure(&mut self, all: &[String]) -> Result<(), TurnError> {
         let all = json!(all).to_string();
@@ -316,11 +385,11 @@ impl Writer {
     ) -> Result<(), TurnError> {
         self.change(|tx| {
             if let Some(unsure) = unsure {
-                let sql = "DELETE FROM unsure_refs WHERE product = ?1";
+                let sql = "DELETE FROM unsure_refs WHERE product = ?1 AND changed = 0";
                 tx.conn().execute(sql, [product])?;
                 for reference in unsure {
                     let (id, at) = (tx.new_id().map_err(StoreError::from)?.to_string(), tx.now());
-                    let sql = "INSERT INTO unsure_refs (id, product, ref, at) VALUES (?1, ?2, ?3, ?4)";
+                    let sql = "INSERT INTO unsure_refs (id, product, ref, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(ref) DO UPDATE SET changed = 0";
                     tx.conn().execute(sql, params![id, product, reference, at])?;
                 }
             }

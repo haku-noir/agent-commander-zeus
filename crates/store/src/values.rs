@@ -129,10 +129,45 @@ pub(crate) struct Computed {
 
 impl Computed {
     pub(crate) fn read(conn: &Connection) -> Result<Self, StoreError> {
-        let messages = messages(conn)?;
-        let mut reads = inputs(conn, &messages)?;
-        given(conn, &messages, &mut reads)?;
+        Self::build(conn, &|_| false, None)
+    }
+
+    /// 確認用の読み取りだけ。参照を省いても「書いた時までに読んだ数」は動かさない
+    pub(crate) fn excluding(
+        conn: &Connection,
+        omit: &dyn Fn(&str) -> bool,
+        original: &[ThreadFlow],
+    ) -> Result<Self, StoreError> {
+        Self::build(conn, omit, Some(original))
+    }
+
+    fn build(
+        conn: &Connection,
+        omit: &dyn Fn(&str) -> bool,
+        original: Option<&[ThreadFlow]>,
+    ) -> Result<Self, StoreError> {
+        let messages = messages(conn, omit)?;
+        let mut reads = inputs(conn, &messages, omit)?;
+        given(conn, &messages, &mut reads, omit)?;
         let mut flows = flows(conn, &reads)?;
+        if let Some(original) = original {
+            acz_rules::exclude_copies(&mut flows, original, |names, at| {
+                let name = names[at];
+                match name.kind {
+                    START => names
+                        .iter()
+                        .take_while(|n| n.kind != GIVEN && n.kind != END)
+                        .count(),
+                    GIVEN => {
+                        at + names[at..]
+                            .iter()
+                            .take_while(|n| n.kind == GIVEN && n.row == name.row)
+                            .count()
+                    }
+                    _ => at + 1,
+                }
+            });
+        }
         let cleared = clearances::active(conn)?;
         // 記録の食い違った会話は外す。どこにも送れないものになり、そこから届いたものも、元をたどれない
         let values = loop {
@@ -316,19 +351,37 @@ pub(crate) fn outside_denied(
     Ok(denied)
 }
 
-fn messages(conn: &Connection) -> Result<BTreeMap<String, Message>, StoreError> {
-    let sql = "SELECT id, from_thread, from_turn, written_reads, task_ref IS NOT NULL, source_ai,
+fn source(
+    row: &Row<'_>,
+    at: usize,
+    reference: Option<&str>,
+    omit: &dyn Fn(&str) -> bool,
+) -> Result<Kept, StoreError> {
+    if reference.is_some_and(omit) {
+        Ok(Kept::new(None, Some(Visibility::open())))
+    } else {
+        kept(row, at)
+    }
+}
+
+fn messages(
+    conn: &Connection,
+    omit: &dyn Fn(&str) -> bool,
+) -> Result<BTreeMap<String, Message>, StoreError> {
+    let sql = "SELECT id, from_thread, from_turn, written_reads, task_ref || iif(task_version = 0, '', '@' || task_version), source_ai,
                       enforced_ai, (SELECT deleted_at IS NOT NULL FROM threads WHERE id = from_thread)
                FROM messages";
     let mut found = BTreeMap::new();
     let mut statement = conn.prepare(sql)?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
-        let task = row.get(4)?;
+        let task: Option<String> = row.get(4)?;
         let message = Message {
             at: (thread_id(&row.get::<_, String>(1)?), number(row.get(2)?)),
             rows: Some(row.get::<_, i64>(3)?.cast_unsigned()),
-            task: if task { Some(kept(row, 5)?) } else { None },
+            task: task
+                .map(|one| source(row, 5, Some(&one), omit))
+                .transpose()?,
             gone: row.get(7)?,
         };
         found.insert(row.get(0)?, message);
@@ -354,10 +407,11 @@ fn of_message(message: &Message, last: Option<Visibility>) -> Vec<Read> {
 fn inputs(
     conn: &Connection,
     messages: &BTreeMap<String, Message>,
+    omit: &dyn Fn(&str) -> bool,
 ) -> Result<BTreeMap<At, Reads>, StoreError> {
     let sql =
         "SELECT i.thread_id, i.turn, i.message_id, i.kind IN ('request', 'question', 'reply', 'notice'),
-                      i.origin_ref IS NOT NULL, i.source_ai, i.enforced_ai, q.turn, q.subject ->> '$.reads',
+                      i.origin_ref, i.source_ai, i.enforced_ai, q.turn, q.subject ->> '$.reads',
                       q.thread_id,
                       (SELECT ifnull(ai_start, ai) FROM turns AS t WHERE t.thread_id = i.thread_id AND number = i.turn),
                       (SELECT deleted_at IS NOT NULL FROM threads WHERE id = q.thread_id), i.id
@@ -381,8 +435,8 @@ fn inputs(
                 None => vec![Read::Source(Kept::default())],
             });
         }
-        if row.get(4)? {
-            of.push(Read::Source(kept(row, 5)?));
+        if let Some(reference) = row.get::<_, Option<String>>(4)? {
+            of.push(Read::Source(source(row, 5, Some(&reference), omit)?));
         }
         // 問いへの答えは、尋ねた所まで読んで書かれたものとする。尋ねたのは、続きをする前の会話のこともある
         if let Some(asked) = row.get::<_, Option<i64>>(7)? {
@@ -412,6 +466,7 @@ fn given(
     conn: &Connection,
     messages: &BTreeMap<String, Message>,
     found: &mut BTreeMap<At, Reads>,
+    omit: &dyn Fn(&str) -> bool,
 ) -> Result<(), StoreError> {
     let sql = "SELECT thread_id, turn, ref, source_ai, enforced_ai, position FROM given_items
                WHERE how <> 'omitted' ORDER BY thread_id, turn, position";
@@ -423,8 +478,8 @@ fn given(
             all: vec![],
             upto: vec![0],
         });
-        let own = kept(row, 3)?;
         let reference: Option<String> = row.get(2)?;
+        let own = source(row, 3, reference.as_deref(), omit)?;
         let mut inside = reference
             .as_deref()
             .and_then(|one| inside(one, messages, own.enforced()));

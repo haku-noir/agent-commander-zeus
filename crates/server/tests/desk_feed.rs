@@ -99,6 +99,7 @@ fn question(reference: &str, state: &str, by: &str, source: Value, end: Option<u
 }
 
 struct World {
+    here: acz_server::desk::Here,
     root: DataRoot,
     peers: Peers,
     talks: Talks,
@@ -119,7 +120,8 @@ impl World {
         ONCE.call_once(|| end_children_with_me().unwrap());
         let mut desk = Desk::new();
         let who = [desk.who, desk.another_talk("b"), desk.another_talk("c")];
-        let root = desk.here().data.clone();
+        let here = desk.here().clone();
+        let root = here.data.clone();
         desk.sql(&format!(
             r#"INSERT INTO settings VALUES ('user_actor', '"{USER}"', 'x'), ('automation_actor', '"{AUTOMATION}"', 'x'),
                 ('linked_products', '["kbp","wmh"]', 'x');
@@ -159,6 +161,7 @@ impl World {
         let reopener = Reopener::new(Some(peers.clone()));
         reopener.attach(talks.users());
         let world = Self {
+            here,
             folder,
             root,
             peers,
@@ -1418,7 +1421,10 @@ fn acz_24_after_a_restore_everything_is_reopened() {
     for reader in [acz_rules::Reader::Index, acz_rules::Reader::AnyAi] {
         assert_eq!(read(reader).unwrap_err().code(), "unavailable");
     }
-    read(acz_rules::Reader::Human).unwrap();
+    assert_eq!(
+        read(acz_rules::Reader::Human).unwrap_err().code(),
+        "unavailable"
+    );
     assert_eq!(world.caught(Product::Wmh), (true, false));
     assert_eq!(world.caught(Product::Wmh), (false, false));
     assert_eq!(world.one(VALUES), "allow deny allow");
@@ -1684,4 +1690,199 @@ fn acz_46_what_a_product_erased_is_erased_here_and_told() {
     assert_eq!(world.caught(Product::Wmh), (false, true));
     assert_eq!(world.one(titles), "［消去］ 題2 題3");
     assert_eq!(world.one(told), format!("source_lost {DOC2} 1"));
+}
+
+/// ACZ-23 同じTurnで知識を書いて開き直す輪と、二つの会話で互いの知識を開く輪。
+/// 偽KBPは実際の確認用の返事と知識自身の値を重ね、その値で次の resolve に答える。
+#[test]
+fn acz_23_r17_cycles_resolve_with_and_without_restore() {
+    let other = "kbp:knowledge/00000000000000000000000084@1";
+    for restore in [false, true] {
+        for size in [1, 2] {
+            let keys = &[KNOWN, other][..size];
+            let unknown = keys
+                .iter()
+                .map(|key| (*key, "unavailable"))
+                .collect::<Vec<_>>();
+            let kbp = json!({"changes":moved("後:2",keys),"resolve":answers(&unknown)});
+            let doc = format!("{DOC}@1#line=1-2");
+            let wmh = json!({"changes":moved("後:2",&[DOC]),"resolve":answers(&[(&doc,"ok"),(DOC2,"open")])});
+            let world = World::that_read(&wmh, &kbp, restore);
+            if size == 2 {
+                let b = ulid(world.who[1]);
+                world.sql(&format!("INSERT INTO turns (thread_id,number,state,created_at) VALUES ('{b}',1,'waiting','x');
+                    INSERT INTO given_items(thread_id,turn,position,how,ref,source_ai,source_checked_at,enforced_ai)
+                    VALUES ('{b}',1,1,'opened','{other}','{OPEN}','x','{OPEN}')"));
+            }
+            let conf = world.folder.path().join("config");
+            let run = |args: &[&str]| {
+                let mut command = std::process::Command::new(common::live::acz());
+                command
+                    .args(args)
+                    .arg("--json")
+                    .env("ACZ_DATA", world.root.path())
+                    .env("ACZ_CONFIG", &conf)
+                    .env_remove("ACZ_TOKEN")
+                    .env_remove("ACZ_FOR")
+                    .env_remove("ACZ_AI");
+                acz_os_platform::configure_background(&mut command);
+                let result = command.output().unwrap();
+                let value: Value =
+                    serde_json::from_slice(&result.stdout).unwrap_or_else(|_| panic!("{result:?}"));
+                value
+            };
+            let own = |i: usize| format!("acz:thread/{}#turn=1", ulid(world.who[i]));
+            let resolve = |i| run(&["resolve", &own(i), "--for", "index"]);
+            if restore {
+                assert_eq!(resolve(0)["error"]["code"], "unavailable");
+            }
+            assert!(world.caught(Product::Wmh).1);
+            assert!(world.caught(Product::Kbp).1);
+            assert_eq!(
+                world.one("SELECT count(*) FROM unsure_refs"),
+                size.to_string()
+            );
+            let mut items = vec![];
+            for (i, key) in keys.iter().enumerate() {
+                // 知識iは次の会話が書いた。その会話は次の知識を開いた
+                let writer = (i + 1) % size;
+                let reply = resolve(writer);
+                let read = run(&["thread", "read", &own(writer), "--for", "ai:claude"]);
+                println!("IGK resolve {reply}\nIGK read {read}");
+                assert_eq!(read["error"]["code"], "unavailable", "{read}");
+                assert!(!read.to_string().contains(KNOWN));
+                assert!(
+                    reply["warnings"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|w| w["code"] == "stale_source" && w.get("ref").is_none())
+                );
+                let answer = &reply["data"]["items"][0];
+                assert_eq!(answer["status"], "ok", "{reply}");
+                assert_eq!(answer["hidden"], json!(["title"]));
+                let partial: acz_store::AiValue = answer["ai"].to_string().parse().unwrap();
+                assert_eq!(partial.allows("codex"), writer != 0);
+                let mut ai = answer["ai"].clone();
+                ai["except"]["agy"] = json!("deny");
+                items.push(json!({"ref":key,"status":"ok","ai":ai}));
+            }
+            script(
+                &conf,
+                "kbp",
+                &json!({"changes":page("後:2",&[],0),"resolve":data(json!({"items":items}))}),
+            );
+            assert!(world.caught(Product::Kbp).1);
+            assert_eq!(world.one("SELECT count(*) FROM unsure_refs"), "0");
+            for i in 0..size {
+                let now = resolve(i);
+                let denied = &now["data"]["items"][0]["ai"]["except"];
+                assert_eq!(denied["agy"], "deny", "{now}");
+                assert_eq!(denied["codex"], "deny", "{now}");
+            }
+        }
+    }
+}
+
+/// ACZ-23 変更の合図のない不通は通す。個別の未確認は別の合図なしで解ける
+#[test]
+fn acz_23_r17_pending_from_changes_or_indirect_only() {
+    let wmh = json!({"changes":[moved("後:2",&[DOC2]),page("後:2",&[],0)],"resolve":[answers(&[(DOC2,"unavailable")]),answers(&[(DOC2,"open")])]});
+    let kbp = json!({"changes":page("後:2",&[],0),"resolve":[refuse("unavailable"),answers(&[(KNOWN,"unavailable")]),answers(&[(KNOWN,"ok")])]});
+    let world = World::that_read(&wmh, &kbp, false);
+    let reader = Reader::open(&world.root).unwrap();
+    let held = || reader.unsure_in(world.who[0]).unwrap().len();
+    let reopen = || {
+        world
+            .reopener
+            .reopen(&world.root, world.who[0], Instant::now() + LIMIT)
+            .unwrap()
+    };
+    assert!(world.caught(Product::Wmh).1);
+    assert_eq!(held(), 1);
+    assert!(reader.unsure_in(world.who[1]).unwrap().is_empty());
+    assert!(world.caught(Product::Wmh).1);
+    assert_eq!(held(), 0);
+    reopen();
+    assert_eq!(held(), 0);
+    reopen();
+    assert_eq!(held(), 1);
+    assert!(world.caught(Product::Kbp).1);
+    assert_eq!(held(), 0);
+    assert_eq!(world.one(VALUES), "deny allow allow");
+}
+
+/// ACZ-23 位置を初めて取る読み直しでも、知識の個別の未確認を残す
+#[test]
+fn acz_23_r17_indirect_without_visibility() {
+    let kbp = json!({"changes":page("後:2",&[],0),"resolve":[answers(&[(KNOWN,"unavailable")]), answers(&[(KNOWN,"ok")])]});
+    let world = World::that_read(&Value::Null, &kbp, false);
+    world.sql(
+        "UPDATE feed_positions SET position=NULL WHERE product='kbp' AND purpose='visibility'",
+    );
+    assert!(world.caught(Product::Kbp).1);
+    assert_eq!(world.one("SELECT ref FROM unsure_refs"), KNOWN);
+    assert!(world.caught(Product::Kbp).1);
+    assert_eq!(world.one("SELECT count(*) FROM unsure_refs"), "0");
+}
+
+/// ACZ-23・46 次のページを失っても、受けた消去と変更を守る
+#[test]
+fn acz_46_r17_first_page_survives_an_interrupted_read() {
+    let first = page(
+        "後:2",
+        &[
+            change(DOC, "redacted", 5, Value::Null),
+            change(DOC2.trim_end_matches("@1"), "visibility", 6, Value::Null),
+        ],
+        1,
+    );
+    let wmh = json!({"changes":[first,refuse("busy")]});
+    let world = World::that_read(&wmh, &Value::Null, false);
+    world.sql("UPDATE given_items SET title='題'||position");
+    world.caught(Product::Wmh);
+    assert_eq!(
+        world.one("SELECT title FROM given_items WHERE position=1"),
+        "［消去］"
+    );
+    assert_eq!(world.one("SELECT ref FROM unsure_refs"), DOC2);
+    assert_eq!(world.one(READ), "kbp前:11 wmh前:11");
+}
+
+/// ACZ-23 準備を始めた後に初めて未確認を知ったら、送信確定に渡す前に止める
+#[test]
+fn acz_23_r17_first_prepare_itself_waits() {
+    use acz_server::desk::{
+        keys::Keys,
+        scene::{Shared, TalkScene},
+    };
+    let changes = page("後:2", &[], 0);
+    let kbp = json!({"changes":changes,"resolve":answers(&[(KNOWN,"unavailable")])});
+    let world = World::that_read(&json!({"changes":changes}), &kbp, false);
+    let shared = Shared::of(&world.folder.path().join("bin/git-remote-acz"), "");
+    let reader = Reader::open(&world.root).unwrap();
+    let scene = TalkScene::new(world.here.clone(), shared, reader, Keys::default())
+        .with_reopener(world.reopener.clone(), LIMIT);
+    let result = scene.prepare(&ToPrepare {
+        thread: world.who[0],
+        turn: acz_rules::TurnNo(1),
+        inputs: vec![acz_store::InputText {
+            id: acz_rules::InputId(1),
+            kind: "user".into(),
+            body: Some("読んで".into()),
+            attachments: vec![],
+            about: None,
+            question: None,
+            origin: None,
+        }],
+        sessions: vec![],
+        lost: None,
+    });
+    let Err(PrepareError::Materials(why)) = result else {
+        panic!("準備の時点で保留されなかった")
+    };
+    assert!(
+        why.contains("変更を確認中") && !why.contains(KNOWN),
+        "{why}"
+    );
 }

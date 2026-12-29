@@ -98,6 +98,8 @@ pub enum OpenError {
         "控えから戻した後の、WMHかKBPの確かめが終わっていないので、値を決められません。時間を置いて、もう一度試してください"
     )]
     Unread,
+    #[error("公開範囲を確認中です。時間を置いて、もう一度試してください")]
+    Pending,
     #[error("渡された位置は、控えから戻す前のもの。全体を読み直してください")]
     Resync,
     #[error(transparent)]
@@ -120,7 +122,7 @@ impl OpenError {
             Self::UnknownKind(_) => "unsupported",
             Self::NotFound => "not_found",
             Self::Withheld(_) => "withheld",
-            Self::Untold | Self::Unread => "unavailable",
+            Self::Untold | Self::Unread | Self::Pending => "unavailable",
             Self::Resync => "resync",
             Self::Store(error) => error.code(),
         }
@@ -217,7 +219,7 @@ fn actor(text: Option<String>) -> Option<String> {
 struct Shot<'r> {
     conn: &'r Connection,
     values: Known<'r>,
-    /// 控えから戻した後に、確かめ直せていない参照。なければ `None`。利用者が読むときも、見ない
+    /// 復元や変更の後に、確かめ直せていない参照
     unsure: Option<Unsure<'r>>,
     reading: &'r Reading,
 }
@@ -244,6 +246,10 @@ struct Talk {
 /// 会話の題を、件と一緒に返せるか
 enum Title {
     Shown(Option<String>),
+    /// 会話の公開範囲を確認中
+    Pending,
+    /// 消去を確認中のTaskの題
+    Checking,
     /// 返せない
     Kept,
 }
@@ -256,16 +262,11 @@ impl Reader {
                 "参照は、1件から50件までを渡してください",
             ));
         }
-        self.is_settled(reading)?;
+        self.is_settled()?;
         let targets = refs.iter().map(|one| Ok((one, target(one)?)));
         let targets: Vec<_> = targets.collect::<Result<_, OpenError>>()?;
         let shot = self.conn.unchecked_transaction()?;
-        let shot = Shot {
-            conn: &shot,
-            values: Known::read(&shot)?,
-            unsure: unsure(&shot, reading)?,
-            reading,
-        };
+        let shot = Shot::for_open(&shot, reading)?;
         let mut all = Opened {
             data: Value::Null,
             warnings: vec![],
@@ -279,10 +280,13 @@ impl Reader {
         let items = targets.iter().map(|(text, target)| {
             Ok(match shot.open(target)? {
                 // 範囲ごとに見る。会話の全体で断ると、その範囲の答えを待つ製品と、待ち合いになる
-                Found::Item(item) if shot.allows(&item.ai) && shot.is_unsure(target)? => {
-                    json!({ "ref": text, "status": "unavailable" })
+                Found::Item(item) => {
+                    if shot.pending(target, &mut all)? {
+                        json!({ "ref": text, "status": "unavailable" })
+                    } else {
+                        shot.item(text, item, &mut all)
+                    }
                 }
-                Found::Item(item) => shot.item(text, item, &mut all),
                 Found::Closed(status) => json!({ "ref": text, "status": status }),
                 Found::Lost(note, value) => {
                     let mut lost = json!({ "ref": text, "status": "lost", "note": note });
@@ -325,16 +329,45 @@ struct Item {
 
 impl Reader {
     /// 控えから戻した後に、値を読み直し終えるまでは、緩い値を返し得る。値を決めずに断る（製品間の約束の4章）
-    fn is_settled(&self, reading: &Reading) -> Result<(), OpenError> {
-        let unread = match reading.reader {
-            For::Human => vec![],
-            _ => self.unread_products().map_err(status::store)?,
-        };
+    fn is_settled(&self) -> Result<(), OpenError> {
+        let unread = self.unread_products().map_err(status::store)?;
         unread.is_empty().then_some(()).ok_or(OpenError::Unread)
     }
 }
 
-impl Shot<'_> {
+impl<'r> Shot<'r> {
+    fn for_open(conn: &'r Connection, reading: &'r Reading) -> Result<Self, OpenError> {
+        let unsure = Unsure::read(conn).map_err(status::store)?;
+        let values = match &unsure {
+            Some(pending) if !reading.reader.is_ai() => Known::excluding(conn, pending)?,
+            _ => Known::read(conn)?,
+        };
+        Ok(Self {
+            conn,
+            values,
+            unsure,
+            reading,
+        })
+    }
+
+    /// AIへの受け渡しだけを断る。確認の読み取りでは、除いた参照は明かさない
+    fn pending(&self, target: &Target, all: &mut Opened) -> Result<bool, OpenError> {
+        if !self.is_unsure(target)? {
+            return Ok(false);
+        }
+        if self.reading.reader.is_ai() {
+            return Ok(true);
+        }
+        if !all.warnings.iter().any(|one| one.code == "stale_source") {
+            all.warnings.push(Warning {
+                code: "stale_source",
+                message: "公開範囲を確認中です。確かめられた範囲の値を返します".into(),
+                reference: None,
+            });
+        }
+        Ok(false)
+    }
+
     fn allows(&self, value: &AiValue) -> bool {
         to_rules(value).readable(&self.reading.reader)
     }
@@ -374,7 +407,7 @@ impl Shot<'_> {
         // 会話の全体を確かめ直せていなければ、題を渡してよいかも決められない
         let shown = match self.reading.reader {
             For::Human => true,
-            _ if self.is_talk_unsure(&talk.id).unwrap_or(true) => false,
+            _ if self.is_talk_unsure(&talk.id).unwrap_or(true) => return Title::Pending,
             For::Index => covers(own, &talk.whole),
             For::Ai(_) | For::AnyAi => self.allows(&talk.whole) && !self.untold(&talk.whole),
         };
@@ -411,7 +444,7 @@ impl Shot<'_> {
             return json!({ "ref": text, "status": "unavailable" });
         }
         all.shown.push((text.to_owned(), item.ai.clone()));
-        let hidden = matches!(item.title, Title::Kept);
+        let hidden = !matches!(item.title, Title::Shown(_));
         let title = match item.title {
             Title::Shown(title) => {
                 // 題の値が厳しければ、題を読んだことも残す
@@ -419,8 +452,13 @@ impl Shot<'_> {
                     .extend(item.titled.filter(|(_, whole)| !covers(&item.ai, whole)));
                 title.unwrap_or_else(|| UNNAMED.into())
             }
-            Title::Kept => {
-                all.warnings.push(kept_title(Some(text)));
+            Title::Checking => {
+                all.warnings.push(checking_original());
+                NO_TITLE.into()
+            }
+            Title::Kept | Title::Pending => {
+                all.warnings
+                    .push(kept_title(Some(text), matches!(item.title, Title::Pending)));
                 NO_TITLE.into()
             }
         };
@@ -633,6 +671,18 @@ impl Shot<'_> {
             Some(task) => self.task_title(&task, version, &value)?,
             None => None,
         };
+        if task.is_some()
+            && self.reading.reader != For::Human
+            && self
+                .conn
+                .prepare_cached(
+                    "SELECT 1 FROM feed_positions WHERE product='wmh' AND purpose='erasing'",
+                )?
+                .exists([])?
+        {
+            item.title = Title::Checking;
+            return Ok(Found::Item(Box::new(item)));
+        }
         let about = task.or_else(|| line(&body, TITLE));
         let title = about.map_or(kind.into(), |about| format!("{kind}：{about}"));
         item.title = Title::Shown(line(&title, TITLE));
@@ -670,10 +720,23 @@ fn standing(archived: bool) -> String {
     if archived { "archived" } else { "active" }.into()
 }
 
-fn kept_title(reference: Option<&str>) -> Warning {
+fn checking_original() -> Warning {
+    Warning {
+        code: "stale_source",
+        message: "消去の通知を受け、原本を確かめ直している間は写しを伏せています".into(),
+        reference: None,
+    }
+}
+
+fn kept_title(reference: Option<&str>, pending: bool) -> Warning {
     Warning {
         code: "title_withheld",
-        message: "題は、送れないTurnを含むため返さない".into(),
+        message: if pending {
+            "会話全体の公開範囲に従い、題を伏せています"
+        } else {
+            "題は、送れないTurnを含むため返さない"
+        }
+        .into(),
         reference: reference.map(Into::into),
     }
 }

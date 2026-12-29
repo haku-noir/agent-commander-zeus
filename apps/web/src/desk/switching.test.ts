@@ -5,7 +5,7 @@ import { chosen, picks, sends } from "./switching.ts";
 import type { SwitchView } from "./types.ts";
 
 const view = (part: Partial<SwitchView>): SwitchView => ({
-  first_blocked: null, blocked: [], allow: [], unverified: [], until: null, leave_out: [], thread_denied: false,
+  first_blocked: null, blocked: [], allow: [], unverified: [], until: null, leave_out: [], thread_denied: false, pending: false,
   sources: [], files: [], outside: false, unconfirmed: [], check: "", ...part,
 });
 const marks = (first: SwitchView, now: SwitchView) => picks(first, now).map((one) => `${one.turn}:${one.pick}`);

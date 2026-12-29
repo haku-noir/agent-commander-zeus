@@ -195,3 +195,47 @@ fn a_value_the_other_side_could_not_confirm_only_tightens() {
         );
     }
 }
+
+/// ACZ-46 依頼の題にも、WMHから写したTaskの題が入る
+#[test]
+fn acz_46_r17_mask_copied_task_title() {
+    let place = talk();
+    let mut writer = place.open().unwrap();
+    say(&mut writer, A, "読んで");
+    answering(&mut writer, A);
+    let mut task = opened(&format!("{TASK}@3"), Some(OPEN));
+    task.title = Some("秘密の題".into());
+    add(&mut writer, A, 1, vec![task]);
+    let id = ask(&mut writer, A, 1, 1, B);
+    place.raw(&format!("DROP TRIGGER messages_keep_content;
+        UPDATE messages SET task_ref = '{TASK}', task_version = 3, enforced_ai = '{OPEN}' WHERE id = '{id}'"));
+    let reader = Reader::open(&place.root).unwrap();
+    let resolve = |by| {
+        reader
+            .resolve(&[format!("acz:message/{id}")], &crate::Reading::by(by))
+            .unwrap()
+    };
+    writer.checking_copies("wmh", true).unwrap();
+    for by in [acz_rules::Reader::Index, acz_rules::Reader::AnyAi] {
+        let got = resolve(by);
+        assert!(!got.data.to_string().contains("秘密の題"));
+        assert!(
+            got.warnings
+                .iter()
+                .any(|one| one.code == "stale_source" && one.message.contains("原本"))
+        );
+    }
+    assert!(
+        resolve(acz_rules::Reader::Human)
+            .data
+            .to_string()
+            .contains("秘密の題")
+    );
+    writer.checking_copies("wmh", false).unwrap();
+    assert!(
+        resolve(acz_rules::Reader::Index)
+            .data
+            .to_string()
+            .contains("秘密の題")
+    );
+}

@@ -34,6 +34,8 @@ pub struct Reopener {
     pub(super) runner: Arc<OnceLock<Users>>,
     /// 製品ごとに、変化を読むのは一度に一つだけ
     pub(super) reading: Arc<[Mutex<()>; 2]>,
+    /// 入力を読む係が写しを消している間、値を読む係が確認中の印を外さないようにする
+    pub(super) copies: Arc<[Mutex<()>; 2]>,
     /// `changes` を扱えない実行ファイル。入れ替わるまで呼ばない
     pub(super) unable: Arc<Mutex<BTreeMap<&'static str, Option<Mark>>>>,
     /// 相手が控えから戻ったと、値を読んで気付いた。決まったことも読み直すまで真
@@ -62,6 +64,8 @@ pub(super) enum Heard {
     Gone(Option<AiValue>),
     /// 製品は答えたが、この対象は、今は確かめられない
     Later,
+    /// KBP が index の個別の kbp: 参照にだけ返す変更確認中
+    Pending,
     /// 答えがない
     Nothing,
 }
@@ -154,6 +158,7 @@ impl Reopener {
             Ok((name, all, by))
         });
         let of = of.collect::<Result<Vec<_>, TurnError>>()?;
+        let before = reader.pending_ids()?;
         let found = std::thread::scope(|scope| {
             let ask = |(name, all, by): (&'static str, Vec<OutsideOrigin>, Option<String>)| {
                 scope.spawn(move || (name, self.look(name, all, by.as_deref(), until)))
@@ -166,6 +171,7 @@ impl Reopener {
         let found = found.map_err(|_| TurnError::from(StoreError::Busy))?;
         let known: Vec<String> = found.iter().flat_map(|(_, all)| known(all)).collect();
         let mut values = vec![];
+        let mut pending = vec![];
         for (name, all) in found {
             let mut unknown = Unconfirmed {
                 product: name.into(),
@@ -182,6 +188,7 @@ impl Reopener {
                     };
                 }
                 match now {
+                    Heard::Pending => pending.push(origin.reference),
                     Heard::Value(now) => values.push((origin.reference, now)),
                     Heard::Gone(Some(value)) => {
                         values.push((origin.reference, Reread::Old(value)));
@@ -193,8 +200,12 @@ impl Reopener {
                 done.unconfirmed.push(unknown);
             }
         }
+        if !pending.is_empty() {
+            self.keep(|writer| writer.pending_sources("kbp", &pending))?;
+            self.behind[Product::Kbp as usize].store(true, Ordering::Relaxed);
+        }
         done.tightened |= self.save(&values)?;
-        self.settle(&reader, &known)?;
+        self.settle(before, &known)?;
         Ok(done)
     }
 
@@ -303,18 +314,52 @@ fn resolve(
     };
     let one = |item: &Value| {
         let reference = item["ref"].as_str()?;
+        if !some.contains(&reference) {
+            return None;
+        }
         let value = item["ai"].to_string().parse::<AiValue>().ok();
         let now = match item["status"].as_str()? {
             // どこにも送れない
             "withheld" => Some(Reread::Now(AiValue::closed())),
             "ok" if is_stale(reference) => value.map(Reread::Old),
             "ok" => value.map(Reread::Now),
+            "unavailable" if reference.starts_with("kbp:") => {
+                return Some((reference.to_owned(), Heard::Pending));
+            }
             "not_found" | "lost" => return Some((reference.to_owned(), Heard::Gone(value))),
             _ => None,
         };
         let now = now.map_or(Heard::Later, Heard::Value);
-        some.contains(&reference)
-            .then(|| (reference.to_owned(), now))
+        Some((reference.to_owned(), now))
     };
     items.iter().filter_map(one).collect()
+}
+
+#[test]
+fn acz_23_r17_only_an_individual_kbp_unavailable_means_pending() {
+    let refs = ["kbp:knowledge/k@1", "git:r@abc:file", "legacy", "wmh:doc/x"];
+    let items: Vec<_> = refs
+        .iter()
+        .map(|one| serde_json::json!({"ref":one,"status":"unavailable"}))
+        .collect();
+    let got = resolve(&refs, &|_| {
+        Ok(Reply {
+            data: serde_json::json!({"items":items}),
+            warnings: Value::Null,
+            more: Value::Null,
+        })
+    });
+    assert_eq!(
+        got.into_iter()
+            .map(|(_, answer)| answer)
+            .collect::<Vec<_>>(),
+        [Heard::Pending, Heard::Later, Heard::Later, Heard::Later]
+    );
+    let all = resolve(&refs, &|_| {
+        Err(Failed::Refused {
+            code: "unavailable".into(),
+            message: String::new(),
+        })
+    });
+    assert!(all.is_empty());
 }
