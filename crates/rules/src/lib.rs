@@ -33,6 +33,8 @@ mod carry;
 mod change;
 mod compose;
 mod deliver;
+mod earlier;
+pub use earlier::{PeerRestore, earlier_key};
 mod feed;
 mod flow;
 mod follow;

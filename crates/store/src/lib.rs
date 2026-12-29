@@ -86,7 +86,8 @@ pub use redact::{
 pub use requests::{Applied, Item, Operation};
 pub use restore::{
     DataLack, Database, LostResult, LostTurns, MarksLack, Previous, RestoreDone, RestoreFrom,
-    RestoreHold, Restored, Restoring, Unsure, backup_record, rehearse_restore, restore,
+    RestoreHold, Restored, Restoring, Unsure, backup_record, peer_place, peer_restores,
+    rehearse_restore, restore,
 };
 pub use results::{Kept, ResultStore};
 pub use talk::{Reaching, TalkTraces, Unsettled, talk_traces};
