@@ -4,7 +4,7 @@ A local app that launches several AI agents and manages their conversations, req
 
 [日本語](README.md)
 
-> Work in progress. The screen covers conversations and switching providers, permission and push confirmations, WMH and KBP decisions, assignees and requests, and freezing a workspace. Not ready for everyday work.
+> The minimal version works on Windows. The screen covers conversations and switching providers, permission and push confirmations, WMH and KBP decisions, assignees and requests, freezing a workspace, and coordinated backup and restore across the three products. Verified on Windows against contract bundle `0.9-r17` (all 155 scenarios passed). Linux and macOS are not yet verified.
 
 ## Goals
 
