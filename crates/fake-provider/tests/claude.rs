@@ -2,6 +2,7 @@
 
 mod common;
 
+use acz_fake_provider::harness::Folder;
 use common::*;
 use serde_json::{Value, json};
 
@@ -56,7 +57,7 @@ fn result(line: &Value) -> bool {
 
 #[test]
 fn one_input_follows_the_real_timeline() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         act("ack"),
@@ -84,7 +85,7 @@ fn one_input_follows_the_real_timeline() {
 
 #[test]
 fn a_steer_read_after_a_tool_joins_the_same_result() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         act("ack"),
@@ -116,7 +117,7 @@ fn a_steer_read_after_a_tool_joins_the_same_result() {
 
 #[test]
 fn an_unread_steer_starts_the_next_response() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         act("ack"),
@@ -151,7 +152,7 @@ fn an_unread_steer_starts_the_next_response() {
 
 #[test]
 fn receipt_can_be_withheld_and_completion_can_carry_another_id() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         json!({"do":"complete","wrong_id":true}),
@@ -191,7 +192,7 @@ fn permission_answers_choose_the_branch() {
         act("complete"),
     ];
     for (behavior, said) in [("allow", "許可"), ("deny", "拒否")] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Folder::new();
         let mut fake = Fake::start(CLAUDE, dir.path(), &script, &[]);
         fake.send(user("U1", "one"));
         let lines = fake.until(|l| l["type"] == "control_request");
@@ -208,7 +209,7 @@ fn permission_answers_choose_the_branch() {
 
 #[test]
 fn a_command_really_runs_with_the_given_environment() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         act("ack"),
@@ -231,7 +232,7 @@ fn a_command_really_runs_with_the_given_environment() {
 
 #[test]
 fn limits_compaction_and_self_started_responses_have_the_real_shapes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         act("ack"),
@@ -292,7 +293,7 @@ fn limits_compaction_and_self_started_responses_have_the_real_shapes() {
 
 #[test]
 fn an_interrupt_cancels_and_skips_to_the_next_input() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         act("ack"),
@@ -325,7 +326,7 @@ fn an_interrupt_cancels_and_skips_to_the_next_input() {
 
 #[test]
 fn a_silent_exit_outputs_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         json!({"do":"await_input","silent":true}),
         json!({"do":"exit","code":7}),
@@ -339,7 +340,7 @@ fn a_silent_exit_outputs_nothing() {
 
 #[test]
 fn instructions_change_at_compaction_not_at_resume() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let turn = [act("await_input"), act("ack"), act("complete")];
     let mut script = turn.to_vec();
     script.extend([json!({"do":"launch","n":2})]);
@@ -376,7 +377,7 @@ fn instructions_change_at_compaction_not_at_resume() {
 
 #[test]
 fn an_unknown_session_is_not_resumed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let fake = Fake::start(CLAUDE, dir.path(), &[], &["--resume", "missing"]);
     let (lines, code, _) = fake.finish();
     assert_eq!((lines, code), (Vec::new(), 1));
@@ -384,7 +385,7 @@ fn an_unknown_session_is_not_resumed() {
 
 #[test]
 fn only_the_chosen_inputs_are_read_even_when_interrupts_are_ignored() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         json!({"do":"options","ignore_interrupt":true}),
         act("await_input"),
@@ -413,7 +414,7 @@ fn only_the_chosen_inputs_are_read_even_when_interrupts_are_ignored() {
 
 #[test]
 fn a_fork_needs_a_point_in_the_history() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         act("ack"),

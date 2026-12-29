@@ -1027,8 +1027,8 @@ fn by_clock(ms: u64) -> i64 {
 }
 
 /// 控えを、ほかの場所へ写す。`all` なら、上限と印も一緒に写す
-pub(super) fn copy_out(place: &Place, info: &BackupInfo, all: bool) -> TempDir {
-    let to = tempfile::tempdir().unwrap();
+pub(super) fn copy_out(place: &Place, info: &BackupInfo, all: bool) -> Folder {
+    let to = Folder::new();
     for file in fs::read_dir(place.root.backup()).unwrap() {
         let path = file.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap();

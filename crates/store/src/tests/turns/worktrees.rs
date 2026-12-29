@@ -36,8 +36,9 @@ fn git(roots: &[&str]) -> GitPlace {
 }
 
 struct Scene {
-    place: Place,
     writer: Writer,
+    // DB を閉じてから一時フォルダを消すため、writer の後に置く。
+    place: Place,
     who: ThreadId,
     from: Ulid,
 }

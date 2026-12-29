@@ -25,6 +25,7 @@ ureq.workspace = true
 
 [dev-dependencies]
 acz-broker.workspace = true
+acz-fake-provider.workspace = true
 acz-workspace-git.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true

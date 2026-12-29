@@ -2,6 +2,7 @@
 
 mod common;
 
+use acz_fake_provider::harness::Folder;
 use common::*;
 use serde_json::{Value, json};
 
@@ -70,7 +71,7 @@ fn script() -> Vec<Value> {
 
 #[test]
 fn an_allowing_hook_runs_every_tool_without_asking_again() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let mut fake = hooked(dir.path(), &script());
     for name in ["Bash", "Bash", "Bash"] {
         let (asked, _) = next(&fake);
@@ -96,7 +97,7 @@ fn an_allowing_hook_runs_every_tool_without_asking_again() {
 
 #[test]
 fn a_denying_hook_stops_the_tool_and_chooses_the_deny_branch() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let mut fake = hooked(dir.path(), &script());
     for _ in 0..3 {
         let (asked, _) = next(&fake);
@@ -121,7 +122,7 @@ fn without_a_decision_only_an_ask_goes_on_to_the_permission() {
         json!({ "hookSpecificOutput": { "permissionDecision": "ask" } }),
         json!({}),
     ] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Folder::new();
         let mut fake = hooked(dir.path(), &script());
         for _ in 0..3 {
             let (asked, _) = next(&fake);
@@ -141,7 +142,7 @@ fn without_a_decision_only_an_ask_goes_on_to_the_permission() {
 
 #[test]
 fn the_cli_can_still_ask_after_the_hook_allows() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         act("ack"),
@@ -168,7 +169,7 @@ fn an_interrupt_or_the_end_while_a_hook_waits_runs_nothing() {
         act("ack"),
         act("complete"),
     ];
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let mut fake = hooked(dir.path(), &script);
     let (asked, _) = next(&fake);
     fake.send(
@@ -183,7 +184,7 @@ fn an_interrupt_or_the_end_while_a_hook_waits_runs_nothing() {
     fake.finish();
     assert!(of_kind(&records(dir.path(), 1), "command").is_empty());
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let fake = hooked(dir.path(), &script);
     next(&fake);
     let (_, code, _) = fake.finish();
@@ -193,7 +194,7 @@ fn an_interrupt_or_the_end_while_a_hook_waits_runs_nothing() {
 
 #[test]
 fn a_registration_the_fake_cannot_follow_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let mut fake = Fake::start(CLAUDE, dir.path(), &[act("await_input")], &[]);
     for hooks in [
         json!({ "PostToolUse": [] }),
@@ -209,7 +210,7 @@ fn a_registration_the_fake_cannot_follow_is_refused() {
 #[test]
 fn a_run_right_after_an_ask_is_the_same_command_on_codex() {
     for (decision, status) in [("accept", "completed"), ("decline", "declined")] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Folder::new();
         let script = [
             act("await_input"),
             json!({"do":"ask","command":"acz usage"}),

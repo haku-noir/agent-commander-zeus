@@ -8,9 +8,9 @@ use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::str::FromStr;
 
+use acz_fake_provider::harness::Folder;
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
 use crate::db::{FORMS, bring_up, check_sqlite};
 use crate::id::{Ids, rfc3339};
@@ -63,14 +63,15 @@ fn fixed() -> Fixed {
 }
 
 struct Place {
-    _dir: TempDir,
     root: DataRoot,
+    /// 開いたまま残した接続があれば、消せずに試験が落ちる
+    _dir: Folder,
 }
 
 fn empty() -> Place {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let root = DataRoot::new(dir.path().join("cosmos")).unwrap();
-    Place { _dir: dir, root }
+    Place { root, _dir: dir }
 }
 
 /// 作り終えたデータ。変更の代わりに書く表 `sample` を足してある

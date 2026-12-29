@@ -46,8 +46,8 @@ fn left(place: &Place) -> Vec<String> {
 }
 
 /// 控えを広げたDB
-fn opened(place: &Place, info: &BackupInfo) -> (TempDir, Connection) {
-    let dir = tempfile::tempdir().unwrap();
+fn opened(place: &Place, info: &BackupInfo) -> (Folder, Connection) {
+    let dir = Folder::new();
     let packed = fs::File::open(path(place, &info.id, "sqlite3.gz")).unwrap();
     let mut plain = fs::File::create(dir.path().join("x")).unwrap();
     std::io::copy(&mut flate2::read::GzDecoder::new(packed), &mut plain).unwrap();
@@ -324,7 +324,7 @@ fn marks_older_than_every_backup_are_forgotten() {
     let mut writer = open_on(&place, 0);
     let old = take(&mut writer);
     // 古い方は、ほかの場所にも写しておく
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = Folder::new();
     for kind in ["json", "sqlite3.gz"] {
         let from = path(&place, &old.id, kind);
         fs::copy(&from, elsewhere.path().join(from.file_name().unwrap())).unwrap();

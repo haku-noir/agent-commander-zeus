@@ -1,11 +1,12 @@
 //! `acz version` が、製品間の約束の形と例に合うこと。サーバーもデータもない所で動かす。
 
+use acz_fake_provider::harness::Folder;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
 fn acz(args: &[&str]) -> Output {
-    let nowhere = tempfile::tempdir().unwrap();
+    let nowhere = Folder::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_acz"));
     command.args(args).current_dir(nowhere.path());
     // 読めば断られる値。版を答えるのに、データも設定も接続先も読まない

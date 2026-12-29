@@ -7,10 +7,10 @@ use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 
+use acz_fake_provider::harness::Folder;
 use acz_store::{DataRoot, SystemSource, Writer};
 use rusqlite::{Connection, params};
 use serde_json::Value;
-use tempfile::TempDir;
 
 pub const DIR: &str = "01QAP30VM0SK2MJHHSDZYQQ1XE";
 pub const LEAD: &str = "01QAP30VM0P3WHJWZ8S2GTZJ0Y";
@@ -50,10 +50,11 @@ pub fn id(number: u32) -> String {
 }
 
 pub struct World {
-    dir: TempDir,
     pub root: DataRoot,
     conn: Connection,
     ids: Cell<u32>,
+    /// 中を開いているもの（`conn`）より後に捨てる
+    dir: Folder,
 }
 
 impl World {
@@ -118,7 +119,7 @@ impl World {
             world.conn.query_row(merge, [], |_| Ok(())).unwrap();
             fs::read(world.root.sky().join("acz.sqlite3")).unwrap()
         });
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Folder::new();
         let root = DataRoot::new(dir.path().join("cosmos")).unwrap();
         fs::create_dir_all(root.sky()).unwrap();
         fs::write(root.sky().join("acz.sqlite3"), bytes).unwrap();
@@ -126,7 +127,7 @@ impl World {
         Self::over(dir, root, 1000)
     }
 
-    fn over(dir: TempDir, root: DataRoot, first: u32) -> Self {
+    fn over(dir: Folder, root: DataRoot, first: u32) -> Self {
         let conn = Connection::open(root.sky().join("acz.sqlite3")).unwrap();
         // 一つずつディスクに届けると、作るのに何秒もかかる
         let quick = "PRAGMA foreign_keys = ON; PRAGMA synchronous = OFF";
@@ -141,7 +142,7 @@ impl World {
     }
 
     fn fill(name: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Folder::new();
         let root = DataRoot::new(dir.path().join("cosmos")).unwrap();
         drop(Writer::create(&root, SystemSource).unwrap());
         let world = Self::over(dir, root, 0);

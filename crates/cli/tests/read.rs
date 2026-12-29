@@ -49,7 +49,9 @@ fn thread(id: &str, turn: &str) -> String {
 #[test]
 fn every_example_of_the_contract_is_answered_as_written() {
     // 読む口の例だけ。ほかの操作は、それぞれの試験で確かめる
-    let examples = world::examples(|op| ["resolve", "thread read", "changes"].contains(&op));
+    let mut examples = world::examples(|op| ["resolve", "thread read", "changes"].contains(&op));
+    // 控えから戻す例は、戻すところから流すので、tests/backup.rs で比べる
+    examples.retain(|one| one["name"] != "changes.after-restore");
     assert_eq!(examples.len(), 31);
     let check = |example: &Value| {
         let name = example["name"].as_str().unwrap();

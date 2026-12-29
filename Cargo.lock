@@ -22,6 +22,7 @@ name = "acz-cli"
 version = "0.1.0"
 dependencies = [
  "acz-broker",
+ "acz-fake-provider",
  "acz-os-platform",
  "acz-rules",
  "acz-store",
@@ -174,6 +175,7 @@ dependencies = [
 name = "acz-store"
 version = "0.1.0"
 dependencies = [
+ "acz-fake-provider",
  "acz-os-platform",
  "acz-rules",
  "flate2",

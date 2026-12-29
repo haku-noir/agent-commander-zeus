@@ -2,6 +2,7 @@
 
 mod common;
 
+use acz_fake_provider::harness::Folder;
 use common::*;
 use serde_json::{Value, json};
 
@@ -55,7 +56,7 @@ fn tags(lines: &[Value]) -> Vec<String> {
 
 #[test]
 fn a_tool_with_permission_and_a_second_prompt_follow_the_real_order() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         json!({"do":"ask","command":"echo real"}),
@@ -90,7 +91,7 @@ fn a_tool_with_permission_and_a_second_prompt_follow_the_real_order() {
 
 #[test]
 fn a_resume_replays_the_past_before_replying_and_takes_new_instructions() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let turn = [
         act("await_input"),
         json!({"do":"say","text":"答え"}),
@@ -130,7 +131,7 @@ fn a_resume_replays_the_past_before_replying_and_takes_new_instructions() {
 
 #[test]
 fn cancel_limit_and_wrong_id() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         json!({"do":"wait","file":"never"}),

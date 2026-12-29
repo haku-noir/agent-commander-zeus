@@ -2,6 +2,7 @@
 
 mod common;
 
+use acz_fake_provider::harness::Folder;
 use common::*;
 use serde_json::{Value, json};
 
@@ -72,7 +73,7 @@ fn completed(line: &Value) -> bool {
 
 #[test]
 fn one_turn_follows_the_real_timeline() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         act("ack"),
@@ -99,7 +100,7 @@ fn one_turn_follows_the_real_timeline() {
 
 #[test]
 fn steering_is_accepted_or_refused_like_the_real_one() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         act("ack"),
@@ -151,7 +152,7 @@ fn steering_is_accepted_or_refused_like_the_real_one() {
 
 #[test]
 fn approvals_late_output_and_wrong_ids() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         json!({"do":"ask","path":"a.txt"}),
@@ -184,7 +185,7 @@ fn approvals_late_output_and_wrong_ids() {
 
 #[test]
 fn limits_and_safety_stops_end_the_turn_with_their_reasons() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         json!({"do":"limit","resets_at":2000}),
@@ -227,7 +228,7 @@ fn limits_and_safety_stops_end_the_turn_with_their_reasons() {
 
 #[test]
 fn a_fork_keeps_the_turns_up_to_the_point() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let turn = [act("await_input"), act("ack"), act("complete")];
     let script = [turn.clone(), turn].concat();
     let (mut fake, _) = thread(dir.path(), &script);
@@ -252,7 +253,7 @@ fn a_fork_keeps_the_turns_up_to_the_point() {
 
 #[test]
 fn a_steer_can_go_unanswered() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let script = [
         act("await_input"),
         act("ack"),

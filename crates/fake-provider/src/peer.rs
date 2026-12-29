@@ -130,7 +130,13 @@ pub fn run(name: &str) {
         })
         .collect();
     let folder = config.join(format!("fake-{name}.calls"));
-    std::fs::create_dir_all(&folder).unwrap();
+    // 試験が片付けた設定フォルダを、遅れて起動した子が作り直さないようにする。
+    if let Err(error) = std::fs::create_dir(&folder)
+        && !folder.is_dir()
+    {
+        eprintln!("呼び出しの記録を置けません: {error}");
+        std::process::exit(1);
+    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let call = json!({ "operation": operation, "argv": argv, "input": input, "env": env });
     // 読む側が、書きかけを読まないように
