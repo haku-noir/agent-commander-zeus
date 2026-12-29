@@ -337,6 +337,8 @@ impl House {
             .env("ACZ_CONFIG", self.at("conf"))
             .env_remove("ACZ_DATA")
             .env("SOME_SECRET_TOKEN", "a-value-the-agent-must-not-see")
+            // 混んだPCでも、利用上限の自動の切替が、時間切れで見送られないように
+            .env("ACZ_TEST_UNASKED_SECONDS", "120")
             .stdin(Stdio::null())
             .stdout(file.try_clone().unwrap())
             .stderr(file);
