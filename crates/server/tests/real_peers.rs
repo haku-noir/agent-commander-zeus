@@ -1061,9 +1061,16 @@ fn what_was_recorded_in_my_name_is_read_from_the_real_products() {
     assert_eq!(accepted["title"], "受け入れる作業（1回目）", "{accepted}");
     assert_eq!(of("task correct", &taken)["withdrawn"], true);
     assert_eq!(of("task return", &back)["reason"], "確かめていない");
-    // 取り消した権利は、WMHの一覧にも履歴にも中身がないので、読めないとする
+    // 0.9-r16 の WMH は history の権利に grant を返すので、取り消した権利も中身を読める
     for judgment in ["grant give", "grant revoke"] {
-        assert_eq!(of(judgment, &back)["kind"], "unread", "{judgment}");
+        let shown = of(judgment, &back);
+        assert_eq!(shown["kind"], "grant", "{judgment}: {shown}");
+        assert!(
+            shown["grants"]
+                .as_array()
+                .is_some_and(|grants| !grants.is_empty()),
+            "{judgment}: {shown}"
+        );
     }
     assert_eq!(of("proposal accept", &proposal)["result"], "accepted");
 }
