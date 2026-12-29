@@ -1417,14 +1417,18 @@ fn acz_24_after_a_restore_everything_is_reopened() {
             .resolve(&own, &reading)
             .map(|_| ())
     };
-    assert_eq!(world.unread(), 2);
-    for reader in [acz_rules::Reader::Index, acz_rules::Reader::AnyAi] {
-        assert_eq!(read(reader).unwrap_err().code(), "unavailable");
-    }
-    assert_eq!(
-        read(acz_rules::Reader::Human).unwrap_err().code(),
-        "unavailable"
-    );
+    let while_unread = |remaining| {
+        assert_eq!(world.unread(), remaining);
+        read(acz_rules::Reader::Human).unwrap();
+        for reader in [
+            acz_rules::Reader::Index,
+            acz_rules::Reader::Ai(acz_rules::Provider("claude".into())),
+            acz_rules::Reader::AnyAi,
+        ] {
+            assert_eq!(read(reader).unwrap_err().code(), "unavailable");
+        }
+    };
+    while_unread(2);
     assert_eq!(world.caught(Product::Wmh), (true, false));
     assert_eq!(world.caught(Product::Wmh), (false, false));
     assert_eq!(world.one(VALUES), "allow deny allow");
@@ -1432,7 +1436,7 @@ fn acz_24_after_a_restore_everything_is_reopened() {
     // 緩んだ答えでは、緩めない
     assert_eq!(world.one(VALUES), "allow deny deny");
     assert_eq!(world.caught(Product::Kbp), (false, false));
-    assert_eq!(world.unread(), 1);
+    while_unread(1);
     assert_eq!(world.caught(Product::Kbp), (false, true));
     assert_eq!(world.unread(), 0);
     read(acz_rules::Reader::Index).unwrap();

@@ -65,6 +65,9 @@ fn acz_24_a_restore_leaves_every_product_unread() {
     let place = talk();
     let mut writer = place.open().unwrap();
     assert!(reading(&place, "wmh").done, "控えから戻したことがない");
+    say(&mut writer, A, "控えの中の発言");
+    let token = answering(&mut writer, A);
+    complete(&mut writer, A, token);
     writer
         .reread_to("wmh", Some("g:3"), true, None, &[])
         .unwrap();
@@ -91,9 +94,16 @@ fn acz_24_a_restore_leaves_every_product_unread() {
     assert_eq!(unread(), ["kbp", "wmh"]);
     let reader = Reader::open(&place.root).unwrap();
     let own = format!("acz:thread/{}", Ulid::from_number(A.0));
+    // 人は復元直後にも会話を開ける。閲覧では製品の未読を解除しない
+    let human = crate::Reading::by(acz_rules::Reader::Human);
+    let resolved = reader.resolve(std::slice::from_ref(&own), &human).unwrap();
+    assert_eq!(resolved.data["items"][0]["status"], "ok");
+    let read = reader.read_thread(&own, None, None, &human).unwrap();
+    assert!(read.data["turns"].to_string().contains("控えの中の発言"));
+    assert_eq!(unread(), ["kbp", "wmh"]);
     for by in [
         acz_rules::Reader::Index,
-        acz_rules::Reader::Human,
+        acz_rules::Reader::Ai(acz_rules::Provider("claude".into())),
         acz_rules::Reader::AnyAi,
     ] {
         let reading = crate::Reading::by(by);

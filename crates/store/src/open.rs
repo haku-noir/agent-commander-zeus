@@ -262,7 +262,7 @@ impl Reader {
                 "参照は、1件から50件までを渡してください",
             ));
         }
-        self.is_settled()?;
+        self.is_settled(reading)?;
         let targets = refs.iter().map(|one| Ok((one, target(one)?)));
         let targets: Vec<_> = targets.collect::<Result<_, OpenError>>()?;
         let shot = self.conn.unchecked_transaction()?;
@@ -328,9 +328,12 @@ struct Item {
 }
 
 impl Reader {
-    /// 控えから戻した後に、値を読み直し終えるまでは、緩い値を返し得る。値を決めずに断る（製品間の約束の4章）
-    fn is_settled(&self) -> Result<(), OpenError> {
-        let unread = self.unread_products().map_err(status::store)?;
+    /// 復元直後の読み直しが終わるまで、以前の値を製品やAIに渡さない。人の閲覧は続ける
+    fn is_settled(&self, reading: &Reading) -> Result<(), OpenError> {
+        let unread = match reading.reader {
+            For::Human => vec![],
+            _ => self.unread_products().map_err(status::store)?,
+        };
         unread.is_empty().then_some(()).ok_or(OpenError::Unread)
     }
 }
