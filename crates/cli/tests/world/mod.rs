@@ -112,7 +112,11 @@ impl World {
             "resolve.erased",
             "thread-read.lost-turn",
         ];
-        let name = if special.contains(&name) { name } else { "" };
+        let name = match name {
+            "resolve.index-source-pending" | "thread-read.ai-source-pending" => "source-pending",
+            name if special.contains(&name) => name,
+            _ => "",
+        };
         let mut made = MADE.lock().unwrap();
         let bytes = made.entry(name.into()).or_insert_with(|| {
             let world = Self::fill(name);
@@ -212,9 +216,30 @@ impl World {
 
     fn second_half(&self, name: &str) {
         let world = self;
-        world.lead(7..=18);
-        // ここから後は、codexに送れない
-        world.given(LEAD, 11, "wmh:report/1", NO_CODEX);
+        if name == "source-pending" {
+            world.lead(7..=10);
+            world.run(&format!(
+                "INSERT INTO turns (thread_id, number, state, model, created_at)
+                     VALUES ('{LEAD}', 11, 'waiting', 'claude-opus-5-6', '{0}');
+                 INSERT INTO turn_inputs (id, thread_id, turn, kind, body, from_thread, message_id, origin_ref, created_at)
+                     VALUES ('{1}', '{LEAD}', 11, 'resume', NULL, NULL, NULL, NULL, '{0}');
+                 INSERT INTO settings (key, value, updated_at)
+                     VALUES ('linked_products', '[\"kbp\"]', '{0}')
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
+                 INSERT INTO unsure_refs (id, product, ref, at, changed)
+                     VALUES ('{2}', 'kbp', 'kbp:knowledge/pending@1', '{0}', 1)",
+                at(9, 57),
+                world.id(),
+                world.id(),
+            ));
+            world.given(LEAD, 11, "wmh:report/1", NO_CODEX);
+            world.given(LEAD, 11, "kbp:knowledge/pending@1", ALLOW);
+            world.lead(12..=18);
+        } else {
+            world.lead(7..=18);
+            // ここから後は、codexに送れない
+            world.given(LEAD, 11, "wmh:report/1", NO_CODEX);
+        }
         world.work();
         world.turn(PLAIN, 1, (10, 0), Some(ALLOW), &["応答"]);
         let automation = "wmh:actor/01QAP3BV6033TKGKARQJRVQ85W";

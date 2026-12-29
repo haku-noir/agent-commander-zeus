@@ -52,7 +52,7 @@ fn every_example_of_the_contract_is_answered_as_written() {
     let mut examples = world::examples(|op| ["resolve", "thread read", "changes"].contains(&op));
     // 控えから戻す例は、戻すところから流すので、tests/backup.rs で比べる
     examples.retain(|one| one["name"] != "changes.after-restore");
-    assert_eq!(examples.len(), 31);
+    assert_eq!(examples.len(), 33);
     let check = |example: &Value| {
         let name = example["name"].as_str().unwrap();
         let world = World::of(name);
