@@ -2,22 +2,26 @@
 //!
 //! - 戻す前に、選んだ製品のすべてで試す。一つでも戻せなければ、どれも戻さない。
 //! - 戻すのは、WMH、KBP、ACZの順。操作IDは3つとも同じ。途中で止まっても、同じ操作IDで続きから戻せる。済んだ製品は、最初の
-//!   結果を返すだけなので、途中の印は要らない。
+//!   結果を返す。次の組を選ぶための履歴は、相手を戻すたびに確定する。
 //! - 相手の返事のうち、返すのは、約束の項目だけ。
 
 use std::time::{Duration, Instant};
 
-use acz_store::{BackupInfo, Restoring, SetMember, Ulid, time_ms};
+use acz_rules::{PeerRestore, earlier_key};
+use acz_store::{
+    BackupInfo, DataRoot, RestoreHold, Restoring, SetMember, StoreError, Ulid, peer_place,
+    peer_restores, time_ms,
+};
 use serde_json::{Value, json};
 
-use super::{Lack, Missing, Reply, refused};
+use super::{Lack, Missing, Reply, Warning, refused};
 use crate::peers::{Call, Failed, Peers, Product, Reply as Said};
 use crate::sets;
 
 /// 試しと、一覧と、確かめを待つ上限。
 const LOOK: Duration = Duration::from_secs(5 * 60);
 /// 断る文に添えるだけの一覧を待つ上限。
-pub(super) const SOON: Duration = Duration::from_secs(10);
+const SOON: Duration = Duration::from_secs(10);
 /// 戻し終えるのを待つ上限。
 const RESTORE: Duration = Duration::from_secs(30 * 60);
 
@@ -54,8 +58,13 @@ fn member(set: &BackupInfo, product: Product) -> Option<&SetMember> {
     all.find(|one| one.product == product.name())
 }
 
-/// 組の分がない製品の、代わりの控え。`None` なら、確かめられない。
-type Nearest<'a> = dyn Fn(Product) -> Option<Option<Theirs>> + 'a;
+pub(super) enum Choice {
+    InSet,
+    Missing(Option<Theirs>),
+    Unknown,
+}
+
+type Nearest<'a> = dyn Fn(Product) -> Choice + 'a;
 
 /// 選べるもののすべてと、組の分がない製品について言うこと。
 fn choices(set: &BackupInfo, placed: bool, nearest: &Nearest<'_>) -> (Chosen, String) {
@@ -65,20 +74,31 @@ fn choices(set: &BackupInfo, placed: bool, nearest: &Nearest<'_>) -> (Chosen, St
         let Some(member) = member(set, product) else {
             continue;
         };
-        if member.backup.is_none() {
-            let name = product.shown();
-            let say = match nearest(product) {
-                Some(None) => {
-                    notes += &format!("。{name}の分は取れておらず、代わりに使える前の控えもない");
-                    continue;
+        let name = product.shown();
+        let why = if member.backup.is_none() {
+            "取れていない"
+        } else {
+            "もうない"
+        };
+        match nearest(product) {
+            Choice::InSet => {}
+            Choice::Missing(None) => {
+                notes += &format!("。{name}の分は{why}。代わりに使える前の控えもない");
+                continue;
+            }
+            Choice::Missing(Some(one)) => {
+                let apart = distance(minutes_apart(set, &one.at).unwrap_or(0));
+                notes += &format!(
+                    "。{name}の分は{why}。選ぶと、その前の控え（{}。{apart}）で戻す",
+                    one.at
+                );
+                if one.changed {
+                    notes += &format!("。{RETURNING}");
                 }
-                Some(Some(one)) => {
-                    let apart = distance(minutes_apart(set, &one.at).unwrap_or(0));
-                    format!("選ぶと、その前の控え（{}。{apart}）で戻す", one.at)
-                }
-                None => "前の控えがあるかは、今は確かめられない".into(),
-            };
-            notes += &format!("。{name}の分は取れていない。{say}");
+            }
+            Choice::Unknown => {
+                notes += &format!("。{name}の分は{why}。前の控えがあるかは、今は確かめられない");
+            }
         }
         whole.theirs.push(product);
     }
@@ -183,22 +203,21 @@ pub(super) fn listed(set: &BackupInfo) -> Vec<Value> {
 pub(super) struct Theirs {
     id: String,
     at: String,
+    changed: bool,
 }
 
-impl Theirs {
-    fn read(value: &Value) -> Option<Self> {
-        let (id, at) = (value["id"].as_str()?, value["at"].as_str()?);
-        id.parse::<Ulid>().ok()?;
-        time_ms(at)?;
-        Some(Self {
-            id: id.into(),
-            at: at.into(),
-        })
-    }
+const RETURNING: &str =
+    "この控えの後に製品を控えから戻している。そのとき捨てた内容が戻ることがある";
+
+fn generation(position: &Value) -> Option<&str> {
+    let (generation, number) = position.as_str()?.split_once(':')?;
+    number.parse::<u64>().ok()?;
+    (!generation.is_empty()).then_some(generation)
 }
 
 /// 相手を、利用者として呼ぶ。
 pub(super) struct Callers<'a> {
+    pub root: &'a DataRoot,
     pub peers: &'a Peers,
     pub by: &'a dyn Fn(Product) -> Option<String>,
 }
@@ -223,19 +242,72 @@ impl Callers<'_> {
         self.peers.call_long(product, call)
     }
 
-    /// 組の時刻か、それより前の、最も近い控え。
-    pub fn nearest(
+    fn history(&self, product: Product, op: Option<Ulid>) -> Result<Vec<PeerRestore>, Failed> {
+        peer_restores(self.root, product.name(), op).map_err(|error| {
+            let why = match error {
+                StoreError::Restoring => "前に戻した結果が分からない。同じ指定と同じ操作IDで続ける",
+                _ => "控えから戻した記録を読めない。記録を確かめる",
+            };
+            Failed::NotCalled(why.into())
+        })
+    }
+
+    /// 一覧の順は製品ごとに違う。同時刻なら戻し先、次に番号の大きい方。
+    fn nearest(
         &self,
         product: Product,
         set: &BackupInfo,
+        history: &[PeerRestore],
         limit: Duration,
     ) -> Result<Option<Theirs>, Failed> {
+        let at = time_ms(&set.at).ok_or_else(|| Failed::NotCalled("組の時刻を読めない".into()))?;
         let said = self.call(product, &["backup", "list"], None, limit)?;
-        let all = said.data["backups"].as_array().cloned().unwrap_or_default();
-        // 並びの順は、製品ごとに違う
-        let all = all.iter().filter_map(Theirs::read);
-        let before = all.filter(|one| time_ms(&one.at) <= time_ms(&set.at));
-        Ok(before.max_by_key(|one| time_ms(&one.at)))
+        let all = said.data["backups"].as_array().into_iter().flatten();
+        let gone = member(set, product).and_then(|one| one.backup.as_ref());
+        let keyed = all.filter_map(|value| {
+            if gone.is_some_and(|kept| value["id"] == kept.id) {
+                return None;
+            }
+            let id = value["id"].as_str()?.parse::<Ulid>().ok()?.number();
+            let when = time_ms(value["at"].as_str()?)?;
+            let place = value["place"].as_str().map(peer_place);
+            let order = earlier_key(history, at, id, when, place)?;
+            Some(((order, id), value))
+        });
+        let best = keyed.max_by_key(|(order, _)| *order);
+        let Some((_, value)) = best else {
+            return Ok(None);
+        };
+        // --after を渡さない changes は今の位置だけ。世代が不明でも、戻すことはできる。
+        let changed = generation(&value["position"]).is_some_and(|old| {
+            self.call(product, &["changes"], None, SOON)
+                .is_ok_and(|now| {
+                    generation(&now.data["position"]).is_some_and(|current| current != old)
+                })
+        });
+        Ok(Some(Theirs {
+            id: value["id"].as_str().expect("番号を確認済み").into(),
+            at: value["at"].as_str().expect("時刻を確認済み").into(),
+            changed,
+        }))
+    }
+
+    /// 選び方を示すときも、組の分が既になければ代わりを探す。
+    pub fn alternative(&self, product: Product, set: &BackupInfo) -> Choice {
+        let own = member(set, product).and_then(|one| one.backup.as_ref());
+        if let Some(kept) = own {
+            let checked = self.call(product, &["backup", "verify", &kept.id], None, SOON);
+            if !matches!(checked, Err(ref failed) if is_refused(failed, &["not_found"])) {
+                return Choice::InSet;
+            }
+        }
+        match self
+            .history(product, None)
+            .and_then(|history| self.nearest(product, set, &history, SOON))
+        {
+            Ok(one) => Choice::Missing(one),
+            Err(_) => Choice::Unknown,
+        }
     }
 
     /// 組の中の、WMHとKBPの控えを確かめる。確かめられなければ `null`。
@@ -254,7 +326,7 @@ impl Callers<'_> {
         let gone = match &one.backup {
             None => {
                 let why = sets::why(one.missing.as_deref().unwrap_or_default());
-                Some(format!("取れていない（{why}）"))
+                format!("取れていない（{why}）")
             }
             Some(kept) => match self.call(product, &["backup", "verify", &kept.id], None, LOOK) {
                 Ok(said) => {
@@ -266,17 +338,30 @@ impl Callers<'_> {
                     );
                 }
                 Err(Failed::Refused { code, .. }) if code == "not_found" => {
-                    Some("控えが、もうない".into())
+                    "控えが、もうない".into()
                 }
                 Err(failed) => return shown_check(product, unknown(&failed), None),
             },
         };
         // 一覧を読めなくても、取れていないか、もうないことは分かっている
-        let nearest = self.nearest(product, set, LOOK).unwrap_or_default();
+        let nearest = self
+            .history(product, None)
+            .and_then(|history| self.nearest(product, set, &history, LOOK));
+        let mut problems = vec![gone];
+        let nearest = match nearest {
+            Ok(one) => one,
+            Err(failed) => {
+                problems.push(format!("前の控えを確かめられない（{}）", failed.why()));
+                None
+            }
+        };
+        if nearest.as_ref().is_some_and(|one| one.changed) {
+            problems.push(RETURNING.into());
+        }
         let nearest = nearest.map(|one| {
             json!({ "id": one.id, "at": one.at, "minutes_apart": minutes_apart(set, &one.at) })
         });
-        shown_check(product, (false.into(), json!([gone])), nearest)
+        shown_check(product, (false.into(), json!(problems)), nearest)
     }
 }
 
@@ -351,10 +436,12 @@ impl Callers<'_> {
         op: Ulid,
     ) -> Result<Part, Stop> {
         let stop = |failed: Failed| Stop::of(product, &failed);
+        let history = self.history(product, Some(op)).map_err(stop)?;
         let own = member(set, product).and_then(|one| one.backup.as_ref());
         let own = own.map(|kept| Theirs {
             id: kept.id.clone(),
             at: kept.at.clone(),
+            changed: false,
         });
         let tried = own.map(|own| (self.try_one(product, &own, op), own));
         let (backup, in_set, (complete, data)) = match tried {
@@ -363,7 +450,7 @@ impl Callers<'_> {
                 return Err(stop(failed));
             }
             _ => {
-                let nearest = self.nearest(product, set, LOOK).map_err(stop)?;
+                let nearest = self.nearest(product, set, &history, LOOK).map_err(stop)?;
                 let nearest = nearest.ok_or_else(|| Stop {
                     code: "not_found".into(),
                     message: format!("{}に、使える控えがない", product.shown()),
@@ -412,7 +499,18 @@ impl Callers<'_> {
     }
 
     /// 戻す。同じ操作IDで済んでいれば、最初の結果が返る。
-    pub fn restore(&self, part: &mut Part, op: Ulid) -> Result<(), Stop> {
+    pub fn restore(&self, hold: &RestoreHold, part: &mut Part, op: Ulid) -> Result<(), Stop> {
+        let product = part.product.name();
+        let save_error = |error: StoreError| Stop {
+            code: error.code().into(),
+            message: format!(
+                "{}を戻す記録を保存できない。{}",
+                part.product.shown(),
+                super::stored(&error)
+            ),
+        };
+        hold.begin_peer(product, op, &part.backup.id, &part.backup.at)
+            .map_err(save_error)?;
         let words = ["backup", "restore"];
         let ask = |accept| {
             let input = wish(&part.backup, accept);
@@ -421,13 +519,25 @@ impl Callers<'_> {
         let said = match ask(!part.complete) {
             // 前に、承知の有無を変えて済ませてある。まだなら、こうは断られないので、新しく戻すことはない
             Err(failed) if is_refused(&failed, &["op_mismatch"]) => {
-                ask(part.complete).map_err(|_| failed)
+                ask(part.complete).map_err(|second| match second {
+                    Failed::Unknown(_) | Failed::OtherVersion(_) => second,
+                    _ => failed,
+                })
             }
             said => said,
         };
-        part.data = said.map_err(|failed| Stop::of(part.product, &failed))?.data;
+        part.data = match said {
+            Ok(said) => said.data,
+            Err(failed) => {
+                if !part.before && !matches!(failed, Failed::Unknown(_) | Failed::OtherVersion(_)) {
+                    hold.finish_peer(product, op, Err(())).map_err(save_error)?;
+                }
+                return Err(Stop::of(part.product, &failed));
+            }
+        };
         part.done = true;
-        Ok(())
+        hold.finish_peer(product, op, Ok(part.data["previous_place"].as_str()))
+            .map_err(save_error)
     }
 }
 
@@ -450,6 +560,9 @@ impl Part {
         let mut all = vec![];
         if !self.in_set {
             all.push("組の分がなく、それより前の控えを使う");
+            if self.backup.changed {
+                all.push(RETURNING);
+            }
         }
         if !self.complete {
             all.push("控えの後に厳しくしたものと消したものが、すべては分からない");
@@ -457,7 +570,21 @@ impl Part {
         if self.relink {
             all.push("戻すと、今の担当がWMHからいなくなり、つなぎ直しが要る");
         }
-        (!all.is_empty()).then(|| format!("{}：{}", self.product.shown(), all.join("。")))
+        (!all.is_empty()).then(|| {
+            let mut reason = format!("{}：{}", self.product.shown(), all.join("。"));
+            if !self.in_set {
+                reason += &format!("（控え {}、{}）", self.backup.id, self.backup.at);
+            }
+            reason
+        })
+    }
+
+    pub fn generation_warning(&self) -> Option<Warning> {
+        (!self.before && self.backup.changed).then(|| Warning {
+            code: "restore_generation".into(),
+            message: format!("{}：{RETURNING}", self.product.shown()),
+            reference: None,
+        })
     }
 
     pub fn shown(&self, set: &BackupInfo) -> Value {
@@ -495,6 +622,7 @@ pub(super) fn stopped(stop: Stop, parts: &[Part], chosen: &Chosen, wish: &Restor
     let done = names(true);
     let done = match done.is_empty() {
         true => "まだ、どれも戻し終えていない".to_owned(),
+        false if names(false).is_empty() => format!("{done}は戻し終えた"),
         false => format!("{done}は戻し終えた。{}は、まだ", names(false)),
     };
     Reply::Refused {

@@ -652,6 +652,7 @@ fn with_theirs(places: &Places, id: &str, mut reply: Reply) -> Reply {
     {
         let by = |product: Product| acting(root, product);
         let callers = Callers {
+            root,
             peers: &peers,
             by: &by,
         };
@@ -710,12 +711,15 @@ fn restore(
     let by = |product: Product| acting(root, product).or_else(|| wish.by.map(str::to_owned));
     // 断る文に、取れていない製品の、代わりの控えを書くため
     let nearest = |product: Product| {
-        let peers = Peers::alone(&places.config.at, root, &[product])?;
+        let Some(peers) = Peers::alone(&places.config.at, root, &[product]) else {
+            return together::Choice::Unknown;
+        };
         let callers = Callers {
+            root,
             peers: &peers,
             by: &by,
         };
-        callers.nearest(product, &set, together::SOON).ok()
+        callers.alternative(product, &set)
     };
     let nothing = match resent {
         true => "この回では、何も戻していない",
@@ -730,7 +734,11 @@ fn restore(
         Err(error) => return Ok(unable(error)),
     };
     let peers = Peers::alone(&places.config.at, root, &chosen.theirs);
-    let callers = peers.as_ref().map(|peers| Callers { peers, by: &by });
+    let callers = peers.as_ref().map(|peers| Callers {
+        root,
+        peers,
+        by: &by,
+    });
     let restoring = Work {
         hold: &hold,
         callers: callers.as_ref(),
@@ -944,7 +952,10 @@ impl Work<'_> {
             return Ok(self.reply(own.as_ref(), &parts, true));
         }
         if asks && !again {
-            if let Reply::Done { data, .. } = self.reply(own.as_ref(), &parts, true) {
+            if let Reply::Done { data, warnings } = self.reply(own.as_ref(), &parts, true) {
+                for warning in warnings {
+                    eprintln!("{}", warning.message);
+                }
                 eprintln!("{}", about_restore(&data, true));
             }
             eprint!("戻すなら yes と入れる: ");
@@ -958,7 +969,7 @@ impl Work<'_> {
         }
         for at in 0..parts.len() {
             let callers = self.callers.expect("試したので、呼べる");
-            if let Err(stop) = callers.restore(&mut parts[at], self.wish.op) {
+            if let Err(stop) = callers.restore(self.hold, &mut parts[at], self.wish.op) {
                 return Err(together::stopped(stop, &parts, self.chosen, self.wish));
             }
         }
@@ -1023,9 +1034,12 @@ impl Work<'_> {
             "lost_results": null, "changed": null, "repositories": null, "unsure": null,
         });
         let mut reply = own.map_or_else(|| told(nothing), |own| answer(own, dry));
-        if let Reply::Done { data, .. } = &mut reply
+        if let Reply::Done { data, warnings } = &mut reply
             && !parts.is_empty()
         {
+            if dry {
+                warnings.extend(parts.iter().filter_map(Part::generation_warning));
+            }
             let all = parts.iter().map(|part| part.shown(self.set));
             data["products"] = all.collect::<Vec<_>>().into();
         }

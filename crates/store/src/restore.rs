@@ -12,6 +12,9 @@
 //!    壊れたファイルを `broken-<番号>/` へ移し、写しを置く。移した後に落ちると、開く口は `Damaged` で
 //!    断るので、もう一度戻す。番号は、5で書いた上限の次から続く。
 
+mod peer_history;
+pub use peer_history::{peer_place, peer_restores};
+
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::PathBuf;

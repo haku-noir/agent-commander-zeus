@@ -704,3 +704,148 @@ fn a_set_is_checked_in_every_product() {
     );
     assert!(set[0]["minutes_apart"].is_i64() && set[0]["id"].is_string());
 }
+
+const BASE_AT: &str = "2020-01-01T00:00:00.000Z";
+const DURING: &str = "2020-01-02T00:00:00.000Z";
+const WARNING: &str = "そのとき捨てた内容が戻ることがある";
+
+fn missing(house: &House) -> String {
+    set(house, &fine(), &json!({"backup create": refuse("busy")}));
+    let made = ask(house, &["backup", "create", "--as", USER]);
+    made["data"]["backup"]["id"].as_str().unwrap().into()
+}
+
+fn listed_before(extra: Value, changes: Value) -> Value {
+    let mut all = vec![json!({"id": OLDER, "at": BASE_AT, "position": format!("{OLDER}:1")})];
+    all.extend(extra.as_array().unwrap().iter().cloned());
+    but(json!({"backup list":data(json!({"backups":all})), "changes":changes}))
+}
+
+/// ACZ-43/44、R17B。意図して古い組へ戻す場合と、戻した後で欠けた場合。
+#[test]
+fn r17b_earlier_across_a_restore() {
+    let made = data(json!({"backup":{"id":OLDER,"at":BASE_AT,"position":format!("{OLDER}:1")}}));
+    let (house, first) = with_set(&fine(), &but(json!({"backup create":made})));
+    let middle = missing(&house);
+    let op = new_operation();
+    let go = ["--only", "kbp", "--op", &op];
+    set(&house, &fine(), &fine());
+    let ok = restore(&house, &first, &go);
+    assert_eq!(ok["ok"], true, "{ok}");
+    let after = missing(&house);
+    let during = json!({"id": OLD, "at": DURING});
+    let check =
+        |id: &str| ask(&house, &["backup", "verify", id])["data"]["products"][1]["nearest"].clone();
+    let script = |all| listed_before(all, refuse("busy"));
+    set(&house, &fine(), &script(json!([during])));
+    assert_eq!(check(&middle)["id"], OLD);
+    assert_eq!(check(&after)["id"], OLDER);
+    let history = house.root.sky().join("backup/peer-kbp.json");
+    let saved = std::fs::read(&history).unwrap();
+    assert!(!String::from_utf8_lossy(&saved).contains("架空"));
+    assert_eq!(restore(&house, &first, &go)["ok"], true);
+    assert_eq!(std::fs::read(&history).unwrap(), saved);
+    let before = generation(&house);
+    assert_eq!(restore(&house, &first, &["--only", "acz"])["ok"], true);
+    assert_ne!(generation(&house), before);
+    assert_eq!(std::fs::read(&history).unwrap(), saved);
+    let list = ask(&house, &["backup", "list"]);
+    let find = |id: &str| {
+        list["data"]["backups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(find(&first)["products"][1]["id"], OLDER);
+    assert_eq!(find(&after)["products"][1]["missing"], "busy");
+    // 直前の写しの時刻が丸められ、組と同じミリ秒に見えても、場所で見分ける。
+    let copy = json!({"id":first,"at":find(&after)["at"],"place":"backups/架空"});
+    set(&house, &fine(), &script(json!([copy])));
+    assert_eq!(check(&after)["id"], OLDER);
+    let newer = json!({"id":after,"at":find(&after)["at"],"place":"backups/after"});
+    set(&house, &fine(), &script(json!([newer, copy, during])));
+    assert_eq!(check(&after)["id"], after);
+    set(&house, &fine(), &script(json!([copy, during])));
+    // 組の分が後で見つからなくなった場合も、同じ前の控えを示す。
+    let whole = ask(&house, &["backup", "create", "--as", USER]);
+    let gone = whole["data"]["backup"]["id"].as_str().unwrap();
+    let mut absent = script(json!([copy, during]));
+    absent[format!("backup verify {gone}")] = refuse("not_found");
+    let mut tries = vec![refuse("not_found"); sent(&house, "kbp", "backup restore").len() + 1];
+    tries.push(back(Value::Null));
+    absent["backup restore --dry-run"] = json!(tries);
+    set(&house, &fine(), &absent);
+    assert_eq!(check(gone)["id"], OLDER);
+    assert!(refused(&restore(&house, gone, &[]), "invalid_input").contains(BASE_AT));
+    let tried = restore(&house, gone, &["--only", "kbp", "--dry-run"]);
+    assert_eq!(
+        tried["data"]["products"][0]["backup"]["id"], OLDER,
+        "{tried}"
+    );
+    set(&house, &fine(), &script(json!([copy, during])));
+    let note = refused(&restore(&house, &after, &[]), "invalid_input");
+    assert!(note.contains(BASE_AT), "{note}");
+    let blocked = refused(&restore(&house, &after, &["--only", "kbp"]), "blocked");
+    assert!(
+        blocked.contains(OLDER) && blocked.contains(BASE_AT),
+        "{blocked}"
+    );
+    for flag in ["--dry-run", "--accept-loss"] {
+        let result = restore(&house, &after, &["--only", "kbp", flag]);
+        assert_eq!(
+            result["data"]["products"][0]["backup"]["id"], OLDER,
+            "{result}"
+        );
+    }
+    assert_eq!(
+        asked(&house, "kbp", false).last().unwrap().1["backup"],
+        OLDER
+    );
+    std::fs::write(&history, "壊れた").unwrap();
+    assert!(check(&after).is_null());
+    let count = done(&house, "kbp");
+    refused(
+        &restore(&house, &after, &["--only", "kbp", "--accept-loss"]),
+        "unavailable",
+    );
+    assert_eq!(done(&house, "kbp"), count);
+}
+
+/// ACZ-44、R17B。相手だけを戻した場合。位置の番号だけの違いや取得失敗では警告しない。
+#[test]
+fn r17b_generation_warning() {
+    let (house, id) = with_set(&fine(), &json!({"backup create":refuse("busy")}));
+    let only = ["--only", "kbp"];
+    for (changes, warn) in [
+        (data(json!({"position":format!("{OLDER}:98")})), false),
+        (refuse("busy"), false),
+        (data(json!({"position":format!("{OLD}:1")})), true),
+    ] {
+        set(&house, &fine(), &listed_before(json!([]), changes));
+        let dry = restore(&house, &id, &["--only", "kbp", "--dry-run"]);
+        assert_eq!(dry["data"]["products"][0]["accept_loss"], true, "{dry}");
+        assert_eq!(dry["warnings"].to_string().contains(WARNING), warn, "{dry}");
+        let choice = refused(&restore(&house, &id, &[]), "invalid_input");
+        assert_eq!(choice.contains(WARNING), warn, "{choice}");
+        let note = refused(&restore(&house, &id, &only), "blocked");
+        assert_eq!(note.contains(WARNING), warn, "{note}");
+        let (_, out, err) = house.acz(
+            &[
+                "backup",
+                "restore",
+                &id,
+                "--as",
+                USER,
+                "--only",
+                "kbp",
+                "--dry-run",
+            ],
+            &PERSON,
+        );
+        assert_eq!(format!("{out}{err}").contains(WARNING), warn, "{out}{err}");
+    }
+    assert_eq!(done(&house, "kbp"), 0);
+}
