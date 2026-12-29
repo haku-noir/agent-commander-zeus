@@ -208,7 +208,14 @@ fn every_example_of_the_contract_is_answered_as_written() {
             );
         }
     };
-    let examples = world::examples(|op| op == "redact");
+    let mut examples = world::examples(|op| op == "redact");
+    // 3製品から消す例は、WMHとKBPをつなぐ必要があるので、serverの試験（desk_everywhere）で確かめる
+    examples.retain(|one| {
+        !one["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("redact.everywhere-")
+    });
     assert_eq!(examples.len(), 6);
     std::thread::scope(|scope| {
         for example in &examples {
