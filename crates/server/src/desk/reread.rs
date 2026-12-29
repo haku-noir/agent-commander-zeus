@@ -126,20 +126,16 @@ impl Reopener {
         reader: &Reader,
         who: ThreadId,
         product: Product,
-        refs: &[String],
+        changed: bool,
     ) -> Result<(), TurnError> {
         let name = product.name();
-        let once = format!(
-            "restored_unsure:{}:{name}:{}",
-            reader.generation()?,
-            thread(who)
-        );
-        let first = &refs[..refs.len().min(SHOWN)];
-        let mut told = notice(
-            "restored_unsure",
-            json!({ "product": name, "count": refs.len(), "refs": first }),
-            once,
-        );
+        let kind = if changed {
+            "visibility_pending"
+        } else {
+            "restored_unsure"
+        };
+        let once = format!("{kind}:{}:{name}:{}", reader.generation()?, thread(who));
+        let mut told = notice(kind, json!({ "product": name }), once);
         told.thread = Some(who);
         self.tell(&told);
         Ok(())
@@ -231,6 +227,7 @@ impl Reopener {
             }),
         };
         let by = reader.acting_automation(name)?;
+        let save_error = std::cell::Cell::new(None);
         let call = |words: &[&str]| {
             let call = Call {
                 words,
@@ -240,7 +237,17 @@ impl Reopener {
                 input: None,
                 until,
             };
-            peers.call(product, call)
+            let reply = peers.call(product, call)?;
+            if words.contains(&"--after")
+                && let Some(items) = reply.data["items"].as_array()
+            {
+                self.receive_page(reader, product, items, by.as_deref())
+                    .map_err(|error| {
+                        save_error.set(Some(error));
+                        Failed::Unknown("変化を保存できません".into())
+                    })?;
+            }
+            Ok(reply)
         };
         let mark = peers.mark(product);
         let mut heard = match self.can_hear(product, &mark) {
@@ -252,8 +259,14 @@ impl Reopener {
         if restored {
             self.restored[product as usize].store(true, Ordering::Relaxed);
             self.unerased[product as usize].store(true, Ordering::Relaxed);
+            self.keep(|writer| writer.checking_copies(name, true))?;
             heard = from_start(product, &call);
         }
+        // 通信の遅れと区別する。通知を保存できなければ古い値で準備を進めない
+        if let Some(error) = save_error.take() {
+            return Err(error);
+        }
+        let mut missing = false;
         let (items, position) = match heard {
             Ok((items, position)) => (items, Some(position).filter(|at| !at.is_empty())),
             // 扱えない版なら、実行ファイルが入れ替わるまで呼ばない
@@ -261,10 +274,22 @@ impl Reopener {
                 self.cannot_hear(product, mark);
                 (vec![], None)
             }
+            // changes 自体が読めなくても、前から待っている参照は resolve で確かめられる
+            Err(_) if state.done && !restored && !reader.unsure_refs(name)?.is_empty() => {
+                missing = true;
+                (vec![], None)
+            }
             Err(_) => return Ok(late(false, None)),
         };
-        self.follow_erased(reader, &items, by.as_deref())?;
-        self.unerased[product as usize].store(false, Ordering::Relaxed);
+        if !missing {
+            let _copies = self.copies[product as usize]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if reader.erasing_products()?.iter().any(|one| one == name) {
+                self.keep(|writer| writer.checking_copies(name, false))?;
+            }
+            self.unerased[product as usize].store(false, Ordering::Relaxed);
+        }
         // 位置を持っていなかった製品も、相手が戻ったときと同じに読む
         let whole = restored || !state.done || (state.position.is_none() && position.is_some());
         let of = |kind: &str| {
@@ -292,9 +317,11 @@ impl Reopener {
         let shut = |reference: &str| restored && moved.contains(&base(reference));
         // 時間が足りないときに、厳しくしたかもしれないものを、残さないように
         all.sort_by_key(|one| !shut(&one.reference));
+        let before = reader.pending_ids()?;
         let answers = self.look(name, all, by.as_deref(), until);
         settled.extend(known(&answers));
         let (mut values, mut gone, mut unheard, mut later) = (vec![], vec![], 0, vec![]);
+        let mut pending = vec![];
         for (origin, answer) in answers {
             match answer {
                 Heard::Value(value) => values.push((origin.reference, value)),
@@ -304,14 +331,26 @@ impl Reopener {
                     values.extend(old);
                     gone.push(origin);
                 }
-                // 控えから戻した後だけ、持つ会話を止めて、先へ進む。ふだんは、位置を進めずに取り直す
-                Heard::Later if !state.done => later.push(origin.reference),
-                Heard::Later => unheard += usize::from(!unsure.contains(&origin.reference)),
+                // 復元直後は読み終えた印と一緒に残す。ふだんの変更は通知の受け取り時に印を残してある
+                Heard::Later | Heard::Pending if !state.done => later.push(origin.reference),
+                Heard::Pending => pending.push(origin.reference),
+                Heard::Later => {
+                    unheard += usize::from(
+                        moved.contains(&base(&origin.reference))
+                            || !unsure.contains(&origin.reference),
+                    )
+                }
                 Heard::Nothing => unheard += 1,
             }
         }
+        if !pending.is_empty() {
+            self.keep(|writer| writer.pending_sources(name, &pending))?;
+        }
         let tightened = self.save(&values)?;
-        self.settle(reader, &settled)?;
+        self.settle(before, &settled)?;
+        if missing {
+            return Ok(late(tightened, None));
+        }
         if unheard > 0 {
             return Ok(late(tightened, Some(unheard)));
         }
@@ -355,14 +394,56 @@ impl Reopener {
     }
 
     /// `known` を、確かめ直せていないものから外す。値を保存した後に呼ぶ。先に外すと、間に落ちたとき、厳しくなった値を失う
-    pub(super) fn settle(&self, reader: &Reader, known: &[String]) -> Result<(), TurnError> {
-        let mut unsure = reader.unsure_refs(Product::Wmh.name())?;
-        unsure.extend(reader.unsure_refs(Product::Kbp.name())?);
-        unsure.retain(|one| known.contains(one));
-        match unsure.is_empty() {
-            true => Ok(()),
-            false => self.keep(|writer| writer.no_longer_unsure(&unsure)),
+    pub(super) fn settle(
+        &self,
+        before: Vec<(String, String)>,
+        known: &[String],
+    ) -> Result<(), TurnError> {
+        let ids: Vec<_> = before
+            .into_iter()
+            .filter(|(reference, _)| known.contains(reference))
+            .map(|(_, id)| id)
+            .collect();
+        if !ids.is_empty() {
+            self.keep(|writer| writer.settle_ids(&ids))?;
         }
+        Ok(())
+    }
+
+    /// 後のページが届かなくても、すでに受け取った通知をなかったことにしない
+    pub(super) fn receive_page(
+        &self,
+        reader: &Reader,
+        product: Product,
+        items: &[Value],
+        by: Option<&str>,
+    ) -> Result<(), TurnError> {
+        let name = product.name();
+        let _copies = self.copies[product as usize]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if items.iter().any(|one| one["type"] == "redacted") {
+            self.unerased[product as usize].store(true, Ordering::Relaxed);
+            self.keep(|writer| writer.checking_copies(name, true))?;
+        }
+        let changed: BTreeSet<_> = items
+            .iter()
+            .filter(|one| one["type"] == "visibility")
+            .filter_map(|one| one["ref"].as_str())
+            .map(|one| Object::of(one).base)
+            .collect();
+        if !changed.is_empty() && reader.rereading(name)?.done {
+            let refs: Vec<_> = reader
+                .outside_refs(name)?
+                .into_iter()
+                .map(|one| one.reference)
+                .filter(|one| changed.contains(&Object::of(one).base))
+                .collect();
+            if !refs.is_empty() {
+                self.keep(|writer| writer.pending_sources(name, &refs))?;
+            }
+        }
+        self.follow_erased(reader, items, by)
     }
 
     /// 相手で本文が消されたか、実体が失われたもの。渡したか開いた会話があれば、利用者に示す。消されたものは、写しも消す
@@ -385,9 +466,6 @@ impl Reopener {
             // 消した後に渡したものは、消した文を持たない。失われたときは、いつ渡したものも、もう開けない
             let at = item["at"].as_str().filter(|_| kind == "source_redacted");
             let given = reader.given_in(reference, at)?;
-            if given.is_empty() {
-                continue;
-            }
             if kind == "source_redacted"
                 && self.keep(|writer| writer.erase_copies(reference, at, by))?
             {
@@ -396,6 +474,9 @@ impl Reopener {
                     runner.ask(|runner| runner.forget_prepared().is_ok());
                     runner.changes.tell(Change::Erased);
                 }
+            }
+            if given.is_empty() {
+                continue;
             }
             // ACZが頼んで消したものなら、利用者はもう知っている。写しだけを消す
             let op = item["op"].as_str().unwrap_or_default();

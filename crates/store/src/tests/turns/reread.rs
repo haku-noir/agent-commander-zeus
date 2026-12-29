@@ -65,6 +65,9 @@ fn acz_24_a_restore_leaves_every_product_unread() {
     let place = talk();
     let mut writer = place.open().unwrap();
     assert!(reading(&place, "wmh").done, "控えから戻したことがない");
+    say(&mut writer, A, "控えの中の発言");
+    let token = answering(&mut writer, A);
+    complete(&mut writer, A, token);
     writer
         .reread_to("wmh", Some("g:3"), true, None, &[])
         .unwrap();
@@ -89,6 +92,37 @@ fn acz_24_a_restore_leaves_every_product_unread() {
     assert!(unread().is_empty());
     place.raw(r#"INSERT INTO settings VALUES ('linked_products', '["kbp","wmh"]', 'x')"#);
     assert_eq!(unread(), ["kbp", "wmh"]);
+    let reader = Reader::open(&place.root).unwrap();
+    let own = format!("acz:thread/{}", Ulid::from_number(A.0));
+    // 人は復元直後にも会話を開ける。閲覧では製品の未読を解除しない
+    let human = crate::Reading::by(acz_rules::Reader::Human);
+    let resolved = reader.resolve(std::slice::from_ref(&own), &human).unwrap();
+    assert_eq!(resolved.data["items"][0]["status"], "ok");
+    let read = reader.read_thread(&own, None, None, &human).unwrap();
+    assert!(read.data["turns"].to_string().contains("控えの中の発言"));
+    assert_eq!(unread(), ["kbp", "wmh"]);
+    for by in [
+        acz_rules::Reader::Index,
+        acz_rules::Reader::Ai(acz_rules::Provider("claude".into())),
+        acz_rules::Reader::AnyAi,
+    ] {
+        let reading = crate::Reading::by(by);
+        assert_eq!(
+            reader
+                .resolve(std::slice::from_ref(&own), &reading)
+                .unwrap_err()
+                .code(),
+            "unavailable"
+        );
+        assert_eq!(
+            reader
+                .read_thread(&own, None, None, &reading)
+                .unwrap_err()
+                .code(),
+            "unavailable"
+        );
+    }
+    drop(reader);
     let mut writer = place.open().unwrap();
     // 途中までなら、位置だけが進む
     writer
@@ -339,7 +373,10 @@ fn acz_24_only_the_talks_that_hold_an_unsure_value_are_held() {
     say(&mut writer, other, "別の仕事");
     answering(&mut writer, other);
     assert_eq!(held(other), [""; 0]);
-    for by in [acz_rules::Reader::Index, acz_rules::Reader::AnyAi] {
+    for by in [
+        acz_rules::Reader::Ai(acz_rules::Provider("fake".into())),
+        acz_rules::Reader::AnyAi,
+    ] {
         assert_eq!(read(A, by), Err("unavailable"));
     }
     assert_eq!(read(A, acz_rules::Reader::Human), Ok(()));
@@ -406,10 +443,28 @@ fn acz_24_a_value_is_refused_only_for_the_turns_that_hold_the_unsure_one() {
         words.collect::<Vec<_>>().join(" ")
     };
     let held = "ok unavailable unavailable unavailable ok unavailable";
-    for by in [acz_rules::Reader::Index, acz_rules::Reader::AnyAi] {
+    for by in [
+        acz_rules::Reader::Ai(acz_rules::Provider("fake".into())),
+        acz_rules::Reader::AnyAi,
+    ] {
         assert_eq!(status(by), held);
     }
-    assert_eq!(status(acz_rules::Reader::Human), "ok ok ok ok ok ok");
+    for by in [acz_rules::Reader::Human, acz_rules::Reader::Index] {
+        assert_eq!(status(by.clone()), "ok ok ok ok ok ok");
+        let reader = Reader::open(&place.root).unwrap();
+        let reading = crate::Reading::by(by);
+        let opened = reader.resolve(&asked, &reading).unwrap();
+        let read = reader
+            .read_thread(&turns("2"), None, None, &reading)
+            .unwrap();
+        for reply in [opened, read] {
+            let text = format!("{:?}", reply.warnings);
+            assert!(
+                text.contains("stale_source") && !text.contains(known),
+                "{text}"
+            );
+        }
+    }
     let read = |range: &str| {
         let reader = Reader::open(&place.root).unwrap();
         let by = crate::Reading::by(acz_rules::Reader::Index);
@@ -419,7 +474,7 @@ fn acz_24_a_value_is_refused_only_for_the_turns_that_hold_the_unsure_one() {
     };
     place.raw("UPDATE threads SET title = '架空の題'");
     // 題は、会話の全体の値に従うので、まだ渡せない
-    assert_eq!([read("1"), read("2")], [Ok(true), Err("unavailable")]);
+    assert_eq!([read("1"), read("2")], [Ok(true); 2]);
 
     let info = take(&mut writer);
     let (index, all_ok) = (acz_rules::Reader::Index, "ok ok ok ok ok ok");
@@ -435,7 +490,7 @@ fn acz_24_a_value_is_refused_only_for_the_turns_that_hold_the_unsure_one() {
     let mut writer = place.open().unwrap();
     writer.reread_to("wmh", None, true, Some(&[]), &[]).unwrap();
     writer.reread_to("kbp", None, true, None, &[]).unwrap();
-    assert_eq!(status(index.clone()), held, "控えの時点の行");
+    assert_eq!(status(acz_rules::Reader::AnyAi), held, "控えの時点の行");
     writer.reread_to("kbp", None, true, Some(&[]), &[]).unwrap();
     assert_eq!(status(index), all_ok);
 }
@@ -463,4 +518,146 @@ fn acz_24_a_fork_of_a_held_talk_is_held_too() {
     let reader = Reader::open(&place.root).unwrap();
     let held = [A, whole, early].map(|who| reader.unsure_in(who).unwrap().len());
     assert_eq!(held, [1, 1, 0]);
+}
+
+/// ACZ-23 確認用の返事からだけ、保留した元の値とその写しを除く
+#[test]
+fn acz_23_r17_partial_values_keep_other_restrictions() {
+    use super::values::*;
+    let place = talk();
+    place.raw(r#"INSERT INTO settings VALUES ('linked_products', '["kbp","wmh"]', 'x')"#);
+    let mut writer = place.open().unwrap();
+    say(&mut writer, A, "始めて");
+    let token = answering(&mut writer, A);
+    let known = "kbp:knowledge/00000000000000000000000004@1";
+    add(
+        &mut writer,
+        A,
+        1,
+        vec![opened(known, Some(NO_AGY)), opened(DOC, Some(NO_CODEX))],
+    );
+    complete(&mut writer, A, token);
+    for one in [known, "kbp:other", known] {
+        writer.pending_sources("kbp", &[one.into()]).unwrap();
+    }
+    let reader = Reader::open(&place.root).unwrap();
+    assert_eq!(reader.unsure_refs("kbp").unwrap().len(), 2);
+    assert!(reader.pending_change(&[known.into()]).unwrap());
+    let old = reader
+        .pending_ids()
+        .unwrap()
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect::<Vec<_>>();
+    writer.pending_sources("kbp", &[known.into()]).unwrap();
+    writer.settle_ids(&old).unwrap();
+    assert_eq!(reader.unsure_refs("kbp").unwrap(), [known]);
+    let own = format!("acz:thread/{}#turn=1", Ulid::from_number(A.0));
+    for by in [acz_rules::Reader::Human, acz_rules::Reader::Index] {
+        let reading = crate::Reading::by(by.clone());
+        let resolved = reader
+            .resolve(std::slice::from_ref(&own), &reading)
+            .unwrap();
+        let read = reader.read_thread(&own, None, None, &reading).unwrap();
+        let item = &resolved.data["items"][0];
+        assert_eq!(item["ai"]["except"], serde_json::json!({"codex":"deny"}));
+        assert_eq!(read.data["turns"][0]["ai"], item["ai"]);
+        assert_eq!(item["hidden"].is_array(), by == acz_rules::Reader::Index);
+        for reply in [resolved, read] {
+            assert!(
+                !reply
+                    .warnings
+                    .iter()
+                    .any(|one| one.message.contains("送れないTurn"))
+            );
+        }
+    }
+    let reading = crate::Reading::by(acz_rules::Reader::AnyAi);
+    assert_eq!(
+        reader
+            .resolve(std::slice::from_ref(&own), &reading)
+            .unwrap()
+            .data["items"][0]["status"],
+        "unavailable"
+    );
+    assert_eq!(
+        reader
+            .read_thread(&own, None, None, &reading)
+            .unwrap_err()
+            .code(),
+        "unavailable"
+    );
+    assert!(stored(&place, A, 1).contains("agy"));
+    writer.no_longer_unsure(&[known.into()]).unwrap();
+    assert_eq!(
+        reader.resolve(&[own], &reading).unwrap().data["items"][0]["status"],
+        "withheld"
+    );
+}
+
+#[test]
+fn acz_23_r17_notice_between_preparation_and_commit_invalidates_it() {
+    let place = talk();
+    place.raw(r#"INSERT INTO settings VALUES ('linked_products', '["wmh"]', 'x')"#);
+    let mut writer = place.open().unwrap();
+    say(&mut writer, A, "始めて");
+    let token = answering(&mut writer, A);
+    super::values::add(
+        &mut writer,
+        A,
+        1,
+        vec![super::values::opened(DOC, Some(super::values::OPEN))],
+    );
+    complete(&mut writer, A, token);
+    say(&mut writer, A, "続けて");
+    let prep = prepare(&mut writer, A);
+    writer.pending_sources("wmh", &[DOC.into()]).unwrap();
+    let answer = writer.turn(
+        A,
+        |new| Op::Commit {
+            prep,
+            token: new.token(),
+            left_out: TurnSet::default(),
+        },
+        &With::default(),
+    );
+    assert!(matches!(
+        answer,
+        Err(TurnError::Refused(
+            acz_rules::Rule::T3,
+            acz_rules::Refusal::StalePrep
+        ))
+    ));
+}
+
+#[test]
+fn acz_46_r17_hide_notices_until_copies_are_checked() {
+    let (place, mut writer) = told();
+    place.raw(r#"UPDATE turn_inputs SET source_checked_at='x',source_ai='{"all":"allow"}',enforced_ai='{"all":"allow"}' WHERE kind='wmh'"#);
+    let reader = Reader::open(&place.root).unwrap();
+    let own = format!("acz:thread/{}", Ulid::from_number(A.0));
+    let read = |by| {
+        reader
+            .read_thread(&own, None, None, &crate::Reading::by(by))
+            .unwrap()
+    };
+    writer.checking_copies("wmh", true).unwrap();
+    for by in [acz_rules::Reader::Index, acz_rules::Reader::AnyAi] {
+        let got = read(by);
+        assert!(!got.data.to_string().contains("秘密の答え"));
+        assert!(got.warnings.iter().any(|one| one.code == "stale_source"));
+    }
+    assert!(
+        read(acz_rules::Reader::Human)
+            .data
+            .to_string()
+            .contains("秘密の答え")
+    );
+    writer.checking_copies("wmh", false).unwrap();
+    assert!(
+        read(acz_rules::Reader::Index)
+            .data
+            .to_string()
+            .contains("秘密の答え")
+    );
 }

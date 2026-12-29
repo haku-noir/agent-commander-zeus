@@ -174,7 +174,7 @@ const LEFT: &[(&str, &str, &str)] = &[
     (
         "確かめ直せていない印。戻した後は、全部を確かめ直す",
         "unsure_refs",
-        "id product ref at",
+        "id product ref at changed",
     ),
     (
         "読んだ位置と、読み終えた時の世代。戻した後に、もう一度読む",

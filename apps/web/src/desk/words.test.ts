@@ -8,7 +8,7 @@ test("知らせは、内部の名前を出さず、知らない種類でも壊�
     "turn_ended", "push_ended", "push_not_scanned", "process_remains", "mismatch", "limit_not_resumed", "cannot_start", "too_large",
     "confirm_send", "agent", "left_behind", "rescued", "self_stopped", "value_file_unread", "owner_failed", "repository_replaced",
     "freeze_incomplete", "freeze_left", "worktree_left", "round_trip", "cycle", "restored", "provider_switched", "provider_not_switched",
-    "actor_refused", "actor_free", "task_unchecked", "ruling_without_talk", "awaited_hidden", "decision_not_made", "erased_unchecked", "erased_files_left", "erasure_unfinished", "decisions_lost", "actor_lost", "ruling_hidden", "ruling_vanished", "awaited_lost", "outside_lost", "restored_unread", "restored_unsure", "values_unconfirmed", "values_late", "source_redacted", "source_lost", "backup_failed", "backup_partial", "backup_unusable", "backup_broken",
+    "actor_refused", "actor_free", "task_unchecked", "ruling_without_talk", "awaited_hidden", "decision_not_made", "erased_unchecked", "erased_files_left", "erasure_unfinished", "decisions_lost", "actor_lost", "ruling_hidden", "ruling_vanished", "awaited_lost", "outside_lost", "restored_unread", "restored_unsure", "visibility_pending", "values_unconfirmed", "values_late", "source_redacted", "source_lost", "backup_failed", "backup_partial", "backup_unusable", "backup_broken",
   ];
   const body = { turn: 9, from: "claude", to: "codex", why: "in_a_row", text: "読んでください", backup_at: "2026-01-01T00:00:00Z", unsure: {} };
   for (const kind of [...kinds, "something_new", "toString"]) {
@@ -46,7 +46,11 @@ test("控えから戻した後の知らせは、すべきことと、値がい�
   assert.match(noticeText("restored", { changed: ["path_rules"] }) ?? "", /登録し直す/);
   assert.doesNotMatch(noticeText("restored", { changed: ["settings"] }) ?? "", /登録し直す/);
   assert.match(noticeText("restored_unread", { product: "kbp" }) ?? "", /^KBPの値/);
-  assert.match(noticeText("restored_unsure", { product: "kbp", count: 1, refs: ["kbp:knowledge/1@1"] }) ?? "", /^KBPの1件.*kbp:knowledge\/1@1/);
+  for (const kind of ["restored_unsure", "visibility_pending"]) {
+    const message = noticeText(kind, { product: "kbp", count: 1, refs: ["kbp:knowledge/1@1"] }) ?? "";
+    assert.match(message, /^KBPの公開範囲を確認中/);
+    assert.doesNotMatch(message, /kbp:|1件/);
+  }
   assert.match(noticeText("decision_not_made", { product: "wmh", ref: "wmh:task/1", state: "conflict" }) ?? "", /^wmh:task\/1.*決め直す/);
   assert.match(noticeText("decision_not_made", { product: "wmh", what: "actor.retire", ref: "wmh:actor/1", state: "refused" }) ?? "", /活動の終わり.*保管は済んでいる/);
   assert.match(noticeText("decision_not_made", { product: "wmh", ref: "wmh:task/1", state: "missing" }) ?? "", /WMHが控えから戻った/);

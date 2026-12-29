@@ -238,7 +238,7 @@ pub(super) fn filled() -> Db {
          INSERT INTO workspace_projects VALUES ('#w', 'wmh:project/1');
          INSERT INTO attachments VALUES ('#at', '#a', '図', 'text/plain', 1, zeroblob(32), '@1');
          INSERT INTO awaited VALUES ('#aw', '#a', 'wmh:question/1', '@5', NULL);
-         INSERT INTO unsure_refs VALUES ('#un', 'kbp', 'git:a@1:x', '@1');
+         INSERT INTO unsure_refs VALUES ('#un', 'kbp', 'git:a@1:x', '@1', 1);
          INSERT INTO value_moves VALUES ('#a', 0, NULL, NULL, NULL);
          INSERT INTO browsers VALUES ('#br', '机', zeroblob(32), '@1', '@1');
          INSERT INTO delivered VALUES ('op', 'wmh:question/1', '#a', 'ruling', '@1');

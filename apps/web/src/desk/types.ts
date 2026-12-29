@@ -107,7 +107,7 @@ export interface SwitchView {
   allow: number[];
   /** 見ても渡せないもの。 */
   unverified: number[];
-  until: number | null; leave_out: [number, number][]; thread_denied: boolean;
+  until: number | null; leave_out: [number, number][]; thread_denied: boolean; pending: boolean;
   /** `opened` は、渡したものでなく、エージェントが開いたもの。 */
   sources: { turn: number; title: string; kind?: string; opened?: boolean }[]; files: string[]; outside: boolean;
   /** 今の値を確かめ直せず、最後に確かめた値で見たもの。 */

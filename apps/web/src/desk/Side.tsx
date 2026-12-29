@@ -77,6 +77,7 @@ function Target({ name, found }: { name: string; found?: Reached }) {
   if (!found) return <li className="muted">{name}：確かめている</li>;
   const { view, failed, at } = found;
   if (!view) return <li>{name}：確かめられない<div className="x"><span>{failed}</span></div></li>;
+  if (view.pending) return <span>公開範囲を確認中</span>;
   const blocked = view.thread_denied || view.blocked.length > 0;
   return (
     <li>

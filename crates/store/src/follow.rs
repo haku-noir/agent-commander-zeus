@@ -583,6 +583,18 @@ impl<'c> Known<'c> {
         Ok(Self { conn, all })
     }
 
+    pub(crate) fn excluding(
+        conn: &'c Connection,
+        pending: &crate::turns::Unsure<'_>,
+    ) -> Result<Self, StoreError> {
+        let all = Some(Computed::excluding(
+            conn,
+            &|one| pending.contains(one),
+            &pending.traced.flows,
+        )?);
+        Ok(Self { conn, all })
+    }
+
     /// いつも全部の会話をたどる。答えるまでの時間から、会話があることを知らせないため
     pub(crate) fn whole(conn: &'c Connection) -> Result<Self, StoreError> {
         let all = Some(Computed::read(conn)?);

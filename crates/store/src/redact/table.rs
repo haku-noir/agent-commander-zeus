@@ -96,6 +96,7 @@ const WRITTEN: &[(&str, &str)] = &[
     ("tool_classes", "decided_at"),
     ("path_rules", "added_at"),
     ("outbox", "created_at"),
+    // 変更の確認でも復元の確認でも、印を付けた時刻で扱う
     ("unsure_refs", "at"),
     ("changes", "at"),
     ("usage_records", "at"),

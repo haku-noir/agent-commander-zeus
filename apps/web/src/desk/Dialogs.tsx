@@ -94,9 +94,10 @@ export function SwitchDialog({ talk, same, onClose }: { talk: Talk; same: boolea
       ) : <p>替えられるプロバイダがありません。</p>)}
       {to && !first && !failed && <p className="muted">確かめています。</p>}
       {failed && <p className="said" role="status">確かめられない：{failed}</p>}
+      {shown?.pending && <p>公開範囲を確認中です。確認が終わるまで切り替えられません。</p>}
       {shown?.thread_denied && <p>この会話は、{name}に送れません。</p>}
       {shown?.unconfirmed.map((one) => <p className="stop" key={one.product}>{unconfirmedWords(one)}</p>)}
-      {first && shown && !shown.thread_denied && (first.blocked.length > 0 ? (
+      {first && shown && !shown.pending && !shown.thread_denied && (first.blocked.length > 0 ? (
         <>
           <p>{first.first_blocked}番から後に、{name}に{first.unverified.includes(first.first_blocked!) ? "送ってよいか確かめられない" : "送れない"}内容があります。</p>
           <ul>
@@ -127,8 +128,8 @@ export function SwitchDialog({ talk, same, onClose }: { talk: Talk; same: boolea
       {said}
       <div className="foot">
         <button data-first onClick={onClose}>やめる</button>
-        {(failed || said) && <button onClick={() => setAgain(again + 1)}>確かめ直す</button>}
-        {shown && !shown.thread_denied && <button className="main" disabled={busy || answering || !found} onClick={answer}>{button()}</button>}
+        {(failed || said || shown?.pending) && <button onClick={() => setAgain(again + 1)}>確かめ直す</button>}
+        {shown && !shown.pending && !shown.thread_denied && <button className="main" disabled={busy || answering || !found} onClick={answer}>{button()}</button>}
       </div>
     </Dialog>
   );

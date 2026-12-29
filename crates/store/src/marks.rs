@@ -158,6 +158,7 @@ pub(crate) const ERASED: &[(&str, &[&str], &[&str])] = &[
     ("tool_classes", &["decided_at"], &["tool"]),
     ("path_rules", &["added_at"], &["path_key", "path"]),
     ("outbox", &["op_id"], &["input", "result", "actor"]),
+    // changed は理由を区別する数。消去を当て直す文は参照だけ
     ("unsure_refs", &["id"], &["ref"]),
     ("changes", &["seq"], &["source"]),
     ("erasures", &["op_id"], &["reason", "outside"]),

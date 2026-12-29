@@ -110,6 +110,12 @@ pub(super) fn run(
     let mut fresh = Fresh::new(tx);
     let ask = ask(&mut fresh);
     fresh.done()?;
+    // 準備が返ってから送信を確定するまでに印が付いたら、古い準備としてやり直す
+    if let Ask::Op(who, Op::Commit { .. }) = &ask
+        && reread::is_unconfirmed(tx.conn(), *who)?
+    {
+        return Err(TurnError::Refused(Rule::T3, Refusal::StalePrep));
+    }
     step(tx, ask, with)
 }
 

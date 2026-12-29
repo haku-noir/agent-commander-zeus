@@ -43,14 +43,15 @@ pub(crate) struct Traced<'c> {
     conn: &'c Connection,
     messages: BTreeMap<String, Message>,
     upto: BTreeMap<At, Vec<usize>>,
-    flows: Vec<ThreadFlow>,
+    pub(crate) flows: Vec<ThreadFlow>,
 }
 
 impl<'c> Traced<'c> {
     pub(crate) fn read(conn: &'c Connection) -> Result<Self, StoreError> {
-        let messages = messages(conn)?;
-        let mut reads = inputs(conn, &messages)?;
-        given(conn, &messages, &mut reads)?;
+        let keep = |_: &str| false;
+        let messages = messages(conn, &keep)?;
+        let mut reads = inputs(conn, &messages, &keep)?;
+        given(conn, &messages, &mut reads, &keep)?;
         let flows = flows(conn, &reads)?;
         let upto = reads.into_iter().map(|(at, reads)| (at, reads.upto));
         Ok(Self {

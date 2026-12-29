@@ -764,23 +764,25 @@ async fn unlink(
     let (product, op) = (product(&name)?, number(&ask.operation, "操作")?);
     let work = move || {
         let input = json!({ "unlink": name });
-        let unread = screen.desk.read(|reader| {
-            let mut unread = reader.unread_products()?;
-            if !reader.unsure_refs(&name)?.is_empty() && reader.linked_products()?.contains(&name) {
-                unread.push(name.clone());
-            }
-            Ok(unread)
+        let (unread, changed) = screen.desk.read(|reader| {
+            let refs = reader.unsure_refs(&name)?;
+            let unread = reader.unread_products()?.contains(&name);
+            let pending = !refs.is_empty() && reader.linked_products()?.contains(&name);
+            Ok((
+                unread || pending,
+                !unread && pending && reader.pending_change(&refs)?,
+            ))
         })?;
         let mut done = save(&screen, op, &input, &LinkSeats::default(), product, false)?;
-        if unread.contains(&name) {
-            // 止まっている会話が抜ける、ただ一つの道
+        if unread {
+            let (code, when) = if changed {
+                ("visibility_pending", "公開範囲の変更を確認中")
+            } else {
+                ("restored_unread", "控えから戻した後の公開範囲を確認中")
+            };
             done.0.warnings.push(Warning {
-                code: "restored_unread",
-                message: format!(
-                    "控えから戻した後の、{}の値を読み直していない。控えの後に送れなくなったものを、送ってしまうおそれがある。\
-                     つなぎ直せば、読み終えるまで、また会話を止める",
-                    product.shown()
-                ),
+                code,
+                message: format!("{}は{when}です。外すと前の値で送信を判断します。つなぎ直すと、確認が終わるまで送信を待ちます", product.shown()),
                 reference: None,
             });
         }

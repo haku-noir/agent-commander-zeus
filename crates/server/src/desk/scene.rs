@@ -22,7 +22,6 @@ use super::env::pick;
 use super::handover::{self, Dropped, Work};
 use super::peers::Product;
 use super::reopen::{Reopened, Reopener};
-use super::reread::Late;
 use super::rules::{self, Now, Opened};
 use super::sources::{Ask, LIMIT};
 use super::{Here, Keys, asks, held, letters, succeed};
@@ -170,19 +169,14 @@ impl TalkScene {
 impl TalkScene {
     /// 変化を読む。厳しくなったものがあれば真。読み終えられなければ、利用者に知らせ、最後に確かめた値で進む。そのことを、
     /// エージェントにも伝える文を返す。送れないものがあると分からないように、対象とその数は書かない
-    fn hear(&self, product: Product, until: Instant) -> (bool, Option<String>) {
+    fn hear(&self, product: Product, until: Instant) -> Result<(bool, Option<String>), String> {
         let until = until.checked_sub(MARGIN).unwrap_or(until);
-        let Ok(reader) = Reader::open(&self.here.data) else {
-            return (false, None);
-        };
-        let caught = self.reopener.catch_up(&reader, product, until);
-        let (tightened, late) = match caught {
-            Ok(caught) => (caught.tightened, caught.late),
-            Err(_) => {
-                let since = reader.rereading(product.name()).ok().and_then(|at| at.at);
-                (false, Some(Late { since, count: None }))
-            }
-        };
+        let reader = Reader::open(&self.here.data).map_err(|e| e.to_string())?;
+        let caught = self
+            .reopener
+            .catch_up(&reader, product, until)
+            .map_err(|e| e.to_string())?;
+        let (tightened, late) = (caught.tightened, caught.late);
         let words = late.map(|late| {
             self.reopener.tell_late(product, &late);
             let since = match late.since {
@@ -194,7 +188,7 @@ impl TalkScene {
                 product.shown()
             ))
         });
-        (tightened, words)
+        Ok((tightened, words))
     }
 
     /// 控えから戻した後に、つないだ製品の値を、すべて読み直し終えたか。終わっていなければ、続きを読んでみる
@@ -215,6 +209,12 @@ impl TalkScene {
                 product.shown()
             ));
         }
+        self.check_sources(&reader, who, true)
+    }
+
+    /// 準備の前には残っている印を再確認し、開き直した後はその回の新しい印を見る
+    fn check_sources(&self, reader: &Reader, who: ThreadId, retry: bool) -> Result<(), String> {
+        let failed = |error: TurnError| error.to_string();
         // 1件だけ確かめられなかったものは、値の元に持つ会話だけを止める
         for product in Product::ALL {
             let held = || {
@@ -225,20 +225,24 @@ impl TalkScene {
             if held()?.is_empty() {
                 continue;
             }
-            let until = Instant::now() + self.wait;
-            self.reopener
-                .catch_up(&reader, product, until)
-                .map_err(failed)?;
+            if retry {
+                let until = Instant::now() + self.wait;
+                self.reopener
+                    .catch_up(reader, product, until)
+                    .map_err(failed)?;
+            }
             let refs = held()?;
             if !refs.is_empty() {
+                let changed = reader.pending_change(&refs).map_err(failed)?;
                 self.reopener
-                    .tell_unsure(&reader, who, product, &refs)
+                    .tell_unsure(reader, who, product, changed)
                     .map_err(failed)?;
-                return Err(format!(
-                    "この会話に入っている、{}の {} を、控えから戻した後に確かめ直せていない。確かめられるまで送らない",
-                    product.shown(),
-                    refs.join("、")
-                ));
+                return Err(if changed {
+                    "公開範囲の変更を確認中です。確認が終わるまで送信を待ちます"
+                } else {
+                    "控えから戻した後の公開範囲を確認中です。確認が終わるまで送信を待ちます"
+                }
+                .into());
             }
         }
         Ok(())
@@ -459,12 +463,20 @@ impl TalkScene {
             let both = self.here.sources.read(&ask, knows);
             let mut tightened = false;
             for one in heard.into_iter().flatten() {
-                let (tight, words) = one.join().unwrap_or_default();
+                let (tight, words) = one
+                    .join()
+                    .map_err(|_| PrepareError::Materials("公開範囲を確認できません".into()))?
+                    .map_err(PrepareError::Materials)?;
                 tightened |= tight;
                 late.extend(words);
             }
-            (both, reopen.map(|reopen| reopen.join()), tightened)
-        });
+            Ok::<_, PrepareError>((both, reopen.map(|reopen| reopen.join()), tightened))
+        })?;
+        // ACZ-23 継続、切替、同じプロバイダでの組み直しのすべてで、今知った変更を反映する
+        let reader = Reader::open(&self.here.data)
+            .map_err(|error| PrepareError::Materials(error.to_string()))?;
+        self.check_sources(&reader, who, false)
+            .map_err(PrepareError::Materials)?;
         if heard {
             return Ok(None);
         }
@@ -477,7 +489,17 @@ impl TalkScene {
             _ => {}
         }
         // 消したことをまだ読めていない製品の写しは、渡さない
-        let held = self.reopener.held();
+        let mut held = self.reopener.held();
+        for name in reader
+            .erasing_products()
+            .map_err(|error| PrepareError::Materials(error.to_string()))?
+        {
+            if let Some(product) = Product::named(&name)
+                && !held.contains(&product)
+            {
+                held.push(product);
+            }
+        }
         let mut omitted = vec![];
         if !held.is_empty() {
             let mut inputs = turn.inputs.clone();

@@ -51,7 +51,8 @@ BEGIN SELECT RAISE(ABORT, 'ACZ-29: 送る操作は消せない'); END;
 -- 読む読み方（visibility）と、送った操作が相手に残っているかを確かめ終えた所（sent）で、位置を別に持つ
 CREATE TABLE feed_positions (
     product    TEXT NOT NULL CHECK (product IN ('wmh', 'kbp')),
-    purpose    TEXT NOT NULL CHECK (purpose IN ('inputs', 'visibility', 'sent')),
+    purpose    TEXT NOT NULL CHECK (purpose IN ('inputs', 'visibility', 'sent', 'erasing')),
+    -- erasing は消された写しを確認中の印。position には空文字を入れる
     -- visibility では、まだ取っていないか、changes を扱えない製品なら NULL
     position   TEXT CHECK (position IS NOT NULL OR purpose = 'visibility'),
     updated_at TEXT NOT NULL,
@@ -60,13 +61,13 @@ CREATE TABLE feed_positions (
     PRIMARY KEY (product, purpose)
 ) STRICT, WITHOUT ROWID;
 
--- 控えから戻した後の読み直しで、相手が「今は確かめられない」と答えた参照。値の元にこれを持つ会話だけを、確かめられる
--- まで止める。値か、なくなったことが分かれば、行を消す
+-- 復元後（0）か公開範囲の変更後（1）に、確かめ直せていない参照。持つ会話の送信だけを止める。
 CREATE TABLE unsure_refs (
     id      TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 26),
     product TEXT NOT NULL CHECK (product IN ('wmh', 'kbp')),
     ref     TEXT NOT NULL UNIQUE,
-    at      TEXT NOT NULL
+    at      TEXT NOT NULL,
+    changed INTEGER NOT NULL DEFAULT 0 CHECK (changed IN (0, 1))
 ) STRICT, WITHOUT ROWID;
 
 -- 届けた知らせの鍵。about は、決まったこと（ruling）か、それが履歴から消えたこと（vanished）か。
