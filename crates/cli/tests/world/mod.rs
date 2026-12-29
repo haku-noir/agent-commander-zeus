@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -142,6 +143,29 @@ impl World {
     }
 
     fn fill(name: &str) -> Self {
+        let world = Self::first_half(name);
+        world.second_half(name);
+        world.run("COMMIT");
+        world
+    }
+
+    /// 控えを取る時点の会話。LEADはTurn 6まで。続き（[`World::later`]）は、まだない。
+    /// `changes.after-restore` の例は、控えの後に消し、控えの後に厳しくした会話を戻す
+    pub fn before_backup() -> Self {
+        let world = Self::first_half("");
+        world.run("COMMIT");
+        world
+    }
+
+    /// [`World::before_backup`] の後に、会話が進み、[`World::new`] と同じになる
+    pub fn later(&self) {
+        self.run("BEGIN");
+        self.second_half("");
+        self.run("COMMIT");
+    }
+
+    /// 保存のまとまりは、呼んだ側が終える
+    fn first_half(name: &str) -> Self {
         let dir = Folder::new();
         let root = DataRoot::new(dir.path().join("cosmos")).unwrap();
         drop(Writer::create(&root, SystemSource).unwrap());
@@ -180,7 +204,17 @@ impl World {
                 world.run("UPDATE turns SET undone = 1 WHERE number = 9");
             }
         }
-        world.lead();
+        world.lead(1..=6);
+        world.given(LEAD, 4, "wmh:task/01QAP4EMF01XGQQACED87M4S8Q@1", ALLOW);
+        world.run("UPDATE given_items SET title = '撮った日で並べ替える'");
+        world
+    }
+
+    fn second_half(&self, name: &str) {
+        let world = self;
+        world.lead(7..=18);
+        // ここから後は、codexに送れない
+        world.given(LEAD, 11, "wmh:report/1", NO_CODEX);
         world.work();
         world.turn(PLAIN, 1, (10, 0), Some(ALLOW), &["応答"]);
         let automation = "wmh:actor/01QAP3BV6033TKGKARQJRVQ85W";
@@ -188,8 +222,6 @@ impl World {
         world.change(55, "visibility", LEAD, Some(11), tightened_by, at(9, 59));
         world.change(56, "visibility", PLAIN, Some(1), Some(USER), at(10, 22));
         world.change(57, "lost", GONE, None, Some(USER), at(10, 29));
-        world.run("COMMIT");
-        world
     }
 
     /// `answered` なら、消した会話に、消す前の応答がある
@@ -246,8 +278,8 @@ impl World {
         ));
     }
 
-    fn lead(&self) {
-        for no in 1..=18 {
+    fn lead(&self, turns: RangeInclusive<i64>) {
+        for no in turns {
             let (time, said) = match no {
                 4 => (
                     (9, 25),
@@ -264,10 +296,6 @@ impl World {
             };
             self.turn(LEAD, no, time, Some(ALLOW), &[&said]);
         }
-        self.given(LEAD, 4, "wmh:task/01QAP4EMF01XGQQACED87M4S8Q@1", ALLOW);
-        self.run("UPDATE given_items SET title = '撮った日で並べ替える'");
-        // ここから後は、codexに送れない
-        self.given(LEAD, 11, "wmh:report/1", NO_CODEX);
     }
 
     /// LEADのTurn 11からの質問と、その答え。書いたのは、LEADが、codexに送れないものを読む前
