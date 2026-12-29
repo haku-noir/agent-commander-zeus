@@ -516,7 +516,7 @@ pub(super) fn about(product: &Value, dry: bool) -> Vec<String> {
     let apart = product["minutes_apart"].as_i64().unwrap_or(0);
     let count = |key: &str| product["reapplied"][key].as_u64().unwrap_or(0);
     let mut lines = vec![format!(
-        "{name}: 控え {}（{}。{}）、当て直すもの 送れる先{}件、消した文{}件",
+        "{name}: 控え {}（{}。{}）、当て直す記録 送れる先{}件、消した文{}件",
         text(&backup["id"]),
         text(&backup["at"]),
         distance(apart),

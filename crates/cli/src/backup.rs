@@ -1156,7 +1156,10 @@ fn about_restore(data: &Value, dry: bool) -> String {
     .map(|(key, name)| format!("{name} {}件", count(key)))
     .collect();
     if !again.is_empty() {
-        lines.push(format!("当て直すもの: {}", again.join("、")));
+        lines.push(format!(
+            "当て直す記録の数（一つの会話でも、会話、応答、入力を別に数える）: {}",
+            again.join("、")
+        ));
     }
     let changed: Vec<String> = list("changed")
         .iter()
