@@ -411,16 +411,13 @@ fn who_may_ask_and_when() {
 }
 
 /// 約束の例 `changes.after-restore`。控えを取り、会話が進み、控えの後のTurnの文章を消してから戻して、本物の `acz` に
-/// 変化を読ませる。例が約束の写しに入るまでは、`drafts/` の写しと比べる。
+/// 変化を読ませる。
 ///
 /// 世代と消した時刻は実行ごとに変わる。位置の番号は、この試験で再現する履歴と例の差を明示して比べる
 #[test]
 fn the_example_of_changes_after_a_restore_is_answered_as_written() {
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let name = "acz-io/examples/changes.after-restore.json";
-    let copied = here.join("../../contracts").join(name);
-    let draft = here.join("tests/drafts/changes.after-restore.json");
-    let path = if copied.exists() { copied } else { draft };
+    let path = here.join("../../contracts/acz-io/examples/changes.after-restore.json");
     let example: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
 
     let world = World::before_backup();
