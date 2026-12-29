@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Shell, ToolAct};
@@ -11,10 +12,16 @@ use acz_tool_rules::{
 };
 use proptest::prelude::*;
 
-/// 規則はファイルを変えないので、場所は一つを使い回す。
-fn shared() -> &'static Place {
-    static PLACE: std::sync::OnceLock<Place> = std::sync::OnceLock::new();
-    PLACE.get_or_init(Place::new)
+/// 規則はファイルを変えないので、同時に動く試験は、場所を一つ使い回す。最後に持っていた試験が消す
+/// （`static` に置いたままにすると、消えない）。
+fn shared() -> Arc<Place> {
+    static PLACE: Mutex<Weak<Place>> = Mutex::new(Weak::new());
+    let mut held = PLACE.lock().unwrap_or_else(PoisonError::into_inner);
+    held.upgrade().unwrap_or_else(|| {
+        let made = Arc::new(Place::new());
+        *held = Arc::downgrade(&made);
+        made
+    })
 }
 
 struct Place {

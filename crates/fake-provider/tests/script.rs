@@ -6,14 +6,14 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use acz_fake_provider::harness::Records;
+use acz_fake_provider::harness::{Folder, Records};
 use acz_fake_provider::{RECORD_ENV, SCRIPT_ENV, SCRIPT_FILE, SESSION_ENV};
 use common::*;
 use serde_json::{Value, json};
 
 /// 台本を始めずに止まったときの、終了の番号と標準エラー。
 fn rejected(program: &str, lines: &[Value]) -> String {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let (output, code, stderr) = Fake::start(program, dir.path(), lines, &[]).finish();
     assert_eq!((output, code), (Vec::new(), 2), "{lines:?}");
     assert_eq!(of_kind(&records(dir.path(), 1), "error").len(), 1);
@@ -48,7 +48,7 @@ fn a_wrong_script_stops_before_it_starts_with_the_line_number() {
 
 #[test]
 fn what_was_received_is_recorded_without_secrets() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let token = "0123456789abcdef-secret";
     let script = [
         act("await_input"),
@@ -104,7 +104,7 @@ fn what_was_received_is_recorded_without_secrets() {
 
 #[test]
 fn each_launch_has_its_own_record() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     for _ in 0..2 {
         Fake::start(CLAUDE, dir.path(), &[], &[]).finish();
     }
@@ -118,7 +118,7 @@ fn each_launch_has_its_own_record() {
 /// 付いた番号で、続きから開ける
 #[test]
 fn a_session_never_shares_its_number_with_another() {
-    let folders = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let folders = [(); 2].map(|()| Folder::new());
     for program in [CLAUDE, CODEX, ACP] {
         let mut ids = Vec::new();
         for folder in &folders {
@@ -174,7 +174,7 @@ fn opened(program: &str, place: &Path, resume: Option<&str>) -> String {
 #[test]
 fn a_fake_without_a_script_says_why_and_stops() {
     for program in [CLAUDE, CODEX, ACP] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Folder::new();
         let output = std::process::Command::new(program)
             .current_dir(dir.path())
             .env_remove(SCRIPT_ENV)

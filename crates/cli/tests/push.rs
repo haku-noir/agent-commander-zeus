@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use acz_broker::{Books, Broker, Equipment, Parts, agent_environment, check_equipment};
 use acz_cli::push::{LIST_PATH, OFFER_PATH};
+use acz_fake_provider::harness::Folder;
 use acz_rules::ThreadId;
 use acz_store::{DataRoot, Push, SystemSource, Together, Writer};
 use acz_workspace_git::UserConfig;
@@ -29,13 +31,28 @@ impl Books for Shelf {
 }
 
 struct Place {
-    dir: tempfile::TempDir,
     url: String,
     /// 口に届いた、要求の場所
     asked: Arc<Mutex<Vec<String>>>,
     broker: Broker<Shelf>,
     /// 真なら、仲介役に渡した後、答えずに切る
     silent: Arc<AtomicBool>,
+    /// 口を聞くスレッドと、終わらせる合図。仲介役の控え（DBを開いている）を持つので、終わらせてから捨てる
+    listening: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    /// 中を開いているもの（`broker`）より後に捨てる
+    dir: Folder,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let Some((closing, listening)) = self.listening.take() else {
+            return;
+        };
+        closing.store(true, Ordering::SeqCst);
+        // 次の接続を待っているスレッドを起こす
+        let _ = TcpStream::connect(self.url.trim_start_matches("http://"));
+        let _ = listening.join();
+    }
 }
 
 struct Pushed {
@@ -45,7 +62,7 @@ struct Pushed {
 
 impl Place {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Folder::new();
         std::fs::write(dir.path().join("user"), "").unwrap();
         let data = DataRoot::new(dir.path().join("cosmos")).unwrap();
         let writer = Writer::create(&data, SystemSource).unwrap();
@@ -69,17 +86,23 @@ impl Place {
         let asked = Arc::new(Mutex::new(vec![]));
         let silent = Arc::new(AtomicBool::new(false));
         let (seen, mine, cut) = (asked.clone(), broker.clone(), silent.clone());
-        std::thread::spawn(move || {
+        let closing = Arc::new(AtomicBool::new(false));
+        let closed = closing.clone();
+        let listening = std::thread::spawn(move || {
             for stream in listener.incoming() {
+                if closed.load(Ordering::SeqCst) {
+                    break;
+                }
                 let _ = answer(stream.unwrap(), &mine, &seen, &cut);
             }
         });
         let place = Self {
-            dir,
             url,
             asked,
             broker,
             silent,
+            listening: Some((closing, listening)),
+            dir,
         };
         place.sql(
             "INSERT INTO workspaces (id, name, kind, path, path_key, created_at)

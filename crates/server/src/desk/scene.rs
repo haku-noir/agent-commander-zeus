@@ -34,6 +34,18 @@ const MARGIN: Duration = Duration::from_millis(250);
 /// 利用上限の自動の切替で、元を開き直すのを待つ上限。
 const UNASKED: Duration = Duration::from_secs(5);
 
+/// [`UNASKED`]。混んだPCでは、元を開き直すのが超えて試験が落ちることがあるので、試験だけが、環境変数（秒）で延ばす。
+/// 設定ではない。デバッグの組み立てだけが読み、短くはできない
+fn unasked() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Ok(seconds) = std::env::var("ACZ_TEST_UNASKED_SECONDS")
+        && let Ok(seconds) = seconds.parse()
+    {
+        return UNASKED.max(Duration::from_secs(seconds));
+    }
+    UNASKED
+}
+
 /// どの会話でも同じ環境変数。サーバーを始めるときに、一度だけ決める。
 #[derive(Clone)]
 pub struct Shared {
@@ -582,7 +594,7 @@ impl Scene for TalkScene {
 
     fn switch_check(&self, who: ThreadId, to: &str) -> Option<Switching> {
         // 探す係が待つ間、ほかの会話も始まらない。画面の切替より短くする
-        let until = Instant::now() + UNASKED;
+        let until = Instant::now() + unasked();
         let reopened = self.reopener.reopen(&self.here.data, who, until).ok()?;
         self.read(|reader| reader.switch_unasked(who, to, reopened.unconfirmed))
             .ok()

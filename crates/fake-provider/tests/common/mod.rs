@@ -3,7 +3,7 @@
 // 試験のファイルごとに、使うものが違う。
 #![allow(dead_code)]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -80,9 +80,22 @@ impl Fake {
     pub fn finish(mut self) -> (Vec<Value>, i32, String) {
         self.stdin.take();
         let rest = self.lines.iter().collect();
-        let output = self.child.wait_with_output().unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        (rest, output.status.code().unwrap_or(-1), stderr)
+        let mut stderr = Vec::new();
+        let mut errors = self.child.stderr.take().unwrap();
+        errors.read_to_end(&mut stderr).unwrap();
+        let status = self.child.wait().unwrap();
+        let stderr = String::from_utf8_lossy(&stderr).into_owned();
+        (rest, status.code().unwrap_or(-1), stderr)
+    }
+}
+
+/// 終わらせずに捨てた CLI は、子孫ごと止めて、終わりを待つ。動いている間は、作業フォルダが消せない
+impl Drop for Fake {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = acz_os_platform::kill_process_tree(self.child.id());
+        }
+        let _ = self.child.wait();
     }
 }
 

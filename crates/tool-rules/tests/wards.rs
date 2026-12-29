@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use acz_provider_traits::ShellOrigin;
 use acz_provider_traits::link::{Shell, ToolAct};
@@ -17,9 +17,21 @@ struct Place {
 }
 
 /// `work` が作業フォルダ。隣に、データ、設定、凍結したリポジトリとその作業場所を置く。
-fn place() -> &'static Place {
-    static PLACE: OnceLock<Place> = OnceLock::new();
-    PLACE.get_or_init(|| {
+///
+/// 試験は、初めに受け取って持ち続ける。[`at`] と [`ctx`] が、同じ場所を指すため。最後に持っていた試験が消す
+/// （`static` に置いたままにすると、消えない）。
+fn place() -> Arc<Place> {
+    static PLACE: Mutex<Weak<Place>> = Mutex::new(Weak::new());
+    let mut held = PLACE.lock().unwrap_or_else(PoisonError::into_inner);
+    held.upgrade().unwrap_or_else(|| {
+        let made = Arc::new(Place::new());
+        *held = Arc::downgrade(&made);
+        made
+    })
+}
+
+impl Place {
+    fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().to_path_buf();
         for sub in [
@@ -34,12 +46,13 @@ fn place() -> &'static Place {
         ] {
             fs::create_dir_all(base.join(sub)).unwrap();
         }
-        Place { _dir: dir, base }
-    })
+        Self { _dir: dir, base }
+    }
 }
 
 fn ctx() -> EvalContext {
-    let base = &place().base;
+    let held = place();
+    let base = &held.base;
     EvalContext {
         no_push: NoPushList::Listed(Vec::new()),
         push_broker: true,
@@ -116,6 +129,7 @@ fn by_mode(judged: Judged, what: &str) {
 /// ACZ-39：データは、読むことも書くことも拒否し、代わりの操作を示す。
 #[test]
 fn product_data_is_neither_read_nor_written() {
+    let _held = place();
     for path in [
         "cosmos/main/underworld/wmh.sqlite3",
         "cosmos/main/sky/backup/a",
@@ -154,6 +168,7 @@ fn product_data_is_neither_read_nor_written() {
 /// 上のフォルダからまとめて読んでも、確かめを通らずには読めない。
 #[test]
 fn reading_a_folder_that_holds_a_guarded_place_is_always_asked() {
+    let _held = place();
     for command in [
         "rg token",
         "rg -n token .",
@@ -193,6 +208,7 @@ fn reading_a_folder_that_holds_a_guarded_place_is_always_asked() {
 /// ACZ-23：送らない場所は、読ませない。
 #[test]
 fn a_place_closed_to_this_provider_is_not_read() {
+    let _held = place();
     for command in [
         "cat private/notes/a.md",
         "cd private && cat notes/a.md",
@@ -214,6 +230,7 @@ fn a_place_closed_to_this_provider_is_not_read() {
 /// 設定ファイルは、読めるが書けない。
 #[test]
 fn product_settings_can_be_read_but_not_written() {
+    let _held = place();
     let file = at("config/cosmos.toml");
     by_mode(judged(&ToolAct::Read { path: file.clone() }), "読む");
     by_mode(shell(Shell::Posix, "cat <@config/cosmos.toml>"), "cat");
@@ -259,6 +276,7 @@ fn product_settings_can_be_read_but_not_written() {
 /// ACZ-35：凍結したリポジトリは、読めるが書けない。
 #[test]
 fn a_frozen_repository_is_read_only_and_cannot_be_thawed() {
+    let _held = place();
     for command in [
         "cat <@old/repo/a.rs>",
         "rg token <@old/repo>",
@@ -313,6 +331,7 @@ fn a_frozen_repository_is_read_only_and_cannot_be_thawed() {
 /// 3製品は、渡したファイルの中身を読み込む。読む道具と同じ所で止める。
 #[test]
 fn a_file_handed_to_a_product_is_judged_like_reading_it() {
+    let _held = place();
     for (command, says) in [
         (
             "wmh task add --input <@cosmos/main/underworld/wmh.sqlite3>",
@@ -378,6 +397,7 @@ fn a_file_handed_to_a_product_is_judged_like_reading_it() {
 /// 現在地が分からなければ、作業フォルダからの場所としても確かめ、尋ねずには許さない。
 #[test]
 fn a_relative_file_from_an_unknown_place_is_not_waved_through() {
+    let _held = place();
     let from = |command: &str| {
         judged(&ToolAct::Shell {
             command: command.into(),

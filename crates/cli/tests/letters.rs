@@ -1,5 +1,6 @@
 //! `acz send`、`reply`、`withdraw` の、サーバーに届くまで。届いた後は、`acz-server` の `desk_letters` が確かめる。
 
+use acz_fake_provider::harness::Folder;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
@@ -67,9 +68,8 @@ const SEND: [&str; 5] = ["send", "--to", TO, "--kind", "request"];
 /// 頼む前に操作IDが出て、返事がなければ、同じ操作IDで送り直せると分かる
 #[test]
 fn acz_56_the_operation_is_named_before_it_is_asked() {
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-    let nobody = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
+    // 空けたばかりの番号は、同時に動くほかの試験の口が取ることがある。誰も待たない番号を使う
+    let nobody = "http://127.0.0.1:9".to_string();
     let (silent, heard) = server("");
     let (broken, broken_heard) = server("HTTP/1.1 200 OK\r\ncontent-length: 1\r\n\r\nx");
     for (url, code, exit, sure) in [
@@ -99,7 +99,7 @@ fn acz_56_the_operation_is_named_before_it_is_asked() {
 /// 本文は、引数、ファイル、標準入力のどれからでも、同じ形で渡る。渡された操作IDと名乗りも、そのまま渡る
 #[test]
 fn a_body_comes_from_any_of_three_places() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = Folder::new();
     let file = folder.path().join("a.txt");
     // Windowsの道具が付ける印は、本文に入れない
     std::fs::write(&file, "\u{feff}一行目\n二行目\n").unwrap();
@@ -305,7 +305,7 @@ fn a_wrong_thread_call_is_refused_before_it_is_asked() {
 /// 題を返した会話を、出す前に、会話の値のファイルへ書く。書けなければ、どこにも送れるものだけを頼み直す
 #[test]
 fn what_the_list_shows_is_written_down_first() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = Folder::new();
     let file = folder.path().join("ai.jsonl");
     std::fs::write(&file, "{\"ai\":{\"all\":\"allow\"}}\n").unwrap();
     let answer = |title: &str| -> &'static str {

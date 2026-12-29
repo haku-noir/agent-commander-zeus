@@ -3,6 +3,7 @@
 mod world;
 
 use std::fs;
+use std::io::Write;
 use std::process::{Command, Stdio};
 
 use acz_store::{SystemSource, Writer};
@@ -66,6 +67,33 @@ fn run(world: &World, env: &[(&str, &str)], args: &[&str]) -> Said {
         .envs(env.iter().copied())
         .stdin(Stdio::null());
     let out = command.output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    Said {
+        code: out.status.code(),
+        out: text(out.stdout),
+        err: text(out.stderr),
+    }
+}
+
+/// 標準入力に `input` を渡す、利用者の呼び出し
+fn piped(world: &World, args: &[&str], input: &str) -> Said {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_acz"));
+    command.args(args).current_dir(world.path());
+    for name in ["ACZ_AI", "ACZ_TOKEN", "ACZ_URL"] {
+        command.env_remove(name);
+    }
+    command
+        .env("ACZ_FOR", "human")
+        .env("ACZ_DATA", world.root.path())
+        .env("ACZ_CONFIG", world.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    pipe.write_all(input.as_bytes()).unwrap();
+    drop(pipe);
+    let out = child.wait_with_output().unwrap();
     let text = |bytes| String::from_utf8(bytes).unwrap();
     Said {
         code: out.status.code(),
@@ -380,4 +408,65 @@ fn who_may_ask_and_when() {
     assert!(told.as_str().unwrap().contains("Ctrl+C"), "{told}");
     acz(&world, all[1]).data();
     drop(held);
+}
+
+/// 約束の例 `changes.after-restore`。控えを取り、会話が進み、控えの後のTurnの文章を消してから戻して、本物の `acz` に
+/// 変化を読ませる。例が約束の写しに入るまでは、`drafts/` の写しと比べる。
+///
+/// 世代と消した時刻は実行ごとに変わる。位置の番号は、この試験で再現する履歴と例の差を明示して比べる
+#[test]
+fn the_example_of_changes_after_a_restore_is_answered_as_written() {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let name = "acz-io/examples/changes.after-restore.json";
+    let copied = here.join("../../contracts").join(name);
+    let draft = here.join("tests/drafts/changes.after-restore.json");
+    let path = if copied.exists() { copied } else { draft };
+    let example: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+
+    let world = World::before_backup();
+    let number = create(&world, &[])["id"].as_str().unwrap().to_owned();
+    world.later();
+    // LEADのTurn 7の入力にある、鍵の形の文
+    let erase = ["redact", "--match", "-", "--as", USER, "--op", OP, "--json"];
+    let erased = piped(&world, &erase, "made-up").data();
+    assert_eq!(erased["erased"], true, "{erased}");
+    let restore = ["backup", "restore", &number, "--as", USER, "--op", BACK];
+    let restored = acz(&world, &restore).data();
+    let (generation, _) = restored["position"]
+        .as_str()
+        .unwrap()
+        .split_once(':')
+        .unwrap();
+
+    let after = format!("{generation}:0");
+    let argv = example["argv"].as_array().unwrap()[1..].iter();
+    let argv: Vec<_> = argv.map(|one| one.as_str().unwrap()).collect();
+    let asked = argv.iter().position(|one| *one == "--after").unwrap() + 1;
+    let mut argv = argv;
+    argv[asked] = &after;
+    let env = example["env"].as_object().unwrap().iter();
+    let env: Vec<_> = env
+        .map(|(k, v)| (k.as_str(), v.as_str().unwrap()))
+        .collect();
+    let said = run(&world, &env, &argv);
+    let mut got = said.json();
+    let mut wanted = example["stdout"].clone();
+
+    let position = got["data"]["position"].as_str().unwrap();
+    // この履歴では復元の位置が59で、復元後に2件の通知が続く。例の末尾は62。
+    assert_eq!(position, format!("{generation}:61"), "{got:#}");
+    let expected = wanted["data"]["position"].as_str().unwrap();
+    let (example_generation, sequence) = expected.split_once(':').unwrap();
+    assert_eq!(
+        example["argv"][asked + 1],
+        format!("{example_generation}:0")
+    );
+    assert!(matches!(sequence, "61" | "62"), "{expected}");
+    wanted["data"]["position"] = got["data"]["position"].clone();
+    // 消した時刻は、流した時になる
+    let at = got["data"]["items"][0]["at"].take();
+    assert!(at.as_str().is_some_and(|at| at.ends_with('Z')), "{at}");
+    wanted["data"]["items"][0]["at"] = Value::Null;
+    assert_eq!(got, wanted, "{got:#}");
+    assert_eq!(said.code.map(i64::from), example["exit"].as_i64());
 }

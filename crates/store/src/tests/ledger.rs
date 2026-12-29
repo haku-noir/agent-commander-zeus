@@ -455,10 +455,10 @@ fn a_moved_place_is_written_again() {
     let place = talk();
     tighten_and_send(&mut place.open().unwrap()).unwrap();
     let before = place_mark(&place);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Folder::new();
     let root = DataRoot::new(dir.path().join("moved")).unwrap();
     fs::rename(place.root.path(), root.path()).unwrap();
-    let moved = Place { _dir: dir, root };
+    let moved = Place { root, _dir: dir };
     // 読むだけでは、書き直さない
     Reader::open(&moved.root).unwrap();
     assert_eq!(place_mark(&moved), before);
